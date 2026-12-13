@@ -318,7 +318,10 @@ fn resolved_filters_references_and_interval_assumptions() -> Result<()> {
     let mut broken = Analysis::new(&m.store, [(&deals, true), (&users, false)])?;
     assert!(broken.prove(closed, closed)?.removed);
     assert!(broken.prove(buyer, deal)?.changed);
-    assert!(!broken.prove(id, deal)?.changed);
+    // Both keys are Number. The reference stays fixed even though the
+    // native representation of an individual key value can change.
+    assert!(proof.prove(id, deal)?.changed);
+    assert!(broken.prove(id, deal)?.changed);
     assert!(!broken.prove(user, user)?.removed);
     let mut alias = deals.clone();
     let Fill::Changes(contract) = &mut alias.fill else {

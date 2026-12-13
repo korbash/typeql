@@ -614,7 +614,9 @@ fn shape(
                 .collect::<Vec<_>>();
             projection.push(count().aliased(&counted.name));
             let mut grouped = select(projection, facts, "f", conditions);
-            grouped.clauses.push(Clause::Group(keys));
+            if !keys.is_empty() {
+                grouped.clauses.push(Clause::Group(keys));
+            }
             let groups = wrap.cte(grouped.query(), "repeated");
             let mut projection = Vec::new();
             for column in &result {

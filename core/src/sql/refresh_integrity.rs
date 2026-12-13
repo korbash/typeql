@@ -12,7 +12,7 @@ use crate::storage::bindings::{equations::Reference, BindingKind, Contract, Repr
 use crate::storage::{CellId, Store};
 use crate::CoreError;
 use std::collections::BTreeSet;
-use typeql_protocol::refresh::{Address, Job, JobRole, Stage};
+use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
 
 mod incoming;
 
@@ -63,6 +63,36 @@ fn check(id: String, ctes: &crosschecks::Ctes, query: Query, sql: Dialect) -> Re
         id,
         role: JobRole::Check,
         sql: relation::print_for(ctes, &query, sql)?,
+    })
+}
+
+/// Count rows of the post-patch state, including all-NULL observations.
+/// A breaking delivery can bypass transitions but never this invariant.
+pub(crate) fn single_row(rule: SingleRow, dialect: &str) -> Result<Job> {
+    let sql = Dialect::try_from(dialect)?;
+    relation::with_interning(|| {
+        let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
+        let mut state = Select::new(vec![count.aliased("n")]);
+        state.from = Some(From::aliased(stage(sql), "s"));
+        let (operator, message) = match rule {
+            SingleRow::Required => (Operator::NotEqual, "expected exactly one Unit row"),
+            SingleRow::Optional => (Operator::Greater, "expected at most one Unit row"),
+        };
+        let rows = Sql::column("c", "n", P::Int, false);
+        let mut bad = Select::new(vec![Sql::text(message).aliased("violation"), rows.clone()]);
+        bad.from = Some(From::aliased(RelationRef::Cte("counts".into()), "c"));
+        bad.clauses.push(Clause::Where(vec![Sql::binary(
+            operator,
+            rows,
+            Sql::int(1),
+            false,
+        )]));
+        check(
+            "single_row".into(),
+            &vec![("counts".into(), state.query())],
+            bad.query(),
+            sql,
+        )
     })
 }
 

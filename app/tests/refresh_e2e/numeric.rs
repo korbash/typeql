@@ -1,0 +1,214 @@
+//! SQLite distinguishes numeric storage classes in native casts, even
+//! when the values identify the same fact. Compare the stored values and
+//! the cast results with a complete calculation at the same input cut.
+use super::fixture::{rows, Case};
+use rusqlite::types::Value::{Integer, Real, Text};
+use typeql_protocol::refresh::Action;
+
+const SOURCE: &str = r#"
+local shop = tq.namespace("shop")
+local dwh = tq.namespace("dwh")
+tq.use(shop)
+tq.set_default_namespace(shop)
+
+shop.User = tq.dimension()
+local User = shop.User
+User:declare("id", tq.Integer, {inverse = true})
+User:declare("buyer", tq.Integer)
+User:declare("amount", tq.Number)
+local u = User:materialized_as{
+    database="dwh", table="U",
+    changes={input={database="raw",table="U"},mutable={AMOUNT=true}}}
+u.ID = User.id
+u.G = User.buyer
+u.AMOUNT = User.amount
+dwh.U = u
+"#;
+
+const COPY: &str = r#"
+local t = User:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = User.id
+t.TXT = User.amount:to_string()
+t.N = User.amount
+dwh.T = t
+"#;
+
+fn fixture(model: &str) -> Case {
+    let c = Case::new(model);
+    c.raw.execute_batch(
+        "CREATE TABLE U(_batch_id INTEGER, _seq INTEGER, _op TEXT, ID ANY, G INTEGER, AMOUNT ANY) STRICT;"
+    ).unwrap();
+    c
+}
+
+fn publish(c: &Case, batch: u64, values: &str) {
+    c.raw
+        .execute_batch(&format!("INSERT INTO U VALUES {values}"))
+        .unwrap();
+    c.publish(
+        "U",
+        batch,
+        if batch == 1 { "snapshot" } else { "delta" },
+        false,
+    );
+}
+
+#[test]
+fn skipped_versions_and_pending_batches_cancel_only_observationally_equal_endpoints() {
+    let c = fixture(&format!("{SOURCE}{COPY}"));
+    publish(
+        &c,
+        1,
+        "(1,1,'update',1,77,1),(1,2,'update',2,77,1.0),(1,3,'update',3,77,9007199254740993)",
+    );
+    c.run("U", &[]);
+    c.run("T", &[]);
+    publish(
+        &c,
+        2,
+        "(2,1,'update',1,77,2),(2,2,'update',2,77,2),(2,3,'update',3,77,9007199254740992)",
+    );
+    c.run("U", &[]);
+    publish(&c, 3, "(3,1,'update',1,77,1.0),(3,2,'update',2,77,1.0)");
+    c.run("U", &[]);
+    let run = c.run("T", &[]);
+    assert_eq!(run.position("U"), 3);
+    assert_eq!(run.candidates(Some("N")), 2);
+    assert_eq!(run.candidates(Some("TXT")), 2);
+    assert_eq!(run.receipt.counters.updated, 2);
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,N,TXT FROM T ORDER BY ID"),
+        [
+            vec![Integer(1), Real(1.0), Text("1.0".into())],
+            vec![Integer(2), Real(1.0), Text("1.0".into())],
+            vec![
+                Integer(3),
+                Integer(9007199254740992),
+                Text("9007199254740992".into())
+            ],
+        ]
+    );
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+
+    // In one ingestion run compose real -> 2 -> integer and real -> 2 -> real.
+    publish(&c, 4, "(4,1,'update',1,77,2),(4,2,'update',2,77,2)");
+    publish(&c, 5, "(5,1,'update',1,77,1),(5,2,'update',2,77,1.0)");
+    let source = c.run("U", &[]);
+    assert_eq!(source.receipt.counters.updated, 1);
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT key_ID,old_AMOUNT,new_AMOUNT,changed_AMOUNT
+             FROM U_CHANGES WHERE version=4"
+        ),
+        [vec![Integer(1), Real(1.0), Integer(1), Integer(1)]]
+    );
+    assert_eq!(c.run("T", &[]).receipt.counters.updated, 1);
+
+    // A direct class-only transition changes the same two target slots.
+    publish(&c, 6, "(6,1,'update',1,77,1.0)");
+    assert_eq!(c.run("U", &[]).receipt.counters.updated, 1);
+    assert_eq!(c.run("T", &[]).receipt.counters.updated, 1);
+    assert_eq!(
+        rows(&c.dwh, "SELECT N,TXT FROM T WHERE ID=1"),
+        [vec![Real(1.0), Text("1.0".into())]]
+    );
+}
+
+#[test]
+fn full_and_incremental_sum_publish_the_numeric_observation_to_a_dependent_filter() {
+    let model = SOURCE.to_owned()
+        + r#"
+local key = User.buyer
+local Buyers = key:image{"buyer_id"}
+Buyers.total = User.amount:sum{by=key}
+shop.Buyers = Buyers
+local totals = shop.Buyers:materialized_as{
+    database="dwh",table="BUYER_TOTALS",refresh={mode="incremental"}}
+totals.ID = shop.Buyers.buyer_id
+totals.TOTAL = shop.Buyers.total
+dwh.BUYER_TOTALS = totals
+
+local Pos = shop.Buyers:filter(shop.Buyers.total:gt(0))
+local t = Pos:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = Pos.buyer_id
+t.TXT = Pos.total:to_string()
+dwh.T = t
+"#;
+    let c = fixture(&model);
+    publish(&c, 1, "(1,1,'update',1,77,1)");
+    c.run("U", &[]);
+    c.run("BUYER_TOTALS", &[]);
+    assert_eq!(c.run("T", &[]).position("BUYER_TOTALS"), 1);
+
+    for (batch, values, full, total) in [
+        (
+            2,
+            "(2,1,'update',1,77,0.5),(2,2,'update',2,77,0.5)",
+            true,
+            Real(1.0),
+        ),
+        (
+            3,
+            "(3,1,'update',1,77,1),(3,2,'update',2,77,0)",
+            false,
+            Integer(1),
+        ),
+        (4, "(4,1,'update',1,77,1.0)", false, Real(1.0)),
+    ] {
+        publish(&c, batch, values);
+        c.run("U", &[]);
+        let sums = c.run("BUYER_TOTALS", if full { &["--full"] } else { &[] });
+        assert_eq!(sums.position("U"), batch);
+        assert_eq!(sums.receipt.counters.updated, 1);
+        let journal = format!(
+            "SELECT new_TOTAL,changed_TOTAL FROM BUYER_TOTALS_CHANGES WHERE version={batch}"
+        );
+        assert_eq!(rows(&c.dwh, &journal), [vec![total, Integer(1)]]);
+        let run = c.run("T", &[]);
+        assert_eq!(run.plan.action, Action::Incremental);
+        assert_eq!(run.receipt.positions.len(), 1);
+        assert_eq!(run.position("BUYER_TOTALS"), batch);
+        assert_eq!(run.receipt.counters.updated, 1);
+        assert_eq!(
+            rows(&c.dwh, "SELECT ID,TXT FROM T"),
+            rows(
+                &c.dwh,
+                "SELECT G,CAST(SUM(AMOUNT) AS TEXT) FROM U GROUP BY G"
+            )
+        );
+        assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+    }
+}
+
+#[test]
+fn numeric_key_observation_changes_without_replacing_the_fact() {
+    let model = format!("{SOURCE}{COPY}")
+        .replace("tq.Integer, {inverse", "tq.Number, {inverse")
+        .replace("User.amount:to_string()", "User.id:to_string()");
+    let c = fixture(&model);
+    publish(&c, 1, "(1,1,'update',1,77,5)");
+    c.run("U", &[]);
+    c.run("T", &[]);
+    publish(&c, 2, "(2,1,'update',1.0,77,5)");
+    for table in ["U", "T"] {
+        let cts = c.run(table, &[]).receipt.counters;
+        assert_eq!((cts.inserted, cts.deleted, cts.updated), (0, 0, 1));
+        assert_eq!(
+            rows(
+                &c.dwh,
+                &format!(
+                    "SELECT key_ID,old_ID,new_ID,changed_ID FROM {table}_CHANGES WHERE version=2"
+                )
+            ),
+            [vec![Integer(1), Integer(1), Real(1.0), Integer(1)]]
+        );
+    }
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,TXT FROM T"),
+        [vec![Real(1.0), Text("1.0".into())]]
+    );
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+}

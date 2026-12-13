@@ -197,6 +197,9 @@ pub(in crate::sql) enum Binary {
     /// `CastMode::Proven` for a parse.
     PromisedDivision,
     NullSafe,
+    /// Two refresh endpoints are interchangeable in subsequent formulas.
+    /// Never use this stronger test for a join or for language equality.
+    SameObservation,
 }
 
 impl Binary {
@@ -366,7 +369,7 @@ impl NativeOp {
             Self::IsNull { .. }
             | Self::DistinctCount
             | Self::Binary {
-                op: Binary::NullSafe,
+                op: Binary::NullSafe | Binary::SameObservation,
                 ..
             }
             | Self::Window {

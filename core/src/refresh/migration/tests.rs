@@ -33,6 +33,7 @@ fn target() -> Definition {
         catalogs: Default::default(),
         address: address("TOTALS"),
         key: vec!["ID".into()],
+        single_row: None,
         domain: "paid.buyers".into(),
         slots: vec![
             slot("ID", "buyer"),
@@ -70,6 +71,7 @@ fn applied(old: &Definition) -> Discovery {
     let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
     Discovery {
         version: VERSION,
+        available_through: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
         pin: "pinned".into(),
@@ -246,8 +248,13 @@ fn old_snapshot_requires_proof_for_every_selected_equation() {
     let mut revised = prior.clone();
     revised[0].fingerprint.push_str("different domain");
     assert_eq!(action(&state, &revised, false), Action::FullRequired);
+    assert_eq!(action(&state, &revised, true), Action::Full);
 
     state.intervals[0].to.version += 1;
+    // A previous calculation under older refresh rules still needs an
+    // independent baseline when the input advanced at the same time.
+    assert_eq!(action(&state, &revised, false), Action::FullRequired);
+    assert_eq!(action(&state, &revised, true), Action::Full);
     let mut added = vec![amount, tax, equation("C", "cost", false)];
     assert_eq!(action(&state, &added, false), Action::Incremental);
     added[2].used = true;

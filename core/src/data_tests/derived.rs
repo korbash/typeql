@@ -184,10 +184,12 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         };
         let scan = identity(rep)?;
         *counts.entry(scan.to_ascii_lowercase()).or_default() += 1;
-        let domain = source::for_cell(&rep.domain.cell(store)?, &mut store.fetch())?;
+        let root = rep.domain.cell(store)?;
+        let domain = source::for_cell(&root, &mut store.fetch())?;
         let derived = if domain.is_image()
             || domain.is_group()
-            || domain.nominal_domain().is_some_and(Type::is_unit_carrier)
+            || (domain.nominal_domain().is_some_and(Type::is_unit_carrier)
+                && requires_unit(store, &root)?)
         {
             Some(CheckKind::Image)
         } else if domain.filter().is_some() {

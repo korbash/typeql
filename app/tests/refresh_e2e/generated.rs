@@ -166,7 +166,8 @@ fn accumulated_batches_and_lost_acknowledgement() {
             continue;
         }
         if id == 6 {
-            c.reject("DEALS", Some("after_commit"));
+            let recovered = super::recovery::after_commit(&c, "DEALS", &[]);
+            assert_eq!(recovered.position("DEALS"), id);
             c.check_deals();
         }
         let source = c.run("DEALS", &[]);

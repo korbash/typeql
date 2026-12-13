@@ -31,6 +31,7 @@ impl Fixture {
         let id = uuid::Uuid::new_v4().simple();
         let base = env::temp_dir();
         let s = Settings {
+            max_batches: MAX_BATCHES,
             path: base.join(format!("typeql-{id}.db")),
             raw: Some(base.join(format!("typeql-{id}-raw.db"))),
             registry: address("raw", "BATCHES"),
@@ -76,6 +77,7 @@ impl Fixture {
                 target,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
+                single_row: None,
                 domain: "test".into(),
                 slots: vec![slot("ID"), slot("V")],
                 contract: "test".into(),
@@ -87,6 +89,8 @@ impl Fixture {
             },
             mode: Mode::Ingest,
             action: Action::Ingest,
+            read_strategy: ReadStrategy::Automatic,
+            input_issue: None,
             reads: vec![input],
             check_reads: vec![],
             check_definitions: vec![],
@@ -159,12 +163,7 @@ fn crash_replay_and_timestamp_preservation() -> Result<()> {
         !f.0.path.exists(),
         "read-only discovery created the destination"
     );
-    for phase in [
-        "before_prepare",
-        "during_prepare",
-        "before_commit",
-        "after_commit",
-    ] {
+    for phase in ["before_prepare", "during_prepare", "before_commit"] {
         let mut failed = f.0.clone();
         failed.fail = Some(phase.to_owned());
         let err = failed
@@ -176,11 +175,30 @@ fn crash_replay_and_timestamp_preservation() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(tables, if phase == "after_commit" { 3 } else { 0 });
+        assert_eq!(tables, 0);
     }
     let r = f.execute(first.clone())?;
     let mut offline = f.0.clone();
     offline.raw = None;
+    let mut lookup = RecoveryRequest {
+        version: VERSION,
+        plan_id: first.plan_id.clone(),
+        target: first.request.target.clone(),
+        scope: offline.scope.clone(),
+        dialect: "sqlite".into(),
+    };
+    assert_eq!(
+        AdapterResponse::Recovered {
+            plan: Box::new(first.clone()),
+            receipt: r.clone()
+        },
+        offline.run(AdapterRequest::Recover(lookup.clone()))?
+    );
+    // Even an otherwise authorized connection cannot fetch another scope's run.
+    let mut other = offline.clone();
+    other.scope.role = "other".into();
+    lookup.scope = other.scope.clone();
+    assert!(other.run(AdapterRequest::Recover(lookup)).is_err());
     assert_eq!(
         AdapterResponse::Published(r.clone()),
         offline.run(AdapterRequest::Execute(first.clone()))?
@@ -211,6 +229,84 @@ fn crash_replay_and_timestamp_preservation() -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     assert_eq!(counts, (3, 2, 1));
+    Ok(())
+}
+
+#[test]
+fn oversized_recovery_json_rolls_back_the_publication() -> Result<()> {
+    let f = Fixture::new()?;
+    f.append(2, Some(2))?;
+    let mut plan = f.bound()?;
+    let limit = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
+    // A one-byte control character needs six bytes in the recovery JSON.
+    plan.diagnostics.push("\x01".repeat(limit / 6));
+    plan.seal();
+    assert!(typeql_protocol::engine::encode(&plan)?.len() < limit);
+    let reason = f.execute(plan).unwrap_err().to_string();
+    assert!(
+        reason.contains("reduce TYPEQL_REFRESH_MAX_BATCHES"),
+        "{reason}"
+    );
+    let db = f.current()?;
+    for name in ["T", "T_CHANGES", "_tq_runs", "_tq_heads", "_tq_batches"] {
+        assert!(!storage::exists(&db, "main", name)?, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_metadata_fits_even_when_the_registry_would_exceed_the_message_limit() -> Result<()> {
+    let f = Fixture::new()?;
+    f.source()?.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<120000)
+         INSERT INTO BATCHES SELECT 'raw.EVENTS',i,'delta',0,0,i FROM n;",
+    )?;
+    let d = f.discover(f.plan())?;
+    assert_eq!(d.available_through, Some(120000));
+    assert_eq!(d.intervals[0].to.version, MAX_BATCHES);
+    assert_eq!(d.intervals[0].batches.len() as u64, MAX_BATCHES);
+    let bytes = serde_json::to_vec(&AdapterResponse::Discovered(d))?;
+    assert!(bytes.len() < typeql_protocol::protocol::MAX_MESSAGE_BYTES);
+    Ok(())
+}
+
+#[test]
+fn raw_prefix_rechecks_only_its_cut_and_rejects_a_losing_writer() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.0.max_batches = 1;
+    f.append(2, Some(2))?;
+    let first = f.bound()?;
+    assert_eq!(first.continuation(), Some((1, 2)));
+    let cut = first.request.discovery.as_ref().unwrap();
+    assert_eq!(cut.intervals[0].lag, Some(cut.now - 1));
+
+    f.0.max_batches = 2;
+    let competitor = f.bound()?;
+    assert_eq!(competitor.continuation(), None);
+    f.append(3, Some(3))?;
+    let saved = f.execute(first.clone())?;
+    assert_eq!(saved.positions[0].version, 1);
+    assert_eq!(saved, f.execute(first)?);
+    assert!(f
+        .execute(competitor)
+        .unwrap_err()
+        .to_string()
+        .contains("stale"));
+
+    let second = f.bound()?;
+    assert_eq!(second.continuation(), None);
+    f.append(4, Some(4))?;
+    assert_eq!(f.execute(second)?.positions[0].version, 3);
+    let last = f.bound()?;
+    f.source()?
+        .execute("UPDATE EVENTS SET V=99 WHERE _batch_id=4", [])?;
+    assert!(f.execute(last).unwrap_err().to_string().contains("stale"));
+    assert_eq!(f.execute(f.bound()?)?.positions[0].version, 4);
+
+    let verify = f.bound()?;
+    assert_eq!(verify.action, Action::Verify);
+    f.append(5, Some(5))?;
+    assert!(f.execute(verify).unwrap_err().to_string().contains("stale"));
     Ok(())
 }
 

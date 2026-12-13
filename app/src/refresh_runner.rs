@@ -1,5 +1,5 @@
 //! Only the CLI launches the consumer. Each process receives a single request.
-//! Discovery and publication have different reply contracts.
+//! Only a lost reply to Execute can trigger one read-only recovery.
 use crate::{protocol::MAX_MESSAGE_BYTES, tool_bridge::Result};
 use std::{
     io::{BufWriter, Read, Write},
@@ -8,20 +8,37 @@ use std::{
     thread,
 };
 use typeql_protocol::refresh::{
-    AdapterRequest, AdapterResponse, Discovery, RefreshPlan, RefreshReceipt,
+    AdapterRequest, AdapterResponse, Discovery, RecoveryRequest, RefreshPlan, RefreshReceipt,
+    RefreshRequest, VERSION,
 };
 
-fn exchange(executable: &Path, request: &AdapterRequest) -> Result<AdapterResponse> {
+enum Failure {
+    Interrupted(String),
+    Rejected(String),
+}
+
+impl From<Failure> for String {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Interrupted(message) | Failure::Rejected(message) => message,
+        }
+    }
+}
+
+fn exchange(
+    executable: &Path,
+    request: &AdapterRequest,
+) -> std::result::Result<AdapterResponse, Failure> {
     let mut child = Command::new(executable)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("cannot start refresh adapter: {error}"))?;
+        .map_err(|error| Failure::Rejected(format!("cannot start refresh adapter: {error}")))?;
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     // Drain concurrently even on early rejection of a large SQL program.
-    let bytes = thread::scope(|scope| {
+    let (bytes, status) = thread::scope(|scope| {
         let writer = scope.spawn(move || {
             let mut input = BufWriter::new(stdin);
             serde_json::to_writer(&mut input, request)
@@ -34,22 +51,36 @@ fn exchange(executable: &Path, request: &AdapterRequest) -> Result<AdapterRespon
             .read_to_end(&mut bytes);
         if read.is_err() || bytes.len() > MAX_MESSAGE_BYTES {
             let _ = child.kill();
-            let _ = child.wait();
-            return Err("unreadable or oversized refresh adapter response".to_owned());
         }
         let status = child
             .wait()
-            .map_err(|_| "cannot wait for refresh adapter")?;
-        if !status.success() {
-            return Err(format!("refresh adapter exited with {status}"));
+            .map_err(|_| Failure::Interrupted("cannot wait for refresh adapter".into()))?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err(Failure::Rejected(
+                "oversized refresh adapter response".into(),
+            ));
         }
-        writer.join().map_err(|_| "cannot send refresh request")??;
-        Ok(bytes)
+        writer
+            .join()
+            .unwrap_or(Err("cannot send refresh request"))
+            .map_err(|message| Failure::Rejected(message.into()))?;
+        read.map_err(|_| Failure::Interrupted("unreadable refresh adapter response".into()))?;
+        Ok((bytes, status))
     })?;
     // Never echo raw replies, parser errors or driver logs.
-    match serde_json::from_slice(&bytes).map_err(|_| "invalid refresh adapter response")? {
-        AdapterResponse::Error(message) => Err(public_error(message)),
-        reply => Ok(reply),
+    match serde_json::from_slice(&bytes) {
+        Ok(AdapterResponse::Error(message)) => Err(Failure::Rejected(public_error(message))),
+        Ok(_) if !status.success() => Err(Failure::Rejected(format!(
+            "refresh adapter exited with {status}"
+        ))),
+        Ok(reply) => Ok(reply),
+        Err(e) if e.is_eof() && !status.success() => Err(Failure::Interrupted(format!(
+            "refresh adapter exited with {status}"
+        ))),
+        Err(e) if e.is_eof() => Err(Failure::Interrupted(
+            "incomplete refresh adapter response".into(),
+        )),
+        Err(_) => Err(Failure::Rejected("invalid refresh adapter response".into())),
     }
 }
 
@@ -66,23 +97,73 @@ fn public_error(message: String) -> String {
     }
 }
 
-pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Discovery> {
+/// None means the adapter explicitly declined this managed cut. Never
+/// interpret an Error message as permission to try a different proposal.
+pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Option<Discovery>> {
     let response = exchange(executable, &AdapterRequest::Discover(plan.clone()))?;
-    let AdapterResponse::Discovered(discovery) = response else {
-        return Err("expected refresh discovery".into());
-    };
-    plan.accept_discovery(&discovery)?;
-    Ok(discovery)
+    match response {
+        AdapterResponse::Discovered(discovery) => {
+            plan.accept_discovery(&discovery)?;
+            Ok(Some(discovery))
+        }
+        AdapterResponse::Unavailable {
+            plan_id,
+            scope,
+            reason,
+        } => {
+            plan.accept_unavailable(&plan_id, &scope, reason)?;
+            Ok(None)
+        }
+        _ => Err("expected refresh discovery".into()),
+    }
 }
 
 pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshReceipt> {
     if plan.request.discovery.is_none() || !plan.action.executable() {
         return Err("refresh execution requires a bound, executable plan".into());
     }
-    let response = exchange(executable, &AdapterRequest::Execute(plan.clone()))?;
-    let AdapterResponse::Published(receipt) = response else {
-        return Err("expected refresh receipt".into());
+    // Make the bound ID available to the invoking process before any write,
+    // even if the CLI itself is interrupted. stdout stays a single report.
+    writeln!(std::io::stderr().lock(), "refresh plan_id={}", plan.plan_id)
+        .map_err(|_| "cannot report refresh plan ID")?;
+    let receipt = match exchange(executable, &AdapterRequest::Execute(plan.clone())) {
+        Ok(AdapterResponse::Published(receipt)) => receipt,
+        Ok(_) => return Err("expected refresh receipt".into()),
+        Err(Failure::Rejected(message)) => return Err(message),
+        Err(Failure::Interrupted(error)) => {
+            let (saved, receipt) =
+                recover(executable, &plan.request, &plan.plan_id).map_err(|reason| {
+                    format!(
+                        "{error}. Recovery failed ({reason}). Retry with --recover {}",
+                        plan.plan_id
+                    )
+                })?;
+            if saved != *plan {
+                return Err("recovered a different refresh plan".into());
+            }
+            return Ok(receipt);
+        }
     };
     plan.accept(&receipt)?;
     Ok(receipt)
+}
+
+pub(crate) fn recover(
+    executable: &Path,
+    request: &RefreshRequest,
+    plan_id: &str,
+) -> Result<(RefreshPlan, RefreshReceipt)> {
+    let lookup = RecoveryRequest {
+        version: VERSION,
+        plan_id: plan_id.to_owned(),
+        target: request.target.clone(),
+        scope: request.scope.clone().ok_or("recovery requires a scope")?,
+        dialect: request.dialect.clone(),
+    };
+    let response = exchange(executable, &AdapterRequest::Recover(lookup.clone()))?;
+    let AdapterResponse::Recovered { plan, receipt } = response else {
+        return Err("expected a committed refresh plan and receipt".into());
+    };
+    lookup.accept(&plan, &receipt)?;
+    Ok((*plan, receipt))
 }

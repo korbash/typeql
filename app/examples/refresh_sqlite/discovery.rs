@@ -175,12 +175,26 @@ fn timestamp(value: ValueRef<'_>) -> Result<u64> {
     }
 }
 
+pub(super) struct Window {
+    pub after: u64,
+    pub through: u64,
+    pub recheck: bool,
+}
+
+pub(super) struct Prefix {
+    pub through: u64,
+    pub published_at: u64,
+    pub batches: Vec<Batch>,
+    pub available_through: Option<u64>,
+}
+
 pub(super) fn discover(
     db: &Connection,
     registry: &Address,
     definition: &Definition,
-    accepted: &[Batch],
-) -> Result<Vec<Batch>> {
+    accepted: &mut dyn Iterator<Item = Result<Batch>>,
+    window: Window,
+) -> Result<Prefix> {
     let input = definition
         .input
         .as_ref()
@@ -192,9 +206,12 @@ pub(super) fn discover(
 
     // Join to the registry before inspecting operations: even malformed rows
     // are invisible until publication. Keep the left side for empty snapshots.
+    // Count contiguous registry numbers beyond the selected prefix on initial
+    // discovery only. Neither read nor attest operations in that tail.
     let mut query = db.prepare(&format!(
         "WITH published AS (
            SELECT * FROM {} WHERE source COLLATE NOCASE = ?1
+             AND (?2 IS NULL OR batch_id <= ?2)
          ), operations AS (
            SELECT r._batch_id AS id, count(*) AS n,
                   count(DISTINCT CASE WHEN typeof(r._seq) = 'integer'
@@ -204,10 +221,12 @@ pub(super) fn discover(
                        {invalid_key}) AS invalid,
                   _tq_row_hashes(_tq_row_hash({}) ORDER BY r._seq) AS digest
            FROM {} AS r JOIN published AS p ON r._batch_id = p.batch_id
+           WHERE p.batch_id <= ?3
            GROUP BY r._batch_id
          )
          SELECT p.source, p.batch_id, p.kind, p.breaking, p.rows, p.published_at,
-                _tq_row_hash(p.source, p.batch_id, p.kind, p.breaking, p.rows, p.published_at),
+                CASE WHEN p.batch_id <= ?3 THEN
+                    _tq_row_hash(p.source, p.batch_id, p.kind, p.breaking, p.rows, p.published_at) END,
                 coalesce(o.n, 0), coalesce(o.valid_seq, 0), coalesce(o.invalid, 0), o.digest
          FROM published AS p LEFT JOIN operations AS o ON p.batch_id = o.id
          ORDER BY p.batch_id",
@@ -215,9 +234,14 @@ pub(super) fn discover(
         row_columns(&columns),
         table(input)
     ))?;
-    let mut rows = query.query([&source])?;
-    let mut seen = 0;
-    let mut pending = Vec::new();
+    let mut rows = query.query(params![
+        source,
+        window.recheck.then_some(window.through),
+        window.through
+    ])?;
+    let mut seen = 0_u64;
+    let mut last = None;
+    let mut batches = Vec::new();
     while let Some(row) = rows.next()? {
         if row.get::<_, String>(0)? != source {
             return Err("registry: ambiguous source spelling".into());
@@ -225,8 +249,12 @@ pub(super) fn discover(
         let batch_id = row
             .get::<_, i64>(1)
             .map_err(|_| "registry: invalid batch_id")?;
-        if batch_id != seen as i64 + 1 {
+        if u64::try_from(batch_id).ok() != Some(seen + 1) {
             return Err(format!("registry: gap or duplicate at batch {}", seen + 1).into());
+        }
+        seen += 1;
+        if seen > window.through {
+            continue;
         }
         let kind = match row
             .get::<_, String>(2)
@@ -234,7 +262,7 @@ pub(super) fn discover(
             .as_str()
         {
             "snapshot" => BatchKind::Snapshot,
-            "delta" if seen > 0 => BatchKind::Delta,
+            "delta" if seen > 1 => BatchKind::Delta,
             "delta" => return Err("registry: first batch must be a snapshot".into()),
             _ => return Err(format!("registry: invalid kind at batch {batch_id}").into()),
         };
@@ -268,29 +296,58 @@ pub(super) fn discover(
             published_at: timestamp(row.get_ref(5)?)?,
             fingerprint: fingerprint(&(&columns, header, digest)),
         };
-        match accepted.get(seen) {
-            Some(original) if original != &batch => {
+        match accepted.next().transpose()? {
+            Some(original) if original != batch => {
                 return Err(
                     format!("registry: replay fingerprint mismatch at batch {batch_id}").into(),
                 );
             }
-            Some(_) => (),
-            None => pending.push(batch),
+            None if seen <= window.after => {
+                return Err("refresh: accepted batch history unavailable".into())
+            }
+            _ => (),
         }
-        seen += 1;
+        last = Some((batch.batch_id, batch.published_at));
+        if seen > window.after {
+            batches.push(batch);
+        }
     }
-    if seen < accepted.len() {
+    if seen < window.after || accepted.next().transpose()?.is_some() {
         return Err("registry: previously accepted history is missing".into());
     }
-    if seen == 0 {
-        return Err("registry: no published initial snapshot".into());
-    }
-    Ok(pending)
+    let (through, published_at) = last.ok_or("registry: no published initial snapshot")?;
+    Ok(Prefix {
+        through,
+        published_at,
+        batches,
+        available_through: (seen > through).then_some(seen),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn discover(
+        db: &Connection,
+        registry: &Address,
+        definition: &Definition,
+        accepted: &[Batch],
+    ) -> Result<Vec<Batch>> {
+        let window = Window {
+            after: accepted.len() as u64,
+            through: MAX_BATCHES,
+            recheck: false,
+        };
+        Ok(super::discover(
+            db,
+            registry,
+            definition,
+            &mut accepted.iter().cloned().map(Ok),
+            window,
+        )?
+        .batches)
+    }
 
     fn raw(name: &str) -> Address {
         Address {
@@ -313,6 +370,7 @@ mod tests {
                 table: "T".into(),
             },
             key: vec!["ID".into()],
+            single_row: None,
             domain: "domain".into(),
             slots: ["ID", "V"]
                 .into_iter()

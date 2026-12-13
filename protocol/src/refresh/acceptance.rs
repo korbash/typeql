@@ -24,7 +24,10 @@ impl Definition {
                 && self.input.as_ref().is_none_or(Address::valid)
                 && self.input.as_ref() != Some(&self.address)
                 && self.slots.len() == names.len()
-                && (!self.key.is_empty() || self.mode != Mode::Ingest)
+                && match self.single_row {
+                    Some(_) => self.key.is_empty(),
+                    None => !self.key.is_empty() || self.mode != Mode::Ingest,
+                }
                 && !self.slots.is_empty()
                 && self.key.iter().collect::<BTreeSet<_>>().len() == self.key.len()
                 && self.key.iter().all(|key| names.contains(key))
@@ -33,6 +36,24 @@ impl Definition {
                     .iter()
                     .all(|s| !s.name.is_empty() && !s.ty.is_empty() && !s.formula.is_empty()),
             "invalid refresh definition, key or slots",
+        )
+    }
+
+    pub(super) fn valid_size(&self, rows: u64) -> bool {
+        !self.key.is_empty()
+            || (rows <= 1 && (self.single_row != Some(SingleRow::Required) || rows == 1))
+    }
+
+    fn validate_counts(&self, counts: &Counters) -> Result<(), String> {
+        counts.validate()?;
+        // There is only one possible identity. A delete followed by an
+        // insertion of that identity is an update or a cancellation.
+        require(
+            !self.key.is_empty()
+                || (counts.rows_before <= 1
+                    && self.valid_size(counts.rows_after)
+                    && (counts.deleted == 0 || counts.inserted == 0)),
+            "inconsistent single-row refresh counters",
         )
     }
 }
@@ -47,6 +68,23 @@ impl RefreshPlan {
         self.definition.validate()?;
         let req = &self.request;
         let ingest = self.definition.mode == Mode::Ingest;
+        require(
+            (self.read_strategy == ReadStrategy::Automatic || !ingest)
+                && (self.read_strategy != ReadStrategy::Managed || !self.reads.is_empty())
+                && self.input_issue.is_none_or(|issue| {
+                    self.read_strategy == ReadStrategy::Managed
+                        && self.action == Action::Unavailable
+                        && req.discovery.is_some()
+                        && self.jobs.is_empty()
+                        && matches!(
+                            issue,
+                            InputIssue::StaleDefinition
+                                | InputIssue::StaleEquations
+                                | InputIssue::ExcessiveLag
+                        )
+                }),
+            "invalid refresh read strategy or input issue",
+        )?;
         require(
             req.target == self.definition.target
                 && !self.compiler.is_empty()
@@ -120,6 +158,27 @@ impl RefreshPlan {
         self.validate_pins(discovery)
     }
 
+    pub fn accept_unavailable(
+        &self,
+        plan_id: &str,
+        scope: &AccessScope,
+        reason: InputIssue,
+    ) -> Result<(), String> {
+        self.validate()?;
+        require(
+            self.request.discovery.is_none()
+                && self.plan_id == plan_id
+                && self.request.scope.as_ref() == Some(scope)
+                && self.action.executable()
+                && self.read_strategy == ReadStrategy::Managed
+                && matches!(
+                    reason,
+                    InputIssue::MissingInput | InputIssue::InconsistentLineage
+                ),
+            "unexpected refresh discovery refusal",
+        )
+    }
+
     fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {
         require(
             discovery.version == VERSION
@@ -143,7 +202,7 @@ impl RefreshPlan {
                     && !previous.plan_id.is_empty(),
                 "invalid prior refresh publication",
             )?;
-            previous.counters.validate()?;
+            previous.definition.validate_counts(&previous.counters)?;
             unique_positions(&previous.positions, target)?;
             unique_positions(&previous.ancestors, target)?;
             require(
@@ -208,6 +267,16 @@ impl RefreshPlan {
                     )?;
                 }
             }
+        }
+        if let Some(last) = discovery.available_through {
+            require(
+                matches!(discovery.intervals.as_slice(), [raw]
+                    if self.definition.input.as_ref() == Some(&raw.to.address)
+                        && self.definition.every.is_none()
+                        && !raw.batches.is_empty()
+                        && raw.to.version < last),
+                "expected a nonempty raw prefix before the available boundary",
+            )?;
         }
         require(reads.is_empty(), "missing refresh input position")
     }
@@ -390,6 +459,18 @@ impl RefreshPlan {
         }
         require(candidates.is_empty(), "missing refresh candidate job")?;
         if source {
+            if self.definition.single_row.is_some() {
+                for (i, job) in self.jobs.iter().enumerate() {
+                    if matches!(job.role, JobRole::Patch { .. }) {
+                        require(
+                            self.jobs
+                                .get(i + 1)
+                                .is_some_and(|j| matches!(j.role, JobRole::Check)),
+                            "missing single-row state check after source patch",
+                        )?;
+                    }
+                }
+            }
             let input = discovery
                 .intervals
                 .iter()
@@ -463,8 +544,7 @@ impl RefreshPlan {
             // observable storage class, even without any value slots.
             let numeric_key = self.request.dialect == "sqlite"
                 && self.definition.slots.iter().any(|slot| {
-                    self.definition.key.contains(&slot.name)
-                        && matches!(slot.ty.as_str(), "decimal" | "double" | "variant")
+                    self.definition.key.contains(&slot.name) && slot.has_numeric_classes()
                 });
             return Ok(if numeric_key { rows - changes } else { 0 });
         };
@@ -538,7 +618,7 @@ impl RefreshPlan {
             "receipt input positions, ancestry or breaking marker mismatch",
         )?;
         let counts = &receipt.counters;
-        counts.validate()?;
+        self.definition.validate_counts(counts)?;
         let before = if reset {
             0
         } else {
@@ -595,6 +675,10 @@ impl RefreshPlan {
                     // registry in order, even across intervening check jobs.
                     let batch = batches.next().ok_or("missing patch batch")?;
                     let patched = result.rows;
+                    require(
+                        !self.definition.key.is_empty() || patched <= 1,
+                        "multiple changes for the single-row key",
+                    )?;
                     // At most one insertion/deletion per changed key. When
                     // patched > maximum, the excess keys must be insertions.
                     minimum = minimum
@@ -615,6 +699,13 @@ impl RefreshPlan {
                             minimum = batch.rows;
                             maximum = batch.rows;
                         }
+                    }
+                    if self.definition.key.is_empty() {
+                        maximum = maximum.min(1);
+                        if self.definition.single_row == Some(SingleRow::Required) {
+                            minimum = minimum.max(1);
+                        }
+                        require(minimum <= maximum, "impossible single-row batch state")?;
                     }
                     largest_patch = largest_patch.max(patched);
                     source_patches = source_patches

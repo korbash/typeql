@@ -81,20 +81,57 @@ pub(super) fn head(
     address: &Address,
     scope: &AccessScope,
 ) -> Result<Option<RefreshReceipt>> {
+    Ok(checked_head(db, address, scope)?.map(|(_, receipt)| receipt))
+}
+
+// Bind both halves of a run to the key that selected it. A receipt can
+// be individually valid and still belong to a different publication.
+fn checked_run(
+    target: &str,
+    plan_id: &str,
+    plan: &str,
+    receipt: &str,
+) -> Result<(RefreshPlan, RefreshReceipt)> {
+    let plan: RefreshPlan = serde_json::from_str(plan)?;
+    let receipt: RefreshReceipt = serde_json::from_str(receipt)?;
+    if plan.plan_id != plan_id
+        || plan.definition.target != target
+        || plan.request.dialect != "sqlite"
+    {
+        return Err("refresh: saved run does not match the publication owner or plan".into());
+    }
+    plan.accept(&receipt)
+        .map_err(|_| "refresh: invalid saved run or receipt")?;
+    Ok((plan, receipt))
+}
+
+pub(super) fn checked_head(
+    db: &Connection,
+    address: &Address,
+    scope: &AccessScope,
+) -> Result<Option<(RefreshPlan, RefreshReceipt)>> {
     let schema = quote(&address.database);
     if !exists(db, &address.database, "_tq_heads")? {
         return Ok(None);
     }
     let sql = format!(
-        "SELECT r.receipt FROM {schema}._tq_heads h LEFT JOIN {schema}._tq_runs r USING(plan_id)
+        "SELECT h.address, h.target, h.plan_id, r.plan, r.receipt
+         FROM {schema}._tq_heads h LEFT JOIN {schema}._tq_runs r USING(plan_id)
          WHERE h.address=?"
     );
-    let json: Option<String> = db
-        .query_row(&sql, [&address.table], |r| r.get(0))
-        .optional()?;
-    let Some(json) = json else { return Ok(None) };
-    let receipt: RefreshReceipt = serde_json::from_str(&json)?;
-    if receipt.scope != *scope
+    let mut statement = db.prepare(&sql)?;
+    let mut rows = statement.query([&address.table])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let (plan, receipt) = checked_run(
+        row.get_ref(1)?.as_str()?,
+        row.get_ref(2)?.as_str()?,
+        row.get_ref(3)?.as_str()?,
+        row.get_ref(4)?.as_str()?,
+    )?;
+    if row.get_ref(0)?.as_str()? != address.table
+        || receipt.scope != *scope
         || receipt.publication.address != *address
         || !exists(db, &address.database, &address.table)?
         || db.query_row(
@@ -107,7 +144,29 @@ pub(super) fn head(
             "refresh: unavailable or modified state, changed scope or physical address".into(),
         );
     }
-    Ok(Some(receipt))
+    Ok(Some((plan, receipt)))
+}
+
+/// Verify keeps the publication at the same position, with a different
+/// head plan. Only the original writing run can attest the archived cut.
+pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
+    let schema = quote(&receipt.publication.address.database);
+    let sql = format!("SELECT plan, receipt FROM {schema}._tq_runs WHERE plan_id=?");
+    let mut statement = db.prepare(&sql)?;
+    let mut rows = statement.query([&receipt.plan_id])?;
+    let row = rows
+        .next()?
+        .ok_or("refresh: missing original publication run")?;
+    let (plan, original) = checked_run(
+        &receipt.definition.target,
+        &receipt.plan_id,
+        row.get_ref(0)?.as_str()?,
+        row.get_ref(1)?.as_str()?,
+    )?;
+    if plan.action == Action::Verify || original != *receipt {
+        return Err("refresh: archived publication differs from its writing run".into());
+    }
+    Ok(())
 }
 
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
@@ -122,50 +181,87 @@ pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
             )?))
 }
 
-pub(super) fn accepted(
+/// Stream the shared ledger in lockstep with the registry scan. Even an
+/// initial load may have to check the history of a much older consumer.
+pub(super) fn with_accepted<T>(
     db: &Connection,
     d: &Definition,
     scope: &AccessScope,
     generation: &str,
-) -> Result<Vec<Batch>> {
+    through: u64,
+    read: impl FnOnce(&mut dyn Iterator<Item = Result<Batch>>) -> Result<T>,
+) -> Result<T> {
     if !exists(db, &d.address.database, "_tq_batches")? {
-        return Ok(vec![]);
+        return read(&mut std::iter::empty());
     }
     // The ledger retains one record per accepting target. Compare the union
     // of prefixes for this scope and raw generation, including a different
     // consumer's successful first load. Never use max(batch_id) as proof.
     let schema = quote(&d.address.database);
+    // Read each head receipt once, independently of its history length.
     let sql = format!(
-        "SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
-         JOIN {schema}._tq_heads h USING(target) JOIN {schema}._tq_runs r USING(plan_id)
-         WHERE b.generation=? AND json_extract(r.receipt,'$.scope.connection')=?
-           AND json_extract(r.receipt,'$.scope.role')=?
-           AND json_extract(r.receipt,'$.scope.policy')=? ORDER BY b.batch_id"
+        "WITH consumers AS MATERIALIZED (
+           SELECT h.target FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
+           WHERE json_extract(r.receipt,'$.scope.connection')=?2
+             AND json_extract(r.receipt,'$.scope.role')=?3
+             AND json_extract(r.receipt,'$.scope.policy')=?4
+         )
+         SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
+         JOIN consumers USING(target)
+         WHERE b.generation=?1 AND b.batch_id<=?5 ORDER BY b.batch_id"
     );
     let mut statement = db.prepare(&sql)?;
     let rows = statement.query_map(
-        params![generation, scope.connection, scope.role, scope.policy],
+        params![
+            generation,
+            scope.connection,
+            scope.role,
+            scope.policy,
+            through
+        ],
         |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
     )?;
-    rows.enumerate()
-        .map(|(index, row)| {
-            let (id, json) = row?;
-            let batch: Batch = serde_json::from_str(&json)?;
-            if index as u64 + 1 != id || batch.batch_id != id {
-                return Err("registry: inconsistent shared batch history".into());
-            }
-            Ok(batch)
-        })
-        .collect()
+    let mut accepted = rows.enumerate().map(|(index, row)| -> Result<Batch> {
+        let (id, json) = row?;
+        let batch: Batch = serde_json::from_str(&json)?;
+        if index as u64 + 1 != id || batch.batch_id != id {
+            return Err("registry: inconsistent shared batch history".into());
+        }
+        Ok(batch)
+    });
+    read(&mut accepted)
 }
 
 pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> Result<()> {
     let d = &r.definition;
     let schema = quote(&d.address.database);
+    let program = serde_json::to_string(plan)?;
     let json = serde_json::to_string(r)?;
+    // Recovery sends these two JSON objects verbatim as values in the
+    // fixed {"recovered":{"plan":…,"receipt":…}} envelope. SQL escaping
+    // and job results can exceed the planner's binary message size.
+    const RECOVERY_PAYLOAD: usize = typeql_protocol::protocol::MAX_MESSAGE_BYTES - 64;
+    if program
+        .len()
+        .checked_add(json.len())
+        .is_none_or(|n| n > RECOVERY_PAYLOAD)
+    {
+        let multiple = plan
+            .request
+            .discovery
+            .iter()
+            .flat_map(|d| &d.intervals)
+            .any(|i| i.batches.len() > 1);
+        let reason = if multiple {
+            "refresh: recovery reply exceeds the size budget, reduce TYPEQL_REFRESH_MAX_BATCHES and replan"
+        } else {
+            "refresh: recovery reply exceeds the size budget for this publication"
+        };
+        return Err(reason.into());
+    }
     db.execute(
         &format!("INSERT INTO {schema}._tq_runs VALUES(?,?,?)"),
-        params![r.plan_id, serde_json::to_string(plan)?, json],
+        params![r.plan_id, program, json],
     )?;
     if plan.action != Action::Verify {
         let logical_rows = r.counters.inserted + r.counters.deleted + r.counters.updated;
@@ -226,8 +322,20 @@ fn affinity(slot: &Slot) -> Result<&'static str> {
     match slot.ty.as_str() {
         "int" | "bool" => Ok("INTEGER"),
         "text" | "date" | "timestamp" | "time" => Ok("TEXT"),
-        "decimal" | "double" | "variant" => Ok("ANY"),
+        _ if slot.has_numeric_classes() => Ok("ANY"),
         _ => Err("refresh: unsupported SQLite physical type".into()),
+    }
+}
+
+/// Match the compiler's SameObservation when validating and composing
+/// endpoints. A Number's native cast can distinguish INTEGER from REAL.
+/// Key lookups still match numeric equals across storage classes.
+pub(super) fn different(slot: &Slot, left: &str, right: &str) -> String {
+    let distinct = format!("{left} IS NOT {right}");
+    if slot.has_numeric_classes() {
+        format!("({distinct} OR typeof({left}) <> typeof({right}))")
+    } else {
+        distinct
     }
 }
 
@@ -472,7 +580,9 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
         |r| r.get(0),
     )?;
     let old: RefreshReceipt = serde_json::from_str(&receipt)?;
-    if old.publication != *from || old.definition.key != d.key {
+    check_publication(db, &old)?;
+    if old.publication != *from || old.definition.target != d.target || old.definition.key != d.key
+    {
         return Err("refresh: unavailable prior key or layout".into());
     }
     let mut fields = slots(&old.definition, |k| format!("s.{}", quote(k)));
@@ -514,7 +624,11 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let mut differs = vec!["j.was_present<>(s.updated_at IS NOT NULL)".to_owned()];
     differs.extend(old.definition.slots.iter().map(|slot| {
         let k = &slot.name;
-        format!("s.{} IS NOT j.{}", quote(k), quote(&format!("old_{k}")))
+        different(
+            slot,
+            &format!("s.{}", quote(k)),
+            &format!("j.{}", quote(&format!("old_{k}"))),
+        )
     }));
     let different = differs.join(" OR ");
     // Reuse the same first-before rows for every candidate job. A -> B -> A

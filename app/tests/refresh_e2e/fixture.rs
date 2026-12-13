@@ -19,6 +19,7 @@ pub struct Deal(pub i64, pub i64, pub Option<i64>, pub &'static str);
 pub struct Case {
     pub raw: Connection,
     pub dwh: Connection,
+    pub max_batches: Option<u64>,
     project: TempProject,
 }
 
@@ -91,7 +92,12 @@ impl Case {
             ))
             .unwrap();
         }
-        let case = Self { raw, dwh, project };
+        let case = Self {
+            raw,
+            dwh,
+            project,
+            max_batches: None,
+        };
         case.revise(source);
         case
     }
@@ -136,12 +142,16 @@ impl Case {
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
+            .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env("TYPEQL_REFRESH_SQLITE", self.project.join("managed.db"))
             .env("TYPEQL_REFRESH_RAW", self.project.join("raw.db"));
         if let Some(point) = failure {
             cmd.env("TYPEQL_REFRESH_FAIL", point);
+        }
+        if let Some(limit) = self.max_batches {
+            cmd.env("TYPEQL_REFRESH_MAX_BATCHES", limit.to_string());
         }
         cmd.output().unwrap()
     }

@@ -118,6 +118,44 @@ fn execute(db: &Connection, rules: &Changes, batch: &Batch) -> std::result::Resu
 }
 
 #[test]
+fn sqlite_endpoints_preserve_native_numeric_observations_and_exact_integers() {
+    let rows = "(1,7,1,'paid'),(2,7,1.0,'paid'),(3,7,9007199254740993,'paid'),(4,7,NULL,'paid')";
+    let input = "(2,1,'update',1,7,1.0,'paid'),
+                 (2,2,'update',2,7,1,'paid'),
+                 (2,3,'update',3,7,9007199254740992,'paid'),
+                 (2,4,'update',4,7,NULL,'paid')";
+    for kind in [BatchKind::Delta, BatchKind::Snapshot] {
+        let db = fixture(rows, input);
+        let packet = batch(kind, 4);
+        let mut rules = contract();
+        execute(&db, &rules, &packet).unwrap();
+        assert_eq!(scalar(&db, "SELECT count(*) FROM patch"), 3);
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT count(*) FROM patch WHERE changed_AMOUNT AND write_AMOUNT
+                    AND NOT changed_BUYER AND NOT changed_ID
+                    AND typeof(old_AMOUNT) <> typeof(new_AMOUNT)"
+            ),
+            2
+        );
+        assert_eq!(
+            scalar(&db, "SELECT old_AMOUNT FROM patch WHERE new_ID = 3"),
+            9007199254740993
+        );
+        rules.mutable.remove("AMOUNT");
+        let db = fixture("(1,7,1,'paid')", "(2,1,'update',1,7,1.0,'paid')");
+        let packet = batch(kind, 1);
+        assert_eq!(
+            execute(&db, &rules, &packet).unwrap_err(),
+            "immutable AMOUNT"
+        );
+        let jobs = ingest(&rules, &fields(), &["ID".into()], &packet, "snowflake").unwrap();
+        assert!(jobs.iter().all(|job| !job.sql.contains("TYPEOF(")));
+    }
+}
+
+#[test]
 fn raw_boundary_is_a_contiguous_published_suffix() {
     assert!(interval(0, &[]).is_err());
     let initial = Batch {

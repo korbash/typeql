@@ -17,10 +17,28 @@ use typeql_protocol::refresh::*;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Keep discovery and the next receipt bounded independently of stream age.
+// The planner separately budgets the generated program for the chosen cut.
+const MAX_BATCHES: u64 = 256;
+
 fn main() -> Result<()> {
-    let output = (|| {
+    let output = (|| -> Result<_> {
         let request = serde_json::from_reader(io::stdin().lock())?;
-        Settings::load()?.run(request)
+        let settings = Settings::load()?;
+        let mut response = settings.run(request)?;
+        // Simulate process loss after commit, before any response reaches
+        // the CLI. The longer outage also interrupts its immediate lookup.
+        match (&mut response, settings.fail.as_deref()) {
+            (AdapterResponse::Published(_), Some("after_commit" | "after_commit_offline"))
+            | (AdapterResponse::Recovered { .. }, Some("after_commit_offline")) => {
+                std::process::exit(1)
+            }
+            // A complete, inconsistent reply must fail strict acceptance
+            // even though the committed receipt could be looked up.
+            (AdapterResponse::Published(r), Some("wrong_receipt")) => r.plan_id.clear(),
+            _ => {}
+        }
+        Ok(response)
     })()
     .unwrap_or_else(|error| {
         // Keep driver messages, SQL text, configuration and paths local.
@@ -47,6 +65,7 @@ struct Settings {
     path: PathBuf,
     raw: Option<PathBuf>,
     registry: Address,
+    max_batches: u64,
     scope: AccessScope,
     fail: Option<String>,
     coordinated: bool,
@@ -58,7 +77,18 @@ impl Settings {
         let (database, table) = registry
             .split_once('.')
             .ok_or("refresh: expected registry database.table")?;
+        let max_batches = match env::var("TYPEQL_REFRESH_MAX_BATCHES") {
+            Err(env::VarError::NotPresent) => MAX_BATCHES,
+            value => value
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| (1..=MAX_BATCHES).contains(n))
+                .ok_or_else(|| {
+                    format!("refresh: TYPEQL_REFRESH_MAX_BATCHES must be 1..={MAX_BATCHES}")
+                })?,
+        };
         Ok(Self {
+            max_batches,
             path: env::var_os("TYPEQL_REFRESH_SQLITE")
                 .ok_or("refresh: missing SQLite destination")?
                 .into(),
@@ -88,9 +118,48 @@ impl Settings {
         Ok(())
     }
 
+    fn recover(&self, lookup: RecoveryRequest) -> Result<AdapterResponse> {
+        if lookup.version != VERSION || lookup.scope != self.scope || lookup.dialect != "sqlite" {
+            return Err("refresh: SQLite recovery version, scope or dialect mismatch".into());
+        }
+        // No initialization, source connection, or current head required.
+        // Both records are from the same commit, even if the target has
+        // since advanced or switched generations.
+        let missing = "refresh: no committed run for the requested plan";
+        if !self.path.try_exists()? {
+            return Err(missing.into());
+        }
+        let db =
+            Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("PRAGMA trusted_schema = OFF")?;
+        if !storage::exists(&db, "main", "_tq_runs")? {
+            return Err(missing.into());
+        }
+        let (plan, receipt): (String, String) = db
+            .query_row(
+                "SELECT plan, receipt FROM main._tq_runs WHERE plan_id=?",
+                [&lookup.plan_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(missing)?;
+        let plan = serde_json::from_str(&plan)?;
+        let receipt = serde_json::from_str(&receipt)?;
+        lookup
+            .accept(&plan, &receipt)
+            .map_err(|_| "refresh: saved plan or receipt does not match the requested run")?;
+        Ok(AdapterResponse::Recovered {
+            plan: Box::new(plan),
+            receipt,
+        })
+    }
+
     fn run(&self, request: AdapterRequest) -> Result<AdapterResponse> {
-        let execute = matches!(request, AdapterRequest::Execute(_));
-        let (AdapterRequest::Discover(plan) | AdapterRequest::Execute(plan)) = request;
+        let (plan, execute) = match request {
+            AdapterRequest::Discover(plan) => (plan, false),
+            AdapterRequest::Execute(plan) => (plan, true),
+            AdapterRequest::Recover(lookup) => return self.recover(lookup),
+        };
         plan.validate()?;
         if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
             return Err("refresh: SQLite scope or dialect mismatch".into());
@@ -153,7 +222,23 @@ impl Settings {
         }
         if !execute {
             let tx = db.transaction()?;
-            let discovered = pins::discover(&tx, &plan, self, now()?.as_secs())?;
+            let discovered = match pins::discover(&tx, &plan, self, now()?.as_secs()) {
+                Ok(discovered) => discovered,
+                Err(error) => {
+                    // This signal is valid only on the read-only proposal.
+                    // Refusing a recheck inside Execute aborts the transaction.
+                    if plan.read_strategy == ReadStrategy::Managed {
+                        if let Some(&reason) = error.downcast_ref::<InputIssue>() {
+                            return Ok(AdapterResponse::Unavailable {
+                                plan_id: plan.plan_id,
+                                scope: self.scope.clone(),
+                                reason,
+                            });
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             plan.accept_discovery(&discovered)?;
             return Ok(AdapterResponse::Discovered(discovered));
         }
@@ -182,7 +267,6 @@ impl Settings {
         self.fail_at("before_commit")?;
         plan.check_freshness(now()?.as_secs())?;
         tx.commit()?;
-        self.fail_at("after_commit")?;
         Ok(AdapterResponse::Published(receipt))
     }
 

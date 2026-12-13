@@ -42,6 +42,7 @@ fn publication() -> Publication {
         target: INPUT.into(),
         address: position("fixture", 1).address,
         key: vec!["ID".into()],
+        single_row: None,
         domain: "deal".into(),
         slots: vec![wire::Slot {
             name: "ID".into(),
@@ -107,6 +108,7 @@ fn publication() -> Publication {
     }
     let discovery = wire::Discovery {
         version: wire::VERSION,
+        available_through: None,
         plan_id: "static".into(),
         pin: "cut".into(),
         now: 20,
@@ -143,6 +145,8 @@ fn publication() -> Publication {
             discovery: Some(discovery),
         },
         definition: definition.clone(),
+        read_strategy: wire::ReadStrategy::Automatic,
+        input_issue: None,
         reads: vec![source.address.clone()],
         check_reads: vec![],
         check_definitions: vec![],

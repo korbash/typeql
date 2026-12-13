@@ -216,7 +216,7 @@ impl Schema<'_> {
             if f.key {
                 continue;
             }
-            let changed = and([common.clone(), not(equal(old.clone(), new.clone()))]);
+            let changed = and([common.clone(), different(old.clone(), new.clone())]);
             match self.contract.mutable.get(f.name) {
                 Some(Mutation::Any) => {}
                 None => problems.push((changed, Sql::text(format!("immutable {}", f.name)))),

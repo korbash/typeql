@@ -1,5 +1,5 @@
 //! Versioned exchange between the planner and a consumer-owned executor.
-//! A discover request is read-only. Execution requires a second, bound plan.
+//! Discovery and recovery are read-only. Execution requires a bound plan.
 //! Timestamps are Unix seconds and durations are seconds. Rows, keys and
 //! credentials stay with the executor.
 use serde::{Deserialize, Serialize};
@@ -18,15 +18,98 @@ pub fn fingerprint(value: &impl Serialize) -> String {
 pub enum AdapterRequest {
     Discover(RefreshPlan),
     Execute(RefreshPlan),
+    Recover(RecoveryRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AdapterResponse {
     Discovered(Discovery),
+    /// Only discovery may decline a particular cut and allow replanning.
+    Unavailable {
+        plan_id: String,
+        scope: AccessScope,
+        reason: InputIssue,
+    },
     Published(RefreshReceipt),
+    Recovered {
+        plan: Box<RefreshPlan>,
+        receipt: RefreshReceipt,
+    },
     Error(String),
 }
+
+/// Look up a committed run by its bound ID. There is deliberately no
+/// execution payload and no option to fall back to the current head.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRequest {
+    pub version: u32,
+    pub plan_id: String,
+    pub target: String,
+    pub scope: AccessScope,
+    pub dialect: String,
+}
+
+impl RecoveryRequest {
+    /// Validate the original plan against the caller's ID before trusting
+    /// its pins, predecessor, definition or receipt. No new discovery.
+    pub fn accept(&self, plan: &RefreshPlan, receipt: &RefreshReceipt) -> Result<(), String> {
+        if self.version != VERSION
+            || self.plan_id != plan.plan_id
+            || self.target != plan.request.target
+            || Some(&self.scope) != plan.request.scope.as_ref()
+            || self.dialect != plan.request.dialect
+        {
+            return Err("refresh recovery does not match the requested run".into());
+        }
+        plan.accept(receipt)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadStrategy {
+    /// Also used for v1 plans without explicit routing metadata.
+    #[default]
+    Automatic,
+    /// The chosen implementation reads at least one derived publication.
+    Managed,
+    /// The search explicitly excluded all derived publications.
+    BaseOnly,
+}
+
+impl ReadStrategy {
+    fn automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
+/// Reasons to discard the whole proposal and discover a new independent cut.
+/// Missing evidence, invalid metadata and execution errors are never retryable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputIssue {
+    MissingInput,
+    InconsistentLineage,
+    StaleDefinition,
+    StaleEquations,
+    ExcessiveLag,
+}
+
+impl std::fmt::Display for InputIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingInput => "refresh: upstream unavailable",
+            Self::InconsistentLineage => "refresh: upstream unavailable, inconsistent lineage",
+            Self::StaleDefinition => "refresh: stale input definition",
+            Self::StaleEquations => "refresh: stale input equations",
+            Self::ExcessiveLag => "refresh: input freshness not established",
+        })
+    }
+}
+
+impl std::error::Error for InputIssue {}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +143,9 @@ pub struct Definition {
     pub target: String,
     pub address: Address,
     pub key: Vec<String>,
+    /// Proof for the empty key. Older derived publications omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_row: Option<SingleRow>,
     /// Fingerprint of the resolved domain.
     pub domain: String,
     pub slots: Vec<Slot>,
@@ -74,6 +160,14 @@ pub struct Definition {
     pub max_lag: Option<u64>,
 }
 
+/// Whether the represented set is all of Unit or a possibly empty subset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingleRow {
+    Required,
+    Optional,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
@@ -82,6 +176,14 @@ pub struct Slot {
     pub nullable: bool,
     /// Fingerprint including resolved inputs.
     pub formula: String,
+}
+
+impl Slot {
+    /// SQLite can preserve both INTEGER and REAL for these slots. Numeric
+    /// identity alone does not determine the result of a native text cast.
+    pub fn has_numeric_classes(&self) -> bool {
+        matches!(self.ty.as_str(), "decimal" | "double" | "variant")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,6 +207,10 @@ pub struct Discovery {
     pub now: u64,
     pub previous: Option<RefreshReceipt>,
     pub intervals: Vec<Interval>,
+    /// Last registry number observed when the executor selected a strict
+    /// prefix of a raw input. The tail is outside the pin and the receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_through: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -192,6 +298,11 @@ pub struct RefreshPlan {
     pub plan_id: String,
     pub request: RefreshRequest,
     pub definition: Definition,
+    // Omit defaults so archived v1 plans preserve their original plan_id.
+    #[serde(default, skip_serializing_if = "ReadStrategy::automatic")]
+    pub read_strategy: ReadStrategy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_issue: Option<InputIssue>,
     pub reads: Vec<Address>,
     /// Subset of reads used only by integrity checks. Covered by the pin,
     /// excluded from value lineage. Slots describe empty managed relations.
@@ -324,6 +435,16 @@ impl Action {
 }
 
 impl RefreshPlan {
+    /// Selected upper bound and last observed registry number, if more
+    /// deliveries remain. Only an accepted receipt proves the selected cut.
+    pub fn continuation(&self) -> Option<(u64, u64)> {
+        let discovery = self.request.discovery.as_ref()?;
+        Some((
+            discovery.intervals.first()?.to.version,
+            discovery.available_through?,
+        ))
+    }
+
     /// Includes the compiler, SQL, input definitions, pins and predecessor.
     pub fn seal(&mut self) {
         self.plan_id.clear();

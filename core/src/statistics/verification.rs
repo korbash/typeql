@@ -4,7 +4,7 @@
 use super::*;
 use crate::{data_tests::batch::address, CoreError, PublishedModel};
 use std::collections::BTreeSet;
-use typeql_protocol::refresh::{Address, Position, RefreshPlan, RefreshReceipt};
+use typeql_protocol::refresh::{Address, Position, ReadStrategy, RefreshPlan, RefreshReceipt};
 
 mod publications;
 #[cfg(test)]
@@ -290,14 +290,12 @@ impl<'a> Chain<'a> {
                 counters.verify(name, chain, self, interval)?;
                 for publication in &chain.entries {
                     let plan = &publication.plan;
-                    let expected =
-                        if plan.diagnostics.iter().any(|message| {
-                            message == "refresh: recompute from independent base tables"
-                        }) {
-                            model.refresh_base_plan(&plan.request)?
-                        } else {
+                    let expected = match plan.read_strategy {
+                        ReadStrategy::BaseOnly => model.refresh_base_plan(&plan.request)?,
+                        ReadStrategy::Automatic | ReadStrategy::Managed => {
                             model.refresh_plan(&plan.request)?
-                        };
+                        }
+                    };
                     if &expected != plan {
                         return Err(missing("publication uses an obsolete refresh plan"));
                     }

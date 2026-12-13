@@ -409,6 +409,17 @@ impl<'a> Target<'a> {
             let fresh = self.marked(ctes, current, &membership.columns);
             let was = self.join(&mut select, old.clone(), "prior");
             let present = self.join(&mut select, fresh.clone(), "fresh");
+            // Grouping the candidate union may retain either representation
+            // of a numeric key. Only the current projection can supply the
+            // new value. Outside the membership candidates it is unchanged.
+            for (name, _, ty) in &self.keys {
+                if ty.has_numeric_classes() {
+                    computed.insert(
+                        name.clone(),
+                        (present.clone(), Sql::column("fresh", name, *ty, true)),
+                    );
+                }
+            }
             let mut record = |scope: &Scope, evaluated: &Sql, alias: &str| {
                 for (name, _, ty) in &scope.columns[self.keys.len()..] {
                     computed.insert(

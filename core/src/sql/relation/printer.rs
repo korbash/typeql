@@ -409,9 +409,24 @@ impl NativeOp {
                 let token = match op {
                     Binary::Operator(op) => op.as_str(),
                     Binary::NonzeroDivision | Binary::PromisedDivision => "/",
-                    Binary::NullSafe => "IS NOT DISTINCT FROM",
+                    Binary::NullSafe | Binary::SameObservation => "IS NOT DISTINCT FROM",
                 };
-                write!(out, "{} {token} {}", first(), d.show(&args[1]))
+                write!(out, "{} {token} {}", first(), d.show(&args[1]))?;
+                // SQLite gives 1 and 1.0 different native to_string results.
+                // Compare both the exact value and the observable numeric class.
+                // Casting either operand to REAL would lose wide integers.
+                if op == Binary::SameObservation
+                    && d == Dialect::Sqlite
+                    && args[0].physical().has_numeric_classes()
+                {
+                    write!(
+                        out,
+                        " AND TYPEOF({}) = TYPEOF({})",
+                        first(),
+                        d.show(&args[1])
+                    )?;
+                }
+                Ok(())
             }),
             Self::Predicates { and, wrapped } => wrap(out, wrapped, |out| {
                 print_list(d, out, args, if and { " AND " } else { " OR " })

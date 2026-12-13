@@ -2,20 +2,31 @@
 //! produce it. Validate the actual recipe of each publication in the cut,
 //! even when the planner would choose a different implementation today.
 use super::{address, migration, Fill, Planner, Result, Tables};
+use crate::storage::Store;
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{AppliedInput, Discovery, Position};
+use typeql_protocol::refresh::{AppliedInput, Discovery, InputIssue, Position};
 
 impl Planner<'_> {
     /// The protocol checks that publications describe exactly the supplied
     /// cut, including shared ancestors. Only the owner can check the saved
     /// declarations against those applied definitions and read equations.
-    pub(super) fn check_inputs(&self, state: &Discovery, dialect: &str) -> Result<()> {
+    pub(super) fn check_inputs(
+        &self,
+        state: &Discovery,
+        dialect: &str,
+    ) -> Result<Option<(InputIssue, String)>> {
+        // A stale intermediate is replaceable. Continue validating the cut
+        // so a broken contract or missing proof still fails the request.
+        let mut issue = None;
         for input in &state.intervals {
             let scan = address(&input.to.address);
-            if let Some(reason) = lag_error(self.target.definition.max_lag, input.lag) {
-                return Err(format!("{scan}: {reason}").into());
-            }
             let table = self.tables.writer(&scan)?;
+            if let Some(reason) = lag_error(self.target.definition.max_lag, input.lag) {
+                if !matches!(table.representation.fill, Fill::Refresh(_)) {
+                    return Err(format!("{scan}: {reason}").into());
+                }
+                issue.get_or_insert((InputIssue::ExcessiveLag, format!("{scan}: {reason}")));
+            }
             if matches!(table.representation.fill, Fill::Unmanaged) {
                 if input.definition.is_some() {
                     return Err(format!("{scan}: managed input has no matching writer").into());
@@ -35,36 +46,48 @@ impl Planner<'_> {
             }
             for applied in publications.values() {
                 crate::interrupt::check()?;
-                self.check_publication(applied, &publications, dialect)?;
+                if let Some(stale) =
+                    self.tables
+                        .check_publication(self.store, applied, &publications, dialect)?
+                {
+                    issue.get_or_insert(stale);
+                }
             }
         }
-        Ok(())
+        Ok(issue)
     }
+}
 
-    fn check_publication(
+impl Tables {
+    pub(super) fn check_publication(
         &self,
+        store: &Store,
         applied: &AppliedInput,
         publications: &BTreeMap<&Position, &AppliedInput>,
         dialect: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<(InputIssue, String)>> {
         let scan = address(&applied.publication.address);
         if applied.publication.version == 0 {
             return Err(format!("{scan}: no published version").into());
         }
-        let table = self.tables.writer(&scan)?;
+        let table = self.writer(&scan)?;
         let expected = match table.representation.fill {
-            Fill::Changes(_) => table.source_definition(self.store, dialect)?,
+            Fill::Changes(_) => table.source_definition(store, dialect)?,
             Fill::Refresh(_) => {
-                let mut expected = table.resolve(self.store)?.definition;
-                expected.catalogs =
-                    Tables::catalogs(self.store, applied.definition.catalogs.keys())?;
+                let mut expected = table.resolve(store)?.definition;
+                expected.catalogs = Tables::catalogs(store, applied.definition.catalogs.keys())?;
                 expected
             }
             Fill::Unmanaged => {
                 return Err(format!("{scan}: managed input has no matching writer").into())
             }
         };
-        if expected != applied.definition {
+        if expected != applied.definition
+            && (expected.input.is_some()
+                || applied.definition.input.is_some()
+                || expected.target != applied.definition.target
+                || expected.contract != applied.definition.contract)
+        {
             return Err(format!(
                 "{scan}: applied input definition does not match the saved publication"
             )
@@ -74,7 +97,7 @@ impl Planner<'_> {
             if !matches!(applied.positions.as_slice(), [p] if &p.address == raw && p.version > 0) {
                 return Err(format!("{scan}: missing accepted delivery position").into());
             }
-            return Ok(());
+            return Ok(None);
         }
 
         // Never reconstruct provenance by planning an unconstrained new
@@ -91,7 +114,7 @@ impl Planner<'_> {
         for position in &applied.positions {
             crate::interrupt::check()?;
             let source = address(&position.address);
-            let writer = self.tables.writer(&source)?;
+            let writer = self.writer(&source)?;
             let managed = !matches!(writer.representation.fill, Fill::Unmanaged);
             if managed != publications.contains_key(position) {
                 return Err(
@@ -101,17 +124,21 @@ impl Planner<'_> {
             let Some(columns) = demand.get(&position.address) else {
                 return Err(format!("{scan}: missing read equations for {source}").into());
             };
-            equations.extend(
-                self.tables
-                    .read_equations(self.store, &source, Some(columns))?,
-            );
+            equations.extend(self.read_equations(store, &source, Some(columns))?);
+        }
+        if expected != applied.definition {
+            return Ok(Some((
+                InputIssue::StaleDefinition,
+                format!("{scan}: applied input definition does not match the saved publication"),
+            )));
         }
         if !migration::compatible_reads(&applied.read_equations, &equations) {
-            return Err(
-                format!("{scan}: applied read equations or recovered identity changed").into(),
-            );
+            return Ok(Some((
+                InputIssue::StaleEquations,
+                format!("{scan}: applied read equations or recovered identity changed"),
+            )));
         }
-        Ok(())
+        Ok(None)
     }
 }
 

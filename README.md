@@ -17,7 +17,10 @@ analysis and SQL planning, with a [phased rollout and verification plan](docs/en
 
 The [SQLite refresh walkthrough](docs/materialization-refresh-guide.md) shows
 how to ingest snapshots and deltas, preview a plan and inspect the resulting
-changes by buyer. See the [refresh contract](docs/materialization-refresh.md),
+changes by buyer. Before upgrading an existing deployment, see the
+[SDK migration steps](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk)
+and [release check](docs/materialization-refresh-guide.md#проверка-и-открытие-релиза).
+See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
 
@@ -421,7 +424,9 @@ Name. Use a returned filtered dimension to inspect a subset. The legacy
 `typeql --run` resolves the script and its relative file operations from the calling
 directory; model modules and runtime data still use the resolved project root.
 `typeql refresh --help` describes how to select a consumer executable and access
-scope. Only an explicit refresh without `--plan` requests a write.
+scope. A target run requests a write. `--plan`, `--recover PLAN_ID` and
+`--verify-release [--expect ID]` are read-only. Exit code 3 on ingestion
+means the reported prefix committed and more batches were available.
 
 The schema commands consume explicit declarations/catalogs. They do not connect
 to a database to generate models. `typeql schema` lists each saved table with its

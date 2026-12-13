@@ -9,8 +9,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
-    Action, Address, Definition, Discovery, Job, ReadEquation, RefreshPlan, RefreshRequest, Slot,
-    VERSION,
+    Action, Address, Definition, Discovery, Job, ReadEquation, ReadStrategy, RefreshPlan,
+    RefreshRequest, Slot, VERSION,
 };
 
 mod availability;
@@ -115,15 +115,24 @@ impl Planner<'_> {
         // recommend --full when the *new* intermediate is stale. Return the
         // original choice so the caller can discover a new base-only pin.
         if preview.definition.input.is_none() {
-            if let Err(error) = self.check_inputs(discovery, &request.dialect) {
-                let mut plan = preview;
-                plan.request = request.clone();
-                if error.invalidates_data_test() {
+            let mut plan = preview;
+            let failure = match self.check_inputs(discovery, &request.dialect) {
+                Ok(None) => None,
+                Ok(Some((issue, reason))) => {
+                    plan.input_issue = Some(issue);
+                    Some(reason)
+                }
+                Err(error) if error.invalidates_data_test() => {
+                    plan.request = request.clone();
                     return self.blocked(plan, error);
                 }
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(reason) = failure {
+                plan.request = request.clone();
                 plan.action = Action::Unavailable;
                 plan.diagnostics
-                    .push(format!("refresh: upstream unavailable {error}"));
+                    .push(format!("refresh: upstream unavailable {reason}"));
                 return finish(plan);
             }
         }
@@ -157,6 +166,8 @@ impl Planner<'_> {
             compiler: crate::ENGINE_HASH.into(),
             plan_id: String::new(),
             request: request.clone(),
+            read_strategy: ReadStrategy::Automatic,
+            input_issue: None,
             reads: definition.input.iter().cloned().collect(),
             definition,
             check_reads: vec![],
@@ -197,11 +208,14 @@ impl Planner<'_> {
                 integrity: vec![],
             });
         };
-        let (reads, integrity, catalogs) = refresh_integrity::source_integrity(
+        let (reads, mut integrity, catalogs) = refresh_integrity::source_integrity(
             self.store,
             &self.table.representation,
             &plan.request.dialect,
         )?;
+        if let Some(rule) = plan.definition.single_row {
+            integrity.push(refresh_integrity::single_row(rule, &plan.request.dialect)?);
+        }
         let mut checks = vec![];
         let mut check_definitions = vec![];
         for read in reads.into_iter().collect::<BTreeSet<_>>() {
@@ -254,6 +268,12 @@ impl Planner<'_> {
                 "{}: check delivery order and all transitions before comparing final rows",
                 address(raw)
             ));
+            if let Some((through, available)) = plan.continuation() {
+                plan.diagnostics.push(format!(
+                    "{}: selected through batch {through} of {available} observed. Continue with a new run after publication",
+                    address(raw)
+                ));
+            }
         } else {
             for read in &inputs.reads {
                 let table = self.tables.writer(&address(read))?;
@@ -262,10 +282,12 @@ impl Planner<'_> {
                 plan.diagnostics.push(table.describe_input(self.store)?);
             }
             if intermediates {
+                plan.read_strategy = ReadStrategy::Managed;
                 plan.diagnostics
                     .push("refresh: using managed intermediates".into());
             }
             if self.base_only {
+                plan.read_strategy = ReadStrategy::BaseOnly;
                 plan.diagnostics
                     .push("refresh: recompute from independent base tables".into());
             }
@@ -311,8 +333,18 @@ impl Planner<'_> {
                 contract, columns, key, dialect,
             )?);
         }
-        for batch in &raw.batches {
+        if raw.batches.is_empty() {
+            plan.jobs.extend(inputs.integrity.iter().cloned());
+            return Ok(());
+        }
+        // Charge the bound metadata (including the predecessor's results)
+        // once, then only the new jobs at each step. Leave room for the
+        // final seal, row estimates and the saved-reply envelope.
+        let mut budget = (typeql_protocol::protocol::MAX_MESSAGE_BYTES - 4096)
+            .saturating_sub(typeql_protocol::engine::encode(plan)?.len());
+        for (index, batch) in raw.batches.iter().enumerate() {
             crate::interrupt::check()?;
+            let first = plan.jobs.len();
             plan.jobs.extend(refresh_integrity::incoming_values(
                 self.store,
                 &self.table.representation,
@@ -328,12 +360,36 @@ impl Planner<'_> {
                 check.id = format!("batch_{}_{}", batch.batch_id, check.id);
                 plan.jobs.push(check);
             }
-        }
-        if raw.batches.is_empty() {
-            plan.jobs.extend(inputs.integrity.iter().cloned());
+            charge_batch(&mut budget, &plan.jobs[first..], &raw.batches, index)?;
         }
         Ok(())
     }
+}
+
+// Never truncate the jobs of an already pinned interval. A shorter one
+// needs its own discovery, including the correct lag and breaking marker.
+fn charge_batch(
+    budget: &mut usize,
+    jobs: &[Job],
+    batches: &[typeql_protocol::refresh::Batch],
+    index: usize,
+) -> Result<()> {
+    let bytes = typeql_protocol::engine::encode(&jobs)?.len();
+    *budget = budget.checked_sub(bytes).ok_or_else(|| {
+        let reason = if let [single] = batches {
+            format!(
+                "single raw batch {} exceeds the plan size budget",
+                single.batch_id
+            )
+        } else {
+            format!(
+                "raw interval exceeds the plan size budget, rediscover with at most {} batches",
+                index.max(1)
+            )
+        };
+        CoreError::Limit(reason)
+    })?;
+    Ok(())
 }
 
 fn finish(mut plan: RefreshPlan) -> Result<RefreshPlan> {

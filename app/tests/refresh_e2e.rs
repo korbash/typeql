@@ -1,18 +1,22 @@
 //! End-to-end acceptance of the refresh contract. Like the gate, build the
 //! app's debug examples before running cargo test --test integration refresh_e2e.
+mod backlog;
 mod candidates;
 mod catalog_fk;
 mod differential;
 #[path = "../examples/support/refresh.rs"]
 mod example;
+mod fallback;
 mod fixture;
 mod fk_rules;
 mod generated;
 mod history;
 mod migrations;
 mod nested;
+mod numeric;
 mod portability;
 mod recovery;
+mod singleton;
 
 use fixture::{rows, Case, Deal};
 use rusqlite::types::Value::{Integer, Null, Real};
