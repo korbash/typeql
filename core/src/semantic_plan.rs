@@ -38,6 +38,8 @@ pub(crate) enum Expr {
         lookup: Lookup,
     },
     Node(Box<Expression<Expr, Source, Source>>),
+    /// Unresolved physical alternatives, with no preferred input.
+    ImplementationChoice(Vec<CellId>),
 }
 impl Expr {
     fn call(name: &str, arguments: Vec<Self>) -> Self {

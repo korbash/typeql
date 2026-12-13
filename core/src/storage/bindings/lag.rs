@@ -141,6 +141,12 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
             rule: String::new(),
             field: None,
         });
+        if name == "recent" {
+            let mut alternate = record.stored.last().unwrap().clone();
+            alternate.slot = "amount_alt".into();
+            alternate.cell = Some(BindingCell::named("record", &alternate.slot));
+            record.stored.push(alternate);
+        }
         record.reads.push(RecoveryRead {
             source: name.into(),
             binding: name.into(),
@@ -163,9 +169,19 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
     assert_eq!(fresh.reads.len(), 2);
     let recipes = fresh
         .stored_recipes(&formula)
-        .map(|(i, entry)| (i, entry.table.as_str(), fresh.reads[i].binding.as_str()))
+        .map(|(i, entry)| {
+            assert_eq!(entry.table, fresh.reads[i].binding);
+            (i, entry.slot.as_str(), entry.table.as_str())
+        })
         .collect::<Vec<_>>();
-    assert_eq!(recipes, [(0, "recent", "recent"), (1, "extra", "extra")]);
+    assert_eq!(
+        recipes,
+        [
+            (0, "amount", "recent"),
+            (0, "amount_alt", "recent"),
+            (1, "amount", "extra")
+        ]
+    );
 
     record.role = RecoveryRole::Required {
         explicit: true,

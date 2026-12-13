@@ -173,6 +173,7 @@ impl Expr {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Expr::Input(id) => visit(id),
+            Expr::ImplementationChoice(inputs) => inputs.iter().try_for_each(visit),
             Expr::Apply { function, receiver } => {
                 visit(function)?;
                 visit(receiver)
@@ -344,7 +345,7 @@ fn metric_link(
             }
             Ok(cell_source(&set, fetch)?.map(|facts| (*function, Some(facts))))
         }
-        Expr::Lookup { .. } | Expr::Node(_) => Ok(None),
+        Expr::ImplementationChoice(_) | Expr::Lookup { .. } | Expr::Node(_) => Ok(None),
     }
 }
 
@@ -420,12 +421,22 @@ impl StoredApplications {
         Ok(*self.0.entry(application).or_insert(key))
     }
 
-    pub(crate) fn resolve(&self, key: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
-        if self.0.is_empty() {
-            return Ok(key);
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A synthetic application on another fact can only be read from
+    /// the index if that exact typed path is actually stored there.
+    pub(crate) fn find(&self, key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<CellId>> {
+        if self.is_empty() {
+            return Ok(None);
         }
         let application = stored_application(key, fetch)?;
-        Ok(application.and_then(|app| self.0.get(&app).copied()).unwrap_or(key))
+        Ok(application.and_then(|app| self.0.get(&app).copied()))
+    }
+
+    pub(crate) fn resolve(&self, key: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+        Ok(self.find(key, fetch)?.unwrap_or(key))
     }
 }
 
@@ -855,6 +866,10 @@ mod tests {
         for other in ["seller_country", "paid_country", "other"] {
             assert_ne!(key(other)?.as_ref(), Some(&stored));
         }
+        let mut index = StoredApplications::default();
+        index.register(id("stored"), &mut fetch)?;
+        assert_eq!(index.find(id("query"), &mut fetch)?, Some(id("stored")));
+        assert_eq!(index.find(id("paid_country"), &mut fetch)?, None);
         Ok(())
     }
 

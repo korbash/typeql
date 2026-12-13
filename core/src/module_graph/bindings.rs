@@ -588,9 +588,7 @@ impl Graph {
             (BindingCell::named(key, "target_selection"), selection),
             (BindingCell::named(key, "visible"), visible),
         ];
-        let parts = recovery_parts(&derived.parts, &mut slots, |index| {
-            BindingCell::named(key, &format!("part:{index}"))
-        });
+        let parts = recovery_parts(&derived.parts, &mut slots, |name| BindingCell::named(key, name));
         // Requirements prove the promised fields and their inverse lookups.
         // Only a query provider needs the index of other stored expressions.
         let mut stored = Vec::new();
@@ -629,8 +627,8 @@ impl Graph {
             slots.push((slot("population"), read.population));
             // The recipes of this read, in view order.
             let mut fields = Vec::new();
-            for (mut field, implementation) in read.fields {
-                let cell = slot(&format!("field:{}", field.field));
+            for (name, mut field, implementation) in field_slots(read.fields) {
+                let cell = slot(&name);
                 field.cell = Some(cell.clone());
                 slots.push((cell.clone(), implementation));
                 if let Some(formula) = by_formula.get(&field.field) {
@@ -667,14 +665,17 @@ impl Graph {
                     {
                         continue;
                     }
-                    let cell = slot(&format!(
-                        "{}:{}",
-                        if direct { "stored" } else { "decoded" },
-                        found.slot
-                    ));
+                    let cell = if direct {
+                        slot(&format!("stored:{}", found.slot))
+                    } else {
+                        // A decoded slot can participate in several inverse
+                        // paths, including different decoded parents.
+                        slot(&format!("decoded:{}:{}:{}", found.formula, found.implementation, found.slot))
+                    };
                     slots.push((cell.clone(), found.implementation));
                     let known = stored.iter_mut().find(|entry| {
-                        entry.formula == found.formula
+                        entry.read.is_none()
+                            && entry.formula == found.formula
                             && entry.table == read.source
                             && entry.slot == found.slot
                     });
@@ -743,25 +744,32 @@ impl Graph {
         subject: Option<&str>,
         mut lookups: Lookups,
     ) -> Result<Lookups> {
-        let mut missing = BTreeMap::new();
+        let mut missing = BTreeMap::<String, Vec<String>>::new();
+        let mut memo = BTreeMap::new();
         for read in &mut group.reads {
             let mut usable = Vec::new();
-            for (field, implementation) in std::mem::take(&mut read.fields) {
-                let found = lookups.found.len();
-                let slots = lookups.slots.len();
-                self.lookups_of(
-                    key,
-                    prefix,
-                    subject.unwrap_or(&field.subject),
-                    implementation,
-                    &mut lookups,
-                )?;
-                if lookups.errors.is_empty() {
-                    usable.push((field, implementation));
-                } else {
-                    lookups.found.truncate(found);
-                    lookups.slots.truncate(slots);
-                    missing.insert(field.field, std::mem::take(&mut lookups.errors));
+            let mut distinct = BTreeSet::new();
+            for (mut field, implementation) in std::mem::take(&mut read.fields) {
+                match lookups.trial(|proof| {
+                    self.lookups_of(key, prefix, subject.unwrap_or(&field.subject), implementation, proof)
+                }) {
+                    Ok(()) => {
+                        let cell = specialize(implementation, &lookups.selected, &mut memo)?;
+                        if !distinct.insert((field.field.clone(), cell)) {
+                            continue;
+                        }
+                        if implementation != cell {
+                            selected_evidence(&mut field, cell, &group.parts)?;
+                        }
+                        usable.push((field, cell));
+                    }
+                    Err(CoreError::UnavailableReference(cause)) => {
+                        let errors = missing.entry(field.field).or_default();
+                        if !errors.contains(&cause) {
+                            errors.push(cause);
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             read.fields = usable;
@@ -794,18 +802,27 @@ impl Graph {
         lookups: &mut Lookups,
     ) -> Result<()> {
         let store = &crate::context::current().store;
-        for &function in store.inverse_functions(&implementation)?.iter() {
+        let dependencies = store.recipe_dependencies(&implementation)?;
+        let mut errors = Vec::new();
+        for &function in &dependencies.keys {
             if lookups.found.iter().any(|(known, _)| *known == function) {
                 continue;
             }
             let slot = format!("{prefix}lookup:{}", lookups.found.len());
             match self.key_lookup(key, &slot, subject, function, lookups)? {
                 Ok(lookup) => lookups.found.push((function, lookup)),
-                Err(error) => {
-                    if !lookups.errors.contains(&error) {
-                        lookups.errors.push(error);
-                    }
-                }
+                Err(error) if !errors.contains(&error) => errors.push(error),
+                Err(_) => {}
+            }
+        }
+        if !errors.is_empty() {
+            return Err(CoreError::UnavailableReference(errors.join("\n")));
+        }
+        for &choice in &dependencies.choices {
+            if !lookups.selected.contains_key(&choice) {
+                lookups.prove_one(choice, store.recipe_alternatives(&choice)?, |proof, candidate| {
+                    self.lookups_of(key, prefix, subject, candidate, proof)
+                })?;
             }
         }
         Ok(())
@@ -1023,16 +1040,14 @@ impl Graph {
             (slot_name("target"), other),
             (slot_name("target_selection"), target_selection),
         ];
-        let parts = recovery_parts(&parts, &mut slots, |index| {
-            slot_name(&format!("part:{index}"))
-        });
+        let parts = recovery_parts(&parts, &mut slots, slot_name);
         let mut reads = Vec::new();
         for (index, read) in derived.reads.into_iter().enumerate() {
             let population = slot_name(&format!("read:{index}:population"));
             slots.push((population.clone(), read.population));
             let mut derivations = Vec::new();
-            for (mut derivation, implementation) in read.fields {
-                let field_slot = slot_name(&format!("read:{index}:field:{}", derivation.field));
+            for (name, mut derivation, implementation) in field_slots(read.fields) {
+                let field_slot = slot_name(&format!("read:{index}:{name}"));
                 derivation.cell = Some(field_slot.clone());
                 slots.push((field_slot, implementation));
                 derivations.push(derivation);
@@ -1437,6 +1452,52 @@ impl Graph {
     }
 }
 
+/// A read may have several implementations of one property. Address
+/// these by the implementation cell so their order never redirects a
+/// binding. Keep the existing address for a single recipe.
+fn field_slots(
+    fields: Vec<(FieldDerivation, CellId)>,
+) -> impl Iterator<Item = (String, FieldDerivation, CellId)> {
+    let mut names = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for (field, _) in &fields {
+        if !names.insert(&field.field) {
+            repeated.insert(field.field.clone());
+        }
+    }
+    fields.into_iter().map(move |(field, implementation)| {
+        let slot = if repeated.contains(&field.field) {
+            format!("variant:{implementation}:{}", field.field)
+        } else {
+            format!("field:{}", field.field)
+        };
+        (slot, field, implementation)
+    })
+}
+
+#[test]
+fn field_slots_distinguish_implementations_even_when_their_order_changes() {
+    let field = FieldDerivation {
+        field: "buyer".into(),
+        subject: "Deal.buyer".into(),
+        rule: "reference".into(),
+        source: Some("main.DEALS".into()),
+        columns: vec![],
+        keys: vec![],
+        premises: vec![],
+        cell: None,
+    };
+    let addresses = |keys: [&str; 2]| {
+        let variants = keys.into_iter().map(|key| (field.clone(), CellId::fixture(key))).collect();
+        field_slots(variants)
+            .map(|(slot, _, cell)| (slot, cell))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let slots = addresses(["buyer.id", "buyer.alternate"]);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots, addresses(["buyer.alternate", "buyer.id"]));
+}
+
 /// Sources in a successful proof describe only the chosen combination.
 /// The declaration separately watches all candidate table names.
 fn selected_bindings(
@@ -1451,13 +1512,13 @@ fn selected_bindings(
 fn recovery_parts(
     parts: &[super::derivation::DerivedPart],
     slots: &mut Vec<(BindingCell, CellId)>,
-    mut slot: impl FnMut(usize) -> BindingCell,
+    mut slot: impl FnMut(&str) -> BindingCell,
 ) -> Vec<crate::storage::bindings::RecoveryPart> {
     parts
         .iter()
         .enumerate()
         .map(|(index, part)| {
-            let population = slot(index);
+            let population = slot(&format!("part:{index}"));
             slots.push((population.clone(), part.population));
             crate::storage::bindings::RecoveryPart {
                 population,
@@ -1812,9 +1873,146 @@ struct Lookups {
     /// By inverse function.
     found: Vec<(CellId, KeyLookup)>,
     slots: Vec<(BindingCell, CellId)>,
-    errors: Vec<String>,
+    selected: BTreeMap<CellId, CellId>,
+    choices: Vec<CellId>,
     /// The keys being recovered, outermost first: (binding, key, name).
     chain: Vec<(String, CellId, String)>,
+}
+
+impl Lookups {
+    /// A failed alternative cannot lend slots or a nested decision to the
+    /// next one. Catalogue subscriptions still cover all attempted keys.
+    fn trial(&mut self, check: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let found = self.found.len();
+        let slots = self.slots.len();
+        let choices = self.choices.len();
+        if let Err(error) = check(self) {
+            self.found.truncate(found);
+            self.slots.truncate(slots);
+            for choice in self.choices.drain(choices..) {
+                self.selected.remove(&choice);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn prove_one(
+        &mut self,
+        choice: CellId,
+        alternatives: Vec<CellId>,
+        mut check: impl FnMut(&mut Self, CellId) -> Result<()>,
+    ) -> Result<()> {
+        let mut errors = Vec::new();
+        for candidate in alternatives {
+            match self.trial(|proof| check(proof, candidate)) {
+                Ok(()) => {
+                    self.selected.insert(choice, candidate);
+                    self.choices.push(choice);
+                    return Ok(());
+                }
+                Err(CoreError::UnavailableReference(error)) => errors.push(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(CoreError::UnavailableReference(errors.join("\n")))
+    }
+}
+
+#[test]
+fn nested_choice_rolls_back_a_failed_candidate() -> Result<()> {
+    let mut proof = Lookups::default();
+    let outer = CellId::fixture("outer");
+    let inner = CellId::fixture("inner");
+    let bad = CellId::fixture("stale");
+    let good = CellId::fixture("current");
+    proof.prove_one(outer, vec![bad, good], |trial, candidate| {
+        assert!(trial.selected.is_empty() && trial.slots.is_empty());
+        trial.prove_one(inner, vec![candidate], |trial, id| {
+            trial.slots.push((BindingCell::named("binding", "slot"), id));
+            Ok(())
+        })?;
+        if candidate == bad {
+            return Err(CoreError::UnavailableReference("missing".into()));
+        }
+        Ok(())
+    })?;
+    assert_eq!(proof.selected, BTreeMap::from([(outer, good), (inner, good)]));
+    assert_eq!(proof.slots.len(), 1);
+    assert_eq!(proof.slots[0].1, good);
+    Ok(())
+}
+
+/// Only a requirement freezes choices. Preserve the untouched subgraphs
+/// of the automatic implementation, rebuilding shared parents once.
+fn specialize(
+    cell: CellId,
+    selected: &BTreeMap<CellId, CellId>,
+    memo: &mut BTreeMap<CellId, CellId>,
+) -> Result<CellId> {
+    if let Some(&known) = memo.get(&cell) {
+        return Ok(known);
+    }
+    let store = &crate::context::current().store;
+    let result = if let Some(&candidate) = selected.get(&cell) {
+        specialize(candidate, selected, memo)?
+    } else {
+        let dependencies = store.recipe_dependencies(&cell)?;
+        if dependencies.choices.is_empty() {
+            return Ok(cell);
+        }
+        // The dependency walk stops at a choice, including the root.
+        if dependencies.choices.contains(&cell) {
+            return Err(CoreError::Internal("unproven implementation choice".into()));
+        }
+        let mut formula = store.require_cell(&cell)?.formula.clone();
+        for input in &mut formula.inputs {
+            if let CellInput::Cell(id) = input {
+                *id = specialize(*id, selected, memo)?;
+            }
+        }
+        complete(formula)?
+    };
+    memo.insert(cell, result);
+    Ok(result)
+}
+
+/// The automatic explanation describes all alternatives. A requirement
+/// names only the slots and inverse keys of the proven implementation.
+fn selected_evidence(
+    field: &mut FieldDerivation,
+    cell: CellId,
+    parts: &[super::derivation::DerivedPart],
+) -> Result<()> {
+    let store = &crate::context::current().store;
+    field.keys = store.recipe_dependencies(&cell)?.keys.iter()
+        .map(|key| super::derivation::metric_name(store, key))
+        .collect::<Result<_>>()?;
+    let mut columns = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![cell];
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let entry = store.require_cell(&id)?;
+        match &entry.formula.operation {
+            Operation::ImplementationColumn(name) | Operation::ImplementationSlot(name) => {
+                if parts.is_empty() {
+                    columns.insert(name.clone());
+                } else if let Some(CellInput::Cell(read)) = entry.formula.inputs.first() {
+                    if let Operation::ImplementationRead(binding) = &store.require_cell(read)?.formula.operation {
+                        if let Some(part) = parts.iter().find(|part| &part.binding == binding) {
+                            columns.insert(format!("{}.{name}", part.source));
+                        }
+                    }
+                }
+            }
+            _ => pending.extend(recipe_inputs(&entry).1),
+        }
+    }
+    field.columns.retain(|column| columns.contains(column));
+    Ok(())
 }
 
 /// A recovery after its tables were resolved again.
@@ -1829,7 +2027,9 @@ enum Refresh {
 pub(super) fn recovery_slots(recovery: &Recovery, key: &str) -> Vec<BindingCell> {
     fn add(recovery: &Recovery, out: &mut Vec<BindingCell>) {
         out.extend([recovery.target.clone(), recovery.target_selection.clone()]);
-        out.extend(recovery.parts.iter().map(|part| part.population.clone()));
+        for part in &recovery.parts {
+            out.push(part.population.clone());
+        }
         for read in &recovery.reads {
             out.push(read.population.clone());
             out.extend(read.fields.iter().filter_map(|field| field.cell.clone()));

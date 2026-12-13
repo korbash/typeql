@@ -55,7 +55,8 @@ impl Cells<'_> {
 }
 
 struct Pending {
-    demand: crate::recoverability::ReferenceDemand,
+    direct: Option<CellId>,
+    demands: Vec<Arc<crate::recoverability::ReferenceDemand>>,
     value: CellId,
     valid: CellId,
 }
@@ -200,34 +201,47 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
         self.pending.is_some()
     }
 
-    fn linked(&mut self, demand: crate::recoverability::ReferenceDemand) -> Result<Option<CellId>> {
+    fn rejects_probe(&self, error: &crate::CoreError) -> bool {
+        !error.invalidates_data_test()
+    }
+
+    fn linked(
+        &mut self,
+        direct: Option<CellId>,
+        demands: Vec<crate::recoverability::ReferenceDemand>,
+    ) -> Result<Option<CellId>> {
         let Some(pending) = &self.pending else {
-            return Ok(None);
+            return Ok(direct);
         };
-        if let Some(known) = pending.iter().find(|p| {
-            p.demand.probe == demand.probe
-                && p.demand.key == demand.key
-                && p.demand.path == demand.path
-        }) {
+        let demands = demands.into_iter().map(Arc::new).collect::<Vec<_>>();
+        let Some(first) = demands.first() else {
+            return Ok(direct);
+        };
+        if let Some(known) = pending
+            .iter()
+            .find(|p| p.direct == direct && p.demands == demands)
+        {
             return Ok(Some(known.value));
         }
-        let signature = CellId::digest(&crate::storage::canonical_key(&(
-            demand.probe,
-            demand.key,
-            &demand.path,
-        ))?);
-        let metric = demand
+        // Alternatives share one typed result and one validity field.
+        // Only the selected probe participates in the final lookup.
+        let alternatives = demands
+            .iter()
+            .map(|d| (d.probe, d.key, &d.path))
+            .collect::<Vec<_>>();
+        let signature = CellId::digest(&crate::storage::canonical_key(&(direct, alternatives))?);
+        let metric = first
             .path
             .last()
             .ok_or_else(|| crate::CoreError::Internal("missing selected metric".into()))?;
         let crate::semantic_plan::values::StaticType::Metric(dtype) =
             self.cells.store.require_result(metric)?.r#type
         else {
-            return Ok(None);
+            return Ok(direct);
         };
         let (carrier, read) = untrusted_type(&dtype.result)?;
         if read != crate::data_tests::ReadAs::Carrier {
-            return Ok(None);
+            return Ok(direct);
         }
         let value = self.intermediate(format!("__lookup_{signature}"), &carrier)?;
         let valid = self.intermediate(
@@ -240,7 +254,8 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
                 crate::CoreError::Internal("reference demand outside independent read".into())
             })?
             .push(Pending {
-                demand,
+                direct,
+                demands,
                 value,
                 valid,
             });

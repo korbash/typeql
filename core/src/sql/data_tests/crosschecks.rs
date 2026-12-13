@@ -409,7 +409,7 @@ fn prepare(
     slot: Option<&str>,
     filters: &[CellId],
 ) -> Result<Input> {
-    use crate::recoverability::Build;
+    use crate::recoverability::{application_cell, Build};
     let mut cells = super::cells_for(store)?;
     let (mut rows, mut untrusted) = super::test_rows(&mut cells, table)?;
     untrusted.null_keys = false;
@@ -422,13 +422,7 @@ fn prepare(
         Some(Projection::Value { key, path }) => {
             rows.pending = Some(Vec::new());
             metrics.extend(key);
-            let (&first, rest) = path
-                .split_first()
-                .ok_or_else(|| crate::CoreError::Internal("missing selected metric".into()))?;
-            let value = rest.iter().try_fold(first, |receiver, &metric| {
-                rows.cells.put(CellFormula::application(receiver, metric))
-            })?;
-            metrics.push(value);
+            metrics.push(application_cell(path, |formula| rows.cells.put(formula))?);
         }
         Some(Projection::Image(value)) => metrics.push(value),
         None => (),
@@ -701,25 +695,33 @@ mod tests {
 type Request<'a> = (&'a str, CellId, Vec<CellId>);
 type Witness<'a> = std::rc::Rc<Evidence<'a>>;
 type Bindings = std::collections::BTreeSet<String>;
+type Demand = Arc<crate::recoverability::ReferenceDemand>;
+// The source alone cannot distinguish two keys or different receivers.
+// None means a direct proof on the initial row.
+type Route<'a> = (&'a str, Option<Demand>);
 
 struct Evidence<'a> {
     input: Input,
-    // At each use, the first complete proof through each possible source.
-    choices: Vec<BTreeMap<&'a str, Witness<'a>>>,
-    sources: std::collections::BTreeSet<&'a str>,
+    // Each viable downstream route has one complete local continuation.
+    choices: Vec<BTreeMap<Route<'a>, (Demand, Witness<'a>)>>,
+    routes: std::collections::BTreeSet<Route<'a>>,
 }
 
 pub(crate) fn blocked(
     store: &Store,
     table: &TestRelation<'_>,
-    key: CellId,
+    keys: impl IntoIterator<Item = CellId>,
     error: CoreError,
 ) -> Result<CoreError> {
     let reason = error.data_test_reason()?;
-    let key = crate::module_graph::metric_name(store, &key)?;
+    let keys = keys
+        .into_iter()
+        .map(|key| crate::module_graph::metric_name(store, &key))
+        .collect::<Result<Vec<_>>>()?;
     Ok(CoreError::UnavailableReference(format!(
-        "{} → {key} — {reason}",
-        table.representation.name
+        "{} → {} — {reason}",
+        table.representation.name,
+        keys.join(" / ")
     )))
 }
 
@@ -734,56 +736,71 @@ fn resolve<'a>(
     crate::interrupt::planning_charge(1)?;
     let input = prepare(store, table, Some(projection), None, filters)?;
     let mut choices = Vec::new();
-    let mut sources = std::collections::BTreeSet::from([table.binding]);
-    for Pending { demand, .. } in &input.links {
+    let mut routes = std::collections::BTreeSet::new();
+    for Pending {
+        direct, demands, ..
+    } in &input.links
+    {
         let mut options = BTreeMap::new();
         let mut obstacle = absent("нет независимого перечисления для ссылки");
-        for target in allowed(demand.domain) {
-            let request = (target.binding, demand.key, demand.path.clone());
-            if !memo.contains_key(&request) {
-                memo.insert(
-                    request.clone(),
-                    Err(absent("циклическая зависимость ссылок")),
-                );
-                let value = Projection::Value {
-                    key: Some(demand.key),
-                    path: &demand.path,
-                };
-                let proof = resolve(store, target, value, &[], allowed, memo);
-                memo.insert(request.clone(), proof);
-            }
-            match &memo[&request] {
-                Ok(found) => {
-                    for &source in &found.sources {
-                        options.entry(source).or_insert_with(|| found.clone());
-                    }
-                    options.insert(target.binding, found.clone());
+        for demand in demands {
+            for target in allowed(demand.domain) {
+                let request = (target.binding, demand.key, demand.path.clone());
+                if !memo.contains_key(&request) {
+                    memo.insert(
+                        request.clone(),
+                        Err(absent("циклическая зависимость ссылок")),
+                    );
+                    let value = Projection::Value {
+                        key: Some(demand.key),
+                        path: &demand.path,
+                    };
+                    let proof = resolve(store, target, value, &[], allowed, memo);
+                    memo.insert(request.clone(), proof);
                 }
-                Err(e) if e.invalidates_data_test() => return Err(e.clone()),
-                Err(e) => obstacle = e.clone(),
+                match &memo[&request] {
+                    Ok(found) => {
+                        let selected = (demand.clone(), found.clone());
+                        for route in &found.routes {
+                            options
+                                .entry(route.clone())
+                                .or_insert_with(|| selected.clone());
+                        }
+                        options.insert((target.binding, Some(demand.clone())), selected);
+                    }
+                    Err(e) if e.invalidates_data_test() => return Err(e.clone()),
+                    Err(e) => obstacle = e.clone(),
+                }
             }
         }
-        if options.is_empty() {
-            return Err(blocked(store, table, demand.key, obstacle)?);
+        if direct.is_none() && options.is_empty() {
+            // List all attempted keys but retain only one failing suffix.
+            // Repeating a shared explanation per branch can grow exponentially.
+            return Err(blocked(
+                store,
+                table,
+                demands.iter().map(|d| d.key),
+                obstacle,
+            )?);
         }
-        sources.extend(options.keys().copied());
+        routes.extend(options.keys().cloned());
         choices.push(options);
     }
     Ok(std::rc::Rc::new(Evidence {
         input,
         choices,
-        sources,
+        routes,
     }))
 }
 
 struct ComparisonPlan<'a> {
-    preferred: &'a str,
+    preferred: Route<'a>,
     inputs: Bindings,
     grouped: BTreeMap<Request<'a>, (RelationRef, PhysicalType, PhysicalType)>,
     ctes: Ctes,
 }
 
-fn choose<'a, T>(options: &'a BTreeMap<&str, T>, preferred: &str) -> Result<&'a T> {
+fn choose<'a, K: Ord, T>(options: &'a BTreeMap<K, T>, preferred: &K) -> Result<&'a T> {
     options
         .get(preferred)
         .or_else(|| options.values().next())
@@ -801,11 +818,17 @@ impl<'a> Evidence<'a> {
         for (link, options) in self.input.links.iter().zip(&self.choices) {
             // Cover each available source once. Other inputs take their
             // default witness, never a Cartesian product of alternatives.
-            let child = choose(options, plan.preferred)?;
+            if let Some(cell) = link.direct {
+                if !options.contains_key(&plan.preferred) {
+                    pin.direct(cell, (link.value, link.valid));
+                    continue;
+                }
+            }
+            let (demand, child) = choose(options, &plan.preferred)?;
             let request = (
                 child.input.pin.binding.as_str(),
-                link.demand.key,
-                link.demand.path.clone(),
+                demand.key,
+                demand.path.clone(),
             );
             if !plan.grouped.contains_key(&request) {
                 let (rows, guards) = child.build(store, plan)?;
@@ -820,7 +843,7 @@ impl<'a> Evidence<'a> {
             }
             let (target, key, value) = &plan.grouped[&request];
             pin.link(
-                link.demand.probe,
+                demand.probe,
                 (link.value, link.valid),
                 target.clone(),
                 *key,
@@ -848,8 +871,10 @@ pub(crate) fn independent<'a>(
     let mut plans = BTreeMap::new();
     let mut covered = Bindings::new();
     let mut obstacle = absent("нет независимой опоры для сравнения");
-    for &preferred in &proof.sources {
-        if covered.contains(preferred) {
+    // Try another route through an input if a late SQL constraint
+    // rejected the previous one. Only successful plans cover a source.
+    for preferred in std::iter::once((other.binding, None)).chain(proof.routes.iter().cloned()) {
+        if covered.contains(preferred.0) {
             continue;
         }
         let mut plan = ComparisonPlan {

@@ -299,7 +299,7 @@ fn references(
                 store,
                 batch,
                 &[],
-                Err(sql::blocked(store, &actual.rows, reference.key, error)?),
+                Err(sql::blocked(store, &actual.rows, [reference.key], error)?),
             )?;
         }
     }
@@ -370,10 +370,12 @@ fn compare(
                 checked.insert(&slot.label);
                 continue;
             }
+            // Only the observed publication and its physical aliases are
+            // forbidden. The witness may read one source in distinct roles.
             let allowed = |domain| {
                 catalog
                     .full(domain)
-                    .filter(|target| actual.independent(target) && other.independent(target))
+                    .filter(|target| actual.independent(target))
                     .map(|target| &target.rows)
                     .collect::<Vec<_>>()
             };

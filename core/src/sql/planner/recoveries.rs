@@ -1,6 +1,7 @@
 //! An automatic recovery is one compatible group of reads, e.g. tables
 //! sharing an identity, or a complete partition. Never mix groups in one
 //! population. The existing choice pass still decides the reads within it.
+mod continuation;
 mod independent;
 use super::materializations::{Decision, Decisions, Mode};
 use super::reuse::Plan;
@@ -10,6 +11,7 @@ use super::{
     Attempt, Failure, Planner, Request, Result, Store, Value,
 };
 use crate::storage::{bindings::Recovery, CellId};
+pub(super) use continuation::{Continuation, PathRecords};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Core<T> = std::result::Result<T, crate::CoreError>;
@@ -19,6 +21,38 @@ struct Group {
     index: usize,
     physical: Vec<String>,
     compute: bool,
+}
+
+// A failed path can also fall back to ordinary application. Use the
+// same backtracking order as a failed read of a derived population.
+enum Choice {
+    Group(Group),
+    Continuation {
+        request: CellId,
+        stored: CellId,
+        expand: bool,
+    },
+}
+
+impl Choice {
+    fn multiple_groups(&self) -> bool {
+        matches!(self, Self::Group(group) if group.physical.len() > 1)
+    }
+
+    fn advance(&mut self, successful: bool) -> bool {
+        match self {
+            Self::Group(group) => {
+                group.index += 1;
+                group.index < group.physical.len()
+                    || (!successful && group.compute && group.index == group.physical.len())
+            }
+            Self::Continuation { expand, .. } if !successful && !*expand => {
+                *expand = true;
+                true
+            }
+            Self::Continuation { .. } => false,
+        }
+    }
 }
 
 // Check-only. Keep a single result plan, and intern its per-population
@@ -77,8 +111,8 @@ pub(crate) struct QueryRecoveries {
     // All accesses, including re-reads by binding, see the same read indices.
     selected: BTreeMap<String, Option<String>>,
     records: BTreeMap<String, Recovery>,
-    // Only populations with an alternative enter the retry stack.
-    choices: Vec<Group>,
+    continuations: BTreeMap<CellId, Option<Continuation>>,
+    choices: Vec<Choice>,
     probe: Probe,
     decoding: BTreeSet<CellId>,
     failed_recipe: Option<CellId>,
@@ -109,9 +143,31 @@ impl Attempt<'_> {
 impl QueryRecoveries {
     pub(super) fn rebuild(&mut self) {
         self.selected.clear();
+        self.continuations.clear();
         self.records.clear();
         self.probe = Probe::default();
         self.failed_recipe = None;
+    }
+
+    fn expand_continuation(&mut self, request: CellId, stored: CellId) -> bool {
+        for choice in &self.choices {
+            if let Choice::Continuation {
+                request: id,
+                stored: key,
+                expand,
+            } = choice
+            {
+                if *id == request && *key == stored {
+                    return *expand;
+                }
+            }
+        }
+        self.choices.push(Choice::Continuation {
+            request,
+            stored,
+            expand: false,
+        });
+        false
     }
 
     fn selected(&self, population: &str) -> Option<Option<(String, Recovery)>> {
@@ -125,6 +181,10 @@ impl QueryRecoveries {
 
     pub(super) fn record(&self, binding: &str) -> Option<Recovery> {
         self.records.get(binding).cloned()
+    }
+
+    pub(super) fn excluded(&self, cell: &CellId) -> bool {
+        self.excluded.contains(cell)
     }
 
     fn choose(
@@ -163,24 +223,27 @@ impl QueryRecoveries {
                 Alternatives::Groups(names(), compute),
             )?
         } else {
-            if let Some(i) = self
-                .choices
-                .iter()
-                .position(|choice| choice.population == population)
+            if let Some((i, choice)) =
+                self.choices
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, choice)| match choice {
+                        Choice::Group(group) if group.population == population => Some((i, group)),
+                        _ => None,
+                    })
             {
-                let choice = &self.choices[i];
                 if choice.compute == compute && choice.physical == names() {
                     return self.select(store, population, eligible, choice.index);
                 }
                 self.choices.truncate(i);
             }
             if count > 1 {
-                self.choices.push(Group {
+                self.choices.push(Choice::Group(Group {
                     population: population.into(),
                     index: 0,
                     physical: names(),
                     compute,
-                });
+                }));
             }
             0
         };
@@ -261,6 +324,7 @@ impl QueryRecoveries {
             self.failed_recipe = None;
         }
         self.selected.clear();
+        self.continuations.clear();
         self.records.clear();
         // Another recipe in the same group may decode a reference by a
         // different key, or the formula can be computed without this read.
@@ -275,10 +339,7 @@ impl QueryRecoveries {
         while let Some(mut choice) = self.choices.pop() {
             // Computing a derived set is a fallback. Only physical groups
             // become additional choices after a successful translation.
-            choice.index += 1;
-            if choice.index < choice.physical.len()
-                || (!successful && choice.compute && choice.index == choice.physical.len())
-            {
+            if choice.advance(successful) {
                 self.choices.push(choice);
                 return true;
             }
@@ -323,7 +384,7 @@ impl QueryRecoveries {
             if direct {
                 direct = false;
                 match result {
-                    Ok(mut plan) if query.choices.iter().all(|group| group.physical.len() <= 1) => {
+                    Ok(mut plan) if !query.choices.iter().any(Choice::multiple_groups) => {
                         plan.materializations
                             .retain(|choice| choice.approximate || choice.alternatives > 1);
                         return Ok(plan);
@@ -408,4 +469,47 @@ pub(super) fn storage_message(store: &Store, subject: &str) -> String {
         message.push_str(&format!(" with max_lag = {limit}s"));
     }
     message
+}
+
+#[test]
+fn retry_excludes_only_the_failed_implementation_and_stops_when_exhausted() {
+    use super::materializations::Want;
+    let store = Store::memory().unwrap();
+    let attempt = Attempt::direct(&store);
+    let bad = CellId::fixture("Deal.buyer.alternate");
+    let good = CellId::fixture("Deal.buyer.id");
+    let choose = || {
+        attempt
+            .choose_recipe(
+                || ChoiceKey::Recipe("deals".into(), Want::Field("buyer".into()), 0),
+                [Ok(bad), Ok(good)].into_iter(),
+            )
+            .unwrap()
+    };
+    let retry = |cell| {
+        let mut query = attempt.recoveries.borrow_mut();
+        query.failed_recipe = Some(cell);
+        query.retry(false)
+    };
+    assert_eq!(choose(), Some(bad));
+    assert!(retry(bad));
+    assert_eq!(choose(), Some(good));
+    assert!(retry(good));
+    assert_eq!(choose(), None);
+    assert!(!retry(good));
+}
+
+#[test]
+fn unavailable_intermediate_fact_reopens_ordinary_application_once() {
+    let request = CellId::fixture("Deal.buyer.city.country");
+    let stored = CellId::fixture("User.city.country");
+    let mut query = QueryRecoveries::default();
+    assert!(!query.expand_continuation(request, stored));
+    query.continuations.insert(request, None);
+    assert!(query.retry(false));
+    assert!(query.continuations.is_empty());
+    assert!(query.expand_continuation(request, stored));
+    assert!(!query.retry(false));
+    assert!(!query.expand_continuation(request, stored));
+    assert!(!query.retry(true));
 }

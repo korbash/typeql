@@ -1,6 +1,6 @@
 //! Populations as rows: a recovered population is read from the table or
 //! catalog its recovery selects; its filters are conditions on the rows.
-use super::scope::{Binding, CteRows, PopulationRows, ProductRole, Rows, RowsId, Scope};
+use super::scope::{Binding, CteRows, HeldRead, PopulationRows, ProductRole, RecoveredBinding, Rows, RowsId, Scope};
 use super::layout::Value;
 use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
@@ -1112,7 +1112,9 @@ impl Planner<'_> {
         }
         let empty = selection.is_empty();
         let selected = if empty { vec![0] } else { selection };
-        let fields = Arc::new(self.store.recovery_fields(union_read)?);
+        let Some(record) = self.record(key)? else {
+            return defect("a partition without its selected recovery");
+        };
         let domain = self.recovered_domain(recovery)?;
         let mut parts = Vec::new();
         for index in selected {
@@ -1142,10 +1144,7 @@ impl Planner<'_> {
                 parts.push(scope);
                 continue;
             }
-            let recovered = Binding::Recovered {
-                fields: fields.clone(),
-                record: None,
-            };
+            let recovered = Binding::Recovered(RecoveredBinding { record: record.clone(), read: HeldRead::Enumerating(0) });
             let mut rows = self.rows(scope.rows).clone();
             rows.bindings.push((union_key.clone(), recovered.clone()));
             rows.bindings.push((key.to_owned(), recovered));
@@ -1233,10 +1232,7 @@ impl Planner<'_> {
         let mut rows = self.read_rows(&recovery.reads[enumerator].population)?;
         rows.bindings.push((
             key.to_owned(),
-            Binding::Recovered {
-                fields: record.fields[enumerator].clone(),
-                record: Some((record.clone(), enumerator)),
-            },
+            Binding::Recovered(RecoveredBinding { record: record.clone(), read: HeldRead::Enumerating(enumerator) }),
         ));
         self.recovered_facts(&mut rows, recovery)?;
         rows.whole = Some(key.to_owned());

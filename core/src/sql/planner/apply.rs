@@ -3,7 +3,7 @@
 //! on those rows; on a fact found elsewhere, on the rows where it was found
 //! or, known only by its identity, on the rows a lookup of that identity
 //! finds.
-use super::scope::{Binding, RowsId, Scope};
+use super::scope::{Binding, HeldRead, RecoveredBinding, RowsId, Scope};
 use super::layout::{Access, Value};
 use super::{defect, unsupported, Planner, Result};
 use crate::semantic_plan::domains::Domain;
@@ -42,18 +42,26 @@ pub(super) struct MetricPart {
     positions: std::collections::HashMap<CellId, usize>,
 }
 
-/// A recovered population held by rows: the recipes of the read they hold,
-/// the record and that read.
-#[derive(Clone)]
-pub(super) struct RecoveredBinding {
-    fields: Arc<std::collections::BTreeMap<String, CellId>>,
-    record: Arc<super::materializations::Record>,
-    /// The read the rows hold; `None` for rows that do not carry the
-    /// record of several reads (a joined read).
-    held: Option<usize>,
-}
-
 impl Planner<'_> {
+    /// The stored function already includes the guards on every later
+    /// step. The intermediate fact may itself be absent, even when a
+    /// recipe for the stored function can return a non-null constant.
+    pub(super) fn apply_continuation(
+        &mut self,
+        path: super::recoveries::Continuation,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let reading = self.input_rows(path.receiver, rows)?;
+        let fact = self.cell(&path.receiver, reading)?;
+        let value = self.apply_on_fact(&path.function, &fact, rows)?;
+        if !fact.sql.nullable() {
+            return Ok(value);
+        }
+        let present = fact.sql.clone().is_null(true);
+        let value = super::guard::guarded(value, &present);
+        Ok(self.choice(vec![(present, value)], Value::null()))
+    }
+
     pub(super) fn apply(
         &mut self,
         function: &CellId,
@@ -198,14 +206,12 @@ impl Planner<'_> {
                 .bindings
                 .iter()
                 .find_map(|(_, binding)| match binding {
-                    Binding::Recovered { fields, record: Some(record) } => {
-                        Some((fields.clone(), record.0.clone(), record.1))
-                    }
+                    Binding::Recovered(bound) => bound.read.enumerator().map(|held| (bound.record.clone(), held)),
                     _ => None,
                 });
-            if let Some((fields, record, held)) = recovered {
+            if let Some((record, held)) = recovered {
                 if let Some(index) = self.population_read(&record, held, key)? {
-                    let joined = self.joined(&fields, &record, index, rows)?;
+                    let joined = self.joined(held, &record, index, rows)?;
                     return self.cell(function, joined);
                 }
             }
@@ -728,19 +734,21 @@ impl Planner<'_> {
     /// (`semantic_plan::values::stored_key`), never the same formula read
     /// on another fact or published on a narrower set.
     pub(super) fn stored_read(&mut self, function: &CellId, rows: RowsId) -> Result<Option<Value>> {
-        let recovered = self.recovered_bindings(rows)?;
+        let recovered = self.recovered_bindings(rows);
         if recovered.is_empty() {
             return Ok(None);
         }
         let own = crate::semantic_plan::values::stored_key(*function, self.fetch())?;
-        for RecoveredBinding { fields, record, held } in recovered.iter().cloned() {
+        for RecoveredBinding { record, read } in recovered.iter().cloned() {
+            let held = read.enumerator();
             use super::materializations::{ValueRead, Want};
             let own = record.index.stored_key(own, self.fetch())?;
             match self.value_read(rows, &record, held, &Want::Cell(own))? {
                 ValueRead::Unavailable => continue,
                 ValueRead::Compute => return Ok(None),
                 ValueRead::Read { index, implementation } => {
-                    let on = if Some(index) == held { rows } else { self.joined(&fields, &record, index, rows)? };
+                    let Some(held) = held else { return defect("stored read without a row") };
+                    let on = if index == held { rows } else { self.joined(held, &record, index, rows)? };
                     return Ok(Some(self.decode(&implementation, on)?));
                 }
             }
@@ -757,23 +765,18 @@ impl Planner<'_> {
         want: &super::materializations::Want,
         rows: RowsId,
     ) -> Result<Value> {
-        use super::materializations::{ValueRead, Want};
-        let bound = self.recovered_bindings(rows)?.iter().find(|bound| bound.record.binding == record.binding).cloned();
-        let Some(RecoveredBinding { fields, record, held: Some(held) }) = bound else {
+        use super::materializations::ValueRead;
+        let bound = self.recovered_bindings(rows).iter().find(|bound| {
+            bound.record.binding == record.binding && bound.read.enumerator().is_some()
+        }).cloned();
+        let Some(RecoveredBinding { record, read: HeldRead::Enumerating(held) }) = bound else {
             return defect("a want of a record read on rows that do not hold its read");
         };
         let ValueRead::Read { index, implementation } = self.value_read(rows, &record, Some(held), want)? else {
             return defect("a served measure without its recipe");
         };
-        let on = if index == held { rows } else { self.joined(&fields, &record, index, rows)? };
-        let decoded = match want {
-            Want::Field(name) if index == held => {
-                let Some(decoded) = fields.get(name) else { return defect("a held measure without its field") };
-                *decoded
-            }
-            _ => implementation,
-        };
-        self.decode(&decoded, on)
+        let on = if index == held { rows } else { self.joined(held, &record, index, rows)? };
+        self.decode(&implementation, on)
     }
 
     /// A measure of a stage served by the record whose facts `rows` hold
@@ -790,7 +793,7 @@ impl Planner<'_> {
         let Some((image, want)) = self.decisions.served_measure(&stage, function)? else { return Ok(None) };
         // Rows that hold a read of the image's record hold its facts.
         let Some(record) = self.record(&image)? else { return Ok(None) };
-        if !self.recovered_bindings(rows)?.iter().any(|bound| bound.record.binding == record.binding && bound.held.is_some()) {
+        if !self.recovered_bindings(rows).iter().any(|bound| bound.record.binding == record.binding && bound.read.enumerator().is_some()) {
             return Ok(None);
         }
         Ok(Some(self.record_want(&record, &want, rows)?))
@@ -801,12 +804,12 @@ impl Planner<'_> {
     /// its recipe, from the read the decision takes it from.
     fn declared_read(&mut self, function: &CellId, rows: RowsId) -> Result<Option<Value>> {
         let behind = self.metric_behind(*function)?;
-        for RecoveredBinding { fields, record, held } in self.recovered_bindings(rows)?.iter().cloned() {
-            let Some(name) = record.index.declared(function).or(record.index.declared(&behind)).map(str::to_owned) else {
+        for bound in self.recovered_bindings(rows).iter() {
+            let record = &bound.record;
+            let Some(name) = record.index.declared(function).or(record.index.declared(&behind)) else {
                 continue;
             };
-            let held = held.map(|held| (record.clone(), held));
-            if let Some((decoded, on)) = self.recorded_field(&fields, held.as_ref(), &name, rows)? {
+            if let Some((decoded, on)) = self.recorded_field(bound, name, rows)? {
                 let declaration = self.fetch().cell(&behind)?;
                 return Ok(Some(self.promised_field(&declaration.formula, &decoded, on)?));
             }
@@ -815,36 +818,19 @@ impl Planner<'_> {
     }
 
     /// The records whose populations `rows` hold, with the read each rows
-    /// hold, once per rows. Rows of the single read of a record (a
-    /// partition) need not carry the record: they hold that read.
-    fn recovered_bindings(&mut self, rows: RowsId) -> Result<Arc<[RecoveredBinding]>> {
+    /// hold, once per rows. Joined prototypes never choose a supplier.
+    fn recovered_bindings(&mut self, rows: RowsId) -> Arc<[RecoveredBinding]> {
         if let Some(known) = self.rows_records.get(&rows) {
-            return Ok(known.clone());
+            return known.clone();
         }
-        let bound = self
-            .rows(rows)
-            .bindings
-            .iter()
-            .filter_map(|(key, binding)| match binding {
-                Binding::Recovered { fields, record } => Some((key.clone(), fields.clone(), record.clone())),
+        let recovered: Arc<[RecoveredBinding]> = self.rows(rows).bindings.iter()
+            .filter_map(|(_, binding)| match binding {
+                Binding::Recovered(bound) => Some(bound.clone()),
                 _ => None,
             })
-            .collect::<Vec<_>>();
-        let mut recovered = Vec::new();
-        for (key, fields, record) in bound {
-            let (record, held) = match record {
-                Some((record, held)) => (record, Some(held)),
-                None => match self.record(&key)? {
-                    Some(record) if record.recovery.reads.len() == 1 => (record, Some(0)),
-                    Some(record) => (record, None),
-                    None => continue,
-                },
-            };
-            recovered.push(RecoveredBinding { fields, record, held });
-        }
-        let recovered: Arc<[RecoveredBinding]> = recovered.into();
+            .collect();
         self.rows_records.insert(rows, recovered.clone());
-        Ok(recovered)
+        recovered
     }
 
     /// The implementation of property `name` of a recovered population and
@@ -852,21 +838,25 @@ impl Planner<'_> {
     /// record the decision takes it from, joined by identity.
     fn recorded_field(
         &mut self,
-        fields: &std::collections::BTreeMap<String, CellId>,
-        record: Option<&(Arc<super::materializations::Record>, usize)>,
+        bound: &RecoveredBinding,
         name: &str,
         rows: RowsId,
     ) -> Result<Option<(CellId, RowsId)>> {
-        if let Some((record, held)) = record {
-            use super::materializations::{ValueRead, Want};
-            if let ValueRead::Read { index, implementation } = self.value_read(rows, record, Some(*held), &Want::Field(name.into()))? {
-                if index != *held {
-                    let joined = self.joined(fields, record, index, rows)?;
-                    return Ok(Some((implementation, joined)));
-                }
+        use super::materializations::{ValueRead, Want};
+        let record = &bound.record;
+        let held = match bound.read {
+            HeldRead::Joined(index) => {
+                return Ok(self.fixed_field(record, index, name)?.map(|cell| (cell, rows)));
             }
-        }
-        Ok(fields.get(name).map(|decoded| (*decoded, rows)))
+            HeldRead::Enumerating(held) => held,
+        };
+        let ValueRead::Read { index, implementation } =
+            self.value_read(rows, record, Some(held), &Want::Field(name.into()))?
+        else {
+            return Ok(None);
+        };
+        let on = if index == held { rows } else { self.joined(held, record, index, rows)? };
+        Ok(Some((implementation, on)))
     }
 
     /// The metric a cell names: through publications (`Input`) and
@@ -921,8 +911,8 @@ impl Planner<'_> {
     /// that are not facts never join.
     pub(super) fn joined(
         &mut self,
-        fields: &std::collections::BTreeMap<String, CellId>,
-        record: &super::materializations::Record,
+        held: usize,
+        record: &Arc<super::materializations::Record>,
         index: usize,
         rows: RowsId,
     ) -> Result<RowsId> {
@@ -930,7 +920,6 @@ impl Planner<'_> {
         let current = self.rows(rows).clone();
         let joined = &recovery.reads[index];
         self.joined_reads.entry(rows).or_default().insert(joined.binding.clone());
-        let joined_fields = record.fields[index].clone();
         let target = recovery.target.cell(self.store)?;
         let key = super::scope::LookupTarget::Joined {
             binding: joined.binding.clone(),
@@ -946,7 +935,7 @@ impl Planner<'_> {
             let prototype = match self.lookup_targets.get(&key) {
                 Some(&known) => known,
                 None => {
-                    let rows = self.joined_rows(joined, &joined_fields, recovery)?;
+                    let rows = self.joined_rows(record, index)?;
                     let prototype = self.add_rows(rows);
                     self.lookup_targets.insert(key, prototype);
                     prototype
@@ -998,17 +987,13 @@ impl Planner<'_> {
         let Some(identity) = current.identity.clone() else {
             return defect("a join of rows without an identity");
         };
-        let Some(own) = fields.get(&identity) else {
-            return defect("identity without a recovered field");
-        };
-        let probe = self.decode(own, rows)?;
-        let Some(theirs) = joined_fields.get(&recovery.identity).copied() else {
-            return defect("joined table without an identity field");
-        };
+        let own = self.identity_recipe(record, held, &identity)?;
+        let probe = self.decode(&own, rows)?;
+        let theirs = self.identity_recipe(record, index, &recovery.identity)?;
         let prototype = match self.lookup_targets.get(&key) {
             Some(&known) => known,
             None => {
-                let rows = self.joined_rows(joined, &joined_fields, recovery)?;
+                let rows = self.joined_rows(record, index)?;
                 let Some(alias) = rows.alias().map(str::to_owned) else {
                     return defect("a joined table read without an alias");
                 };
@@ -1039,10 +1024,11 @@ impl Planner<'_> {
     /// condition, bound to the record's population by the read's recipes.
     fn joined_rows(
         &mut self,
-        joined: &crate::storage::bindings::RecoveryRead,
-        fields: &Arc<std::collections::BTreeMap<String, CellId>>,
-        recovery: &crate::storage::bindings::Recovery,
+        record: &Arc<super::materializations::Record>,
+        index: usize,
     ) -> Result<super::scope::Rows> {
+        let recovery = &record.recovery;
+        let joined = &recovery.reads[index];
         let mut rows = self.read_rows(&joined.population)?;
         let target = recovery.target.cell(self.store)?;
         let target = self.fetch().cell(&target)?;
@@ -1051,10 +1037,7 @@ impl Planner<'_> {
         };
         rows.bindings.push((
             source.address().to_owned(),
-            Binding::Recovered {
-                fields: fields.clone(),
-                record: None,
-            },
+            Binding::Recovered(RecoveredBinding { record: record.clone(), read: HeldRead::Joined(index) }),
         ));
         self.recovered_facts(&mut rows, recovery)?;
         Ok(rows)
@@ -1078,18 +1061,14 @@ impl Planner<'_> {
             Some(Binding::Read { binding }) => {
                 Ok(Value::plain(self.column(&binding, &current, name)?))
             }
-            Some(Binding::Recovered { fields, record }) => {
+            Some(Binding::Recovered(bound)) => {
                 // The read the property is taken from: the one these rows
                 // hold, or another read of the record joined by identity.
                 // The author's view may rename this declaration, or use its
                 // spelling for a different declaration in another namespace.
-                let selected = match &record {
-                    Some((record, _)) => Some(record.clone()),
-                    None => self.record(&key)?,
-                };
                 let field = formula.id()?;
-                if let Some(column) = selected.as_ref().and_then(|r| r.index.declared(&field)) {
-                    if let Some((decoded, on)) = self.recorded_field(&fields, record.as_ref(), column, rows)? {
+                if let Some(column) = bound.record.index.declared(&field) {
+                    if let Some((decoded, on)) = self.recorded_field(&bound, column, rows)? {
                         return self.promised_field(formula, &decoded, on);
                     }
                 }
@@ -1105,21 +1084,11 @@ impl Planner<'_> {
                 // A field declared on a wider population, read on rows whose
                 // recovery decodes this very field (a stored subset).
                 let field = formula.id()?;
-                for (bound, binding) in current
-                    .bindings
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                {
-                    let Binding::Recovered { fields, record } = binding else {
+                for bound in self.recovered_bindings(rows).iter() {
+                    let Some(column) = bound.record.index.declared(&field) else {
                         continue;
                     };
-                    let Some(selected) = self.record(&bound)? else {
-                        continue;
-                    };
-                    let Some(column) = selected.index.declared(&field).map(str::to_owned) else {
-                        continue;
-                    };
-                    if let Some((decoded, on)) = self.recorded_field(&fields, record.as_ref(), &column, rows)? {
+                    if let Some((decoded, on)) = self.recorded_field(bound, column, rows)? {
                         let value = self.decode(&decoded, on)?;
                         return self.within_promised(formula, value);
                     }
@@ -1376,7 +1345,10 @@ fn part_application_uses_the_fact_domain_not_a_discriminator_value() -> std::res
         // There is no physical read for this metric on a disjoint part.
         // The planner must decide Null before probing any recovered field.
         let mut rows = Rows::new(RelationRef::Cte("part".into()), "p", vec![
-            ("strings".into(), Binding::Recovered { fields: Default::default(), record: None }),
+            ("strings".into(), Binding::Recovered(RecoveredBinding {
+                record: super::materializations::Record::fixture(),
+                read: HeldRead::Enumerating(0),
+            })),
         ]);
         rows.part = Some(Arc::new(Part { facts, population: Some(population.clone()) }));
         let rows = planner.add_rows(rows);

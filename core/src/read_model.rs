@@ -493,8 +493,7 @@ struct SchemaRecovery {
     /// The reads that enumerate the facts (semantics §5.4.2): the tables of
     /// the whole set, or the parts of a partition.
     enumerators: Vec<String>,
-    /// Every recipe of every promised property, one per read that recovers
-    /// it, in view order and then by table.
+    /// Every recipe, in view order and then by read.
     fields: Vec<SchemaDerivation>,
     /// Every binding of every table of the record by its formula.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

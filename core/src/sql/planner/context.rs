@@ -184,6 +184,8 @@ pub(super) enum ChoiceKey {
     Group(String),
     Enumerator(String),
     Supplier(String, Want),
+    Recipe(String, Want, usize),
+    Component(CellId),
     Formula(String, CellId),
     Stage(String),
     Population(String, String),
@@ -192,19 +194,26 @@ pub(super) enum ChoiceKey {
 impl ChoiceKey {
     // Preserve the previous lexical family order independently of Rust
     // declaration order. A cell precedes a field within a supplier key.
-    fn order(&self) -> (u8, &str, u8, Option<&CellId>, Option<&str>) {
+    fn order(&self) -> (u8, &str, u8, Option<&CellId>, Option<&str>, usize) {
         match self {
-            Self::Enumerator(binding) => (0, binding, 0, None, None),
-            Self::Formula(binding, key) => (1, binding, 0, Some(key), None),
-            Self::Group(population) => (2, population, 0, None, None),
-            Self::Population(binding, key) => (3, binding, 0, None, Some(key)),
-            Self::Stage(population) => (4, population, 0, None, None),
-            Self::Supplier(binding, Want::Cell(cell)) => (5, binding, 0, Some(cell), None),
-            Self::Supplier(binding, Want::Field(field)) => (5, binding, 1, None, Some(field)),
+            Self::Enumerator(binding) => (0, binding, 0, None, None, 0),
+            Self::Formula(binding, key) => (1, binding, 0, Some(key), None, 0),
+            Self::Group(population) => (2, population, 0, None, None, 0),
+            Self::Population(binding, key) => (3, binding, 0, None, Some(key), 0),
+            Self::Stage(population) => (4, population, 0, None, None, 0),
+            Self::Supplier(binding, Want::Cell(cell)) => (5, binding, 0, Some(cell), None, 0),
+            Self::Supplier(binding, Want::Field(field)) => (5, binding, 1, None, Some(field), 0),
+            Self::Recipe(binding, Want::Cell(cell), read) => {
+                (6, binding, 0, Some(cell), None, *read)
+            }
+            Self::Recipe(binding, Want::Field(field), read) => {
+                (6, binding, 1, None, Some(field), *read)
+            }
+            Self::Component(cell) => (7, "", 0, Some(cell), None, 0),
         }
     }
     pub fn bytes(&self) -> usize {
-        let (_, name, _, _, suffix) = self.order();
+        let (_, name, _, _, suffix, _) = self.order();
         size_of::<Self>() + name.len() + suffix.map_or(0, str::len)
     }
 }
@@ -227,6 +236,7 @@ pub(super) enum Alternatives {
     // suppliers. IDs are local to the binding in ChoiceKey. Its ordered
     // record is immutable under the request's snapshot and lag threshold.
     Reads(Vec<usize>),
+    Recipes(Vec<CellId>),
     // Both binary decisions always try storage before computation.
     Formula,
     Stage { binding: String, image: String },
@@ -236,6 +246,7 @@ impl Alternatives {
         match self {
             Self::Groups(names, compute) => names.len() + usize::from(*compute),
             Self::Reads(ids) => ids.len(),
+            Self::Recipes(ids) => ids.len(),
             Self::Formula | Self::Stage { .. } => 2,
         }
     }
@@ -247,6 +258,7 @@ impl Alternatives {
                         + names.iter().map(String::capacity).sum::<usize>()
                 }
                 Self::Reads(ids) => ids.capacity() * size_of::<usize>(),
+                Self::Recipes(ids) => ids.capacity() * size_of::<CellId>(),
                 Self::Formula => 0,
                 Self::Stage { binding, image } => binding.capacity() + image.capacity(),
             }

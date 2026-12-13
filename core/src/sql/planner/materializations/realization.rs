@@ -5,9 +5,9 @@ use super::{
     RecoveryGoal, Result, Want,
 };
 use crate::sql::planner::{
-    defect,
+    context::Alternatives,
     scope::{RowsId, StageInput},
-    Failure,
+    Failure, Value,
 };
 use crate::storage::{bindings::RecoveryOption, CellId};
 use std::sync::Arc;
@@ -24,7 +24,14 @@ impl Want {
     }
 
     pub(super) fn reads(&self, recovery: &Recovery) -> Vec<usize> {
-        self.options(recovery).map(|option| option.index).collect()
+        // Options are in read order. The cover pays for each read once,
+        // regardless of the number of ways to decode a value on that row.
+        let mut reads = self
+            .options(recovery)
+            .map(|option| option.index)
+            .collect::<Vec<_>>();
+        reads.dedup();
+        reads
     }
 }
 
@@ -35,6 +42,66 @@ pub(in crate::sql::planner) enum FormulaPath {
 }
 
 impl Attempt<'_> {
+    pub(in crate::sql::planner) fn recipe(
+        &self,
+        binding: &str,
+        recovery: &Recovery,
+        want: &Want,
+        read: usize,
+    ) -> Core<Option<CellId>> {
+        self.choose_recipe(
+            || ChoiceKey::Recipe(binding.into(), want.clone(), read),
+            want.options(recovery)
+                .filter(|option| option.index == read)
+                .map(|option| option.cell.cell(self.store())),
+        )
+    }
+
+    pub(super) fn choose_component_recipe(&self, choice: CellId) -> Core<Option<CellId>> {
+        let options = self.store().recipe_alternatives(&choice)?;
+        self.choose_recipe(|| ChoiceKey::Component(choice), options.into_iter().map(Ok))
+    }
+
+    // Demand (including the inverse keys), held fields and late reads all
+    // use this same choice. A trial owns the digit by exact recipe identity.
+    // Outside cost search, decode can exclude a failed cell and replan.
+    pub(in crate::sql::planner) fn choose_recipe(
+        &self,
+        key: impl FnOnce() -> ChoiceKey,
+        mut candidates: impl Iterator<Item = Core<CellId>>,
+    ) -> Core<Option<CellId>> {
+        if !self.compare_suppliers() {
+            let query = self.recoveries.borrow();
+            for candidate in candidates {
+                let cell = candidate?;
+                if !query.excluded(&cell) {
+                    return Ok(Some(cell));
+                }
+            }
+            return Ok(None);
+        }
+        let Some(first) = candidates.next().transpose()? else {
+            return Ok(None);
+        };
+        let mut cells = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for candidate in candidates {
+            crate::interrupt::planning_charge(1)?;
+            let cell = candidate?;
+            if cell != first && seen.insert(cell) {
+                if cells.is_empty() {
+                    cells.push(first);
+                }
+                cells.push(cell);
+            }
+        }
+        if cells.is_empty() {
+            return Ok(Some(first));
+        }
+        let selected = self.choose(key(), Alternatives::Recipes(cells.clone()))?;
+        Ok(Some(cells[selected]))
+    }
+
     /// Stage measures share a choice for the complete group. Other
     /// formulas open their dependencies only on the computing path.
     pub(in crate::sql::planner) fn formula_path(
@@ -101,6 +168,80 @@ pub(in crate::sql::planner) enum ValueRead {
 }
 
 impl Planner<'_> {
+    /// Keep a failed component local to its alternatives. Decoding the
+    /// chosen cell registers that exact implementation for a possible retry.
+    pub(in crate::sql::planner) fn decode_component(
+        &mut self,
+        choice: CellId,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let Some(cell) = self.attempt.choose_component_recipe(choice)? else {
+            return Err(Failure::NoStorage {
+                message: super::super::recoveries::storage_message(
+                    self.store,
+                    "a component of the physical recipe",
+                ),
+                population: String::new(),
+                definition: None,
+            });
+        };
+        self.decode(&cell, rows)
+    }
+
+    fn missing_recipe(&self, record: &Record, want: &Want) -> Failure {
+        Failure::NoStorage {
+            message: super::super::recoveries::storage_message(self.store, &format!("{want:?}")),
+            population: record.binding.clone(),
+            definition: None,
+        }
+    }
+
+    /// Identities are pinned to each side of the join. They still share
+    /// the recipe choice of a normal field read on that same source.
+    pub(in crate::sql::planner) fn identity_recipe(
+        &mut self,
+        record: &Record,
+        read: usize,
+        name: &str,
+    ) -> Result<CellId> {
+        self.fixed_field(record, read, name)?
+            .ok_or_else(|| self.missing_recipe(record, &Want::Field(name.into())))
+    }
+
+    /// A joined prototype has no authority to open another read. A field
+    /// absent here may be supplied by another binding of these rows, but
+    /// an exhausted recipe of this read still signals NoStorage for retry.
+    pub(in crate::sql::planner) fn fixed_field(
+        &mut self,
+        record: &Record,
+        read: usize,
+        name: &str,
+    ) -> Result<Option<CellId>> {
+        let want = Want::Field(name.to_owned());
+        let recipes = self.value_recipes(record, &want)?;
+        if !recipes.iter().any(|(index, _)| *index == read) {
+            return Ok(None);
+        }
+        self.implementation(record, read, &want, &recipes).map(Some)
+    }
+
+    fn implementation(
+        &self,
+        record: &Record,
+        index: usize,
+        want: &Want,
+        recipes: &[(usize, CellId)],
+    ) -> Result<CellId> {
+        let selected = self.attempt.choose_recipe(
+            || ChoiceKey::Recipe(record.binding.clone(), want.clone(), index),
+            recipes
+                .iter()
+                .filter(|(read, _)| *read == index)
+                .map(|(_, cell)| Ok(*cell)),
+        )?;
+        selected.ok_or_else(|| self.missing_recipe(record, want))
+    }
+
     /// The read of `record` whose table population is `key`, read on rows
     /// that hold read `held` (a column of another table of the record): a
     /// read outside the decision is a miss.
@@ -166,7 +307,8 @@ impl Planner<'_> {
             self.materialization_misses += 1;
             return Ok(ValueRead::Compute);
         };
-        let reads = recipes.iter().map(|(index, _)| *index).collect::<Vec<_>>();
+        let mut reads = recipes.iter().map(|(index, _)| *index).collect::<Vec<_>>();
+        reads.dedup();
         let decision = &record.decision;
         let costed = self.attempt.compare_suppliers();
         let source = match decision.known(want, &reads, held, costed) {
@@ -179,9 +321,7 @@ impl Planner<'_> {
         let Some(index) = source else {
             return Ok(ValueRead::Compute);
         };
-        let Some(&(_, implementation)) = recipes.iter().find(|(read, _)| *read == index) else {
-            return defect("a selected supplier without its recipe");
-        };
+        let implementation = self.implementation(record, index, want, &recipes)?;
         Ok(ValueRead::Read {
             index,
             implementation,

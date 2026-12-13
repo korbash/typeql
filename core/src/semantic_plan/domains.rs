@@ -666,6 +666,8 @@ impl PopulationKeys<'_> {
     fn expression(&mut self, expression: Expr) -> Result<Expr> {
         Ok(match expression {
             Expr::Input(id) => Expr::Input(self.cell(id)?),
+            // These are physical recipe identities, not aliases of a logical value.
+            choice @ Expr::ImplementationChoice(_) => choice,
             Expr::Apply { function, receiver } => Expr::Apply {
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,

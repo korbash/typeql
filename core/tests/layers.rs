@@ -192,6 +192,13 @@ fn forbidden(module: &str, dependency: &str) -> bool {
             dependency,
             &[
                 "sql::planner::search",
+                "recoverability::application_paths",
+                "storage::Store::recipe_alternatives",
+                "sql::planner::Store::recipe_alternatives",
+                "sql::planner::context::Attempt::choose_component_recipe",
+                "sql::planner::Attempt::choose_component_recipe",
+                "sql::planner::context::Attempt::choose_recipe",
+                "sql::planner::Attempt::choose_recipe",
                 "sql::planner::context::ChoiceKey",
                 "sql::planner::context::Attempt::choose",
                 "sql::planner::context::Attempt::choose_for",
@@ -371,8 +378,29 @@ impl<'ast> Visit<'ast> for Layers {
         visit::visit_path(self, path);
     }
 
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        // In <Alias<'_>>::method the receiver and the method are separate
+        // paths. Rejoin them for inherent calls, preserving import resolution.
+        if let Some(qself) = &expr.qself {
+            if let syn::Type::Path(ty) = &*qself.ty {
+                if qself.position == 0 && ty.qself.is_none() {
+                    let path = ty
+                        .path
+                        .segments
+                        .iter()
+                        .chain(&expr.path.segments)
+                        .map(|s| s.ident.to_string())
+                        .collect::<Vec<_>>();
+                    self.check(&path);
+                }
+            }
+        }
+        visit::visit_expr_path(self, expr);
+    }
+
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
+        let method = method.trim_start_matches("r#");
         // Scalar CASE construction is unrelated to choosing physical suppliers.
         let case = matches!(
             self.module.as_str(),
@@ -381,11 +409,16 @@ impl<'ast> Visit<'ast> for Layers {
             && call.args.len() == 3;
         if (catalog(&self.module) || translation(&self.module))
             && (matches!(
-                method.as_str(),
-                "choose_for" | "decide_all" | "supplier" | "search"
+                method,
+                "choose_recipe"
+                    | "choose_component_recipe"
+                    | "choose_for"
+                    | "decide_all"
+                    | "supplier"
+                    | "search"
             ) || (method == "choose" && !case)
                 || (translation(&self.module)
-                    && (method == "selected_recovery"
+                    && (matches!(method, "selected_recovery" | "recipe_alternatives")
                         || (method == "source" && call.args.len() == 2))))
         {
             self.violations
@@ -446,6 +479,46 @@ fn catalog_and_translation_cannot_select_an_alternative() {
         (
             "storage::cells::names",
             "fn fetch() { query.choose(store, target, candidates); }",
+        ),
+        (
+            "storage::bindings",
+            "fn pick() { attempt.choose_recipe(binding, want, site, options); }",
+        ),
+        (
+            "sql::planner::apply",
+            "fn lower() { self.attempt.choose_recipe(binding, want, site, options); }",
+        ),
+        (
+            "sql::planner::values",
+            "use super::context::Attempt as A; fn lower() { A::choose_recipe(a, b, w, s, opts); }",
+        ),
+        (
+            "sql::planner::reads",
+            "fn lower() { use super::Attempt as A; <A<'_>>::choose_recipe(a, b, w, s, opts); }",
+        ),
+        (
+            "sql::planner::rows",
+            "use super::context as ctx; fn lower() { ctx::Attempt::choose_component_recipe(a, choice); }",
+        ),
+        (
+            "sql::planner::values",
+            "fn lower() { self.attempt.choose_component_recipe(choice); }",
+        ),
+        (
+            "sql::planner::values",
+            "fn lower() { self.attempt.store().recipe_alternatives(&choice); }",
+        ),
+        (
+            "sql::planner::apply",
+            "use crate::storage::Store as S; fn lower() { <S>::recipe_alternatives(db, &choice); }",
+        ),
+        (
+            "sql::planner::apply",
+            "use crate::recoverability as rules; fn lower() { rules::application_paths(expr); }",
+        ),
+        (
+            "sql::planner::conditions::walk",
+            "use crate::recoverability::{application_paths as paths, Recipe};",
         ),
         (
             "sql::planner::apply",
@@ -530,6 +603,26 @@ fn adapters_keep_their_own_dependencies() {
             "use crate::recoverability::Recipe;",
         ),
         ("sql::planner::reuse", "use super::search::deadline;"),
+        (
+            "sql::planner::materializations::realization",
+            "fn pick() { self.store().recipe_alternatives(&choice); self.choose_recipe(b, opts); }",
+        ),
+        (
+            "module_graph::bindings",
+            "use crate::storage::Store as S; fn prove() { S::recipe_alternatives(db, &choice); db.recipe_alternatives(&choice); }",
+        ),
+        (
+            "sql::planner::values",
+            "fn lower() { tuple.component(role); planner.decode_component(choice, rows); }",
+        ),
+        (
+            "sql::planner::recoveries::continuation",
+            "use crate::recoverability as rules; fn derive() { rules::application_paths(expr); }",
+        ),
+        (
+            "sql::planner::apply",
+            "fn lower() { self.identity_recipe(key); self.stored_continuation(expr); self.value_read(field); }",
+        ),
         (
             "sql::planner::realization",
             "use super::context::ChoiceKey;",

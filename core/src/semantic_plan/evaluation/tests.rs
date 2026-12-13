@@ -354,6 +354,62 @@ fn evaluate(evaluator: &mut Evaluator, formula: &CellFormula, cells: &Cells) -> 
         .unwrap()
 }
 #[test]
+fn implementation_choice_preserves_both_recipes_and_their_common_read() -> Result<()> {
+    use crate::semantic_plan::values::{ScalarAccess, ValueProperty};
+
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let base = domain(&mut cells, &item);
+    let mut read = |name: &str| {
+        let formula = CellFormula {
+            operation: Operation::ImplementationRead(name.into()),
+            inputs: vec![CellInput::Cell(base)],
+        };
+        let value = evaluate(&mut evaluator, &formula, &cells);
+        insert(&mut cells, formula, value)
+    };
+    let rows = read("rows");
+    let other = read("other");
+    let maybe = item.join(&types["Null"])?;
+    let a = application::field(&mut cells, &rows, &item, &item, "a", true, false);
+    let b = application::field(&mut cells, &rows, &item, &maybe, "b", false, true);
+    let c = application::field(&mut cells, &other, &item, &maybe, "c", false, true);
+    let choice = |inputs: &[CellId]| CellFormula {
+        operation: Operation::ImplementationChoice,
+        inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
+    };
+    for recipes in [[a, b], [b, a]] {
+        let formula = choice(&recipes);
+        let value = evaluate(&mut evaluator, &formula, &cells);
+        let (Value::Metric(plan), StaticType::Metric(dtype)) = (&value.value, &value.r#type) else {
+            panic!("expected a physical metric");
+        };
+        assert_eq!(dtype.result, maybe);
+        assert!(plan.properties.nullable && !plan.unique);
+        let Expr::ImplementationChoice(ids) = &plan.expression else {
+            panic!("expected an unresolved choice");
+        };
+        assert_eq!(ids.as_slice(), recipes.as_slice());
+        let id = insert(&mut cells, formula, value);
+        let mut fetch = |key: &CellId| Ok(cells[key].clone());
+        assert_eq!(
+            source::for_cell(&id, &mut fetch)?.id(),
+            source::for_cell(&rows, &mut fetch)?.id()
+        );
+        assert!(matches!(
+            ScalarAccess::derive(&id, &mut fetch)?,
+            ScalarAccess::Context
+        ));
+    }
+    for invalid in [choice(&[a]), choice(&[a, c])] {
+        let result = evaluator.evaluate(&invalid, |id: &CellId| Ok(cells[id].clone()));
+        assert!(matches!(result, Err(crate::CoreError::Internal(_))));
+    }
+    Ok(())
+}
+
+#[test]
 fn saved_product_error_without_an_explicit_return_type_remains_selectable() {
     let (types, item) = setup();
     let mut evaluator = Evaluator::new(&types).unwrap();

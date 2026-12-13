@@ -120,6 +120,9 @@ pub(crate) enum Operation {
     /// its equation over the read columns (input 2), typed by its formula
     /// (the logical type never depends on the physical one).
     ImplementationSlot(String),
+    /// Alternative physical recipes for one value on the same row.
+    /// All inputs are cells. Only a consumer can specialize the choice.
+    ImplementationChoice,
     /// Rule 4 proved the key's scalar type from a stored branch discriminator.
     DiscriminatedInverse,
     ImplementationRecovery {

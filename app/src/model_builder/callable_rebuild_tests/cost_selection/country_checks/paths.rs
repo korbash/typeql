@@ -1,6 +1,8 @@
 //! Apply operations at the declared receiver, including across null references.
 use super::*;
 
+mod continuations;
+
 const LOWER: &str = "Deal.buyer.region:lower()";
 const CITY: &str = "Deal.buyer.city.country";
 const ON_DEAL: &str = r#"Deal.buyer.region:coalesce("missing")"#;

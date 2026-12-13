@@ -8,8 +8,10 @@ use typeql_core::{interrupt, CoreError, PublishedModel, ReadFailure};
 use typeql_protocol::protocol::SavedAddress;
 
 mod hidden_keys;
+mod partition_keys;
 mod qualified;
 mod requirements;
+mod tuple_keys;
 
 const SCHEMA: &str = r#"
 local n = tq.namespace('sales')
@@ -71,12 +73,8 @@ impl Reader {
         }
     }
 
-    fn compile(
-        &self,
-        namespace: &str,
-        max_lag: Option<u64>,
-    ) -> Result<Box<CompiledProjection>, CoreError> {
-        let request = DisplayRequest {
+    fn request(&self, namespace: &str, max_lag: Option<u64>) -> ExplorerRequest {
+        ExplorerRequest::Compile(DisplayRequest {
             selector: DisplayTarget::Name {
                 saved: SavedAddress {
                     namespace: "sales".into(),
@@ -91,9 +89,17 @@ impl Reader {
                 views: None,
             }),
             max_lag,
-        };
+        })
+    }
+
+    fn compile(
+        &self,
+        namespace: &str,
+        max_lag: Option<u64>,
+    ) -> Result<Box<CompiledProjection>, CoreError> {
+        let request = self.request(namespace, max_lag);
         let ExplorerOutput::Compiled(result) =
-            interrupt::with_engine_work(|| self.model.explorer(ExplorerRequest::Compile(request)))?
+            interrupt::with_engine_work(|| self.model.explorer(request))?
         else {
             panic!("expected SQL")
         };

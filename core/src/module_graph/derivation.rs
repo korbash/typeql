@@ -84,6 +84,7 @@ pub(super) enum Identifying {
 
 #[derive(Clone)]
 pub(super) struct DerivedPart {
+    pub source: String,
     pub population: CellId,
     pub binding: String,
     pub literals: Vec<crate::datum::Datum>,
@@ -151,10 +152,14 @@ struct PromisedProperty {
     projection: Option<Vec<String>>,
 }
 
+/// All proofs of one property on one table, in the solver's order.
+/// Each proof keeps its own premises and executable cell.
+type FieldRecipes = Vec<(FieldDerivation, CellId)>;
+
 #[derive(Clone)]
 struct PartDerived {
     population: CellId,
-    fields: Vec<std::result::Result<(FieldDerivation, CellId), String>>,
+    fields: Vec<std::result::Result<FieldRecipes, String>>,
 }
 
 impl Identifying {
@@ -860,8 +865,7 @@ impl Graph {
             if !covered[index] || (identifying.hidden(name) && !identity.contains(name)) {
                 continue;
             }
-            let mut inputs = vec![CellInput::Cell(population)];
-            let mut explanation = FieldDerivation {
+            let mut field = FieldDerivation {
                 field: name.clone(),
                 subject: format!("{target_name}.{name}"),
                 rule: "parts".into(),
@@ -871,58 +875,12 @@ impl Graph {
                 keys: vec![],
                 cell: None,
             };
-            for part in &derived {
-                let (field, implementation) =
-                    part.fields[index].as_ref().expect("covered in every part");
-                let condition = complete(CellFormula {
-                    operation: Operation::Call {
-                        method: crate::storage::cell_operation::Method::Is,
-                        arguments: vec![crate::storage::cell_operation::Argument::Dimension(1)],
-                    },
-                    inputs: vec![
-                        CellInput::Cell(population),
-                        CellInput::Cell(part.population),
-                    ],
-                })?;
-                inputs.push(CellInput::Cell(condition));
-                inputs.push(CellInput::Cell(*implementation));
-                let source = field.source.clone().unwrap_or_default();
-                for column in &field.columns {
-                    let column = format!("{source}.{column}");
-                    if !explanation.columns.contains(&column) {
-                        explanation.columns.push(column);
-                    }
-                }
-                explanation
-                    .premises
-                    .push(format!("{source}: {}", field.rule));
-                for premise in &field.premises {
-                    if !explanation.premises.contains(premise) {
-                        explanation.premises.push(premise.clone());
-                    }
-                }
-                for key in &field.keys {
-                    if !explanation.keys.contains(key) {
-                        explanation.keys.push(key.clone());
-                    }
-                }
-            }
-            let null = RecipeBuild {
-                graph: self,
-                read: population,
-                selection: population,
-                row: None,
-                slots: BTreeMap::new(),
-                substituted: BTreeMap::new(),
-                present: None,
-            }
-            .null()?;
-            inputs.push(CellInput::Cell(null));
-            let implementation = complete(CellFormula {
-                operation: Operation::Case,
-                inputs,
-            })?;
-            fields.push((explanation, implementation));
+            let arms = derived.iter().map(|part| {
+                let recipes = part.fields[index].as_ref().expect("covered in every part");
+                (part.population, recipes)
+            });
+            let implementation = self.partition_case(population, &mut field, arms)?;
+            fields.push((field, implementation));
         }
         Ok(Derived {
             identity,
@@ -940,6 +898,7 @@ impl Graph {
                 .zip(literals)
                 .zip(tests)
                 .map(|(((part, derived), literal), test)| DerivedPart {
+                    source: part.name.clone(),
                     population: derived.population,
                     binding: part.binding,
                     literals: literal
@@ -951,6 +910,75 @@ impl Graph {
                 })
                 .collect(),
         })
+    }
+
+    fn partition_case<'a>(
+        &self,
+        population: CellId,
+        explanation: &mut FieldDerivation,
+        arms: impl IntoIterator<Item = (CellId, &'a FieldRecipes)>,
+    ) -> Result<CellId> {
+        let mut inputs = vec![CellInput::Cell(population)];
+        for (part_population, recipes) in arms {
+            let condition = complete(CellFormula {
+                operation: Operation::Call {
+                    method: crate::storage::cell_operation::Method::Is,
+                    arguments: vec![crate::storage::cell_operation::Argument::Dimension(1)],
+                },
+                inputs: vec![
+                    CellInput::Cell(population),
+                    CellInput::Cell(part_population),
+                ],
+            })?;
+            inputs.push(CellInput::Cell(condition));
+            // Choices are local to the value in an arm. Independent arms
+            // never require a product of implementations.
+            inputs.push(CellInput::Cell(crate::recoverability::implementation_choice(
+                recipes.iter().map(|(_, cell)| *cell),
+                complete,
+            )?));
+            let mut evidence = Vec::new();
+            for (field, _) in recipes {
+                let source = field.source.as_deref().unwrap_or_default();
+                for column in &field.columns {
+                    let column = format!("{source}.{column}");
+                    if !explanation.columns.contains(&column) {
+                        explanation.columns.push(column);
+                    }
+                }
+                for key in &field.keys {
+                    if !explanation.keys.contains(key) {
+                        explanation.keys.push(key.clone());
+                    }
+                }
+                let mut premises = vec![format!("{source}: {}", field.rule)];
+                premises.extend(field.premises.iter().cloned());
+                if recipes.len() == 1 {
+                    for premise in premises {
+                        if !explanation.premises.contains(&premise) {
+                            explanation.premises.push(premise);
+                        }
+                    }
+                } else {
+                    evidence.push(format!("({})", premises.join(", ")));
+                }
+            }
+            if !evidence.is_empty() {
+                explanation.premises.push(evidence.join(" или "));
+            }
+        }
+        let null = RecipeBuild {
+            graph: self,
+            read: population,
+            selection: population,
+            row: None,
+            slots: BTreeMap::new(),
+            substituted: BTreeMap::new(),
+            present: None,
+        }
+        .null()?;
+        inputs.push(CellInput::Cell(null));
+        complete(CellFormula { operation: Operation::Case, inputs })
     }
 
     /// Tables of the whole target, of its filtered parts and optional
@@ -1138,24 +1166,25 @@ impl Graph {
                 if !recipe[table][index] {
                     continue;
                 }
-                let (mut field, implementation) = field.map_err(CoreError::from)?;
-                if tables_len > 1 && !identity.contains(&target_fields[index].0) {
-                    field.premises.push(match kind {
-                        ReadKind::Whole => format!(
-                            "{}: таблица всего {target_name}; соединение по идентичности, когда факты перечисляет другая таблица",
-                            part.name
-                        ),
-                        ReadKind::Optional => format!(
-                            "{}: левое соединение; строки может не быть (optional), её колонки — NULL",
-                            part.name
-                        ),
-                        _ => format!(
-                            "{}: левое соединение; вне части {} = null по фильтру",
-                            part.name, field.subject
-                        ),
-                    });
+                for (mut field, implementation) in field.map_err(CoreError::from)? {
+                    if tables_len > 1 && !identity.contains(&target_fields[index].0) {
+                        field.premises.push(match kind {
+                            ReadKind::Whole => format!(
+                                "{}: таблица всего {target_name}; соединение по идентичности, когда факты перечисляет другая таблица",
+                                part.name
+                            ),
+                            ReadKind::Optional => format!(
+                                "{}: левое соединение; строки может не быть (optional), её колонки — NULL",
+                                part.name
+                            ),
+                            _ => format!(
+                                "{}: левое соединение; вне части {} = null по фильтру",
+                                part.name, field.subject
+                            ),
+                        });
+                    }
+                    fields.push((field, implementation));
                 }
-                fields.push((field, implementation));
             }
             reads.push(DerivedRead {
                 source: part.name.clone(),
@@ -1302,24 +1331,38 @@ impl Graph {
         // (`coalesce`) would still give one. Every other field of the part is
         // read where the recovered identity of the part is present, the
         // value the join itself matches; the identity's own slots are not.
+        let mut guards = Vec::new();
         if let Some(identity) = joined_left {
-            let mut witnesses = Vec::new();
             let mut exempt = BTreeSet::new();
             for property in promised.iter().filter(|property| identity.contains(&property.name)) {
                 let mut deriver = Deriver { columns: &stored, fetch: &mut read_fetch, names: &mut names };
-                if let Ok((recipe, _)) = deriver.derive(&subject(&property.name), &property.term, &property.result, &determined)? {
-                    let implementation = crate::recoverability::implementation(&recipe, &mut build, &mut read_fetch)?;
+                let Ok(recipes) = deriver.derive_all(&subject(&property.name), &property.term, &property.result, &determined)? else {
+                    continue;
+                };
+                // The first identity component witnesses presence as before.
+                // Preserve every way to read it, since a witness can itself
+                // depend on a reference whose key is not available.
+                let witness = guards.is_empty();
+                for (recipe, _) in recipes {
                     let mut used = Vec::new();
                     recipe.columns(&mut used);
                     exempt.extend(used);
-                    witnesses.push(implementation);
+                    if witness {
+                        guards.push(crate::recoverability::implementation(
+                            &recipe, &mut build, &mut read_fetch,
+                        )?);
+                    }
                 }
             }
-            if let Some(witness) = witnesses.first() {
+            if !guards.is_empty() {
                 use crate::storage::cell_operation::{Argument, Method};
+                let value = crate::recoverability::implementation_choice(guards, complete)?;
                 let present = complete(CellFormula {
-                    operation: Operation::Call { method: Method::IsNot, arguments: vec![Argument::Scalar(Datum::Null)] },
-                    inputs: vec![CellInput::Cell(*witness)],
+                    operation: Operation::Call {
+                        method: Method::IsNot,
+                        arguments: vec![Argument::Scalar(Datum::Null)],
+                    },
+                    inputs: vec![CellInput::Cell(value)],
                 })?;
                 build.present = Some((present, exempt));
             }
@@ -1360,43 +1403,48 @@ impl Graph {
                 fetch: &mut read_fetch,
                 names: &mut names,
             };
-            let derivation = match role {
-                Some(column) => Ok((crate::recoverability::Recipe::Column { column }, vec![])),
-                None => deriver.derive(&subject(name), requested, &result, &determined)?,
+            let derivations = match role {
+                Some(column) => Ok(vec![(crate::recoverability::Recipe::Column { column }, vec![])]),
+                None => deriver.derive_all(&subject(name), requested, &result, &determined)?,
             };
-            match derivation {
-                Ok((recipe, mut premises)) => {
-                    let implementation = crate::recoverability::implementation(
-                        &recipe,
-                        &mut build,
-                        &mut read_fetch,
-                    )?;
-                    let mut used = Vec::new();
-                    recipe.columns(&mut used);
-                    let mut keys = Vec::new();
-                    recipe.keys(&mut keys);
-                    if let Some(premise) = &row_premise {
-                        premises.push(premise.clone());
-                    }
-                    fields.push(Ok((
-                        FieldDerivation {
-                            field: name.clone(),
-                            subject: subject(name),
-                            rule: recipe.rule().into(),
-                            source: Some(source_name.clone()),
-                            columns: used,
-                            premises,
-                            keys: keys
-                                .iter()
-                                .map(|key| metric_name(store, key))
-                                .collect::<Result<_>>()?,
-                            cell: None,
-                        },
-                        implementation,
-                    )));
+            let recipes = match derivations {
+                Ok(recipes) => recipes,
+                Err(error) => {
+                    fields.push(Err(error));
+                    continue;
                 }
-                Err(error) => fields.push(Err(error)),
+            };
+            let mut variants = Vec::new();
+            let mut seen = BTreeSet::new();
+            for (recipe, mut premises) in recipes {
+                let mut used = Vec::new();
+                recipe.columns(&mut used);
+                let mut keys = Vec::new();
+                recipe.keys(&mut keys);
+                if let Some(premise) = &row_premise {
+                    premises.push(premise.clone());
+                }
+                let field = FieldDerivation {
+                    field: name.clone(),
+                    subject: subject(name),
+                    rule: recipe.rule().into(),
+                    source: Some(source_name.clone()),
+                    columns: used,
+                    premises,
+                    keys: keys.iter().map(|key| metric_name(store, key)).collect::<Result<_>>()?,
+                    cell: None,
+                };
+                let implementation = crate::recoverability::implementation(
+                    &recipe, &mut build, &mut read_fetch,
+                )?;
+                if seen.insert(implementation) {
+                    variants.push((field, implementation));
+                }
             }
+            if variants.is_empty() {
+                return Err(CoreError::Internal("empty successful field derivation".into()));
+            }
+            fields.push(Ok(variants));
         }
         Ok(PartDerived { population, fields })
     }
@@ -1405,9 +1453,8 @@ impl Graph {
     /// beyond its promised properties (semantics §5.4.2, item 3): each
     /// binding whose formula is computed, read directly (rule 1), and the
     /// computed fact or tuple a slot decodes (rules 4 and 2: `buyer.manager`
-    /// from a stored `buyer.manager.id`). One recipe per formula and table,
-    /// the first slot in the order of rule 1. Base properties have their
-    /// own recipes.
+    /// from a stored `buyer.manager.id`). Rule 1 selects one equivalent
+    /// copy of a slot. Distinct inverse paths remain alternatives.
     pub(super) fn derive_stored(&self, binding: &str) -> Result<Vec<DerivedStored>> {
         let store = &crate::context::current().store;
         let Some(physical) = store.checked_physical_binding(binding)? else {
@@ -1484,6 +1531,12 @@ impl Graph {
         // computed tuple a stored role belongs to.
         let mut names = |cell: &CellId| metric_name(store, cell);
         let determined = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names }.unfold()?;
+        // A directly stored parent and an inverse through another slot
+        // are independent ways to supply the same computed fact.
+        let mut parents = BTreeSet::new();
+        let mut implementations = out.iter()
+            .map(|entry| (entry.formula, entry.implementation))
+            .collect::<BTreeSet<_>>();
         for column in &stored {
             let key = crate::semantic_plan::values::stored_key(members[&column.name], &mut fetch)?;
             let Some(parent) = decoded_parent(&key, &mut fetch)? else {
@@ -1497,26 +1550,28 @@ impl Graph {
             let StaticType::Metric(dtype) = fetch.read(&parent_key)?.1.r#type else {
                 continue;
             };
-            if seen.contains(&parent_key) {
+            if !parents.insert(parent_key) {
                 continue;
             }
             let mut names = |cell: &CellId| metric_name(store, cell);
-            let derivation = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names }
-                .derive(&column.name, &parent_term, &dtype.result, &determined)?;
-            let Ok((recipe, _)) = derivation else { continue };
-            let mut used = Vec::new();
-            recipe.columns(&mut used);
-            if used.is_empty() {
-                continue;
+            let derivations = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names }
+                .derive_all(&column.name, &parent_term, &dtype.result, &determined)?;
+            let Ok(recipes) = derivations else { continue };
+            for (recipe, _) in recipes {
+                let mut used = Vec::new();
+                recipe.columns(&mut used);
+                let Some(slot) = used.into_iter().next() else { continue };
+                let implementation = crate::recoverability::implementation(&recipe, &mut build, &mut fetch)?;
+                if implementations.insert((parent_key, implementation)) {
+                    out.push(DerivedStored {
+                        formula: parent_key,
+                        slot,
+                        rule: recipe.rule().into(),
+                        implementation,
+                        decoded: true,
+                    });
+                }
             }
-            seen.insert(parent_key);
-            out.push(DerivedStored {
-                formula: parent_key,
-                slot: column.name.clone(),
-                rule: recipe.rule().into(),
-                implementation: crate::recoverability::implementation(&recipe, &mut build, &mut fetch)?,
-                decoded: true,
-            });
         }
         Ok(out)
     }

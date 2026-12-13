@@ -7,7 +7,6 @@ use super::super::relation::{JoinClause, Lookup, RelationRef};
 use super::super::scalar::PhysicalType;
 use super::super::Sql;
 use crate::storage::CellId;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The index of interned rows (`Planner::rows`).
@@ -67,9 +66,7 @@ impl std::hash::Hash for RowChange {
                 std::mem::discriminant(binding).hash(state);
                 match binding {
                     Binding::Read { binding } => binding.hash(state),
-                    Binding::Recovered { fields, record } => {
-                        (fields.len(), record.as_ref().map(|(_, held)| *held)).hash(state)
-                    }
+                    Binding::Recovered(bound) => (&bound.record.binding, bound.read).hash(state),
                     Binding::Value { physical, group } => (physical, group).hash(state),
                     Binding::Product { fact } => fact.hash(state),
                 }
@@ -282,20 +279,41 @@ pub(super) enum Access {
     Found(Arc<Lookup>),
 }
 
+/// Only enumerating rows may reach another supplier by identity.
+/// Joined rows must decode every field on the read already joined.
+#[derive(Clone, Copy, PartialEq, Hash)]
+pub(super) enum HeldRead {
+    Enumerating(usize),
+    Joined(usize),
+}
+
+impl HeldRead {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Enumerating(index) | Self::Joined(index) => index,
+        }
+    }
+
+    pub fn enumerator(self) -> Option<usize> {
+        match self {
+            Self::Enumerating(index) => Some(index),
+            Self::Joined(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct RecoveredBinding {
+    pub record: Arc<super::materializations::Record>,
+    pub read: HeldRead,
+}
+
 /// How a field of a population bound to the rows is read.
 #[derive(Clone, PartialEq)]
 pub(super) enum Binding {
     /// A physical read: a field is a stored column.
     Read { binding: String },
-    /// A recovered population: a field is a property decoded from the read
-    /// these rows hold (`recovery_fields`).
-    Recovered {
-        fields: Arc<BTreeMap<String, CellId>>,
-        /// The record and the index of the read these rows hold, when they
-        /// enumerate the set: the other reads of the record are joined by
-        /// identity for the properties this read does not recover.
-        record: Option<(Arc<super::materializations::Record>, usize)>,
-    },
+    Recovered(RecoveredBinding),
     /// A population whose fact is the value of a column (an image): its
     /// physical type and the value of the key it was grouped by, whose shape
     /// (components, bases) the fact read back keeps.
@@ -483,7 +501,7 @@ impl Rows {
     pub fn recovered_key(&self) -> Option<String> {
         self.bindings
             .iter()
-            .find(|(_, binding)| matches!(binding, Binding::Recovered { .. }))
+            .find(|(_, binding)| matches!(binding, Binding::Recovered(_)))
             .map(|(key, _)| key.clone())
     }
 
@@ -556,19 +574,37 @@ mod binding_tests {
     use super::*;
 
     #[test]
+    fn joined_bindings_keep_the_physical_read_even_when_fields_match() {
+        let record = super::super::materializations::Record::fixture();
+        let bind = |read| RowChange::Bind("facts".into(), Binding::Recovered(RecoveredBinding {
+            record: record.clone(), read,
+        }));
+        assert!(bind(HeldRead::Joined(0)) == bind(HeldRead::Joined(0)));
+        assert!(bind(HeldRead::Joined(0)) != bind(HeldRead::Joined(1)));
+        assert!(bind(HeldRead::Joined(0)) != bind(HeldRead::Enumerating(0)));
+
+        let mut other = super::super::materializations::Record::fixture();
+        let same_read = |record| RowChange::Bind("facts".into(), Binding::Recovered(RecoveredBinding {
+            record, read: HeldRead::Joined(0),
+        }));
+        assert!(bind(HeldRead::Joined(0)) == same_read(other.clone()));
+        Arc::get_mut(&mut other).unwrap().decision.enumerator = 1;
+        assert!(bind(HeldRead::Joined(0)) != same_read(other));
+    }
+
+    #[test]
     fn derived_bindings_share_values_and_preserve_order_and_replacement() {
-        let fields = Arc::new(BTreeMap::new());
-        let binding = Binding::Recovered {
-            fields: fields.clone(),
-            record: None,
-        };
+        let record = super::super::materializations::Record::fixture();
+        let binding = Binding::Recovered(RecoveredBinding {
+            record: record.clone(), read: HeldRead::Joined(0),
+        });
         let original: Bindings = (0..500)
             .map(|i| (format!("p{i}"), binding.clone()))
             .collect();
-        let count = Arc::strong_count(&fields);
+        let count = Arc::strong_count(&record);
         let mut derived = original.clone();
         assert_eq!(
-            Arc::strong_count(&fields),
+            Arc::strong_count(&record),
             count,
             "cloning rows must not clone every binding"
         );
@@ -581,7 +617,7 @@ mod binding_tests {
         ));
         assert!(matches!(
             original.by_name.get("p0"),
-            Some(Binding::Recovered { .. })
+            Some(Binding::Recovered(_))
         ));
         assert!(matches!(
             derived.by_name.get("p0"),

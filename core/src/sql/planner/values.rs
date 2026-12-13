@@ -48,15 +48,20 @@ impl Planner<'_> {
             return Ok(known.clone());
         }
         crate::interrupt::planning_charge(1)?;
-        let (base, inputs) = self.reading_rows(*id, rows)?;
         let cell = self.fetch().cell(id)?;
+        if matches!(cell.formula.operation, crate::storage::cell_operation::Operation::ImplementationChoice) {
+            // Let the selected implementation determine row access and the
+            // translation key. Other components may require different rows.
+            return self.decode_component(*id, rows);
+        }
+        let (base, inputs) = self.reading_rows(*id, rows)?;
         let access = ScalarAccess::derive(id, self.fetch())?;
         // A constant metric may be read from a column. Two lookups of
         // the same table can find different rows, including a missing one.
         // Literals and constants on rows without a record still share SQL.
         let stored_constant = access == ScalarAccess::Constant
             && matches!(cell.result.value, Plan::Metric(_))
-            && self.rows(base).bindings.iter().any(|(_, binding)| matches!(binding, Binding::Recovered { .. }));
+            && self.rows(base).bindings.iter().any(|(_, binding)| matches!(binding, Binding::Recovered(_)));
         let context = if inputs.is_empty() && !stored_constant {
             self.translation_rows(&access, base)
         } else {
@@ -161,6 +166,10 @@ impl Planner<'_> {
                 if let Some(stored) = self.stored_read(id, rows)? {
                     return Ok(stored);
                 }
+                let attempt = self.attempt;
+                if let Some(path) = attempt.stored_continuation(*id, formula, &plan.expression, self)? {
+                    return self.apply_continuation(path, rows);
+                }
             }
         }
         let Some(dtype) = (match &value.r#type {
@@ -239,6 +248,7 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Value> {
         match expr {
+            Expr::ImplementationChoice(_) => defect("an implementation choice outside its physical cell"),
             Expr::Input(id) => {
                 let rows = self.input_rows(*id, rows)?;
                 self.cell(id, rows)
@@ -330,15 +340,16 @@ impl Planner<'_> {
                 }
                 Ok(fact)
             }
-            Some(super::scope::Binding::Recovered { fields, .. }) => {
+            Some(super::scope::Binding::Recovered(bound)) => {
+                let key = |planner: &mut Self, name: &str| {
+                    planner.identity_recipe(&bound.record, bound.read.index(), name)
+                };
                 // A fact that is the value of its key: the tuple of its fields.
                 if !current.fact_value.is_empty() {
                     let mut projections = Vec::new();
                     for (path, field) in current.fact_value.clone() {
-                        let Some(decoded) = fields.get(&field) else {
-                            return defect("key projection without a recovered field");
-                        };
-                        projections.push((path, self.decode(decoded, rows)?));
+                        let decoded = key(self, &field)?;
+                        projections.push((path, self.decode(&decoded, rows)?));
                     }
                     let dtype = current.recovered_type.as_ref().ok_or_else(|| {
                         crate::CoreError::Internal("recovered projections without their fact type".into())
@@ -350,10 +361,8 @@ impl Planner<'_> {
                 let Some(identity) = current.identity.clone() else {
                     return defect("fact without an identity");
                 };
-                let Some(decoded) = fields.get(&identity) else {
-                    return defect("identity without a recovered field");
-                };
-                let identity = self.decode(decoded, rows)?;
+                let decoded = key(self, &identity)?;
+                let identity = self.decode(&decoded, rows)?;
                 // Facts of several bases (a recovered union) are their
                 // identities, each carrying its base.
                 if current.domain.is_none() && identity.tagged() {

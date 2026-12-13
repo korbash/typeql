@@ -482,7 +482,7 @@ pub(super) struct Planner<'a> {
     /// The recipes of each requested value of each record (`materializations`).
     value_recipes: HashMap<(String, materializations::Want), Arc<[(usize, CellId)]>>,
     /// The recovered populations each rows hold, once per rows.
-    rows_records: HashMap<RowsId, Arc<[apply::RecoveredBinding]>>,
+    rows_records: HashMap<RowsId, Arc<[scope::RecoveredBinding]>>,
     /// The reads of a recovery record joined by identity on rows, by the
     /// rows and the binding of the read (`materializations::realization`).
     joined_reads: HashMap<RowsId, std::collections::BTreeSet<String>>,

@@ -159,14 +159,38 @@ pub(crate) struct Decision {
     pub stages: BTreeMap<String, StageDemand>,
 }
 
-/// A recovery record as one query reads it: its reads' recipes, built once,
-/// and the decision for the query.
+/// A recovery record as one query reads it. Resolve only requested recipes.
 pub(crate) struct Record {
     pub binding: String,
     pub recovery: Recovery,
-    pub fields: Vec<Arc<BTreeMap<String, CellId>>>,
     pub index: FieldIndex,
     pub decision: Decision,
+}
+
+#[cfg(test)]
+impl Record {
+    pub(super) fn fixture() -> Arc<Self> {
+        use crate::storage::bindings::{BindingCell, RecoveryRead, RecoveryRole};
+        let target = BindingCell::named("record", "target");
+        let reads = ["A", "B"].into_iter().map(|name| RecoveryRead {
+            source: name.into(), binding: name.into(), kind: ReadKind::Whole,
+            population: BindingCell::named(name, "population"), fields: vec![],
+        }).collect();
+        Arc::new(Self {
+            binding: "record".into(),
+            recovery: Recovery {
+                role: RecoveryRole::Automatic, target: target.clone(), target_selection: target,
+                target_view: Default::default(), identity: "id".into(), fact_value: vec![],
+                reads, parts: vec![], discriminator: None, sources: BTreeMap::new(),
+                tables: vec![], lookups: vec![], stored: vec![],
+            },
+            index: FieldIndex { declared: Default::default(), applications: Default::default() },
+            decision: Decision {
+                enumerator: 0, reads: vec![0, 1], fields: BTreeMap::new(),
+                demand: BTreeSet::new(), cells: BTreeMap::new(), stages: BTreeMap::new(),
+            },
+        })
+    }
 }
 
 impl PartialEq for Record {
@@ -226,7 +250,7 @@ pub(super) fn decide_all(
         let mut grown = false;
         for (binding, decision) in &decisions.records {
             let Some(recovery) = &recoveries[binding] else { continue };
-            for (key_binding, field) in reference_keys(attempt, recovery, decision)? {
+            for (key_binding, field) in reference_keys(attempt, binding, recovery, decision)? {
                 planning_charge(1)?;
                 grown |= demand.entry(key_binding).or_default().wants.insert(Want::Field(field));
             }
@@ -251,18 +275,39 @@ pub(super) fn decide_all(
 /// the reference.
 pub(super) fn reference_keys(
     attempt: &Attempt<'_>,
+    binding: &str,
     recovery: &Recovery,
     decision: &Decision,
 ) -> Result<Vec<(String, String)>> {
     let mut keys = Vec::new();
     let store = attempt.store();
     let mut fetch = store.fetch();
+    let mut visited = BTreeSet::new();
+    let mut choices = BTreeSet::new();
     for want in &decision.demand {
         planning_charge(1)?;
         let Some(source) = decision.planned(recovery, want) else { continue };
-        let Some(option) = want.options(recovery).find(|option| option.index == source) else { continue };
-        let cell = option.cell;
-        for function in store.inverse_functions(&cell.cell(store)?)?.iter() {
+        let Some(root) = attempt.recipe(binding, recovery, want, source)? else { continue };
+        // The unconditional inputs stop at each choice. Only a selected
+        // alternative can add demands. Shared subrecipes are expanded once.
+        let mut functions = BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(cell) = pending.pop() {
+            if !visited.insert(cell) {
+                continue;
+            }
+            planning_charge(1)?;
+            let dependencies = store.recipe_dependencies(&cell)?;
+            functions.extend(dependencies.keys.iter().copied());
+            for &choice in &dependencies.choices {
+                if choices.insert(choice) {
+                    if let Some(selected) = attempt.choose_component_recipe(choice)? {
+                        pending.push(selected);
+                    }
+                }
+            }
+        }
+        for function in &functions {
             planning_charge(1)?;
             let cell = crate::storage::ReadCells::source_cell(&mut fetch, function)?;
             let crate::semantic_plan::values::Value::Metric(_) = &cell.result.value else { continue };
@@ -885,6 +930,7 @@ fn scalar_expression(
     use crate::semantic_plan::Expr;
     match expr {
         Expr::Input(cell) => scalar_cell(record, root, cell, inputs, visited, depth + 1),
+        Expr::ImplementationChoice(_) => Ok(false),
         Expr::Apply { function, receiver } => {
             let cell = record.fetch().source_cell(receiver)?;
             if !matches!(cell.result.value, Value::Set { .. }) {
@@ -988,13 +1034,8 @@ impl Planner<'_> {
             Some(decision) => decision.clone(),
             None => decide(self.attempt, &binding, &recovery, &Demand::default(), None, false, Instant::now())?.0,
         };
-        let fields = recovery
-            .reads
-            .iter()
-            .map(|read| Ok(Arc::new(self.store.recovery_fields(read)?)))
-            .collect::<Result<Vec<_>>>()?;
         let index = FieldIndex::build(self.store, &recovery)?;
-        let record = Arc::new(Record { binding: binding.clone(), recovery, fields, index, decision });
+        let record = Arc::new(Record { binding: binding.clone(), recovery, index, decision });
         self.records.insert(binding, record.clone());
         Ok(Some(record))
     }
@@ -1041,6 +1082,24 @@ impl FieldIndex {
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Core<CellId> {
         self.applications.resolve(key, fetch)
+    }
+
+    /// Rebuild just the selected suffix, on the intermediate fact.
+    /// No name lookup or alternate definition of application identity.
+    pub(super) fn stored_path(
+        &self,
+        path: &[CellId],
+        store: &crate::storage::Store,
+        cells: &mut crate::storage::LocalCells,
+        evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+    ) -> Core<Option<CellId>> {
+        if self.applications.is_empty() {
+            return Ok(None);
+        }
+        let key = crate::recoverability::application_cell(path, |formula| {
+            store.temporary_cell(evaluator, cells, formula).map(|(key, _)| key)
+        })?;
+        self.applications.find(key, &mut crate::storage::CellOverlay { store, local: cells })
     }
 
     /// The field whose declared property is `field`.

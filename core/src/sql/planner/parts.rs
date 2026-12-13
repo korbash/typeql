@@ -76,7 +76,7 @@ impl Planner<'_> {
                 };
                 let key = self.population_key(&source, &formula)?;
                 Ok(matches!(self.rows(rows).binding(&key),
-                    Some(super::scope::Binding::Read { .. } | super::scope::Binding::Recovered { .. }))
+                    Some(super::scope::Binding::Read { .. } | super::scope::Binding::Recovered(_)))
                     .then_some(*function))
             }
             _ => Ok(None),
@@ -382,7 +382,7 @@ impl Planner<'_> {
                     self.rows(rows).binding(&key),
                     Some(
                         super::scope::Binding::Read { .. }
-                            | super::scope::Binding::Recovered { .. }
+                            | super::scope::Binding::Recovered(_)
                             | super::scope::Binding::Value { .. }
                     )
                 )

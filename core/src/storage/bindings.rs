@@ -28,6 +28,43 @@ mod tests {
         Type,
     };
     #[test]
+    fn recipe_dependencies_stop_at_each_distinct_choice() -> Result<()> {
+        let store = Store::memory()?;
+        let dtype = Type::builtin(BuiltinKind::Number);
+        let completed = Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: None,
+            },
+            StaticType::Set(dtype),
+        )?;
+        let put = |operation, inputs: &[CellId]| -> Result<CellId> {
+            let id = store.cell_put(&CellFormula {
+                operation,
+                inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
+            })?;
+            store.cell_complete(&id, &completed)?;
+            Ok(id)
+        };
+        let a = put(Operation::ImplementationRead("a".into()), &[])?;
+        let b = put(Operation::ImplementationRead("b".into()), &[])?;
+        let nested = put(Operation::ImplementationChoice, &[a, b])?;
+        let left = put(Operation::ImplementationChoice, &[nested, b])?;
+        let right = put(Operation::ImplementationChoice, &[b, a])?;
+        let recipe = put(Operation::fixture("parent".into(), Default::default()), &[left, right, right])?;
+        let dependencies = store.recipe_dependencies(&recipe)?;
+        assert!(dependencies.keys.is_empty());
+        assert_eq!(dependencies.choices, [right, left]);
+        assert!(std::sync::Arc::ptr_eq(&dependencies, &store.recipe_dependencies(&recipe)?));
+        assert_eq!(store.recipe_alternatives(&left)?, [nested, b]);
+        assert_eq!(store.recipe_dependencies(&nested)?.choices, [nested]);
+        assert!(store.recipe_alternatives(&a).is_err());
+        let empty = put(Operation::ImplementationChoice, &[])?;
+        assert!(store.recipe_alternatives(&empty).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn module_replacement_and_removal_release_owned_implementation_inputs() {
         let store = Store::memory().unwrap();
         let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
@@ -490,8 +527,8 @@ impl ReadKind {
 }
 
 /// One read of a recovery record: a table (or the union of the parts of a
-/// partition) with the recipes it gives, one per property it recovers on
-/// the whole set (architecture §3.10 `property_derivations`).
+/// partition) with all its property recipes (architecture §3.10).
+/// Different recipes for a property share this read and its population.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct RecoveryRead {
     /// `namespace.name` of the table; the part names for a partition.
@@ -528,7 +565,7 @@ pub(crate) struct StoredFormula {
     pub subject: String,
     /// The read of the record that supplies the formula, when it does: a
     /// table of the whole set or an `optional` one (a table over a filter
-    /// serves only its part, stage M5), one recipe per read.
+    /// serves only its part, stage M5). Recipes may share a read.
     #[serde(default)]
     pub read: Option<usize>,
     /// The implementation cell of the recipe over that read.
@@ -584,8 +621,8 @@ mod options;
 pub(crate) use options::{RecoveryGoal, RecoveryOption};
 
 impl RecoveryRead {
-    fn field(&self, name: &str) -> Option<&FieldDerivation> {
-        self.fields.iter().find(|field| field.field == name)
+    fn recipes<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a FieldDerivation> {
+        self.fields.iter().filter(move |field| field.field == name)
     }
 }
 
@@ -594,7 +631,7 @@ impl Recovery {
     /// representative comes from an eligible recipe. The saved formulas,
     /// read positions and individual implementations remain unchanged.
     pub(crate) fn coalesce_stored_applications(&mut self, store: &Store) -> Result<()> {
-        if self.reads.len() < 2 || self.stored.first().map(|s| s.formula) == self.stored.last().map(|s| s.formula) {
+        if self.stored.first().map(|s| s.formula) == self.stored.last().map(|s| s.formula) {
             return Ok(());
         }
         let mut applications = crate::semantic_plan::values::StoredApplications::default();
@@ -645,14 +682,13 @@ impl Recovery {
             .filter(|(_, read)| read.kind.enumerates())
     }
 
-    /// Every recipe of a promised property, one per read that recovers it
-    /// (architecture §3.10 `property_derivations`), in read order.
+    /// Every recipe of a promised property, in read and derivation order.
     pub(crate) fn recipes<'a>(
         &'a self,
         field: &'a str,
     ) -> impl Iterator<Item = (usize, &'a FieldDerivation)> + 'a {
-        self.reads.iter().enumerate().filter_map(move |(index, read)| {
-            read.field(field).map(|derivation| (index, derivation))
+        self.reads.iter().enumerate().flat_map(move |(index, read)| {
+            read.recipes(field).map(move |derivation| (index, derivation))
         })
     }
 
@@ -668,8 +704,7 @@ impl Recovery {
             .take_while(move |stored| stored.formula == *formula)
     }
 
-    /// Every recipe of the stored formula `formula`, one per read that
-    /// supplies it, in read order (semantics §5.4.2, item 3).
+    /// Every executable recipe, preserving slot order within each read.
     pub(crate) fn stored_recipes<'a>(
         &'a self,
         formula: &'a CellId,
@@ -680,7 +715,6 @@ impl Recovery {
             .filter(|(_, stored)| stored.cell.is_some())
             .collect::<Vec<_>>();
         recipes.sort_by_key(|(read, _)| *read);
-        recipes.dedup_by_key(|(read, _)| *read);
         recipes.into_iter()
     }
 }
@@ -725,11 +759,21 @@ pub(crate) struct RecoveryCheck {
     pub(crate) dependencies: BTreeSet<String>,
 }
 
+/// The mandatory inverse keys and the choices still to resolve in a recipe.
+/// Dependencies inside alternatives belong to those alternatives alone.
+#[derive(Default)]
+pub(crate) struct RecipeDependencies {
+    pub keys: Vec<CellId>,
+    pub choices: Vec<CellId>,
+}
+
 /// The inverse key, if any, and the value inputs of a physical recipe.
 /// A slot reads its row expression, never the logical side of the equation.
 /// An inverse reads its receiver and needs the function as a separate goal.
 /// Checking table membership additionally follows column and slot origins.
-fn recipe_inputs(entry: &GraphCell) -> (Option<CellId>, impl DoubleEndedIterator<Item = CellId> + '_) {
+pub(crate) fn recipe_inputs(
+    entry: &GraphCell,
+) -> (Option<CellId>, impl DoubleEndedIterator<Item = CellId> + '_) {
     let inputs = entry.formula.inputs.as_slice();
     let mut key = None;
     let mut receiver = None;
@@ -808,6 +852,14 @@ impl Store {
                 method: Method::Inverse,
                 ..
             } => added(),
+            Operation::ImplementationChoice => {
+                for alternative in self.recipe_alternatives(cell)? {
+                    if !self.trusted_recovered(&alternative, target, null, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
             Operation::Product { fields, .. } => {
                 let target = target.without_null(null)?;
                 for (index, field) in fields.iter().enumerate() {
@@ -1371,11 +1423,23 @@ impl Store {
             let (field, _) = target.iter().find(|(_, cell)| *cell == metric)
                 .ok_or("recovery lost its inverse key field")?;
             let mut cells = Vec::new();
-            for RecoveryOption { read, cell, .. } in recovery.options(RecoveryGoal::Field(field)) {
-                let identity = read.field(&recovery.identity)
-                    .and_then(|field| field.cell.as_ref())
-                    .ok_or("recovery lost its identity field")?;
-                cells.extend([read.population.cell(self)?, cell.cell(self)?, identity.cell(self)?]);
+            // checked_group retained only proven alternatives. Recheck
+            // all their dependencies, sharing the population and identity.
+            let mut previous = None;
+            for RecoveryOption { index, read, cell } in recovery.options(RecoveryGoal::Field(field)) {
+                cells.push(cell.cell(self)?);
+                if previous.replace(index) == Some(index) {
+                    continue;
+                }
+                cells.push(read.population.cell(self)?);
+                if field != &recovery.identity {
+                    let mut identities = read.recipes(&recovery.identity)
+                        .filter_map(|recipe| recipe.cell.as_ref()).peekable();
+                    identities.peek().ok_or("recovery lost its identity field")?;
+                    for identity in identities {
+                        cells.push(identity.cell(self)?);
+                    }
+                }
             }
             if !cells.is_empty() {
                 return Ok(InverseBinding { binding, recovery, cells });
@@ -1384,28 +1448,46 @@ impl Store {
         Err("inverse lookup needs a published implementation of the referenced key".into())
     }
 
-    /// The inverse keys (`Metric:inverse(...)` functions) an implementation
-    /// cell reads, without descending into stored column formulas.
-    pub(crate) fn inverse_functions(&self, cell: &CellId) -> Result<std::sync::Arc<[CellId]>> {
+    /// Follow physical inputs only as far as the first unresolved choices.
+    pub(crate) fn recipe_dependencies(
+        &self,
+        cell: &CellId,
+    ) -> Result<std::sync::Arc<RecipeDependencies>> {
         let entry = self.require_cell(cell)?;
-        if let Some(functions) = entry.inverse_functions.get() {
-            return Ok(functions.clone());
+        if let Some(dependencies) = entry.recipe_dependencies.get() {
+            return Ok(dependencies.clone());
         }
         crate::interrupt::check()?;
-        let (key, inputs) = recipe_inputs(&entry);
-        let mut functions = Vec::new();
-        let mut seen = BTreeSet::new();
-        if let Some(key) = key {
-            functions.push(key);
-            seen.insert(key);
+        let mut dependencies = RecipeDependencies::default();
+        if matches!(entry.formula.operation, Operation::ImplementationChoice) {
+            dependencies.choices.push(*cell);
+        } else {
+            let (key, inputs) = recipe_inputs(&entry);
+            let mut keys = BTreeSet::new();
+            let mut choices = BTreeSet::new();
+            if let Some(key) = key {
+                dependencies.keys.push(key);
+                keys.insert(key);
+            }
+            for input in inputs.rev() {
+                let nested = self.recipe_dependencies(&input)?;
+                dependencies.keys.extend(nested.keys.iter().copied().filter(|id| keys.insert(*id)));
+                dependencies.choices.extend(nested.choices.iter().copied().filter(|id| choices.insert(*id)));
+            }
         }
-        for input in inputs.rev() {
-            functions.extend(self.inverse_functions(&input)?.iter().copied()
-                .filter(|function| seen.insert(*function)));
+        Ok(entry.recipe_dependencies.get_or_init(|| std::sync::Arc::new(dependencies)).clone())
+    }
+
+    pub(crate) fn recipe_alternatives(&self, cell: &CellId) -> Result<Vec<CellId>> {
+        let entry = self.require_cell(cell)?;
+        if !matches!(entry.formula.operation, Operation::ImplementationChoice) {
+            return Err("expected a choice of physical implementations".into());
         }
-        let functions: std::sync::Arc<[CellId]> = functions.into();
-        let _ = entry.inverse_functions.set(functions.clone());
-        Ok(functions)
+        let alternatives = recipe_inputs(&entry).1.collect::<Vec<_>>();
+        if alternatives.is_empty() || alternatives.len() != entry.formula.inputs.len() {
+            return Err("physical choice requires a nonempty list of implementation cells".into());
+        }
+        Ok(alternatives)
     }
 
     fn physical_recovery_lookups(
@@ -1464,7 +1546,7 @@ impl Store {
                     // Name the missing premise at its use site, only on a failure.
                     for field in scope.reads.iter().flat_map(|read| &read.fields) {
                         let Some(cell) = &field.cell else { continue };
-                        if self.inverse_functions(&cell.cell(self)?)?.contains(&function) {
+                        if self.recipe_dependencies(&cell.cell(self)?)?.keys.contains(&function) {
                             return Err(format!("{}: {error}", field.subject).into());
                         }
                     }
@@ -1508,17 +1590,6 @@ impl Store {
         Ok(cells)
     }
 
-    /// The implementation cell of every property one read recovers.
-    pub(crate) fn recovery_fields(&self, read: &RecoveryRead) -> Result<BTreeMap<String, CellId>> {
-        let mut fields = BTreeMap::new();
-        for field in &read.fields {
-            if let Some(cell) = &field.cell {
-                fields.insert(field.field.clone(), cell.cell(self)?);
-            }
-        }
-        Ok(fields)
-    }
-
     pub(crate) fn physical_validate_recovery_inputs(&self, recovery: &Recovery) -> Result<()> {
         self.require_sources(recovery, recovery.role.max_lag())
     }
@@ -1560,29 +1631,29 @@ impl Store {
                 );
             }
         }
-        // The recipes of each read, built once: a property looks them up.
-        let reads = recovery
-            .reads
-            .iter()
-            .map(|read| Ok((read.kind, self.recovery_fields(read)?)))
-            .collect::<Result<Vec<_>>>()?;
+        // Validate every alternative, even when it shares a read and field
+        // with another one. Build the index once for the whole target view.
+        let mut fields = BTreeMap::<&str, Vec<_>>::new();
+        for read in &recovery.reads {
+            for field in &read.fields {
+                if let Some(cell) = &field.cell {
+                    fields.entry(&field.field).or_default().push((read.kind, cell.cell(self)?));
+                }
+            }
+        }
         for (name, cell) in target {
-            let recipes = reads
-                .iter()
-                .filter_map(|(kind, fields)| Some((*kind, fields.get(&name)?)))
-                .collect::<Vec<_>>();
-            if recipes.is_empty() {
+            let Some(recipes) = fields.get(name.as_str()) else {
                 if recovery.is_automatic() && name != recovery.identity {
                     continue;
                 }
                 return Err(format!("recovery is missing promised property {name}").into());
-            }
+            };
             // The fact of a union of bases, recovered through its branch keys.
             if matches!(self.require_result(&cell)?.value, Value::Set { .. }) {
                 continue;
             }
             for (kind, source) in recipes {
-                self.validate_recipe_type(recovery, &name, &cell, kind, source)?;
+                self.validate_recipe_type(recovery, &name, &cell, *kind, source)?;
             }
         }
         Ok(())

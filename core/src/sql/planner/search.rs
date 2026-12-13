@@ -672,7 +672,7 @@ mod tests {
     }
 
     #[test]
-    fn recipe_order_is_stable_across_all_six_families() {
+    fn recipe_order_is_stable_across_choice_families() {
         use super::super::materializations::Want;
         use crate::storage::CellId;
         let cell = CellId::fixture("f");
@@ -703,13 +703,88 @@ mod tests {
                 ChoiceKey::Supplier("s".into(), Want::Cell(cell)),
                 variants(2),
             ),
+            (
+                ChoiceKey::Recipe("r".into(), Want::Field("x".into()), 0),
+                Alternatives::Recipes(vec![cell]),
+            ),
+            (
+                ChoiceKey::Component(cell),
+                Alternatives::Recipes(vec![cell]),
+            ),
         ];
         assert!(choices.windows(2).all(|pair| pair[0].0 < pair[1].0));
         let mut trial = Trial::default();
         for (key, options) in choices {
             assert_eq!(trial.choose(key, options).unwrap(), 0);
         }
-        assert_eq!(trial.path.len(), 8);
+        assert_eq!(trial.path.len(), 10);
+    }
+
+    #[test]
+    fn a_single_read_branches_only_on_distinct_recipes_and_replays_its_choice() {
+        use super::super::materializations::Want;
+        use crate::storage::CellId;
+        let store = Store::memory().unwrap();
+        let request = request(&store, 1000);
+        let id = CellId::fixture("Deal.buyer.id");
+        let alt = CellId::fixture("Deal.buyer.alternate");
+        let want = Want::Field("buyer".into());
+        let choose = |context: &Attempt<'_>, site, recipes: &[CellId]| {
+            context
+                .choose_recipe(
+                    || ChoiceKey::Recipe("deals".into(), want.clone(), site),
+                    recipes.iter().copied().map(Ok),
+                )
+                .unwrap()
+        };
+        let site = 0;
+        let single = Attempt::new(request, Some(Trial::default()));
+        assert_eq!(choose(&single, site, &[id]), Some(id));
+        assert_eq!(choose(&single, site, &[id, id]), Some(id));
+        assert!(single.into_trial().path.is_empty());
+
+        let mut frontier = Frontier::default();
+        let first = Attempt::new(request, Some(Trial::default()));
+        assert_eq!(choose(&first, site, &[id, id, alt]), Some(id));
+        assert!(frontier.expand(first.into_trial()));
+        assert_eq!(frontier.pending, 1);
+        let second = Attempt::new(request, Some(frontier.next().unwrap()));
+        assert_eq!(choose(&second, site, &[id, alt]), Some(alt));
+        assert_eq!(choose(&second, site, &[id, alt]), Some(alt));
+        assert!(frontier.expand(second.into_trial()));
+        assert!(frontier.next().is_none());
+    }
+
+    #[test]
+    fn independent_components_can_mix_keys_without_prebuilding_a_product() {
+        use crate::storage::CellId;
+        let store = Store::memory().unwrap();
+        let request = request(&store, 1000);
+        let id = CellId::fixture("id");
+        let alt = CellId::fixture("alternate");
+        let mut frontier = Frontier::default();
+        let mut plans = BTreeSet::new();
+        let mut trial = Trial::default();
+        loop {
+            let context = Attempt::new(request, Some(trial));
+            let component = |choice| {
+                context
+                    .choose_recipe(
+                        || ChoiceKey::Component(choice),
+                        [Ok(id), Ok(alt)].into_iter(),
+                    )
+                    .unwrap()
+                    .unwrap()
+            };
+            let left = component(CellId::fixture("left"));
+            let right = component(CellId::fixture("right"));
+            assert_eq!(component(CellId::fixture("left")), left);
+            assert!(plans.insert((left, right)));
+            assert!(frontier.expand(context.into_trial()));
+            let Some(next) = frontier.next() else { break };
+            trial = next;
+        }
+        assert_eq!(plans.len(), 4);
     }
 
     #[test]

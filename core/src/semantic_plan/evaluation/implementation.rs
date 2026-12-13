@@ -31,6 +31,48 @@ impl Evaluator {
             value.validate_inputs(&formula)?;
             Ok((cell.clone(), value))
         };
+        if matches!(formula.operation, Operation::ImplementationChoice) {
+            if formula.inputs.len() < 2
+                || !formula.inputs.iter().all(|i| matches!(i, CellInput::Cell(_)))
+            {
+                return Err(crate::CoreError::Internal(
+                    "implementation choice needs at least two recipes".into(),
+                ));
+            }
+            let recipe = |index, fetch: &mut dyn crate::storage::ReadCells| {
+                let (id, value) = input(index, fetch)?;
+                match (value.value, value.r#type) {
+                    (Value::Metric(plan), StaticType::Metric(dtype)) => Ok((id, plan, dtype)),
+                    (Value::Error(cause), _) => Err(crate::CoreError::from(cause)),
+                    _ => Err(crate::CoreError::Internal(
+                        "implementation choice needs metric recipes".into(),
+                    )),
+                }
+            };
+            let (first, mut plan, mut dtype) = recipe(0, fetch)?;
+            let source = source::for_cell(&first, fetch)?;
+            let mut alternatives = Vec::with_capacity(formula.inputs.len());
+            alternatives.push(first);
+            for index in 1..formula.inputs.len() {
+                let (id, other, typed) = recipe(index, fetch)?;
+                if source.id() != source::for_cell(&id, fetch)?.id()
+                    || dtype.domain != typed.domain
+                    || plan.shape != other.shape
+                {
+                    return Err(crate::CoreError::Internal(
+                        "implementation choice requires the same row and shape".into(),
+                    ));
+                }
+                dtype.result = dtype.result.join(&typed.result)?;
+                plan.properties.nullable |= other.properties.nullable;
+                plan.unique &= other.unique;
+                alternatives.push(id);
+            }
+            // The common source uses a direct edge. It does not select a value.
+            plan.source = Source::Input(first);
+            plan.expression = Expr::ImplementationChoice(alternatives);
+            return Completed::new(Value::Metric(plan), StaticType::Metric(dtype));
+        }
         if let Operation::ImplementationRepresentation {
             table, key, catalog_rows, unused, optional, ..
         } = &formula.operation

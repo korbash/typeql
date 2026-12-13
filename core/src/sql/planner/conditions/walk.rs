@@ -279,6 +279,20 @@ fn demand_measures(demand: &mut Demand, read: &BTreeMap<CellId, Want>) {
     }
 }
 
+impl super::super::recoveries::PathRecords for Walk<'_> {
+    type Error = crate::CoreError;
+
+    fn overlay(&self) -> CellOverlay<'_> {
+        CellOverlay { store: self.store, local: &*self.cells }
+    }
+
+    fn stored_path(&mut self, population: &str, path: &[CellId]) -> Result<Option<(String, CellId)>> {
+        let Some(record) = self.record(population)? else { return Ok(None) };
+        let found = record.index.stored_path(path, self.store, self.cells, self.evaluator)?;
+        Ok(found.map(|key| (record.binding.clone(), key)))
+    }
+}
+
 impl Walk<'_> {
     /// The root rows with the displayed columns and the display formulas:
     /// the row formula on the root rows, those of types on facts found
@@ -681,6 +695,11 @@ impl Walk<'_> {
             if self.demand_stored(cell, &formula, &plan.source, context)? {
                 return Ok(());
             }
+            let attempt = self.attempt;
+            if let Some(path) = attempt.stored_continuation(*cell, &formula, &plan.expression, self)? {
+                self.visit(&path.receiver, context)?;
+                return self.visit(&path.function, None);
+            }
         }
         match &value.value {
             Plan::Metric(plan) => match &plan.source {
@@ -770,6 +789,10 @@ impl Walk<'_> {
     fn expression(&mut self, formula: &CellFormula, expr: &Expr, context: Option<usize>) -> Result<()> {
         match expr {
             Expr::Input(cell) => self.visit(cell, context),
+            // Physical dependencies belong to reference_keys after the
+            // supplier is known. Visiting every alternative would demand
+            // inverse keys the selected implementation does not read.
+            Expr::ImplementationChoice(_) => Ok(()),
             Expr::Apply { function, receiver } => self.apply(function, receiver, context),
             Expr::Lookup { function, receiver, lookup } => {
                 self.visit(receiver, context)?;

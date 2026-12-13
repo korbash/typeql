@@ -17,7 +17,14 @@ pub(crate) struct Untrusted {
     pub columns: BTreeMap<String, crate::semantic_plan::Type>,
     /// Read the rows whose whole scalar key is NULL as well (`fact_key`).
     pub null_keys: bool,
-    pub(in crate::sql) links: BTreeMap<CellId, CheckedLookup>,
+    pub(in crate::sql) links: BTreeMap<CellId, CheckedValue>,
+}
+
+#[derive(Clone)]
+pub(in crate::sql) enum CheckedValue {
+    Direct(CellId),
+    Valid,
+    Lookup(CheckedLookup),
 }
 
 #[derive(Clone)]
@@ -33,8 +40,11 @@ impl Planner<'_> {
     /// value. Request its validity separately, even for NULL-valued results.
     pub(super) fn linked_scalar(&mut self, id: &CellId, rows: RowsId) -> Result<Option<Value>> {
         use crate::sql::relation::Lookup;
-        let Some(link) = self.untrusted.and_then(|pin| pin.links.get(id)).cloned() else {
-            return Ok(None);
+        let link = match self.untrusted.and_then(|pin| pin.links.get(id)).cloned() {
+            None => return Ok(None),
+            Some(CheckedValue::Direct(cell)) => return self.cell(&cell, rows).map(Some),
+            Some(CheckedValue::Valid) => return Ok(Some(Value::plain(Sql::bool(true)))),
+            Some(CheckedValue::Lookup(link)) => link,
         };
         let probe = self.cell(&link.probe, rows)?.sql;
         if link.key != probe.physical() {
@@ -57,6 +67,11 @@ impl Planner<'_> {
 }
 
 impl Untrusted {
+    pub(in crate::sql) fn direct(&mut self, cell: CellId, fields: (CellId, CellId)) {
+        self.links.insert(fields.0, CheckedValue::Direct(cell));
+        self.links.insert(fields.1, CheckedValue::Valid);
+    }
+
     pub(in crate::sql) fn link(
         &mut self,
         probe: CellId,
@@ -71,13 +86,14 @@ impl Untrusted {
             key,
             value: Some(value),
         };
-        self.links.insert(fields.0, lookup.clone());
+        self.links
+            .insert(fields.0, CheckedValue::Lookup(lookup.clone()));
         self.links.insert(
             fields.1,
-            CheckedLookup {
+            CheckedValue::Lookup(CheckedLookup {
                 value: None,
                 ..lookup
-            },
+            }),
         );
     }
 

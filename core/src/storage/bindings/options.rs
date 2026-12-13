@@ -12,7 +12,7 @@ pub(crate) enum RecoveryGoal<'a> {
 
 /// `index` belongs to this particular record (after any filtering).
 /// `cell` is the implementation, or the population for enumeration.
-/// Inverse key dependencies are those of this cell (`inverse_functions`).
+/// This cell's mandatory keys and nested choices come from `recipe_dependencies`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecoveryOption<'a> {
     pub index: usize,
@@ -21,8 +21,8 @@ pub(crate) struct RecoveryOption<'a> {
 }
 
 impl Recovery {
-    /// At most one executable recipe per read, in record order. Metadata
-    /// about a stored equation alone cannot supply its value.
+    /// Distinct executable recipes in read order. The population is shared
+    /// by all implementations on one read. An equation alone supplies no value.
     pub(crate) fn options<'a>(
         &'a self,
         goal: RecoveryGoal<'a>,
@@ -36,6 +36,7 @@ impl Recovery {
             RecoveryGoal::Formula(key) => Some(self.stored_recipes(key)),
             _ => None,
         };
+        let mut seen = std::collections::BTreeSet::new();
         facts
             .into_iter()
             .flatten()
@@ -52,6 +53,7 @@ impl Recovery {
                     .flatten()
                     .filter_map(|(index, formula)| Some((index, formula.cell.as_ref()?))),
             )
+            .filter(move |&(index, cell)| seen.insert((index, &cell.0)))
             .map(move |(index, cell)| RecoveryOption {
                 index,
                 read: &self.reads[index],
@@ -106,7 +108,13 @@ mod tests {
                     cell: (kind != ReadKind::Optional).then(|| cell("buyer")),
                 }],
             });
-            for slot in ["COUNTRY", "DUPLICATE"] {
+            let fields = &mut record.reads[index].fields;
+            let mut alternate = fields[0].clone();
+            alternate.keys = vec!["User.alternate".into()];
+            alternate.columns = vec!["ALT_ID".into()];
+            alternate.cell = Some(cell("alternate"));
+            fields.push(alternate);
+            for slot in ["COUNTRY", "COUNTRY_ALT", "DUPLICATE"] {
                 record.stored.push(StoredFormula {
                     formula: key,
                     table: name.into(),
@@ -114,7 +122,8 @@ mod tests {
                     kind,
                     subject: "buyer.country".into(),
                     read: Some(index),
-                    cell: (kind != ReadKind::Part).then(|| cell(slot)),
+                    cell: (kind != ReadKind::Part)
+                        .then(|| cell(if slot == "DUPLICATE" { "COUNTRY" } else { slot })),
                     rule: "direct".into(),
                     field: None,
                 });
@@ -133,15 +142,20 @@ mod tests {
         assert_eq!(
             describe(RecoveryGoal::Field("buyer")),
             [
+                (0, ReadKind::Optional, cell("alternate")),
                 (1, ReadKind::Part, cell("buyer")),
-                (2, ReadKind::Whole, cell("buyer"))
+                (1, ReadKind::Part, cell("alternate")),
+                (2, ReadKind::Whole, cell("buyer")),
+                (2, ReadKind::Whole, cell("alternate"))
             ]
         );
         assert_eq!(
             describe(RecoveryGoal::Formula(&key)),
             [
                 (0, ReadKind::Optional, cell("COUNTRY")),
-                (2, ReadKind::Whole, cell("COUNTRY"))
+                (0, ReadKind::Optional, cell("COUNTRY_ALT")),
+                (2, ReadKind::Whole, cell("COUNTRY")),
+                (2, ReadKind::Whole, cell("COUNTRY_ALT"))
             ]
         );
         assert!(describe(RecoveryGoal::Field("country")).is_empty());
