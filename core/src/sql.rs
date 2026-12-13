@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod data_tests;
 pub(crate) mod planner;
+pub(crate) mod refresh_integrity;
 mod relation;
 pub(crate) mod scalar;
 #[cfg(test)]

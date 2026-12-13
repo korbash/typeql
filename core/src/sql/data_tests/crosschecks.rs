@@ -5,7 +5,7 @@ use crate::formula::Operator;
 use crate::sql::relation::{self, Binary, JoinClause, JoinKey};
 use crate::CoreError;
 
-mod consistency;
+pub(in crate::sql) mod consistency;
 pub(crate) use consistency::reference_consistency;
 pub(in crate::sql) type Ctes = Vec<(String, Query)>;
 
@@ -286,7 +286,7 @@ pub(crate) enum Comparison<'a> {
     Coverage,
 }
 
-fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
+pub(in crate::sql) fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
     let probe = actual.value_at("a")?;
     let (target_column, _) = image
         .value

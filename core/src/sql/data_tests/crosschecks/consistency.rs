@@ -5,7 +5,7 @@ use crate::storage::bindings::equations::Equation;
 /// Group the lookup side only. A missing group gives a NULL count on the
 /// left join. MIN recovers each identity component for singleton groups;
 /// every other cardinality is itself a violation.
-pub(super) fn lookup(ctes: &mut Ctes, image: &Rows) -> Result<RelationRef> {
+pub(in crate::sql) fn lookup(ctes: &mut Ctes, image: &Rows) -> Result<RelationRef> {
     let probe = image.value_at("s")?;
     let mut columns = vec![
         probe.clone().aliased("lookup_value"),
@@ -40,7 +40,7 @@ pub(crate) fn reference_consistency(
     })
 }
 
-fn violations(
+pub(in crate::sql) fn violations(
     store: &Store,
     ctes: &mut Ctes,
     actual: &TestRelation<'_>,
