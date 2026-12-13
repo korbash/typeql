@@ -20,22 +20,46 @@ impl Store {
     /// in stored recipes are positions in the original ordered list of reads.
     pub(crate) fn recovery_for_lag(
         &self,
+        recovery: Recovery,
+        max_lag: Option<u64>,
+    ) -> Result<(Option<Recovery>, Vec<String>)> {
+        self.recovery_for_reads(recovery, max_lag, None)
+    }
+
+    /// Apply physical restrictions together, before renumbering recipes.
+    pub(crate) fn recovery_for_reads(
+        &self,
         mut recovery: Recovery,
         max_lag: Option<u64>,
+        independent: Option<&dyn Fn(&Representation) -> bool>,
     ) -> Result<(Option<Recovery>, Vec<String>)> {
         let mut excluded = Vec::new();
         if !recovery.is_automatic() {
             return Ok((None, excluded));
         }
-        if max_lag.is_some() {
+        if independent.is_some() {
+            // Re-resolve inverse keys under the same restriction. A stored
+            // proof can include a different implementation of the key.
+            recovery.lookups.clear();
+        }
+        if max_lag.is_some() || independent.is_some() {
             let mut eligible = BTreeSet::new();
             for (name, binding) in &recovery.sources {
                 crate::interrupt::check()?;
-                if self.source_meets_lag(binding, max_lag) {
-                    eligible.insert(binding.clone());
-                } else {
+                if max_lag.is_some() && !self.source_meets_lag(binding, max_lag) {
                     excluded.push(name.clone());
+                    continue;
                 }
+                if let Some(allowed) = independent {
+                    if self.map_physical_binding(binding, |row| match &row.contract {
+                        Contract::Representation(table) => allowed(table),
+                        Contract::Recovery(_) => false,
+                    }) != Some(true)
+                    {
+                        continue;
+                    }
+                }
+                eligible.insert(binding.clone());
             }
             if recovery
                 .parts
@@ -167,6 +191,11 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
     assert_eq!(excluded, ["catalog", "daily"]);
     let fresh = fresh.unwrap();
     assert_eq!(fresh.reads.len(), 2);
+    let independent = |table: &Representation| table.name != "daily";
+    let (filtered, excluded) =
+        store.recovery_for_reads(record.clone(), Some(86400), Some(&independent))?;
+    assert_eq!(excluded, ["catalog"]);
+    assert_eq!(filtered, Some(fresh.clone()));
     let recipes = fresh
         .stored_recipes(&formula)
         .map(|(i, entry)| {
@@ -206,6 +235,14 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
         .recovery_for_lag(record.clone(), Some(900))?
         .0
         .is_none());
+    assert!(store
+        .recovery_for_reads(record.clone(), None, Some(&independent))?
+        .0
+        .is_none());
+    assert!(store
+        .recovery_for_reads(record.clone(), None, Some(&|_| true))?
+        .0
+        .is_some());
     assert!(store.recovery_for_lag(record, Some(86400))?.0.is_some());
     Ok(())
 }

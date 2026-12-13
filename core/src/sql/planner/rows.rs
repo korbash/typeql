@@ -1358,6 +1358,13 @@ impl Planner<'_> {
         let Contract::Representation(source) = checked.contract else {
             return defect("implementation read is not a representation");
         };
+        if self.attempt.independent.is_some_and(|allowed| !allowed.permits(&source)) {
+            return Err(super::Failure::NoStorage {
+                message: format!("excluded refresh source {}", source.name),
+                population: source.name,
+                definition: None,
+            });
+        }
         // Also guard terminal reads discovered outside the demand pass.
         // Validation reads exactly one specified physical publication.
         if self.untrusted.is_some_and(|test| test.binding != binding) {

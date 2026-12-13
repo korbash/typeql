@@ -46,6 +46,8 @@ impl<'a> Request<'a> {
 
 pub(super) struct Attempt<'a> {
     pub request: Request<'a>,
+    /// Request-local exclusion, including dependencies of the refresh target.
+    pub independent: Option<&'a super::refresh_reads::Independent>,
     pub recoveries: RefCell<QueryRecoveries>,
     trial: Option<RefCell<Trial>>,
 }
@@ -54,6 +56,7 @@ impl<'a> Attempt<'a> {
     pub fn new(request: Request<'a>, trial: Option<Trial>) -> Self {
         Self {
             request,
+            independent: None,
             recoveries: Default::default(),
             trial: trial.map(RefCell::new),
         }

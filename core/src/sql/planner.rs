@@ -26,6 +26,7 @@ mod parts;
 mod pipeline;
 mod reads;
 mod recoveries;
+pub(crate) mod refresh_reads;
 mod search;
 pub(crate) use recoveries::QueryRecoveries;
 mod reuse;
@@ -185,10 +186,27 @@ fn compile_attempt(
     projection: &LocalCells,
     mode: materializations::Mode,
 ) -> Result<reuse::Plan> {
+    with_decisions(attempt, view.root, view.columns, formulas, projection, mode,
+        |temporary, reader_conditions, decisions| {
+            plan(attempt, temporary, formulas, reader_conditions, decisions, view, display_error.clone())
+        })
+}
+
+/// A formula projection and a display share reader discovery, storage
+/// selection and the retry boundary. Only their output contracts differ.
+fn with_decisions<T>(
+    attempt: &Attempt<'_>,
+    root: &CellId,
+    columns: &[(String, Option<CellId>)],
+    formulas: &DisplayFormulas,
+    projection: &LocalCells,
+    mode: materializations::Mode,
+    mut build: impl FnMut(&LocalCells, &HashMap<scope::StageInput, conditions::Restricted>,
+        &materializations::Decisions) -> Result<T>,
+) -> Result<T> {
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole or adds a previously unseen measure.
-    let View { root, columns, .. } = *view;
     attempt.with_readers(|whole, late| {
         // Share the projection's immutable cells. Synthetic reader conditions
         // belong to this attempt, including when a stage becomes whole.
@@ -217,7 +235,7 @@ fn compile_attempt(
             attempt.recoveries.borrow_mut().probe(&decisions);
         }
         drop(choice_phase);
-        plan(attempt, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone())
+        build(temporary, &reader_conditions, &decisions)
     })
 }
 

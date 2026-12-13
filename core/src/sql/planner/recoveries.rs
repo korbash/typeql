@@ -128,7 +128,12 @@ impl Attempt<'_> {
         let store = self.store();
         let mut eligible = Vec::new();
         for (binding, recovery) in store.recovery_candidates(population, false)? {
-            let (record, excluded) = store.recovery_for_lag(recovery, store.query_max_lag)?;
+            let (record, excluded) = match self.independent {
+                None => store.recovery_for_lag(recovery, store.query_max_lag)?,
+                Some(allowed) => store.recovery_for_reads(
+                    recovery, store.query_max_lag, Some(&|source| allowed.permits(source)),
+                )?,
+            };
             self.excluded_lag(excluded);
             if let Some(record) = record {
                 eligible.push((binding, record));
@@ -319,7 +324,7 @@ impl QueryRecoveries {
         };
     }
 
-    fn retry(&mut self, successful: bool) -> bool {
+    pub(super) fn retry(&mut self, successful: bool) -> bool {
         if successful {
             self.failed_recipe = None;
         }

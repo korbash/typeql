@@ -1,0 +1,388 @@
+//! Formula inputs of a refresh. Recovery and scalar translation are shared
+//! with ordinary queries. A snapshot only constrains the physical reads.
+use super::{layout, Attempt, DisplayFormulas, Failure, Planner};
+use crate::{
+    semantic_plan::{values::StaticType, Type},
+    sql::{
+        relation::{self, From, Query, RelationRef, Select},
+        scalar, PhysicalType, Result, Sql,
+    },
+    storage::{
+        bindings::{constraints, Representation},
+        CellFormula, CellId, CellOverlay, LocalCells, ReadCells, Store,
+    },
+    CoreError,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod restrict;
+#[cfg(test)]
+pub(in crate::sql) mod tests;
+
+type Column = (String, CellId, PhysicalType);
+type Ctes = Vec<(String, Query)>;
+
+/// One side of a refresh, keyed by physical scan addresses. Dependencies
+/// are those of the selected upstream implementations on this boundary.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RefreshReads {
+    pub target: String,
+    /// Once the executor supplies snapshots, only these inputs are
+    /// available, even for a narrower projection of a single slot.
+    pub(in crate::sql) pins: BTreeMap<String, RelationRef>,
+    pub dependencies: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::sql) struct Candidates {
+    pub relation: RelationRef,
+    /// Ordered names in both the key relation and the requested projection.
+    pub keys: Vec<String>,
+}
+
+impl RefreshReads {
+    pub(crate) fn new(target: String) -> Self {
+        Self {
+            target,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn pin(&mut self, scan: &str, address: &str) -> Result<()> {
+        if [scan, address].iter().any(|name| {
+            name.split('.')
+                .any(|part| part.is_empty() || part.chars().any(char::is_control))
+        }) || self.pins.contains_key(scan)
+        {
+            return Err(format!("invalid or repeated refresh input {scan}").into());
+        }
+        self.pins
+            .insert(scan.to_owned(), RelationRef::Table(address.to_owned()));
+        Ok(())
+    }
+}
+
+/// Exclude the address itself, aliases of that scan and any physical
+/// implementation reached through it. Uppercase matches ReadConstraint's
+/// conservative case-insensitive exclusion across component splits.
+pub(super) struct Independent {
+    denied: BTreeSet<String>,
+    available: BTreeSet<String>,
+}
+
+impl Independent {
+    fn new(reads: &RefreshReads) -> Result<Self> {
+        if reads.target.is_empty() {
+            return Err("missing physical refresh target".into());
+        }
+        // A request-local traversal, as for CTE dependency ordering.
+        // No physical edges are retained in the semantic store.
+        let mut consumers = BTreeMap::<String, Vec<String>>::new();
+        for (output, inputs) in &reads.dependencies {
+            for input in inputs {
+                crate::interrupt::planning_charge(1)?;
+                consumers
+                    .entry(input.to_ascii_uppercase())
+                    .or_default()
+                    .push(output.to_ascii_uppercase());
+            }
+        }
+        for (scan, input) in &reads.pins {
+            if let RelationRef::Table(name) = input {
+                consumers
+                    .entry(name.to_ascii_uppercase())
+                    .or_default()
+                    .push(scan.to_ascii_uppercase());
+            }
+        }
+        let mut pending = vec![reads.target.to_ascii_uppercase()];
+        let mut denied = BTreeSet::new();
+        while let Some(scan) = pending.pop() {
+            crate::interrupt::planning_charge(1)?;
+            if let Some(children) = consumers.remove(&scan) {
+                pending.extend(children);
+            }
+            denied.insert(scan);
+        }
+        Ok(Self {
+            denied,
+            available: reads.pins.keys().cloned().collect(),
+        })
+    }
+
+    fn allows(&self, scan: &str) -> bool {
+        !self.denied.contains(&scan.to_ascii_uppercase())
+    }
+
+    fn available(&self, scan: &str) -> bool {
+        self.allows(scan) && (self.available.is_empty() || self.available.contains(scan))
+    }
+
+    pub(super) fn permits(&self, source: &Representation) -> bool {
+        source.storage.table().is_none_or(|(database, table)| {
+            let scan = constraints::scan(database, table);
+            self.available(&scan)
+        })
+    }
+
+    fn attempt<'a>(&'a self, store: &'a Store) -> Attempt<'a> {
+        let mut attempt = Attempt::direct(store);
+        attempt.independent = Some(self);
+        attempt
+    }
+}
+
+/// Total injective scalar identity of a nominal population (including a
+/// filter of it). Use the same metric application for both boundaries.
+pub(crate) fn identity(
+    store: &Store,
+    temporary: &mut LocalCells,
+    root: &CellId,
+    reads: &RefreshReads,
+) -> Result<Option<(CellId, PhysicalType)>> {
+    let independent = Independent::new(reads)?;
+    let attempt = independent.attempt(store);
+    let mut fetch = CellOverlay {
+        store,
+        local: temporary,
+    };
+    let StaticType::Set(dtype) = fetch.read(root)?.1.r#type else {
+        return Ok(None);
+    };
+    let Some((metric, key)) = layout::reference_key_metric(&attempt, &dtype)? else {
+        return Ok(None);
+    };
+    let carrier = PhysicalType::logical(&key)?;
+    if carrier == PhysicalType::Variant {
+        return Ok(None);
+    }
+    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let (application, _) = store.temporary_cell(
+        &mut evaluator,
+        temporary,
+        CellFormula::application(*root, metric),
+    )?;
+    Ok(Some((application, carrier)))
+}
+
+struct Projection {
+    ctes: Ctes,
+    query: Query,
+    scans: BTreeSet<String>,
+}
+
+/// Original physical input addresses, before substituting the pinned
+/// relations. Unused alternatives and bypassed formulas are absent.
+pub(crate) fn sources(
+    store: &Store,
+    temporary: &LocalCells,
+    root: &CellId,
+    columns: &[Column],
+    reads: &RefreshReads,
+) -> Result<Vec<String>> {
+    relation::with_interning(|| {
+        let independent = Independent::new(reads)?;
+        let projected = compile(store, temporary, root, columns, reads, &independent)?;
+        Ok(projected.scans.into_iter().collect())
+    })
+}
+
+/// Append a raw formula projection to the caller's relational DAG. The
+/// caller keeps one relation::with_interning scope for all its operations.
+pub(in crate::sql) fn project(
+    store: &Store,
+    temporary: &LocalCells,
+    root: &CellId,
+    columns: &[Column],
+    reads: &RefreshReads,
+    candidates: Option<&Candidates>,
+    ctes: &mut Ctes,
+) -> Result<RelationRef> {
+    let independent = Independent::new(reads)?;
+    let plan = compile(store, temporary, root, columns, reads, &independent)?;
+    for scan in &plan.scans {
+        if let Some(pin) = reads.pins.get(scan) {
+            check_pin(pin, ctes, &independent)?;
+        }
+    }
+    let mut names = BTreeMap::new();
+    let map = |query: Query, names: &BTreeMap<String, RelationRef>| {
+        let query = query.map_ctes(&|id| names.get(id).cloned());
+        if reads.pins.is_empty() {
+            return query;
+        }
+        // Physical reads are separate leaf selects through flat lowering.
+        // Substitution preserves the scan alias and every key/filter guard.
+        query.map_selects(&mut |mut select| {
+            if let Some(From { relation, .. }) = &mut select.from {
+                if let RelationRef::Table(name) = relation {
+                    if let Some(pin) = reads.pins.get(name) {
+                        *relation = pin.clone();
+                    }
+                }
+            }
+            select
+        })
+    };
+    let restricted = candidates
+        .map(|keys| restrict::keys(ctes, keys, columns))
+        .transpose()?;
+    let start = ctes.len();
+    for (name, body) in plan.ctes {
+        let input = append(ctes, map(body, &names));
+        names.insert(name, input);
+    }
+    let mut query = map(plan.query, &names);
+    if let Some(keys) = restricted {
+        query = restrict::apply(ctes, start, query, &keys, columns)?;
+    }
+    Ok(append(ctes, query))
+}
+
+fn append(ctes: &mut Ctes, query: Query) -> RelationRef {
+    let name = format!("__refresh_input_{}", ctes.len());
+    ctes.push((name.clone(), query));
+    RelationRef::Cte(name)
+}
+
+/// A prebuilt relation may be a normalized state, but never a read of
+/// the result under an intermediate name. Inspect only the pin's inputs.
+fn check_pin(pin: &RelationRef, ctes: &Ctes, independent: &Independent) -> Result<()> {
+    let mut pending = match pin {
+        RelationRef::Table(scan) if independent.allows(scan) => return Ok(()),
+        RelationRef::Cte(name) => BTreeSet::from([name.clone()]),
+        _ => {
+            return Err(CoreError::UnavailableReference(
+                "invalid refresh input pin".into(),
+            ))
+        }
+    };
+    for (name, query) in ctes.iter().rev() {
+        if !pending.remove(name) {
+            continue;
+        }
+        let mut denied = None;
+        query.visit_tables(&mut |scan| {
+            if !independent.allows(scan) {
+                denied = Some(scan.to_owned());
+            }
+        });
+        if let Some(scan) = denied {
+            return Err(CoreError::UnavailableReference(format!(
+                "excluded pinned input {scan}"
+            )));
+        }
+        query.visit_inputs(&mut |name| {
+            pending.insert(name.to_owned());
+        });
+    }
+    if let Some(name) = pending.first() {
+        return Err(CoreError::UnavailableReference(format!(
+            "unresolved refresh input {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn compile(
+    store: &Store,
+    temporary: &LocalCells,
+    root: &CellId,
+    columns: &[Column],
+    reads: &RefreshReads,
+    independent: &Independent,
+) -> Result<Projection> {
+    let mut attempt = independent.attempt(store);
+    let demand: Vec<_> = columns
+        .iter()
+        .map(|(name, id, _)| (name.clone(), Some(*id)))
+        .collect();
+    let formulas = DisplayFormulas::default();
+    Type::with_proof_memo(|| loop {
+        let result = super::with_decisions(
+            &attempt,
+            root,
+            &demand,
+            &formulas,
+            temporary,
+            attempt.request.mode,
+            |local, conditions, decisions| {
+                let mut planner =
+                    super::planner(&attempt, local, &formulas, conditions, decisions, None)?;
+                let mut output = planner.raw_projection(root, columns)?;
+                let ctes = planner.finish(&mut output)?;
+                if !planner.parameters.is_empty() {
+                    return super::unsupported("a refresh formula requiring query parameters");
+                }
+                let roles = super::output_roles(&mut planner);
+                let (ctes, query) =
+                    relation::flat::normalize(&ctes, &output, &roles, &planner.layouts)?;
+                let mut scans = BTreeSet::new();
+                for body in ctes.iter().map(|(_, query)| query).chain([&query]) {
+                    body.visit_tables(&mut |name| {
+                        scans.insert(name.to_owned());
+                    });
+                }
+                if let Some(scan) = scans.iter().find(|scan| !independent.available(scan)) {
+                    return super::unsupported(format!("excluded refresh source {scan}"));
+                }
+                Ok(Projection { ctes, query, scans })
+            },
+        );
+        match result {
+            Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) => {
+                if !attempt.recoveries.get_mut().retry(false) {
+                    let slots = columns
+                        .iter()
+                        .map(|c| c.0.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(CoreError::UnavailableReference(format!(
+                        "no independent implementation of {} [{}]: {}",
+                        reads.target,
+                        slots,
+                        error.into_error()
+                    )));
+                }
+                crate::interrupt::planning_charge(1)?;
+            }
+            result => return result.map_err(Failure::into_error),
+        }
+    })
+}
+
+impl Planner<'_> {
+    /// Read precisely the requested formulas. No display formulas, string
+    /// conversions, implicit row labels or user-visible metric expansion.
+    fn raw_projection(&mut self, root: &CellId, columns: &[Column]) -> super::Result<Query> {
+        let mut parts = Vec::new();
+        for scope in self.populations(root)? {
+            let mut projection = Vec::new();
+            for (name, id, physical) in columns {
+                let value = self.cell(id, scope.rows)?;
+                let sql = self.on_population(value, &scope).sql;
+                let scalar = if *physical == PhysicalType::Variant {
+                    return super::unsupported(format!("non-scalar refresh column {name}"));
+                } else if layout::always_null(&sql) {
+                    scalar::typed_null(*physical)
+                } else if sql.physical() == *physical {
+                    sql
+                } else if sql.physical().common(*physical) == *physical {
+                    scalar::widen(&sql, sql.physical(), *physical)?
+                } else {
+                    return super::unsupported(format!("incompatible refresh column {name}"));
+                };
+                projection.push(scalar.aliased(name));
+            }
+            if projection.is_empty() {
+                projection.push(Sql::int(1).aliased("__row"));
+            }
+            parts.push(self.select(projection, scope)?);
+        }
+        match parts.len() {
+            0 => super::defect("refresh population without a typed scope"),
+            1 => Ok(parts.pop().expect("one part")),
+            _ => Ok(Query::union(parts, true)),
+        }
+    }
+}
