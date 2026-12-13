@@ -206,6 +206,18 @@ fn raw(
 // immutable receipts by exact generation and version. The current head maps
 // a physical address to its owner only, never to the desired historical cut.
 fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInput>> {
+    let mut evidence = BTreeMap::new();
+    collect_applied_inputs(db, r, &mut evidence)?;
+    Ok(evidence.into_values().collect())
+}
+
+/// All receipts in a release share one transaction and scope. Check each
+/// head against its own archive even when another head already used it.
+pub(super) fn collect_applied_inputs(
+    db: &Connection,
+    r: &RefreshReceipt,
+    evidence: &mut BTreeMap<Position, AppliedInput>,
+) -> Result<()> {
     let schema = quote(&r.publication.address.database);
     let mut statement = db.prepare(&format!(
         "SELECT p.receipt FROM {schema}._tq_heads h
@@ -213,13 +225,15 @@ fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInpu
              AND p.generation=? AND p.version=?
          WHERE h.address=?"
     ))?;
-    let mut evidence = Vec::new();
     for position in std::iter::once(&r.publication)
         .chain(&r.positions)
         .chain(&r.ancestors)
     {
         if position.address.database != r.publication.address.database {
             continue; // raw delivery
+        }
+        if position != &r.publication && evidence.contains_key(position) {
+            continue;
         }
         let stored: Option<Option<String>> = statement
             .query_row(
@@ -245,15 +259,17 @@ fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInpu
         if saved.publication != *position || saved.scope != r.scope || saved.version != VERSION {
             return Err(unavailable.into());
         }
-        evidence.push(AppliedInput {
-            publication: saved.publication,
-            definition: saved.definition,
-            positions: saved.positions,
-            read_equations: saved.read_equations,
-        });
+        evidence.insert(
+            position.clone(),
+            AppliedInput {
+                publication: saved.publication,
+                definition: saved.definition,
+                positions: saved.positions,
+                read_equations: saved.read_equations,
+            },
+        );
     }
-    evidence.sort_by(|a, b| a.publication.cmp(&b.publication));
-    Ok(evidence)
+    Ok(())
 }
 
 pub(super) fn managed(

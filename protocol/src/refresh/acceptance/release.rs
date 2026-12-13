@@ -23,14 +23,9 @@ pub struct ReleaseSnapshot {
     /// Content identity of the prepared tables in this access scope.
     pub pin: String,
     /// In request order, one cut per target. Independent cuts can lag.
-    pub heads: Vec<ReleaseHead>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReleaseHead {
-    pub receipt: RefreshReceipt,
-    /// As for a managed input at discovery, including the root publication.
+    pub heads: Vec<RefreshReceipt>,
+    /// One proof per managed position, including historical versions used
+    /// by lagging heads. Sorted by position for a stable release ID.
     pub publications: Vec<AppliedInput>,
 }
 
@@ -68,14 +63,25 @@ impl ReleaseRequest {
                 && snapshot.heads.len() == self.targets.len(),
             "release snapshot does not match the saved build, scope or target set",
         )?;
+        require(
+            snapshot
+                .publications
+                .windows(2)
+                .all(|p| p[0].publication < p[1].publication),
+            "duplicate or unordered release publications",
+        )?;
+        let available = snapshot
+            .publications
+            .iter()
+            .map(|p| (&p.publication, p))
+            .collect::<BTreeMap<_, _>>();
         let mut proofs = BTreeMap::new();
         let latest = self
             .targets
             .values()
-            .zip(snapshot.heads.iter().map(|h| &h.receipt.publication))
+            .zip(snapshot.heads.iter().map(|r| &r.publication))
             .collect::<BTreeMap<_, _>>();
-        for ((target, address), head) in self.targets.iter().zip(&snapshot.heads) {
-            let r = &head.receipt;
+        for ((target, address), r) in self.targets.iter().zip(&snapshot.heads) {
             require(
                 r.version == VERSION
                     && r.scope == self.scope
@@ -93,27 +99,32 @@ impl ReleaseRequest {
                 .cloned()
                 .collect::<Vec<_>>();
             unique_positions(&ancestors, address)?;
-            // Evidence in a different root cannot fill a hole in this cut.
-            let managed = ancestors
-                .iter()
-                .filter(|p| latest.contains_key(&p.address))
-                .count();
             require(
-                head.publications.len() == managed + 1 && ancestors.iter().all(|p| p.version > 0),
+                ancestors.iter().all(|p| p.version > 0),
                 "incomplete release publication lineage",
             )?;
-            validate_publications(
-                &r.publication,
-                &ancestors,
-                &r.definition,
-                &head.publications,
-                &mut proofs,
-            )?;
+            // Only the positions in this cut participate in its reachability
+            // proof. An ancestor at another version cannot fill a hole.
+            let cut = std::iter::once(&r.publication)
+                .chain(&ancestors)
+                .filter(|p| latest.contains_key(&p.address))
+                .map(|p| {
+                    available
+                        .get(p)
+                        .copied()
+                        .ok_or("missing release publication")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            validate_publications(&r.publication, &ancestors, &r.definition, cut, &mut proofs)?;
             require(
                 proofs[&r.publication].positions == r.positions,
                 "release head disagrees with its publication",
             )?;
         }
+        require(
+            proofs.len() == available.len(),
+            "unrelated release publication",
+        )?;
         for p in proofs.keys() {
             require(
                 latest.get(&p.address).is_some_and(|head| {

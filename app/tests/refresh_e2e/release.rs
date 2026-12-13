@@ -101,6 +101,61 @@ fn different_cuts_are_valid_but_a_new_head_or_changed_rows_invalidate_the_id() {
 }
 
 #[test]
+fn ordinary_readers_of_active_writers_must_fit_the_physical_columns() {
+    let model = example::model();
+    let users = model.split_once("shop.Deal =").unwrap().0;
+    let c = Case::new(users);
+    c.users(7..=8);
+    let definition = c.preview("USERS").definition;
+    for column in ["EXTRA", "updated_at"] {
+        c.revise(&format!(
+            r#"{users}
+User:declare("extra", tq.Integer)
+local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
+alias.ID = User.id
+alias.{column} = User.extra
+dwh.READ = alias
+"#
+        ));
+        // A valid ordinary reader neither claims ownership nor changes the writer.
+        assert_eq!(c.preview("USERS").definition, definition);
+        let output = inspect(&c, None);
+        assert!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{output:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(column),
+            "{output:?}"
+        );
+    }
+
+    let inputs = model.split_once("local Paid =").unwrap().0;
+    c.revise(inputs);
+    c.ingest(1, "snapshot", false, BEFORE);
+    let alias = |ty: &str| {
+        format!(
+            r#"{inputs}
+Deal:declare("also_amount", {ty})
+local alias = Deal:materialized_as{{database = "DWH", table = "deals"}}
+alias.id = Deal.id
+alias.amount = Deal.also_amount
+dwh.READ = alias
+"#
+        )
+    };
+    // The sample contains no NULL amounts. It still cannot guarantee a
+    // non-null physical slot to another publication.
+    for ty in ["tq.Number", "tq.String | nil"] {
+        c.revise(&alias(ty));
+        blocked(&c, None);
+    }
+    c.revise(&alias("tq.Number | nil"));
+    let ready = verified(&c, None, 2);
+    assert_eq!(verified(&c, Some(&ready), 2), ready);
+}
+
+#[test]
 fn retired_heads_cannot_return_as_unmanaged_aliases() {
     let c = initial();
     let model = example::model();

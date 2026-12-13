@@ -748,6 +748,76 @@ fn preview_does_not_require_comparing_discarded_keys() {
 }
 
 #[test]
+fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
+    let (_, old) = ingest();
+    let mut current = old.clone();
+    current.publication.version = 3;
+    current.positions[0].version = 3;
+    let derived = |name: &str, input: &RefreshReceipt| {
+        let mut r = input.clone();
+        r.definition.mode = Mode::Full;
+        r.definition.input = None;
+        r.definition.target = format!("dwh.{name}");
+        r.definition.address = address(name);
+        r.publication = position(name, 1);
+        r.positions = vec![input.publication.clone()];
+        r.ancestors = input.positions.clone();
+        r
+    };
+    let heads = vec![
+        current.clone(),
+        derived("Fast", &current),
+        derived("Slow", &old),
+    ];
+    let request = ReleaseRequest {
+        version: VERSION,
+        compiler: "engine".into(),
+        build: "build".into(),
+        scope: current.scope.clone(),
+        targets: heads
+            .iter()
+            .map(|r| (r.definition.target.clone(), r.publication.address.clone()))
+            .collect(),
+        ordinary: Default::default(),
+    };
+    let snapshot = ReleaseSnapshot {
+        version: VERSION,
+        request_id: fingerprint(&request),
+        scope: request.scope.clone(),
+        pin: "pinned".into(),
+        publications: std::iter::once(&old)
+            .chain(&heads)
+            .map(|r| AppliedInput {
+                publication: r.publication.clone(),
+                definition: r.definition.clone(),
+                positions: r.positions.clone(),
+                read_equations: r.read_equations.clone(),
+            })
+            .collect(),
+        heads,
+    };
+    assert_eq!(request.accept(&snapshot).unwrap().len(), 4);
+    let changes: &[fn(&mut ReleaseSnapshot)] = &[
+        |s| {
+            s.publications.remove(0);
+        },
+        |s| s.publications.insert(1, s.publications[0].clone()),
+        |s| {
+            let mut unrelated = s.publications[0].clone();
+            unrelated.publication.version = 2;
+            s.publications.insert(1, unrelated);
+        },
+        |s| s.heads[2].ancestors[0].version = 3,
+        |s| s.heads[1].positions[0].version = 1,
+    ];
+    for change in changes {
+        let mut bad = snapshot.clone();
+        change(&mut bad);
+        assert!(request.accept(&bad).is_err());
+    }
+}
+
+#[test]
 fn transitive_evidence_must_cover_the_exact_reachable_cut() {
     let (mut plan, _) = ingest();
     plan.definition.input = None;

@@ -550,7 +550,7 @@ fn validate_publications<'a>(
     to: &Position,
     ancestors: &[Position],
     definition: &Definition,
-    publications: &'a [AppliedInput],
+    publications: impl IntoIterator<Item = &'a AppliedInput>,
     shared: &mut BTreeMap<&'a Position, &'a AppliedInput>,
 ) -> Result<(), String> {
     let mut incoming = std::iter::once(to)

@@ -72,9 +72,9 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         .heads
         .iter()
         .map(|head| Head {
-            target: head.receipt.definition.target.clone(),
-            publication: head.receipt.publication.clone(),
-            plan_id: head.receipt.plan_id.clone(),
+            target: head.definition.target.clone(),
+            publication: head.publication.clone(),
+            plan_id: head.plan_id.clone(),
         })
         .collect::<Vec<_>>();
     if saved(&model, &scope, Some(snapshot))? != request || read_scope(file)? != scope {

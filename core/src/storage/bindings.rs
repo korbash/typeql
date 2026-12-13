@@ -1070,6 +1070,24 @@ pub(crate) fn physical_columns(store: &Store, representation: &Representation) -
     Ok(physical)
 }
 
+/// The declared type of a physical column: that of `t:row` (in an optional
+/// table without the added `| nil`) or the formula's.
+pub(crate) fn declared_type(store: &Store, cell: &CellId) -> Result<Type> {
+    if let Some(formula) = store.formula(cell)? {
+        if let (Operation::RowColumn(_), [_, _, CellInput::Cell(declared)]) =
+            (&formula.operation, formula.inputs.as_slice())
+        {
+            if let StaticType::Set(dtype) = store.require_result(declared)?.r#type {
+                return Ok(dtype);
+            }
+        }
+    }
+    match store.require_result(cell)?.r#type {
+        StaticType::Metric(dtype) => Ok(dtype.result),
+        _ => Err("a physical column must be a metric".into()),
+    }
+}
+
 /// The expressions of the full bindings, by slot label.
 pub(crate) fn row_slots(store: &Store, representation: &Representation) -> Result<Vec<(String, CellId)>> {
     match &representation.slots {
