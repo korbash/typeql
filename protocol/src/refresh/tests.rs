@@ -810,17 +810,16 @@ fn transitive_evidence_must_cover_the_exact_reachable_cut() {
 fn empty_key_requires_proof_and_limits_every_staged_state() {
     use BatchKind::{Delta, Snapshot};
     let (mut plan, _) = ingest();
-    plan.definition.single_row = Some(SingleRow::Required);
-    plan.seal();
-    assert!(plan.validate().is_err());
     plan.definition.key.clear();
     plan.definition.single_row = None;
     plan.seal();
     assert!(plan.validate().is_err());
 
-    let singleton = |rule: SingleRow, batches: &[(BatchKind, u64, u64)]| {
+    let singleton = |rule: SingleRow, keyed: bool, batches: &[(BatchKind, u64, u64)]| {
         let (mut plan, mut receipt) = followup(batches);
-        plan.definition.key.clear();
+        if !keyed {
+            plan.definition.key.clear();
+        }
         plan.definition.single_row = Some(rule);
         receipt.definition = plan.definition.clone();
         let d = plan.request.discovery.as_mut().unwrap();
@@ -839,7 +838,7 @@ fn empty_key_requires_proof_and_limits_every_staged_state() {
         receipt.plan_id = plan.plan_id.clone();
         (plan, receipt)
     };
-    let (plan, mut r) = singleton(SingleRow::Required, &[(Delta, 1, 1), (Delta, 1, 1)]);
+    let (plan, mut r) = singleton(SingleRow::Required, false, &[(Delta, 1, 1), (Delta, 1, 1)]);
     plan.accept(&r).unwrap();
     r.counters.deleted = 1;
     r.counters.inserted = 1;
@@ -850,11 +849,29 @@ fn empty_key_requires_proof_and_limits_every_staged_state() {
         [(Snapshot, 0, 1), (Snapshot, 1, 1)],
         [(Snapshot, 2, 1), (Snapshot, 1, 1)],
     ] {
-        let (plan, receipt) = singleton(SingleRow::Required, &batches);
+        let (plan, receipt) = singleton(SingleRow::Required, false, &batches);
         assert!(plan.accept(&receipt).is_err(), "{batches:?}");
     }
-    let (plan, receipt) = singleton(SingleRow::Optional, &[(Snapshot, 0, 1), (Snapshot, 1, 1)]);
+    let (plan, receipt) = singleton(
+        SingleRow::Optional,
+        false,
+        &[(Snapshot, 0, 1), (Snapshot, 1, 1)],
+    );
     plan.accept(&receipt).unwrap();
+
+    let (plan, mut receipt) = singleton(SingleRow::Required, true, &[(Snapshot, 1, 2)]);
+    receipt.counters.deleted = 1;
+    receipt.counters.inserted = 1;
+    receipt.counters.written = 1;
+    plan.accept(&receipt).unwrap();
+    for invalid in [0, 2] {
+        let (plan, receipt) = singleton(
+            SingleRow::Required,
+            true,
+            &[(Snapshot, invalid, 1), (Snapshot, 1, 1)],
+        );
+        assert!(plan.accept(&receipt).is_err());
+    }
 }
 
 #[test]

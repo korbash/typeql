@@ -370,7 +370,7 @@ impl Table {
         let mut fetch = store.fetch();
         let domain = source::for_cell(&root, &mut fetch)?.id().to_string();
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
-        let single_row = if row_key.rule == row_key::RowKeyRule::SingleRow {
+        let single_row = if row_key::unit_domain(&dtype)? {
             Some(if row_key::requires_unit(store, &root)? {
                 SingleRow::Required
             } else {
@@ -379,7 +379,7 @@ impl Table {
         } else {
             None
         };
-        if row_key.parts.is_empty() != single_row.is_some() {
+        if row_key.parts.is_empty() && row_key.rule != row_key::RowKeyRule::SingleRow {
             return Err("only a single-row refresh target can have an empty row key".into());
         }
         let key = row_key

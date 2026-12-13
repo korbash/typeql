@@ -60,7 +60,8 @@ pub struct Definition {
     pub target: String,
     pub address: Address,
     pub key: Vec<String>,
-    /// Proof for the empty key. Older derived publications omit this field.
+    /// Domain cardinality, including when an explicit key names physical
+    /// columns. Older publications may omit this proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_row: Option<SingleRow>,
     /// Fingerprint of the resolved domain.
