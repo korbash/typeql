@@ -113,7 +113,8 @@ impl Estimates {
         };
         // One row per fact. Only an identical resolved population supplies
         // a size; a grouping or filter can have a very different cardinality.
-        let new = if plan.action == Action::Verify {
+        let metadata_only = plan.action == Action::Verify && plan.jobs.is_empty();
+        let new = if metadata_only {
             Some(old)
         } else {
             d.intervals.iter().find_map(|i| {
@@ -122,7 +123,7 @@ impl Estimates {
             })
         };
         let union_max = new.and_then(|n| old.checked_add(n));
-        full.compared_keys = if plan.action == Action::Verify {
+        full.compared_keys = if metadata_only {
             RowRange::exact(old)
         } else {
             RowRange {
@@ -156,11 +157,23 @@ impl Estimates {
                 sum.checked_add(i.volume.as_ref()?.journal_rows?)
             }
         });
-        result.incremental = Some(if plan.action == Action::Verify {
+        result.incremental = Some(if metadata_only {
             Work {
                 preimage_rows: Some(0),
                 group_rows: Some(0),
                 compared_keys: RowRange::exact(0),
+                written_rows: RowRange::exact(0),
+            }
+        } else if plan.action == Action::Verify {
+            // The read-only snapshot check compares the stored target
+            // against a complete projection. No candidate can be written.
+            Work {
+                preimage_rows: Some(0),
+                group_rows: None,
+                compared_keys: RowRange {
+                    min: old,
+                    max: union_max,
+                },
                 written_rows: RowRange::exact(0),
             }
         } else {

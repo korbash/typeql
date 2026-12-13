@@ -342,3 +342,72 @@ dwh.T = t
     );
     assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
 }
+
+#[test]
+fn verify_checks_unmanaged_numeric_representatives_before_recording_success() {
+    let model = SOURCE.replace(
+        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
+        "",
+    ) + r#"
+local key = User.buyer
+local Groups = key:image{"buyer_id"}
+Groups.low = User.amount:min{by=key}
+shop.Groups = Groups
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.TXT = shop.Groups.low:to_string()
+dwh.T = t
+"#;
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE U(ID INTEGER, G INTEGER, AMOUNT);
+         INSERT INTO U VALUES(1,77,1),(2,77,1.0);",
+        )
+        .unwrap();
+    let first = c.run("T", &[]);
+    let state = || rows(&c.dwh, "SELECT ID,TXT,updated_at FROM T");
+    let stored = state();
+    assert_eq!(stored[0][1], Text("1".into()));
+
+    let verified = c.run("T", &[]);
+    assert_eq!(verified.plan.action, Action::Verify);
+    assert_eq!(verified.plan.jobs.len(), 1);
+    assert_eq!(
+        verified.plan.jobs[0].role,
+        typeql_protocol::refresh::JobRole::Check
+    );
+    assert_eq!(verified.receipt.publication, first.receipt.publication);
+    assert_eq!(verified.receipt.counters.written, 0);
+    assert_eq!(state(), stored);
+
+    // Reordering preserves the ordinary table's content fingerprint.
+    // Equal positions can no longer certify the old text projection.
+    c.dwh
+        .execute_batch("DELETE FROM U; INSERT INTO U VALUES(2,77,1.0),(1,77,1);")
+        .unwrap();
+    let error = c.reject("T", None);
+    assert!(error.contains("use --full"), "{error}");
+    assert!(!error.contains("old_TXT"), "{error}");
+    assert_eq!(state(), stored);
+    assert_eq!(
+        rows(&c.dwh, "SELECT plan_id,(SELECT COUNT(*) FROM _tq_publications) FROM _tq_heads WHERE target='dwh.T'"),
+        [vec![Text(verified.receipt.plan_id),Integer(1)]]
+    );
+
+    let refreshed = c.run("T", &["--full"]);
+    assert_eq!(refreshed.receipt.positions, first.receipt.positions);
+    assert_eq!(refreshed.receipt.counters.updated, 1);
+    assert_eq!(state()[0][1], Text("1.0".into()));
+    assert_eq!(
+        c.run("T", &[]).receipt.publication,
+        refreshed.receipt.publication
+    );
+
+    // The verification path remains read-only at the protocol boundary.
+    let mut invalid = verified.plan;
+    invalid.jobs[0].role = typeql_protocol::refresh::JobRole::Patch { batch: None };
+    invalid.seal();
+    assert!(invalid.validate().is_err());
+}

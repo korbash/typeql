@@ -47,7 +47,7 @@ pub(crate) fn build(
         let dialect = context.dialect;
         let full = match context.action {
             Action::Initial | Action::Full => true,
-            Action::Incremental => false,
+            Action::Incremental | Action::Verify => false,
             action => {
                 return Err(CoreError::Invalid(format!(
                     "cannot prepare writes for {action:?}"
@@ -80,7 +80,13 @@ pub(crate) fn build(
         // A logical journal cannot reconstruct scan order. Even an update of
         // an unrelated field can change which of 1 and 1.0 names a group.
         let numeric_image = key.iter().any(sensitive);
-        let scopes = if !full && !key.is_empty() && (all_new || numeric_image) {
+        let verify = context.action == Action::Verify;
+        let scopes = if verify {
+            jobs.diagnostics.push(
+                "An ordinary SQLite snapshot does not pin scan order. Verify the current result against the stored rows before confirming the existing version.".into(),
+            );
+            Vec::new()
+        } else if !full && !key.is_empty() && (all_new || numeric_image) {
             // A redefined intermediate may no longer implement the old
             // equations. Compare the stored target to the new domain without
             // evaluating today's formulas against yesterday's input layout.
@@ -227,10 +233,23 @@ pub(crate) fn build(
         };
         let mut ctes = Vec::new();
         let patch = target.patch(&mut ctes, dialect, full, &scopes, project)?;
+        let (id, role, query) = if verify {
+            // The same comparison predicate witnesses a mismatch. Neither
+            // values nor a writable patch cross the verification boundary.
+            let check = patch.map_selects(&mut |mut select| {
+                select.projection =
+                    vec![Sql::text("stored result differs, use --full").aliased("violation")];
+                select.clauses.push(Clause::Limit(1));
+                select
+            });
+            ("verify_snapshot", JobRole::Check, check)
+        } else {
+            ("patch", JobRole::Patch { batch: None }, patch)
+        };
         jobs.jobs.push(Job {
-            id: "patch".into(),
-            role: JobRole::Patch { batch: None },
-            sql: relation::print_for(&ctes, &patch, dialect)?,
+            id: id.into(),
+            role,
+            sql: relation::print_for(&ctes, &query, dialect)?,
         });
         Ok(jobs)
     })
