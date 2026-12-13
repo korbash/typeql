@@ -277,6 +277,17 @@ impl Evaluator {
                 // An explicit key promises unique rows. Recovering a fact
                 // also needs an identity derived from the actual equations.
                 if key.is_some() {
+                    // A NULL scalar row key removes the fact on read (§5.4),
+                    // even if another slot provides a total identity. NULL
+                    // components of a composite key remain valid values.
+                    if let [part] = row_key.parts.as_slice() {
+                        if !part.dtype.disjoint(self.builtins.require("Null")?)? {
+                            return Err(format!(
+                                "managed scalar row key {} must be non-null",
+                                part.column
+                            ).into());
+                        }
+                    }
                     crate::storage::bindings::infer_row_key(
                         table.as_deref(), &domain_cell, &domain, members, None, fetch,
                     ).map_err(|error| {

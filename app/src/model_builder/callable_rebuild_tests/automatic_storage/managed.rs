@@ -222,6 +222,32 @@ fn invalid_options_never_publish_equations() {
 }
 
 #[test]
+fn nullable_scalar_key_cannot_hide_a_written_fact_even_with_a_separate_identity() {
+    let schema = SCHEMA.replace("'amount', tq.Integer", "'amount', tq.Integer | nil");
+    let body = "a.ID=d.id; a.CODE=d.amount";
+    let mut p = project(&schema, &table("key={'CODE'}", body));
+    // The existing read-only contract continues to permit a NULL scalar key.
+    Reader::open(&mut p);
+    for mode in [
+        "refresh={mode='incremental'}",
+        "refresh={mode='full'}",
+        "changes={input={database='raw',table='SOURCE'}}",
+    ] {
+        rejected_table(
+            &mut p,
+            &format!("{mode}, key={{'CODE'}}"),
+            body,
+            "managed scalar row key CODE must be non-null",
+        );
+        p.write(
+            "storage.lua",
+            Some(&table(&format!("{mode}, key={{'ID','CODE'}}"), body)),
+        );
+        Reader::open(&mut p);
+    }
+}
+
+#[test]
 fn write_direction_and_transition_graph_revalidate_on_schema_edits() {
     let source = table(
         &format!("changes={{{INPUT},mutable={{STATUS={{a={{'b'}},b={{'a','c'}},c={{}}}}}}}}"),

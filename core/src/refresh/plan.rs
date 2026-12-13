@@ -90,7 +90,9 @@ impl Planner<'_> {
             Err(error) if request.discovery.is_some() => return Err(error),
             Err(error) => return self.blocked(plan, error),
         };
-        self.explain(&mut plan, &inputs)?;
+        if let Err(error) = self.explain(&mut plan, &inputs) {
+            return self.blocked(plan, error);
+        }
         let preview = finish(plan)?;
         let Some(discovery) = request.discovery.as_ref() else {
             return Ok(preview);
@@ -100,7 +102,9 @@ impl Planner<'_> {
         // formula, a chosen implementation or an integrity check.
         preview.accept_discovery(discovery)?;
         let mut plan = self.decision(request, &inputs.equations)?;
-        self.explain(&mut plan, &inputs)?;
+        if let Err(error) = self.explain(&mut plan, &inputs) {
+            return self.blocked(plan, error);
+        }
         if plan.action.executable() {
             if let Err(error) = self.jobs(&mut plan, &inputs, discovery) {
                 return self.blocked(plan, error);

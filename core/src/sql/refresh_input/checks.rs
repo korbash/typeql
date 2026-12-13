@@ -186,6 +186,12 @@ impl Schema<'_> {
     }
 
     pub(super) fn transitions(&self, batch: &Batch) -> Result<Option<Query>> {
+        // A snapshot cannot tell a continuous row from a delete followed by
+        // a new presence of the same key. Via absence every admitted state
+        // is reachable. The value, key and reference checks are independent.
+        if self.contract.allow_delete && batch.kind == BatchKind::Snapshot {
+            return Ok(None);
+        }
         let was = col("p", "was", P::Bool);
         let is = col("p", "present", P::Bool);
         let mut output = vec![

@@ -67,7 +67,23 @@ pub(crate) fn build(
             refresh_reads::project(store, temporary, root, slots, context.new, candidates, ctes)
         };
         let mut jobs = Jobs::default();
-        let scopes = if !full && !key.is_empty() {
+        let all_new = context.reevaluate_domain
+            && target.slots().all(|slot| {
+                context.backfill.contains(&slot.0) || target.added.contains(&slot.0)
+            });
+        let scopes = if !full && !key.is_empty() && all_new {
+            // A redefined intermediate may no longer implement the old
+            // equations. Compare the stored target to the new domain without
+            // evaluating today's formulas against yesterday's input layout.
+            let mut ctes = Vec::new();
+            let fresh = project(&target.keys, None, &mut ctes)?;
+            let domain = target.union_keys(&mut ctes, vec![old_target(dialect), fresh.clone()]);
+            let slots = target.slots().map(|slot| (slot, fresh.clone())).collect();
+            jobs.diagnostics.push(
+                "Recheck the stored and current domains and backfill all current slots.".into(),
+            );
+            jobs.candidates(&target, &ctes, dialect, domain, slots)?
+        } else if !full && !key.is_empty() {
             let old = context.old.ok_or_else(|| {
                 CoreError::Invalid(
                     "full_required: incremental refresh requires an old input cut".into(),

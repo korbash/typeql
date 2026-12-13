@@ -1265,7 +1265,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     };
     Ok(result)
 }
-fn register(db: &Connection) {
+pub(crate) fn register(db: &Connection) {
     for (name, arity) in [
         ("ARRAY_CONSTRUCT", -1),
         ("GET", 2),

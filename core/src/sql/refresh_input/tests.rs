@@ -250,6 +250,43 @@ fn previous_delete_is_a_real_absence_and_a_missing_delete_is_a_noop() {
 }
 
 #[test]
+fn snapshots_include_paths_through_absence_but_deltas_check_every_edge() {
+    let mut rules = contract();
+    rules.allow_delete = true;
+    let db = fixture(
+        "(1,7,5,'refunded')",
+        "(2,1,'delete',1,NULL,NULL,NULL),(2,2,'update',1,8,NULL,'pending')",
+    );
+    execute(&db, &rules, &batch(BatchKind::Delta, 2)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE patch RENAME TO delta;
+         DELETE FROM raw.stream WHERE _seq=1;
+         UPDATE raw.stream SET _seq=1;",
+    )
+    .unwrap();
+    let snapshot = batch(BatchKind::Snapshot, 1);
+    execute(&db, &rules, &snapshot).unwrap();
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM patch"), 1);
+    for (a, b) in [("delta", "patch"), ("patch", "delta")] {
+        let diff = format!("SELECT COUNT(*) FROM (SELECT * FROM {a} EXCEPT SELECT * FROM {b})");
+        assert_eq!(scalar(&db, &diff), 0);
+    }
+
+    let delta = batch(BatchKind::Delta, 1);
+    assert_eq!(execute(&db, &rules, &delta).unwrap_err(), "immutable BUYER");
+    db.execute_batch("UPDATE raw.stream SET BUYER=7").unwrap();
+    assert_eq!(
+        execute(&db, &rules, &delta).unwrap_err(),
+        "forbidden edge for STATUS"
+    );
+    db.execute_batch("UPDATE raw.stream SET STATUS='bogus'").unwrap();
+    assert_eq!(
+        execute(&db, &rules, &snapshot).unwrap_err(),
+        "unknown vertex for STATUS"
+    );
+}
+
+#[test]
 fn only_a_published_unique_snapshot_can_delete_omissions() {
     let rules = contract();
     let mut b = batch(BatchKind::Snapshot, 0);
