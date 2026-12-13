@@ -235,9 +235,7 @@ fn history(ctes: &mut Ctes, previous: &Previous) -> Option<BTreeMap<String, Rela
             return None;
         }
         let body = body.map_ctes(&|id| names.get(id).cloned());
-        let body = body.map_tables(&|scan| {
-            previous.get(scan).cloned().map(RelationRef::Table)
-        });
+        let body = body.map_tables(&|scan| previous.get(scan).cloned().map(RelationRef::Table));
         body.visit_tables(&mut |scan| complete &= !previous.contains_key(scan));
         body.visit_inputs(&mut |input| complete &= renamed.contains(input));
         if !complete {

@@ -124,7 +124,13 @@ fn excludes_physical_aliases_and_indirect_cycles_before_selecting_and_pinning() 
             ["main.SOURCE"]
         );
         let error = project(
-            store, &temporary, &root, &columns, &reads, None, &mut Vec::new(),
+            store,
+            &temporary,
+            &root,
+            &columns,
+            &reads,
+            None,
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert!(matches!(error, CoreError::UnavailableReference(ref message)
