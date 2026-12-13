@@ -3,6 +3,7 @@
 use crate::model::{Column, StorageKind};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod refresh_impact;
 pub(crate) mod data_tests;
 pub(crate) mod planner;
 mod relation;

@@ -1,0 +1,463 @@
+//! Candidate keys for one refresh request (materialization-refresh §5).
+//! Pinning, physical selection, scalar evaluation and guard placement belong
+//! to the ordinary SQL planner. This pass only transports sets of typed keys.
+
+mod keys;
+mod scope;
+
+use super::planner::refresh_reads::{self, Candidates, RefreshReads};
+use super::relation::{Query, RelationRef};
+use super::{PhysicalType, Result};
+use crate::formula::ExpressionKind;
+use crate::refresh::transitions::Analysis;
+use crate::semantic_plan::{
+    source,
+    values::{self, Source, StaticType, Value},
+    Expr,
+};
+use crate::storage::{
+    bindings::{BindingKind, Contract, Representation},
+    cell_operation::Operation,
+    CellFormula, CellId, CellInput, CellOverlay, LocalCells, ReadCells, Store,
+};
+use keys::{Key, Pair};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) struct Impact {
+    pub domain: Candidates,
+    pub slots: BTreeMap<String, Candidates>,
+    pub reasons: Vec<String>,
+}
+
+type Ctes = Vec<(String, Query)>;
+type Column = (String, CellId, PhysicalType);
+type Changes = BTreeMap<String, Candidates>;
+
+struct Request<'a> {
+    store: &'a Store,
+    local: LocalCells,
+    sides: [&'a RefreshReads; 2],
+    changed: &'a Changes,
+    tables: BTreeMap<String, Representation>,
+    reasons: BTreeSet<String>,
+    ctes: &'a mut Ctes,
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Request<'_> {
+    fn fetch(&self) -> CellOverlay<'_> {
+        CellOverlay {
+            store: self.store,
+            local: &self.local,
+        }
+    }
+
+    fn scalar(&self, id: CellId) -> Result<Option<PhysicalType>> {
+        let cell = self.fetch().cell(&id)?;
+        let StaticType::Metric(metric) = &cell.result.r#type else {
+            return Ok(None);
+        };
+        let (_, kind) = metric.result.scalar_storage()?;
+        use crate::storage_kind::StorageKind;
+        if matches!(
+            kind,
+            StorageKind::Any | StorageKind::Unknown | StorageKind::Record
+        ) {
+            return Ok(None);
+        }
+        PhysicalType::logical(&metric.result).map(Some)
+    }
+
+    fn apply(&mut self, receiver: CellId, function: CellId) -> Result<Option<CellId>> {
+        let mut evaluator =
+            crate::semantic_plan::evaluation::Evaluator::new(&self.store.sdk_types())?;
+        let (id, cell) = self.store.temporary_cell(
+            &mut evaluator,
+            &mut self.local,
+            CellFormula::application(receiver, function),
+        )?;
+        Ok(matches!(cell.result.value, Value::Metric(_)).then_some(id))
+    }
+
+    fn project_both(
+        &mut self,
+        root: CellId,
+        columns: &[Column],
+        candidates: Option<&Candidates>,
+    ) -> Result<[RelationRef; 2]> {
+        let mut side = |reads| {
+            refresh_reads::project(
+                self.store,
+                &self.local,
+                &root,
+                columns,
+                reads,
+                candidates,
+                self.ctes,
+            )
+        };
+        Ok([side(self.sides[0])?, side(self.sides[1])?])
+    }
+
+    /// The projection of filtered inputs repeats the exact predicate, on
+    /// either side, with the original TypeQL guards. Pairing is deliberately
+    /// after filtering: an entrant with a null measure is still an entrant.
+    fn pair(&mut self, root: CellId, identity: &Key, columns: &[Column]) -> Result<Pair> {
+        let mut fields = identity.0.clone();
+        fields.extend_from_slice(columns);
+        let scope = self.scope(root, identity, &fields)?;
+        let sides = self.project_both(root, &fields, scope.as_ref())?;
+        Ok(Pair::marked(self.ctes, sides, &fields))
+    }
+
+    /// Follow only aliases and applications on the current set. A guarded
+    /// use on a wider domain or a reference is a different computation.
+    fn body(&self, mut id: CellId) -> Result<CellId> {
+        let mut fetch = self.fetch();
+        loop {
+            let cell = fetch.cell(&id)?;
+            let Value::Metric(plan) = &cell.result.value else {
+                return Ok(id);
+            };
+            let next = match &plan.expression {
+                Expr::Input(input)
+                    if matches!(fetch.cell(input)?.result.value, Value::Metric(_)) =>
+                {
+                    Some(*input)
+                }
+                _ => crate::semantic_plan::application::direct_set_metric(
+                    &cell.result.value,
+                    &mut fetch,
+                )?,
+            };
+            let Some(next) = next else { return Ok(id) };
+            crate::interrupt::check()?;
+            id = next;
+        }
+    }
+
+    /// A metric supplied as an aggregate operand denotes its population
+    /// here, not Defined(metric). Follow the immutable source inputs to the
+    /// set that supplies the rows.
+    fn population(&self, mut id: CellId) -> Result<Option<CellId>> {
+        let mut fetch = self.fetch();
+        loop {
+            let cell = fetch.cell(&id)?;
+            match &cell.result.value {
+                Value::Set { .. } => return Ok(Some(id)),
+                Value::Metric(plan) => {
+                    let Source::Input(parent) = plan.source else {
+                        return Ok(None);
+                    };
+                    crate::interrupt::check()?;
+                    id = parent;
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    fn aggregate(&self, id: CellId) -> Result<Option<Group>> {
+        let cell = self.fetch().cell(&self.body(id)?)?;
+        let Value::Metric(plan) = &cell.result.value else {
+            return Ok(None);
+        };
+        let Expr::Node(node) = &plan.expression else {
+            return Ok(None);
+        };
+        let ExpressionKind::Aggregate {
+            metric,
+            group_key: Some(Expr::Input(by)),
+            metric_source: Some(Source::Input(input)),
+            ..
+        } = &node.kind
+        else {
+            return Ok(None);
+        };
+        let measure = match metric {
+            Expr::Input(id) => Some(*id),
+            // Counting facts is represented by COUNT(1).
+            Expr::Node(value) if matches!(value.kind, ExpressionKind::Literal { .. }) => None,
+            _ => return Ok(None),
+        };
+        Ok(self.population(*input)?.map(|root| Group {
+            root,
+            by: *by,
+            measure,
+        }))
+    }
+
+    fn image(&self, id: CellId) -> Result<Option<Group>> {
+        let image = source::for_cell(&id, &mut self.fetch())?;
+        if image.is_image() {
+            if let Some((_, Expr::Input(by))) = image.observed_key() {
+                return Ok(self.population(*by)?.map(|root| Group {
+                    root,
+                    by: *by,
+                    measure: None,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Re-express a target key on observations, using only the actual
+    /// prepared roles, or the selected identity metric for a reference.
+    /// No string formatting, display values or ordinal row identities.
+    fn group_key(&mut self, by: CellId, target: &Key) -> Result<Option<(Key, bool)>> {
+        let by_cell = self.fetch().cell(&by)?;
+        let mut projection = Vec::new();
+        let tuple = if let Operation::Product { fields, .. } = &by_cell.formula.operation {
+            let mut roles = BTreeMap::new();
+            for (index, field) in fields.iter().enumerate() {
+                let role = field
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| (index + 1).to_string());
+                let Some(CellInput::Cell(id)) = field
+                    .value
+                    .input()
+                    .and_then(|i| by_cell.formula.inputs.get(i))
+                else {
+                    return Ok(None);
+                };
+                roles.insert(role, *id);
+            }
+            Some(roles)
+        } else {
+            None
+        };
+        for (i, (_, id, kind)) in target.0.iter().enumerate() {
+            let origin = self.body(*id)?;
+            let metric = self.fetch().cell(&origin)?;
+            let field = match &metric.formula.operation {
+                Operation::PreparedProjection(path) if path.is_empty() && tuple.is_none() => by,
+                Operation::PreparedProjection(path) if path.len() == 1 => {
+                    let Some(field) = tuple.as_ref().and_then(|roles| roles.get(&path[0])) else {
+                        return Ok(None);
+                    };
+                    *field
+                }
+                Operation::SourceField { unique: true, .. }
+                    if tuple.is_none() && target.0.len() == 1 =>
+                {
+                    let Some(applied) = self.apply(by, origin)? else {
+                        return Ok(None);
+                    };
+                    applied
+                }
+                _ => return Ok(None),
+            };
+            if self.scalar(field)? != Some(*kind) {
+                return Ok(None);
+            }
+            projection.push((format!("__group_{i}"), field, *kind));
+        }
+        Ok(Some((Key(projection), tuple.is_none())))
+    }
+
+    fn grouped(&mut self, group: Group, target: &Key) -> Result<Option<Candidates>> {
+        let Some((key, scalar)) = self.group_key(group.by, target)? else {
+            return Ok(None);
+        };
+        let Some((id, kind)) =
+            refresh_reads::identity(self.store, &mut self.local, &group.root, self.sides[1])?
+        else {
+            return Ok(None);
+        };
+        let identity = Key(vec![("__observation".to_owned(), id, kind)]);
+        let mut columns = key.0.clone();
+        let value = if let Some(measure) = group.measure {
+            let Some(kind) = self.scalar(measure)? else {
+                return Ok(None);
+            };
+            let field = ("__measure".to_owned(), measure, kind);
+            columns.push(field.clone());
+            Some(field)
+        } else {
+            None
+        };
+        let pair = self.pair(group.root, &identity, &columns)?;
+        Ok(Some(pair.delta(
+            self.ctes,
+            &identity,
+            target,
+            Some((&key, scalar)),
+            value.as_ref(),
+        )))
+    }
+}
+
+/// A request owns the two pins, transition evidence and target layout.
+/// Caching across any of those boundaries would be unsound.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Group {
+    root: CellId,
+    by: CellId,
+    measure: Option<CellId>,
+}
+
+/// Build the domain and every slot independently. A slot on an image may
+/// need more groups than the domain, but never narrows another slot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan(
+    store: &Store,
+    temporary: &LocalCells,
+    root: &CellId,
+    columns: &[Column],
+    key: &[String],
+    old: &RefreshReads,
+    new: &RefreshReads,
+    breaking: &BTreeSet<String>,
+    changed: &Changes,
+    ctes: &mut Ctes,
+) -> Result<Impact> {
+    if old.target != new.target || old.pins.keys().ne(new.pins.keys()) {
+        return Err("incremental refresh needs matching old and new input pins".into());
+    }
+    if key.is_empty() {
+        return Err("an unkeyed singleton needs one complete calculation".into());
+    }
+    let target = Key(key
+        .iter()
+        .map(|name| {
+            columns
+                .iter()
+                .find(|c| &c.0 == name)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::CoreError::from(format!("no equation for refresh key {name}"))
+                })
+        })
+        .collect::<Result<_>>()?);
+    // Keep user names out of the namespace of the technical presence and
+    // measure columns. Translate back to physical names at the boundary.
+    let identity = Key(target
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, (_, id, kind))| (format!("__target_key_{i}"), *id, *kind))
+        .collect());
+    let mut tables = BTreeMap::new();
+    for (_, binding) in store.published_bindings(BindingKind::Table)? {
+        let Contract::Representation(table) = binding.contract else {
+            continue;
+        };
+        let Some((db, name)) = table.storage.table() else {
+            continue;
+        };
+        let address = crate::storage::bindings::constraints::scan(db, name);
+        if address != new.target && new.pins.contains_key(&address) {
+            tables.insert(address, table);
+        }
+    }
+
+    let mut reasons = BTreeSet::new();
+    let mut stable = BTreeSet::new();
+    {
+        let inputs = tables
+            .iter()
+            .map(|(address, table)| (table, breaking.contains(address)));
+        let mut analysis = Analysis::new(store, inputs)?.with_local(temporary);
+        for (name, id) in std::iter::once(("domain", root))
+            .chain(columns.iter().map(|(name, id, _)| (name.as_str(), id)))
+        {
+            let proof = analysis.prove(*id, *root)?;
+            reasons.extend(
+                proof
+                    .reasons
+                    .iter()
+                    .map(|reason| format!("{name}: {reason}")),
+            );
+            if !proof.changed && id != root {
+                stable.insert(*id);
+            }
+        }
+    }
+
+    let mut request = Request {
+        store,
+        local: temporary.clone(),
+        sides: [old, new],
+        changed,
+        tables,
+        reasons,
+        ctes,
+    };
+    let mut groups: BTreeMap<Group, Candidates> = BTreeMap::new();
+    let image = request.image(*root)?;
+    let domain = if let Some((shape, keys)) = match image {
+        Some(shape) => request.grouped(shape, &target)?.map(|keys| (shape, keys)),
+        None => None,
+    } {
+        request.reasons.insert(
+            "domain: project old and new groups of facts entering, leaving or changing key".into(),
+        );
+        groups.insert(shape, keys.clone());
+        keys
+    } else {
+        if image.is_some() {
+            request.reasons.insert("domain: compare image membership on both complete sides because the observation identity or role mapping was not proved".into());
+        } else {
+            request.reasons.insert(
+                "domain: compare fact presence after evaluating membership on each side".into(),
+            );
+        }
+        let pair = request.pair(*root, &identity, &[])?;
+        pair.delta(request.ctes, &identity, &target, None, None)
+    };
+    let mut slots = BTreeMap::new();
+    for (name, id, kind) in columns {
+        crate::interrupt::check()?;
+        if key.contains(name) || stable.contains(id) {
+            request.reasons.insert(format!(
+                "{name}: identity or proven stable on common facts, use membership candidates"
+            ));
+            slots.insert(name.clone(), domain.clone());
+            continue;
+        }
+        let group = request.aggregate(*id)?;
+        if let Some(shape) = group {
+            let calculated = match groups.get(&shape) {
+                Some(known) => Some(known.clone()),
+                None => request.grouped(shape, &target)?,
+            };
+            if let Some(keys) = calculated {
+                let why = if shape.measure.is_some() {
+                    "membership, key and measure"
+                } else {
+                    "membership and key only"
+                };
+                request
+                    .reasons
+                    .insert(format!("{name}: old and new groups by {why}"));
+                groups.insert(shape, keys.clone());
+                let keys = if image
+                    == Some(Group {
+                        measure: None,
+                        ..shape
+                    }) {
+                    // Xmeasure already includes Xkeys on this exact input.
+                    keys
+                } else {
+                    target.merge(request.ctes, &domain, &keys)
+                };
+                slots.insert(name.clone(), keys);
+                continue;
+            }
+            request.reasons.insert(format!("{name}: complete group comparison because the key or observation layout was not proved"));
+        }
+        let value = ("__metric".into(), *id, *kind);
+        let pair = request.pair(*root, &identity, std::slice::from_ref(&value))?;
+        let keys = pair.delta(request.ctes, &identity, &target, None, Some(&value));
+        request.reasons.insert(format!("{name}: compare the guarded logical equation on both pinned sides, including NULL and presence"));
+        slots.insert(name.clone(), keys);
+    }
+    Ok(Impact {
+        domain,
+        slots,
+        reasons: request.reasons.into_iter().collect(),
+    })
+}
