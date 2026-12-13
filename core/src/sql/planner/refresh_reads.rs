@@ -146,6 +146,29 @@ impl Independent {
     }
 }
 
+/// An aggregate observes the rows of its operand, not Defined(operand).
+/// Resolve the same set and its declared type for pairing and ordering.
+pub(in crate::sql) fn observation_root(
+    fetch: &mut dyn ReadCells,
+    mut id: CellId,
+) -> Result<Option<(CellId, Type)>> {
+    use crate::semantic_plan::values::{Source, Value};
+    loop {
+        let cell = fetch.source_cell(&id)?;
+        match (&cell.result.value, &cell.result.r#type) {
+            (Value::Set { .. }, StaticType::Set(domain)) => return Ok(Some((id, domain.clone()))),
+            (Value::Metric(plan), _) => {
+                let Source::Input(parent) = plan.source else {
+                    return Ok(None);
+                };
+                crate::interrupt::check()?;
+                id = parent;
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// Impact compares old and new observations by the nominal key, while
 /// full and narrow projections may enumerate a stored filter or retry a
 /// different recovery. Order by a key only when all these choices use the
@@ -153,6 +176,7 @@ impl Independent {
 pub(super) fn stable_order(
     attempt: &Attempt<'_>,
     mut source: &crate::semantic_plan::source::ResolvedSource,
+    domain: &Type,
     selected: &str,
 ) -> Result<bool> {
     use crate::semantic_plan::subject::{term, Term};
@@ -162,7 +186,10 @@ pub(super) fn stable_order(
     let mut seen = false;
     loop {
         let eligible = attempt.eligible_recoveries(source.address())?;
-        let nominal = source.nominal_domain().is_some() && !eligible.is_empty();
+        // A membership filter may narrow the type used by identity()
+        // while still enumerating its parent. In that case the recovery
+        // choices checked here do not cover the key used for pairing.
+        let nominal = source.nominal_domain() == Some(domain) && !eligible.is_empty();
         for (binding, recovery) in eligible {
             let Some((id, _)) = layout::recovery_key_metric(store, &recovery)? else {
                 return Ok(false);
