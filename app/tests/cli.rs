@@ -1,5 +1,9 @@
 use serde_json::json;
 use std::{fs, path::Path, process::Command};
+
+#[cfg(unix)]
+mod refresh;
+
 #[test]
 fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

@@ -18,6 +18,8 @@ use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
+/// Keep adapter configuration and credentials in the client. Explorer
+/// already supplies its settings explicitly with each web request.
 const FORWARDED_ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
@@ -46,20 +48,15 @@ const FORWARDED_ENVIRONMENT: &[&str] = &[
     "TYPEQL_WORKER_TIMEOUT_SECONDS",
     "TYPEQL_REBUILD_TIMEOUT_SECONDS",
     "TYPEQL_PREVIEW_DIR",
-    "SNOWFLAKE_ACCOUNT",
-    "SNOWFLAKE_USER",
-    "SNOWFLAKE_DATABASE",
-    "SNOWFLAKE_SCHEMA",
-    "SNOWFLAKE_WAREHOUSE",
-    "SNOWFLAKE_ROLE",
-    "SNOWFLAKE_PRIVATE_KEY",
-    "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
-    "SNOWFLAKE_STATEMENT_TIMEOUT_SECONDS",
-    "SNOWFLAKE_WAIT_TIMEOUT_SECONDS",
-    "SNOWFLAKE_REQUEST_TIMEOUT_SECONDS",
-    "SNOWFLAKE_ATTEMPTS",
-    "SNOWFLAKE_MAX_ROWS",
 ];
+
+#[test]
+fn owner_launch_excludes_consumer_settings() {
+    assert!(FORWARDED_ENVIRONMENT.iter().all(|name|
+        !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")
+    ));
+}
+
 /// The Explorer variables of this process, sent with every Explorer request.
 /// An owner never configures Explorer from its own launch environment, and a
 /// running Explorer configured differently is incompatible with the client.

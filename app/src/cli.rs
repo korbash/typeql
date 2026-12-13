@@ -10,7 +10,10 @@ use typeql_core::read_model::{
 };
 use typeql_protocol::protocol::SavedAddress;
 
+mod refresh;
 mod statistics;
+
+pub use refresh::REFRESH_USAGE;
 
 pub const DATA_TESTS_COMMAND: &str = "data-tests";
 pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID]";
@@ -396,6 +399,9 @@ fn explain_sql(value: &impl serde::Serialize) -> Result<()> {
 
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
     let w = Workspace::discover()?;
+    if command == "refresh" {
+        return refresh::run(w, args);
+    }
     if command == "lock" {
         let check_only = match args {
             [] => false,

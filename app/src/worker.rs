@@ -611,6 +611,21 @@ impl Worker {
                 .data_tests()
                 .map(SavedReply::DataTests)
                 .map_err(core_error),
+            SavedRequest::RefreshPlan { request, base_only } => {
+                // Check declarations on the same saved revision used to plan,
+                // including when a save arrives during adapter discovery.
+                let model = host.published()?;
+                let errors = model.diagnostics(None)?;
+                if !errors.is_empty() {
+                    return Err(crate::saved::wire(errors)?.to_string().into());
+                }
+                let plan = if base_only {
+                    model.refresh_base_plan(&request)?
+                } else {
+                    model.refresh_plan(&request)?
+                };
+                Ok(SavedReply::RefreshPlan(Box::new(plan)))
+            }
             SavedRequest::StatisticsManifest { scope, slice } => host
                 .published()?
                 .statistics_manifest(scope, slice)
