@@ -163,6 +163,66 @@ fn excludes_physical_aliases_and_indirect_cycles_before_selecting_and_pinning() 
 }
 
 #[test]
+fn narrowed_membership_cannot_borrow_the_parent_observation_order() -> Result<()> {
+    model(|store, root, fields| {
+        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut local = LocalCells::new();
+        let mut add = |operation, inputs: &[CellId]| -> Result<CellId> {
+            let formula = CellFormula {
+                operation,
+                inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
+            };
+            Ok(store.temporary_cell(&mut evaluator, &mut local, formula)?.0)
+        };
+        let subset = add(
+            Operation::Dimension {
+                declaration: crate::semantic_plan::identity::NominalDeclKey {
+                    namespace: "shop".into(),
+                    name: "SpecialDeal".into(),
+                },
+            },
+            &[root],
+        )?;
+        let member = add(
+            Operation::Call {
+                method: Method::Is,
+                arguments: vec![Argument::Dimension(1)],
+            },
+            &[root, subset],
+        )?;
+        let filtered = add(
+            Operation::Call {
+                method: Method::Filter,
+                arguments: vec![Argument::Input(1)],
+            },
+            &[root, member],
+        )?;
+        let amount = add(
+            Operation::Member(Default::default()),
+            &[filtered, fields["AMOUNT"]],
+        )?;
+        let mut fetch = CellOverlay {
+            store,
+            local: &local,
+        };
+        let (set, domain) = observation_root(&mut fetch, amount)?.unwrap();
+        assert_eq!(set, filtered);
+        let source = crate::semantic_plan::source::for_cell(&set, &mut fetch)?;
+        let (parent, _) = source.filter().unwrap();
+        let original = parent.nominal_domain().unwrap();
+        assert_ne!(original, &domain);
+        let independent = Independent::new(&reads())?;
+        let attempt = independent.attempt(store);
+        let (binding, _) = attempt.recovery(parent.address())?.unwrap();
+        assert!(stable_order(&attempt, parent, original, &binding)?);
+        // The parent still enumerates these rows, but pairing starts
+        // with SpecialDeal and can use a different injection.
+        assert!(!stable_order(&attempt, &source, &domain, &binding)?);
+        Ok(())
+    })
+}
+
+#[test]
 fn restricts_group_members_before_each_aggregate_without_changing_multiplicity() -> Result<()> {
     model(|store, root, fields| {
         let mut evaluator = crate::module_graph::cell_evaluator()?;

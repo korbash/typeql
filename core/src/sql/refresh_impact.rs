@@ -5,7 +5,7 @@
 mod keys;
 mod scope;
 
-use super::planner::refresh_reads::{self, Candidates, RefreshReads};
+use super::planner::refresh_reads::{self, observation_root, Candidates, RefreshReads};
 use super::relation::{Query, RelationRef};
 use super::{PhysicalType, Result};
 use crate::formula::ExpressionKind;
@@ -139,27 +139,6 @@ impl Request<'_> {
         }
     }
 
-    /// A metric supplied as an aggregate operand denotes its population
-    /// here, not Defined(metric). Follow the immutable source inputs to the
-    /// set that supplies the rows.
-    fn population(&self, mut id: CellId) -> Result<Option<CellId>> {
-        let mut fetch = self.fetch();
-        loop {
-            let cell = fetch.cell(&id)?;
-            match &cell.result.value {
-                Value::Set { .. } => return Ok(Some(id)),
-                Value::Metric(plan) => {
-                    let Source::Input(parent) = plan.source else {
-                        return Ok(None);
-                    };
-                    crate::interrupt::check()?;
-                    id = parent;
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-
     fn aggregate(&self, id: CellId) -> Result<Option<Group>> {
         let cell = self.fetch().cell(&self.body(id)?)?;
         let Value::Metric(plan) = &cell.result.value else {
@@ -183,22 +162,26 @@ impl Request<'_> {
             Expr::Node(value) if matches!(value.kind, ExpressionKind::Literal { .. }) => None,
             _ => return Ok(None),
         };
-        Ok(self.population(*input)?.map(|root| Group {
-            root,
-            by: *by,
-            measure,
-        }))
+        Ok(
+            observation_root(&mut self.fetch(), *input)?.map(|(root, _)| Group {
+                root,
+                by: *by,
+                measure,
+            }),
+        )
     }
 
     fn image(&self, id: CellId) -> Result<Option<Group>> {
         let image = source::for_cell(&id, &mut self.fetch())?;
         if image.is_image() {
             if let Some((_, Expr::Input(by))) = image.observed_key() {
-                return Ok(self.population(*by)?.map(|root| Group {
-                    root,
-                    by: *by,
-                    measure: None,
-                }));
+                return Ok(
+                    observation_root(&mut self.fetch(), *by)?.map(|(root, _)| Group {
+                        root,
+                        by: *by,
+                        measure: None,
+                    }),
+                );
             }
         }
         Ok(None)

@@ -638,13 +638,21 @@ impl Planner<'_> {
     fn observation_order(
         &mut self,
         index: usize,
-        formula: &CellFormula,
         node: &super::values::Node,
     ) -> Result<Option<Sql>> {
-        let ExpressionKind::Aggregate { metric_source: Some(source), .. } = &node.kind else {
+        let ExpressionKind::Aggregate {
+            metric_source: Some(Source::Input(input)),
+            ..
+        } = &node.kind
+        else {
             return Ok(None);
         };
-        let source = crate::semantic_plan::source::resolve(source, formula, self.fetch())?;
+        let Some((root, domain)) = super::refresh_reads::observation_root(self.fetch(), *input)?
+        else {
+            return Ok(None);
+        };
+        let source = crate::semantic_plan::source::for_cell(&root, self.fetch())?;
+        let nominal = super::stored::nominal_domain(&domain)?.is_some();
         let stage = &self.stages[index];
         let input = std::slice::from_ref(&stage.scope);
         let parts = stage
@@ -663,9 +671,18 @@ impl Planner<'_> {
                 Some(Binding::Recovered(bound))
                     if rows.identity.is_some()
                         && super::refresh_reads::stable_order(
-                            self.attempt, &source, &bound.record.binding,
+                            self.attempt,
+                            &source,
+                            &domain,
+                            &bound.record.binding,
                         )? => {}
-                Some(Binding::Product { .. } | Binding::Value { .. }) => {}
+                // A reference in an image or product may carry a different
+                // injection than the one used to pair its observations.
+                Some(Binding::Product { fact })
+                    if !nominal && !fact.layout.contains_nominal_sort() => {}
+                Some(Binding::Value {
+                    group: Some(group), ..
+                }) if !nominal && !group.layout.contains_nominal_sort() => {}
                 _ => return Ok(None),
             }
         }
@@ -755,7 +772,7 @@ impl Planner<'_> {
                         .independent
                         .is_some_and(|reads| reads.dialect == Dialect::Sqlite)
                 {
-                    self.observation_order(index, formula, node)?
+                    self.observation_order(index, node)?
                 } else {
                     None
                 };

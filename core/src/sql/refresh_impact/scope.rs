@@ -431,7 +431,7 @@ impl Request<'_> {
         if let Some(known) = transfer.targets.get(&(function, metric)) {
             return Ok(Some(known.clone()));
         }
-        let Some(root) = self.population(function)? else {
+        let Some((root, _)) = observation_root(&mut self.fetch(), function)? else {
             return Ok(self.wider("reference function has no pointwise population"));
         };
         let target = source::for_cell(&root, &mut self.fetch())?;

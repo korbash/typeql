@@ -1,4 +1,4 @@
-use super::{example, initial, Case, Deal};
+use super::{catalog_fk, example, initial, Case, Deal};
 use typeql_protocol::refresh::Action;
 
 fn changed_rules() -> String {
@@ -139,4 +139,30 @@ shop.Deal ={deals}"#
     c.publish("DEALS", 1, "snapshot", false);
     assert_eq!(c.preview("DEALS").action, Action::Unavailable);
     c.reject("DEALS", None);
+}
+
+#[test]
+fn an_uninitialized_source_has_no_ordinary_witness_under_another_spelling() {
+    let (before, catalog) = catalog_fk::MODEL.split_once("local users =").unwrap();
+    let (_, after) = catalog.split_once("users.ID =").unwrap();
+    let model = format!(
+        r#"{before}
+shop.Account = tq.dimension()
+local Account = shop.Account
+Account:declare("id",tq.Integer,{{inverse=true}})
+local accounts=Account:materialized_as{{database="dwh",table="U",
+    changes={{input={{database="raw",table="U"}}}}}}
+accounts.ID=Account.id
+dwh.ACCOUNTS=accounts
+local users=User:materialized_as{{database="dwh",table="u"}}
+users.ID ={after}"#
+    );
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch("CREATE TABLE u(ID INTEGER,CODE TEXT); INSERT INTO u VALUES(7,'east')")
+        .unwrap();
+    c.stage(1, &[Deal(17, 7, None, "east")]);
+    c.publish("DEALS", 1, "snapshot", false);
+    let error = c.reject("DEALS", None);
+    assert!(error.contains("integrity input"), "{error}");
 }
