@@ -5,7 +5,7 @@ use super::{address, Fill, Inputs, Planner, Result, Target};
 use crate::{
     sql::{
         planner::refresh_reads::{self, RefreshReads},
-        refresh_write,
+        refresh_write::{self, Dialect},
     },
     storage::LocalCells,
     CoreError,
@@ -13,8 +13,8 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{Action, Address, Discovery, RefreshPlan};
 
-fn reads_for(target: &Target) -> RefreshReads {
-    RefreshReads::new(address(&target.definition.address))
+fn reads_for(target: &Target, dialect: Dialect) -> RefreshReads {
+    RefreshReads::new(address(&target.definition.address), dialect)
 }
 
 fn exclude(reads: &mut RefreshReads, scan: String) {
@@ -32,8 +32,9 @@ impl Planner<'_> {
         )
     }
 
-    pub(super) fn sources(&self) -> Result<Inputs> {
-        let mut reads = reads_for(&self.target);
+    pub(super) fn sources(&self, dialect: &str) -> Result<Inputs> {
+        let sql_dialect = Dialect::try_from(dialect)?;
+        let mut reads = reads_for(&self.target, sql_dialect);
         if self.base_only {
             for table in self.tables.derived() {
                 exclude(&mut reads, address(&table.address));
@@ -72,7 +73,7 @@ impl Planner<'_> {
             for scan in scans.keys() {
                 let table = self.tables.writer(scan)?;
                 if matches!(table.representation.fill, Fill::Refresh(_)) {
-                    match self.independent(scan) {
+                    match self.independent(scan, sql_dialect) {
                         Ok(()) => {}
                         Err(e) if e.invalidates_data_test() => return Err(e),
                         Err(e) => {
@@ -96,6 +97,7 @@ impl Planner<'_> {
                         self.store,
                         &scan,
                         demand.as_ref(),
+                        dialect,
                     )?);
                 }
                 return Ok(Inputs {
@@ -111,7 +113,7 @@ impl Planner<'_> {
 
     /// Walk only selected physical inputs. Each child is planned with all
     /// ancestors denied, so two copies cannot witness each other's validity.
-    fn independent(&self, start: &str) -> Result<()> {
+    fn independent(&self, start: &str, dialect: Dialect) -> Result<()> {
         let mut pending = vec![(start.to_owned(), vec![address(&self.table.address)])];
         let mut seen = BTreeSet::new();
         while let Some((scan, mut path)) = pending.pop() {
@@ -122,7 +124,7 @@ impl Planner<'_> {
                 continue;
             }
             let target = table.resolve(self.store)?;
-            let mut reads = reads_for(&target);
+            let mut reads = reads_for(&target, dialect);
             for ancestor in &path {
                 exclude(&mut reads, ancestor.clone());
             }
@@ -140,11 +142,10 @@ impl Planner<'_> {
         state: &Discovery,
         inputs: &Inputs,
     ) -> Result<()> {
-        use refresh_write::Dialect;
         use typeql_protocol::refresh::Stage;
 
         let dialect = Dialect::try_from(plan.request.dialect.as_str())?;
-        let mut new = reads_for(&self.target);
+        let mut new = reads_for(&self.target, dialect);
         new.bound_catalogs = Some(plan.definition.catalogs.keys().cloned().collect());
         let mut old = new.clone();
         let mut changed_keys = BTreeMap::new();

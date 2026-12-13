@@ -522,6 +522,93 @@ dwh.T = t
 }
 
 #[test]
+fn sum_and_avg_use_fact_order_only_within_their_candidate_groups() {
+    let model = SOURCE
+        .replace("local u =", "User:declare(\"note\", tq.Integer)\nlocal u =")
+        .replace("AMOUNT=true", "AMOUNT=true,NOTE=true")
+        .replace("u.ID =", "u.NOTE = User.note\nu.ID =")
+        + r#"
+local key = User.buyer
+local Groups = key:image{"buyer_id"}
+Groups.total = User.amount:sum{by=key}
+Groups.mean = User.amount:avg{by=key}
+Groups.n = User:count{by=key}
+shop.Groups = Groups
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.TOTAL = shop.Groups.total
+t.MEAN = shop.Groups.mean
+t.N = shop.Groups.n
+dwh.T = t
+"#;
+    let c = fixture(&model);
+    c.raw
+        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER")
+        .unwrap();
+    publish(
+        &c,
+        1,
+        "(1,1,'update',1,77,1e34,1),(1,2,'update',2,77,1e17,1),
+         (1,3,'update',3,77,1.0,1),(1,4,'update',4,77,-1e17,1),
+         (1,5,'update',5,77,-1e34,1),(1,6,'update',6,20,8.0,1)",
+    );
+    let verify = || {
+        assert_eq!(
+            rows(&c.dwh, "SELECT ID,TOTAL,MEAN,N FROM T ORDER BY ID"),
+            rows(
+                &c.dwh,
+                "SELECT G,SUM(AMOUNT ORDER BY ID),AVG(AMOUNT ORDER BY ID),COUNT(*)
+                           FROM U GROUP BY G ORDER BY G"
+            )
+        );
+    };
+    c.run("U", &[]);
+    c.run("T", &[]);
+    verify();
+
+    // The adapter rewrites the row at the end. Native accumulation in
+    // this new scan order would lose a different low-order contribution.
+    publish(&c, 2, "(2,1,'update',3,77,1.0,2)");
+    c.run("U", &[]);
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT ID FROM U WHERE G=77 ORDER BY rowid DESC LIMIT 1"
+        ),
+        [vec![Integer(3)]]
+    );
+    let run = c.run("T", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    for slot in [None, Some("N"), Some("TOTAL"), Some("MEAN")] {
+        assert_eq!(run.candidates(slot), 0);
+    }
+    assert_eq!(run.receipt.counters.written, 0);
+    verify();
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+
+    // Two skipped publications cancel on group 77. Only the other
+    // group's contribution changes between the consumer's two cuts.
+    publish(&c, 3, "(3,1,'update',1,77,2.0,1)");
+    c.run("U", &[]);
+    publish(
+        &c,
+        4,
+        "(4,1,'update',1,77,1e34,1),(4,2,'update',6,20,12.0,1)",
+    );
+    c.run("U", &[]);
+    let run = c.run("T", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    assert_eq!(run.candidates(None), 0);
+    assert_eq!(run.candidates(Some("N")), 0);
+    assert_eq!(run.candidates(Some("TOTAL")), 1);
+    assert_eq!(run.candidates(Some("MEAN")), 1);
+    assert_eq!(run.receipt.counters.written, 1);
+    verify();
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+}
+
+#[test]
 fn verify_checks_unmanaged_numeric_representatives_before_recording_success() {
     let model = SOURCE.replace(
         r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,

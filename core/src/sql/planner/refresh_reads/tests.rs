@@ -105,7 +105,7 @@ pub(in crate::sql) fn reads() -> RefreshReads {
             ("MAIN.INDIRECT".into(), vec!["main.RESULT".into()]),
             ("main.RESULT".into(), vec!["main.CHILD".into()]),
         ]),
-        ..RefreshReads::new("main.result".into())
+        ..RefreshReads::new("main.result".into(), Dialect::Sqlite)
     }
 }
 
@@ -285,9 +285,55 @@ fn restricts_group_members_before_each_aggregate_without_changing_multiplicity()
             );
             assert!(sql.contains("SUM("), "{sql}");
             assert_eq!(sql.contains("COUNT("), count, "{sql}");
+            assert!(!sql.contains("ORDER BY"), "{sql}");
+            let sqlite = relation::print_for(&ctes, &output, Dialect::Sqlite)?;
+            // Both sums, plus the average only when all slots are requested.
+            assert_eq!(
+                sqlite.matches(" ORDER BY ").count(),
+                if count { 3 } else { 2 },
+                "{sqlite}"
+            );
         }
+        let demand = source_columns(store, &local, &image, &columns, &pinned)?;
+        assert_eq!(
+            demand.numeric_choices,
+            BTreeSet::from(["min".into(), "max".into()])
+        );
+        pinned.dialect = Dialect::Snowflake;
+        let mut ctes = Vec::new();
+        project(store, &local, &image, &columns, &pinned, None, &mut ctes)?;
+        let (_, output) = ctes.pop().unwrap();
+        let sql = relation::print_for(&ctes, &output, Dialect::Sqlite)?;
+        assert!(!sql.contains("ORDER BY"), "{sql}");
         Ok(())
     })
+}
+
+#[test]
+fn reductions_without_an_observation_key_expand_only_their_consumers() {
+    use relation::{Call, NativeOp, ValueOp};
+    relation::with_interning(|| {
+        let value = Sql::column("s", "amount", PhysicalType::Decimal, true);
+        let key = Sql::column("s", "id", PhysicalType::Int, false);
+        let order = Sql::value(ValueOp::Order { nulls_last: true }, [key]);
+        let select = Select::new(vec![
+            Sql::call(Call::Sum, [value.clone()])
+                .group_aggregate()
+                .aliased("sum"),
+            Sql::call(Call::Avg, [value.clone()])
+                .group_aggregate()
+                .aliased("avg"),
+            Sql::call(Call::Count, [value.clone()])
+                .group_aggregate()
+                .aliased("count"),
+            Sql::native(NativeOp::OrderedAggregate(Call::Sum), [value, order])
+                .group_aggregate()
+                .aliased("ordered"),
+        ]);
+        let mut choices = BTreeSet::new();
+        numeric_choices(&select, &BTreeMap::new(), &mut choices);
+        assert_eq!(choices, BTreeSet::from(["sum".into(), "avg".into()]));
+    });
 }
 
 #[test]

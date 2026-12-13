@@ -1,10 +1,6 @@
 //! Explicit preflight of a closed consumer snapshot. Use the actual applied
 //! recipes, even if a new plan would choose different intermediates today.
-use super::{address, migration, Address, Fill, PublishedModel, Result, Store, Table, Tables};
-use crate::{
-    scalar::{Conversion, ScalarKind},
-    storage::bindings::{declared_type, physical_columns},
-};
+use super::{address, migration, Address, Fill, PublishedModel, Result, Tables};
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{AccessScope, ReleaseRequest, ReleaseSnapshot, VERSION};
 
@@ -13,45 +9,6 @@ fn sqlite_address(a: &Address) -> (String, String) {
         a.database.to_ascii_lowercase(),
         a.table.to_ascii_lowercase(),
     )
-}
-
-/// Ordinary readers can be selected by a future query even when no applied
-/// refresh used their equations. Only writer slots are readable, never
-/// technical columns such as updated_at. Include NULL in the subtype proof.
-fn check_alias(store: &Store, writer: &Table, alias: &Table) -> Result<()> {
-    let columns = physical_columns(store, &writer.representation)?
-        .into_iter()
-        .map(|(name, cell)| (name.to_ascii_lowercase(), cell))
-        .collect::<BTreeMap<_, _>>();
-    let read = &alias.representation;
-    for (name, cell) in physical_columns(store, read)? {
-        crate::interrupt::check()?;
-        if read.unused.contains(&name) {
-            continue;
-        }
-        let Some(source) = columns.get(&name.to_ascii_lowercase()) else {
-            return Err(format!(
-                "refresh: read alias {} needs missing column {}.{name}",
-                read.name,
-                address(&writer.address)
-            )
-            .into());
-        };
-        let stored = declared_type(store, source)?;
-        let required = declared_type(store, &cell)?;
-        if !stored.subtype(&required)?
-            || ScalarKind::logical(&stored)?.conversion(ScalarKind::logical(&required)?)
-                != Conversion::Exact
-        {
-            return Err(format!(
-                "refresh: incompatible column {}.{name} for read alias {}",
-                address(&writer.address),
-                read.name
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 impl PublishedModel {
@@ -86,7 +43,8 @@ impl PublishedModel {
                 .filter(|t| matches!(t.representation.fill, Fill::Unmanaged))
             {
                 if let Some(writer) = writers.get(&sqlite_address(&alias.address)) {
-                    check_alias(store, writer, alias)?;
+                    // Any published column may be selected by future queries.
+                    alias.checked_read_columns(store, writer, None, "sqlite")?;
                 } else {
                     ordinary.insert(alias.address.clone());
                 }

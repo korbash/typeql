@@ -11,7 +11,7 @@ use crate::semantic_plan::evaluation::FilterAssumptions;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
-use crate::sql::relation::{Call, Lookup, LookupKind, RelationRef, ValueOp};
+use crate::sql::relation::{Call, Dialect, Lookup, LookupKind, NativeOp, RelationRef, ValueOp};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
@@ -614,6 +614,65 @@ impl Planner<'_> {
         Ok(value.with_type(layout))
     }
 
+    /// The identity of each observation, before grouping. A union must
+    /// carry the same typed key (including base tags) as a window lookup.
+    fn stage_identity(
+        &mut self,
+        key: &str,
+        rows: RowsId,
+        union: Option<&mut Union>,
+    ) -> Result<Value> {
+        let Some(union) = union else {
+            return self.fact_of(key, rows);
+        };
+        let mut facts = Vec::new();
+        for part in &union.parts {
+            facts.push(self.fact_of(key, part.rows)?);
+        }
+        self.union_value(union, &facts)
+    }
+
+    /// An unordered floating-point reduction can change after a physical
+    /// rewrite of the same observations. Use only a total fact identity.
+    /// Otherwise source_columns marks this reduction as order-sensitive.
+    fn observation_order(&mut self, index: usize) -> Result<Option<Sql>> {
+        let stage = &self.stages[index];
+        let input = std::slice::from_ref(&stage.scope);
+        let parts = stage
+            .union
+            .as_ref()
+            .map_or(input, |union| union.parts.as_slice());
+        let Some(key) = parts
+            .first()
+            .and_then(|part| self.rows(part.rows).whole.clone())
+        else {
+            return Ok(None);
+        };
+        for part in parts {
+            let rows = self.rows(part.rows);
+            match rows.binding(&key) {
+                Some(Binding::Recovered(_))
+                    if rows.identity.is_some() || !rows.fact_value.is_empty() => {}
+                Some(Binding::Product { .. } | Binding::Value { .. }) => {}
+                _ => return Ok(None),
+            }
+        }
+        let rows = stage.scope.rows;
+        let mut union = self.stages[index].union.take();
+        let fact = self.stage_identity(&key, rows, union.as_mut());
+        self.stages[index].union = union;
+        let key = match fact.and_then(|fact| self.write_key(&fact)) {
+            Ok(key) => key,
+            // A measure can be readable without a recipe for a public
+            // observation key. Keep all other planning failures visible.
+            Err(super::Failure::NoStorage { .. } | super::Failure::Unsupported(..)) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])))
+    }
+
     /// The value of the aggregate node on `rows` (the rows of a stage, or
     /// the union of the parts of its input).
     pub(super) fn aggregated(
@@ -671,10 +730,29 @@ impl Planner<'_> {
             )
         };
         let aggregate = match name {
-            Aggregate::Avg if physical == PhysicalType::Int => Sql::call(
-                Call::Avg,
-                [crate::sql::decimal_operand(&value, Some(physical))?],
-            ),
+            Aggregate::Sum if boolean => Sql::call(Call::Sum, [bool_int(value)]),
+            Aggregate::Avg | Aggregate::Sum => {
+                let value = if name == Aggregate::Avg && physical == PhysicalType::Int {
+                    crate::sql::decimal_operand(&value, Some(physical))?
+                } else {
+                    value
+                };
+                let order = if value.physical().has_numeric_classes()
+                    && self
+                        .attempt
+                        .independent
+                        .is_some_and(|reads| reads.dialect == Dialect::Sqlite)
+                {
+                    self.observation_order(index)?
+                } else {
+                    None
+                };
+                let call = Call::aggregate(name);
+                match order {
+                    Some(order) => Sql::native(NativeOp::OrderedAggregate(call), [value, order]),
+                    None => Sql::call(call, [value]),
+                }
+            }
             Aggregate::Uniq => Sql::value(ValueOp::DistinctCount, [value]),
             Aggregate::Count => {
                 // A constructed tuple has a presence marker even when
@@ -687,7 +765,6 @@ impl Planner<'_> {
                 };
                 Sql::value(ValueOp::Count, [observation])
             }
-            Aggregate::Sum if boolean => Sql::call(Call::Sum, [bool_int(value)]),
             Aggregate::Min | Aggregate::Max if boolean => Sql::native_case(
                 Some(Sql::call(Call::aggregate(name), [bool_int(value)])),
                 [
@@ -906,16 +983,7 @@ impl Planner<'_> {
             Some(index) => index,
             None => {
                 let (scope, _, mut union) = self.stage_input(formula, population, None, false, &input_key)?;
-                let identity = match &mut union {
-                    Some(union) => {
-                        let mut facts = Vec::new();
-                        for part in union.parts.iter().map(|part| part.rows).collect::<Vec<_>>() {
-                            facts.push(self.fact_of(key, part)?);
-                        }
-                        self.union_value(union, &facts)?
-                    }
-                    None => self.fact_of(key, scope.rows)?,
-                };
+                let identity = self.stage_identity(key, scope.rows, union.as_mut())?;
                 let name = self.cte_name("window");
                 self.stages.push(Stage {
                     scope,
@@ -1301,23 +1369,29 @@ fn single_row_value(value: &Sql) -> Option<Sql> {
     }
     let mut failed = false;
     let single = value.rewrite(&mut |node| {
-        let Expression::GroupAggregate(inner) = node.0.as_ref() else { return None };
+        let Expression::GroupAggregate(inner) = node.0.as_ref() else {
+            return None;
+        };
         let stripped = inner.rewrite(&mut |call| match call.0.as_ref() {
             Expression::Native(NativeOp::Call(Call::Min | Call::Max), args) if args.len() == 1 => {
                 Some(args[0].clone())
             }
-            Expression::Native(NativeOp::Call(Call::Sum), args)
-                if args.len() == 1 && call.physical() == args[0].physical() =>
-            {
-                Some(args[0].clone())
-            }
+            Expression::Native(
+                NativeOp::Call(Call::Sum) | NativeOp::OrderedAggregate(Call::Sum),
+                args,
+            ) if call.physical() == args[0].physical() => Some(args[0].clone()),
             _ => None,
         });
-        failed |= stripped.contains(|expression| matches!(
-            expression,
-            Expression::Native(NativeOp::Call(Call::Min | Call::Max | Call::Sum | Call::Avg | Call::Count), _)
-                | Expression::Value(ValueOp::Count | ValueOp::DistinctCount, _)
-        ));
+        failed |= stripped.contains(|expression| {
+            matches!(
+                expression,
+                Expression::Native(
+                    NativeOp::Call(Call::Min | Call::Max | Call::Sum | Call::Avg | Call::Count)
+                        | NativeOp::OrderedAggregate(_),
+                    _
+                ) | Expression::Value(ValueOp::Count | ValueOp::DistinctCount, _)
+            )
+        });
         Some(stripped)
     });
     (!failed).then_some(single)

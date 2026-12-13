@@ -214,6 +214,8 @@ impl Binary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum NativeOp {
     Call(Call),
+    /// One observation followed by the order terms of its complete fact key.
+    OrderedAggregate(Call),
     DistinctCount,
     Parenthesized,
     Unary {
@@ -266,7 +268,7 @@ impl NativeOp {
                     if matches!(zone.constant(), Some(Literal::Text(zone)) if zone == "UTC")
                         && matches!(time.physical(), P::Date | P::Timestamp)) => false,
             Self::Binary { op, .. } => op.may_raise(args),
-            Self::Call(call) => match call {
+            Self::Call(call) | Self::OrderedAggregate(call) => match call {
                 // Typed numeric ABS preserves the range of Snowflake NUMBER
                 // (symmetric +/- 10^p-1) and floating point values.
                 // These constant date/time masks are valid for their typed operands.
@@ -318,7 +320,7 @@ impl NativeOp {
 
     pub(in crate::sql) fn physical(self, args: &[Sql]) -> P {
         match self {
-            Self::Call(function) => function.physical(args),
+            Self::Call(function) | Self::OrderedAggregate(function) => function.physical(args),
             Self::Cast(cast) => cast.target(),
             Self::DistinctCount
             | Self::Window {
@@ -365,7 +367,7 @@ impl NativeOp {
 
     pub(in crate::sql) fn nullable(self, args: &[Sql]) -> bool {
         match self {
-            Self::Call(function) => function.nullable(args),
+            Self::Call(function) | Self::OrderedAggregate(function) => function.nullable(args),
             Self::IsNull { .. }
             | Self::DistinctCount
             | Self::Binary {

@@ -124,7 +124,7 @@ impl Tables {
             let Some(columns) = demand.get(&position.address) else {
                 return Err(format!("{scan}: missing read equations for {source}").into());
             };
-            equations.extend(self.read_equations(store, &source, Some(columns))?);
+            equations.extend(self.read_equations(store, &source, Some(columns), dialect)?);
         }
         if expected != applied.definition {
             return Ok(Some((
