@@ -2,6 +2,7 @@
 //! app's debug examples before running cargo test --test integration refresh_e2e.
 mod candidates;
 mod catalog_fk;
+mod differential;
 #[path = "../examples/support/refresh.rs"]
 mod example;
 mod fixture;
