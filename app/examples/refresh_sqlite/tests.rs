@@ -265,6 +265,31 @@ fn stale_input_and_intermediate_violation_never_advance() -> Result<()> {
 }
 
 #[test]
+fn future_delivery_and_clock_rollback_never_prove_zero_lag() -> Result<()> {
+    let future = Fixture::new()?;
+    future.source()?.execute(
+        "UPDATE BATCHES SET published_at=?",
+        [now()?.as_secs() + 3600],
+    )?;
+    let discovery = future.discover(future.plan())?;
+    assert_eq!(discovery.intervals[0].lag, None);
+
+    let f = Fixture::new()?;
+    let plan = f.bound()?;
+    let bound = plan.request.discovery.as_ref().unwrap();
+    let time = bound.now;
+    let observed = bound.intervals[0].lag.unwrap();
+    let receipt = f.execute(plan)?;
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+    let known = pins::managed(&db, receipt.clone(), None, time + 10)?;
+    assert_eq!(known.lag, Some(observed + 10));
+    let unknown = pins::managed(&db, receipt, None, time - 1)?;
+    assert_eq!(unknown.lag, None);
+    Ok(())
+}
+
+#[test]
 fn history_lookup_uses_the_physical_key_within_one_large_version() -> Result<()> {
     use rusqlite::StatementStatus;
     let f = Fixture::new()?;

@@ -197,7 +197,7 @@ fn raw(
         ancestors: vec![],
         history: true,
         breaking: batches.iter().any(|b| b.breaking),
-        lag: Some(time.saturating_sub(last.published_at)),
+        lag: time.checked_sub(last.published_at),
         batches,
     })
 }
@@ -304,7 +304,7 @@ pub(super) fn managed(
     )?;
     let plan: RefreshPlan = serde_json::from_str(&saved)?;
     let lag = plan.request.discovery.and_then(|bound| {
-        let elapsed = time.saturating_sub(bound.now);
+        let elapsed = time.checked_sub(bound.now)?;
         bound
             .intervals
             .iter()
