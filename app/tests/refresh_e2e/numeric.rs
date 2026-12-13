@@ -117,6 +117,47 @@ fn skipped_versions_and_pending_batches_cancel_only_observationally_equal_endpoi
 }
 
 #[test]
+fn filtered_constant_group_appears_and_disappears() {
+    let model = SOURCE.replace("AMOUNT=true", "G=true")
+        + r#"
+local F = User:filter(User.buyer:eq(77))
+shop.F = F
+local key = F.buyer
+local Groups = key:image{"buyer_id"}
+Groups.total = F.amount:sum{by=key}
+Groups.mean = F.amount:avg{by=key}
+shop.Groups = Groups
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.TOTAL = shop.Groups.total
+t.MEAN = shop.Groups.mean
+dwh.T = t
+"#;
+    let c = fixture(&model);
+    publish(&c, 1, "(1,1,'update',1,20,4)");
+    c.run("U", &[]);
+    assert_eq!(c.run("T", &[]).receipt.counters.rows_after, 0);
+
+    publish(&c, 2, "(2,1,'update',1,77,4),(2,2,'update',2,77,5)");
+    c.run("U", &[]);
+    let run = c.run("T", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,TOTAL,MEAN FROM T"),
+        [vec![Integer(77), Integer(9), Real(4.5)]]
+    );
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+
+    publish(&c, 3, "(3,1,'update',1,20,4),(3,2,'update',2,20,5)");
+    c.run("U", &[]);
+    let run = c.run("T", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    assert_eq!(run.receipt.counters.deleted, 1);
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.rows_after, 0);
+}
+
+#[test]
 fn full_and_incremental_sum_publish_the_numeric_observation_to_a_dependent_filter() {
     let model = SOURCE.to_owned()
         + r#"
