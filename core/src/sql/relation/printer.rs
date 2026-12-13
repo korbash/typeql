@@ -209,7 +209,10 @@ impl Render for Clause {
     fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (label, parts, delimiter) = match self {
             Self::Where(parts) => ("WHERE ", parts, " AND "),
-            Self::Group(parts) => ("GROUP BY ", parts, ", "),
+            Self::Group(keys) => {
+                out.write_str("GROUP BY ")?;
+                return print_group_keys(d, out, keys);
+            }
             Self::Order(parts) => ("ORDER BY ", parts, ", "),
             Self::Limit(limit) => return write!(out, "LIMIT {limit}"),
             Self::GroupingSets { keys, sizes } => {
@@ -220,7 +223,7 @@ impl Render for Clause {
                         out.write_str(", ")?;
                     }
                     out.write_str("(")?;
-                    print_list(d, out, &keys[offset..offset + count], ", ")?;
+                    print_group_keys(d, out, &keys[offset..offset + count])?;
                     out.write_str(")")?;
                     offset += count;
                 }
@@ -230,6 +233,40 @@ impl Render for Clause {
         out.write_str(label)?;
         print_list(d, out, parts, delimiter)
     }
+}
+
+/// A folded key still forms a group only on nonempty input. Keep it as
+/// an expression: a bare integer (including SQLite's 0/1 for booleans)
+/// denotes a select-list position, even through parentheses or a sign.
+fn print_group_keys(d: Dialect, out: &mut fmt::Formatter<'_>, keys: &[Sql]) -> fmt::Result {
+    for (index, key) in keys.iter().enumerate() {
+        if index != 0 {
+            out.write_str(", ")?;
+        }
+        let mut atom = key;
+        while let Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, parts)
+        | Expression::Native(
+            NativeOp::Parenthesized
+            | NativeOp::Unary {
+                op: Unary::Negative,
+                ..
+            },
+            parts,
+        ) = atom.0.as_ref()
+        {
+            atom = &parts[0];
+        }
+        match (d, atom.constant()) {
+            (Dialect::Sqlite, Some(Literal::Integer(_) | Literal::Boolean(_))) => {
+                write!(out, "CAST({} AS INTEGER)", d.show(key))?;
+            }
+            (Dialect::Snowflake, Some(Literal::Integer(_))) => {
+                write!(out, "CAST({} AS {})", d.show(key), P::Int.name())?;
+            }
+            _ => key.render(d, out)?,
+        }
+    }
+    Ok(())
 }
 
 impl Render for Query {
@@ -377,7 +414,11 @@ impl NativeOp {
             }
             Self::Call(function) => {
                 write!(out, "{}(", function_name(function))?;
-                print_list(d, out, args, ", ")?;
+                if function == Call::Grouping {
+                    print_group_keys(d, out, args)?;
+                } else {
+                    print_list(d, out, args, ", ")?;
+                }
                 if let Call::ToCharFixed(mask) = function {
                     write!(out, ", '{}'", mask.text())?;
                 }
@@ -1180,6 +1221,53 @@ mod dialect_tests {
     }
 
     #[test]
+    fn constant_group_keys_are_values_after_folding() {
+        let amount = col("d", "amount");
+        let folded = Sql::native(NativeOp::Coalesce, [Sql::int(77), amount.clone()]);
+        let signed = Sql::unary(
+            Unary::Negative,
+            Sql::native(NativeOp::Parenthesized, [Sql::int(7)]),
+            true,
+        );
+        for (key, expected) in [
+            (folded, 77),
+            (signed, -7),
+            (Sql::int(1), 1),
+            (Sql::bool(true), 1),
+            (Sql::bool(false), 0),
+        ] {
+            // A mistaken ordinal 1 would group by the aggregate itself.
+            let mut select = Select::new(vec![
+                Sql::call(Call::Sum, [amount.clone()])
+                    .group_aggregate()
+                    .aliased("total"),
+                key.clone().aliased("buyer"),
+            ]);
+            select.from = Some(From::aliased(RelationRef::Table("main.deals".into()), "d"));
+            select.clauses.push(Clause::Group(vec![key]));
+            let query = select.query();
+            for dialect in [Dialect::Sqlite, Dialect::Snowflake] {
+                let db = sqlite();
+                db.execute_batch("CREATE TABLE deals(amount INTEGER)")
+                    .unwrap();
+                let sql = print_for(&[], &query, dialect).unwrap();
+                let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+                let mut rows = || {
+                    statement
+                        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .unwrap()
+                };
+                assert!(rows().is_empty(), "{sql}");
+                db.execute_batch("INSERT INTO deals VALUES (4), (4), (5)")
+                    .unwrap();
+                assert_eq!(rows(), [(13, expected)], "{sql}");
+            }
+        }
+    }
+
+    #[test]
     fn grouped_slots_preserve_null_values_and_fact_counts() {
         let db = sqlite();
         db.execute_batch(
@@ -1257,7 +1345,10 @@ mod dialect_tests {
     #[test]
     fn computed_keys_require_equivalent_text_operations() {
         for operation in [Call::Lower, Call::Upper, Call::Length] {
-            let key = Sql::call(operation, [Sql::column("s", "name", PhysicalType::Text, false)]);
+            let key = Sql::call(
+                operation,
+                [Sql::column("s", "name", PhysicalType::Text, false)],
+            );
             let mut select = Select::new(vec![key.clone().aliased("key")]);
             select.from = Some(From::aliased(RelationRef::Table("main.items".into()), "s"));
             select.clauses.push(Clause::Group(vec![key]));
