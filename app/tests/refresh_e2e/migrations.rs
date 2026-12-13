@@ -1,0 +1,304 @@
+//! Rebuild from the raw cut on both sides of a definition change. The
+//! consumer has its own keys and observes the published upstream journal.
+use super::{
+    example,
+    fixture::{rows, Case, Deal},
+    BEFORE,
+};
+use rusqlite::{
+    functions::{Aggregate, Context, FunctionFlags},
+    types::Value::{self, Integer, Real},
+};
+use std::sync::{Arc, Mutex};
+use typeql_protocol::refresh::{Action, JobRole};
+
+const LEDGER: &str = r#"
+local ref = shop.PayingBuyers.buyer_id + 100
+local invoices = ref:image{"number"}
+invoices.balance = shop.PayingBuyers.total:sum{by=ref}
+shop.Invoices = invoices
+local ledger = shop.Invoices:materialized_as{
+    database="dwh", table="LEDGER", refresh={mode="incremental"}}
+ledger.NUMBER = shop.Invoices.number
+ledger.BALANCE = shop.Invoices.balance
+dwh.LEDGER = ledger
+"#;
+
+fn source() -> String {
+    example::model()
+        .replace(
+            "local Paid = ",
+            "Deal.credited = Deal.amount\nshop.Included = ",
+        )
+        .replace("local key = ", "local Paid = shop.Included\nlocal key = ")
+        .replace("Paid.amount:sum", "Paid.credited:sum")
+        + LEDGER
+}
+
+fn verify_change(c: &Case, before: &str, after: &str, membership: bool) {
+    let totals = c.run("BUYER_TOTALS", &[]);
+    assert_eq!(totals.plan.action, Action::Incremental);
+    assert_eq!(totals.plan.migration.membership, membership);
+    assert!(totals
+        .plan
+        .migration
+        .backfill
+        .iter()
+        .any(|name| name == "TOTAL"));
+    assert_eq!(totals.position("DEALS"), 1);
+    let ledger = c.run("LEDGER", &[]);
+    assert_eq!(ledger.plan.action, Action::Incremental);
+    assert_eq!(
+        ledger.position("BUYER_TOTALS"),
+        totals.receipt.publication.version
+    );
+    c.compare("BUYER_TOTALS", "BUYER_ID,TOTAL,DEALS", 1, after);
+    c.compare(
+        "LEDGER",
+        "NUMBER,BALANCE",
+        1,
+        &format!("SELECT id+100, amount FROM ({after})"),
+    );
+
+    // Join by the actual scalar image, not the ordinal in either cut.
+    // The full join sees old-only, new-only and common keys. A surviving
+    // key with an equal value must have no downstream change record.
+    let delta = format!(
+        "WITH a AS ({before}), b AS ({after})
+         SELECT COALESCE(a.id,b.id),a.id IS NOT NULL,b.id IS NOT NULL,
+                a.amount,b.amount
+         FROM a FULL OUTER JOIN b USING (id)
+         WHERE a.id IS NULL OR b.id IS NULL OR a.amount IS NOT b.amount"
+    );
+    let expected = rows(&c.raw, &format!("{delta} ORDER BY 1"));
+    assert!(!expected.is_empty());
+    for (table, key, slot, offset, run) in [
+        ("BUYER_TOTALS", "BUYER_ID", "TOTAL", 0, &totals),
+        ("LEDGER", "NUMBER", "BALANCE", 100, &ledger),
+    ] {
+        let version = run.receipt.publication.version;
+        let actual = rows(
+            &c.dwh,
+            &format!(
+                "SELECT COALESCE(old_{key},new_{key})-{offset},was_present,is_present,
+                    old_{slot},new_{slot}
+             FROM {table}_CHANGES WHERE version={version} ORDER BY 1"
+            ),
+        );
+        assert_eq!(actual, expected, "{table}");
+        assert_eq!(run.receipt.counters.written, expected.len() as u64);
+        let retry = c.preview(table);
+        assert!(retry.migration.backfill.is_empty());
+        assert!(!retry.migration.membership);
+    }
+}
+
+#[test]
+fn filter_overload_and_grouping_changes_propagate_without_an_input_event() {
+    let original = source();
+    let c = Case::new(&original);
+    c.users(7..=12);
+    let mut deals = BEFORE.to_vec();
+    // Buyer 12 contributes equal values on both sides of the filter
+    // change. Buyer 7 survives with a different value. Buyer 10 enters.
+    deals.extend([
+        Deal(24, 12, Some(90), "paid"),
+        Deal(25, 12, Some(90), "pending"),
+    ]);
+    c.ingest(1, "snapshot", false, &deals);
+    let initial = c.run("BUYER_TOTALS", &[]);
+    c.check_totals();
+    let downstream = c.run("LEDGER", &[]);
+    assert_eq!(
+        downstream.position("BUYER_TOTALS"),
+        initial.receipt.publication.version
+    );
+    let paid = "SELECT BUYER_ID id,SUM(AMOUNT) amount,COUNT(*) n
+                FROM live_deals WHERE STATUS='paid' GROUP BY BUYER_ID";
+    c.compare(
+        "LEDGER",
+        "NUMBER,BALANCE",
+        1,
+        &format!("SELECT id+100, amount FROM ({paid})"),
+    );
+    let other = "SELECT BUYER_ID id,SUM(AMOUNT) amount,COUNT(*) n
+                 FROM live_deals WHERE STATUS<>'paid' GROUP BY BUYER_ID";
+    let filtered = original.replace("status:eq", "status:ne");
+    c.revise(&filtered);
+    verify_change(&c, paid, other, true);
+
+    // Keep the text of the use site, Paid.credited:sum{by=key}, unchanged.
+    // The new exact-domain declaration wins over the wider Deal metric.
+    let specific = filtered.replace(
+        "local Paid = shop.Included",
+        "shop.Included.credited = shop.Included.amount * 2\nlocal Paid = shop.Included",
+    );
+    c.revise(&specific);
+    let doubled = "SELECT BUYER_ID id,SUM(AMOUNT*2) amount,COUNT(*) n
+                   FROM live_deals WHERE STATUS<>'paid' GROUP BY BUYER_ID";
+    verify_change(&c, other, doubled, false);
+
+    c.revise(&specific.replace("local key = Paid.buyer.id", "local key = Paid.buyer.id + 3"));
+    let shifted = "SELECT BUYER_ID+3 id,SUM(AMOUNT*2) amount,COUNT(*) n
+                   FROM live_deals WHERE STATUS<>'paid' GROUP BY BUYER_ID";
+    verify_change(&c, doubled, shifted, true);
+}
+
+// Execute the bound patch again on its exact inputs with observed SQLite
+// aggregate steps. An unused COUNT in an empty scope is harmless. A COUNT
+// over even one observation or a SUM of an unrelated group is not.
+#[derive(Clone, Default)]
+struct Observations(Arc<Mutex<Vec<Option<f64>>>>);
+
+impl Aggregate<Option<f64>, Option<f64>> for Observations {
+    fn init(&self, _: &mut Context<'_>) -> rusqlite::Result<Option<f64>> {
+        Ok(None)
+    }
+
+    fn step(&self, ctx: &mut Context<'_>, sum: &mut Option<f64>) -> rusqlite::Result<()> {
+        let value = if ctx.is_empty() {
+            Some(1.0)
+        } else {
+            ctx.get::<Option<f64>>(0)?
+        };
+        self.0.lock().unwrap().push(value);
+        if let Some(value) = value {
+            *sum = Some(sum.unwrap_or_default() + value);
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _: &mut Context<'_>,
+        result: Option<Option<f64>>,
+    ) -> rusqlite::Result<Option<f64>> {
+        Ok(result.flatten())
+    }
+}
+
+#[test]
+fn amount_only_patch_observes_every_deal_of_one_buyer_and_never_counts() {
+    let c = super::initial();
+    c.ingest(2, "delta", false, &[Deal(22, 11, Some(25), "paid")]);
+    let run = c.run("BUYER_TOTALS", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    assert_eq!(run.candidates(None), 0);
+    assert_eq!(run.candidates(Some("DEALS")), 0);
+    assert_eq!(run.candidates(Some("TOTAL")), 1);
+    assert_eq!(run.receipt.counters.written, 1);
+    c.check_totals();
+    let db = super::candidates::stage(&c, &run);
+    let observed = Observations::default();
+    let counted = Observations::default();
+    let flags = FunctionFlags::SQLITE_UTF8;
+    db.create_aggregate_function(c"sum", 1, flags, observed.clone())
+        .unwrap();
+    for arity in [0, 1] {
+        db.create_aggregate_function(c"count", arity, flags, counted.clone())
+            .unwrap();
+    }
+    let patch = run
+        .plan
+        .jobs
+        .iter()
+        .find(|job| matches!(job.role, JobRole::Patch { batch: None }))
+        .unwrap();
+    // Execute the entire statement without an outer projection which
+    // could allow SQLite to prune a measure before we observe it.
+    let columns = [
+        "new_BUYER_ID",
+        "old_TOTAL",
+        "new_TOTAL",
+        "old_DEALS",
+        "new_DEALS",
+        "changed_TOTAL",
+        "changed_DEALS",
+    ];
+    let applied = db
+        .prepare(&patch.sql)
+        .unwrap()
+        .query_map([], |row| {
+            columns
+                .iter()
+                .map(|name| row.get::<_, Value>(*name))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        applied,
+        [vec![
+            Integer(11),
+            Real(60.),
+            Real(65.),
+            Integer(2),
+            Integer(2),
+            Integer(1),
+            Integer(0)
+        ]]
+    );
+    let mut values = observed.0.lock().unwrap().clone();
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(
+        values,
+        [Some(25.), Some(40.)],
+        "changed and unchanged contributions"
+    );
+    assert!(counted.0.lock().unwrap().is_empty());
+}
+
+const CUBE: &str = r#"
+local detail = tq.tuple{level="status",axis=Deal.status}
+local by_status = detail:image()
+by_status.n = Deal:count{by=detail}
+local grand = tq.tuple{level="",axis=tq.unit}
+local all_statuses = grand:image()
+all_statuses.n = Deal:count():at(tq.unit)
+local levels = tq.one_of{by_status, all_statuses}
+for _, name in ipairs{"level","axis","n"} do
+    levels[name] = levels:case{
+        {levels:is(by_status), by_status[name]},
+        {levels:is(all_statuses), all_statuses[name]},
+    }
+end
+shop.Levels = levels
+local counts = shop.Levels:materialized_as{
+    database="dwh", table="LEVELS", refresh={mode="incremental"}}
+counts.LEVEL = shop.Levels.level
+counts.AXIS = shop.Levels.axis
+counts.N = shop.Levels.n
+dwh.LEVELS = counts
+"#;
+
+#[test]
+fn sqlite_rejects_an_untagged_cube_axis_before_publishing_a_display_key() {
+    // The string "all" and Unit are distinct facts, with the same display.
+    // The current SQLite writer has no carrier for this tagged union.
+    let model = example::model().replace("refunded = {},", "refunded = {}, all = {},") + CUBE;
+    let c = Case::new(&model);
+    c.users(7..=7);
+    c.ingest(
+        1,
+        "snapshot",
+        false,
+        &[Deal(1, 7, Some(5), "all"), Deal(2, 7, Some(7), "paid")],
+    );
+    let plan = c.preview("LEVELS");
+    assert_eq!(plan.action, Action::Unavailable);
+    assert!(plan.jobs.is_empty());
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|d| d.contains("non-scalar") && d.contains("AXIS")),
+        "{:?}",
+        plan.diagnostics
+    );
+    c.reject("LEVELS", None);
+    assert!(rows(
+        &c.dwh,
+        "SELECT name FROM sqlite_schema WHERE name IN ('LEVELS','LEVELS_CHANGES')"
+    )
+    .is_empty());
+}
