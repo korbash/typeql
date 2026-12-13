@@ -10,6 +10,10 @@ pub(super) fn discover(
 ) -> Result<Discovery> {
     let d = &plan.definition;
     let previous = storage::head(db, &d.address, &settings.scope)?;
+    let bound = plan.request.discovery.as_ref();
+    if bound.is_some_and(|p| p.previous != previous) {
+        return Err("stale: publication predecessor changed, replan".into());
+    }
     if let Some(r) = &previous {
         if r.definition.target != d.target {
             return Err("refresh: physical address belongs to another publication".into());
@@ -42,6 +46,7 @@ pub(super) fn discover(
         }
     }
     let mut intervals = Vec::new();
+    let mut available_through = None;
     let mut checks = Vec::new();
     let mut active_checks = 0_usize;
     let mut aliases = BTreeSet::new();
@@ -51,7 +56,9 @@ pub(super) fn discover(
             .and_then(|r| r.positions.iter().find(|p| &p.address == a))
             .cloned();
         if d.input.as_ref() == Some(a) {
-            intervals.push(raw(db, d, settings, a, from, time)?);
+            let (interval, available) = raw(db, plan, settings, a, from, time)?;
+            intervals.push(interval);
+            available_through = available;
             continue;
         }
         let name = a.table.to_ascii_lowercase();
@@ -143,6 +150,12 @@ pub(super) fn discover(
         &plan.check_definitions,
         independent && settings.coordinated,
     ));
+    // Bind the original observation for reporting. Later appends do not
+    // move the selected cut or turn the plan into a different run.
+    let pin = match available_through {
+        Some(last) => fingerprint(&(pin, last)),
+        None => pin,
+    };
     Ok(Discovery {
         version: VERSION,
         plan_id: plan.plan_id.clone(),
@@ -157,49 +170,73 @@ pub(super) fn discover(
         now: time,
         previous,
         intervals,
+        available_through,
     })
 }
 
 fn raw(
     db: &Connection,
-    d: &Definition,
+    plan: &RefreshPlan,
     settings: &Settings,
     address: &Address,
     from: Option<Position>,
     time: u64,
-) -> Result<Interval> {
+) -> Result<(Interval, Option<u64>)> {
     let generation = fingerprint(address);
     // The supplier's numbering and immutability belong to the physical
     // stream. Only the consumed lower bound belongs to a particular target.
-    let mut accepted = storage::accepted(db, d, &settings.scope, &generation)?;
     let lower = from.as_ref().map_or(0, |p| p.version);
-    if from.as_ref().is_some_and(|p| p.generation != generation) || lower > accepted.len() as u64 {
+    if from.as_ref().is_some_and(|p| p.generation != generation) {
         return Err("refresh: accepted batch history unavailable".into());
     }
-    let pending = discovery::discover(db, &settings.registry, d, &accepted)?;
-    let mut batches = accepted.split_off(usize::try_from(lower)?);
-    batches.extend(pending);
-    let last = batches
-        .last()
-        .or_else(|| accepted.last())
-        .ok_or("registry: missing initial snapshot")?;
+    // An empty interval can be a transition-contract migration. It must
+    // still be empty when committing. A nonempty one pins its own endpoint.
+    let bound = plan.request.discovery.as_ref();
+    let selected = bound
+        .and_then(|d| d.intervals.iter().find(|i| &i.to.address == address))
+        .filter(|i| !i.batches.is_empty());
+    let through = selected.map_or_else(
+        || {
+            lower
+                .saturating_add(settings.max_batches)
+                .min(i64::MAX as u64)
+        },
+        |i| i.to.version,
+    );
+    let window = discovery::Window {
+        after: lower,
+        through,
+        recheck: selected.is_some(),
+    };
+    let prefix = storage::with_accepted(
+        db,
+        &plan.definition,
+        &settings.scope,
+        &generation,
+        through,
+        |accepted| discovery::discover(db, &settings.registry, &plan.definition, accepted, window),
+    )?;
+    let available_through = bound.map_or(prefix.available_through, |d| d.available_through);
     let to = Position {
         address: address.clone(),
         generation,
-        version: last.batch_id,
+        version: prefix.through,
     };
-    Ok(Interval {
-        from,
-        to,
-        volume: None,
-        publications: vec![],
-        definition: None,
-        ancestors: vec![],
-        history: true,
-        breaking: batches.iter().any(|b| b.breaking),
-        lag: time.checked_sub(last.published_at),
-        batches,
-    })
+    Ok((
+        Interval {
+            from,
+            to,
+            volume: None,
+            publications: vec![],
+            definition: None,
+            ancestors: vec![],
+            history: true,
+            breaking: prefix.batches.iter().any(|b| b.breaking),
+            lag: time.checked_sub(prefix.published_at),
+            batches: prefix.batches,
+        },
+        available_through,
+    ))
 }
 
 // A downstream target can lag several versions behind its ancestors. Read

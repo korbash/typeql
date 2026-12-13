@@ -254,6 +254,12 @@ impl Planner<'_> {
                 "{}: check delivery order and all transitions before comparing final rows",
                 address(raw)
             ));
+            if let Some((through, available)) = plan.continuation() {
+                plan.diagnostics.push(format!(
+                    "{}: selected through batch {through} of {available} observed. Continue with a new run after publication",
+                    address(raw)
+                ));
+            }
         } else {
             for read in &inputs.reads {
                 let table = self.tables.writer(&address(read))?;
@@ -311,8 +317,18 @@ impl Planner<'_> {
                 contract, columns, key, dialect,
             )?);
         }
-        for batch in &raw.batches {
+        if raw.batches.is_empty() {
+            plan.jobs.extend(inputs.integrity.iter().cloned());
+            return Ok(());
+        }
+        // Charge the bound metadata (including the predecessor's results)
+        // once, then only the new jobs at each step. Leave room for the
+        // final seal, row estimates and the saved-reply envelope.
+        let mut budget = (typeql_protocol::protocol::MAX_MESSAGE_BYTES - 4096)
+            .saturating_sub(typeql_protocol::engine::encode(plan)?.len());
+        for (index, batch) in raw.batches.iter().enumerate() {
             crate::interrupt::check()?;
+            let first = plan.jobs.len();
             plan.jobs.extend(refresh_integrity::incoming_values(
                 self.store,
                 &self.table.representation,
@@ -328,12 +344,36 @@ impl Planner<'_> {
                 check.id = format!("batch_{}_{}", batch.batch_id, check.id);
                 plan.jobs.push(check);
             }
-        }
-        if raw.batches.is_empty() {
-            plan.jobs.extend(inputs.integrity.iter().cloned());
+            charge_batch(&mut budget, &plan.jobs[first..], &raw.batches, index)?;
         }
         Ok(())
     }
+}
+
+// Never truncate the jobs of an already pinned interval. A shorter one
+// needs its own discovery, including the correct lag and breaking marker.
+fn charge_batch(
+    budget: &mut usize,
+    jobs: &[Job],
+    batches: &[typeql_protocol::refresh::Batch],
+    index: usize,
+) -> Result<()> {
+    let bytes = typeql_protocol::engine::encode(&jobs)?.len();
+    *budget = budget.checked_sub(bytes).ok_or_else(|| {
+        let reason = if let [single] = batches {
+            format!(
+                "single raw batch {} exceeds the plan size budget",
+                single.batch_id
+            )
+        } else {
+            format!(
+                "raw interval exceeds the plan size budget, rediscover with at most {} batches",
+                index.max(1)
+            )
+        };
+        CoreError::Limit(reason)
+    })?;
+    Ok(())
 }
 
 fn finish(mut plan: RefreshPlan) -> Result<RefreshPlan> {

@@ -105,6 +105,10 @@ pub struct Discovery {
     pub now: u64,
     pub previous: Option<RefreshReceipt>,
     pub intervals: Vec<Interval>,
+    /// Last registry number observed when the executor selected a strict
+    /// prefix of a raw input. The tail is outside the pin and the receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_through: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -324,6 +328,16 @@ impl Action {
 }
 
 impl RefreshPlan {
+    /// Selected upper bound and last observed registry number, if more
+    /// deliveries remain. Only an accepted receipt proves the selected cut.
+    pub fn continuation(&self) -> Option<(u64, u64)> {
+        let discovery = self.request.discovery.as_ref()?;
+        Some((
+            discovery.intervals.first()?.to.version,
+            discovery.available_through?,
+        ))
+    }
+
     /// Includes the compiler, SQL, input definitions, pins and predecessor.
     pub fn seal(&mut self) {
         self.plan_id.clear();

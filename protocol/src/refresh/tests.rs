@@ -67,6 +67,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     plan.seal();
     let discovery = Discovery {
         version: VERSION,
+        available_through: None,
         plan_id: plan.plan_id.clone(),
         scope: scope.clone(),
         capabilities: Capabilities {
@@ -147,6 +148,35 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     };
     plan.accept(&receipt).unwrap();
     (plan, receipt)
+}
+
+#[test]
+fn continuation_reports_the_unapplied_tail_without_advancing_positions() {
+    let (mut plan, mut receipt) = ingest();
+    assert_eq!(plan.continuation(), None);
+    let old_wire = serde_json::to_value(&plan).unwrap();
+    assert!(old_wire["request"]["discovery"]
+        .get("available_through")
+        .is_none());
+    serde_json::from_value::<RefreshPlan>(old_wire)
+        .unwrap()
+        .accept(&receipt)
+        .unwrap();
+    plan.request.discovery.as_mut().unwrap().available_through = Some(3);
+    plan.seal();
+    assert_eq!(plan.continuation(), Some((1, 3)));
+    assert!(plan.accept(&receipt).is_err());
+    receipt.plan_id = plan.plan_id.clone();
+    plan.accept(&receipt).unwrap();
+    receipt.positions[0].version = 3;
+    assert!(plan.accept(&receipt).is_err());
+    plan.definition.every = Some(60);
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.definition.every = None;
+    plan.request.discovery.as_mut().unwrap().available_through = Some(1);
+    plan.seal();
+    assert!(plan.validate().is_err());
 }
 
 #[test]
@@ -411,6 +441,12 @@ fn verification_may_advance_only_completion_time() {
     plan.accept(&receipt).unwrap();
     receipt.publication.version += 1;
     assert!(plan.accept(&receipt).is_err());
+    plan.request.discovery.as_mut().unwrap().available_through = Some(2);
+    plan.seal();
+    assert!(
+        plan.validate().is_err(),
+        "an empty interval cannot be a prefix"
+    );
 }
 
 #[test]

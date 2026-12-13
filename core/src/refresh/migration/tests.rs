@@ -70,6 +70,7 @@ fn applied(old: &Definition) -> Discovery {
     let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
     Discovery {
         version: VERSION,
+        available_through: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
         pin: "pinned".into(),

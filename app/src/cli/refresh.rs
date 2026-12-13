@@ -169,6 +169,7 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         .map(|program| refresh_runner::execute(program, &plan))
         .transpose()?;
     let success = options.preview || receipt.is_some();
+    let continuation = receipt.as_ref().and_then(|_| plan.continuation());
     let report = Report {
         plan,
         receipt,
@@ -178,6 +179,13 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         "{}",
         serde_json::to_string(&report).map_err(|e| e.to_string())?
     );
+    if let Some((through, available)) = continuation {
+        eprintln!(
+            "refresh: published through batch {through} of {available} observed. \
+             Continue with a new --run without --reset."
+        );
+        return Ok(3);
+    }
     Ok(if success { 0 } else { 1 })
 }
 

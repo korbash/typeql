@@ -122,50 +122,87 @@ pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
             )?))
 }
 
-pub(super) fn accepted(
+/// Stream the shared ledger in lockstep with the registry scan. Even an
+/// initial load may have to check the history of a much older consumer.
+pub(super) fn with_accepted<T>(
     db: &Connection,
     d: &Definition,
     scope: &AccessScope,
     generation: &str,
-) -> Result<Vec<Batch>> {
+    through: u64,
+    read: impl FnOnce(&mut dyn Iterator<Item = Result<Batch>>) -> Result<T>,
+) -> Result<T> {
     if !exists(db, &d.address.database, "_tq_batches")? {
-        return Ok(vec![]);
+        return read(&mut std::iter::empty());
     }
     // The ledger retains one record per accepting target. Compare the union
     // of prefixes for this scope and raw generation, including a different
     // consumer's successful first load. Never use max(batch_id) as proof.
     let schema = quote(&d.address.database);
+    // Read each head receipt once, independently of its history length.
     let sql = format!(
-        "SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
-         JOIN {schema}._tq_heads h USING(target) JOIN {schema}._tq_runs r USING(plan_id)
-         WHERE b.generation=? AND json_extract(r.receipt,'$.scope.connection')=?
-           AND json_extract(r.receipt,'$.scope.role')=?
-           AND json_extract(r.receipt,'$.scope.policy')=? ORDER BY b.batch_id"
+        "WITH consumers AS MATERIALIZED (
+           SELECT h.target FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
+           WHERE json_extract(r.receipt,'$.scope.connection')=?2
+             AND json_extract(r.receipt,'$.scope.role')=?3
+             AND json_extract(r.receipt,'$.scope.policy')=?4
+         )
+         SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
+         JOIN consumers USING(target)
+         WHERE b.generation=?1 AND b.batch_id<=?5 ORDER BY b.batch_id"
     );
     let mut statement = db.prepare(&sql)?;
     let rows = statement.query_map(
-        params![generation, scope.connection, scope.role, scope.policy],
+        params![
+            generation,
+            scope.connection,
+            scope.role,
+            scope.policy,
+            through
+        ],
         |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
     )?;
-    rows.enumerate()
-        .map(|(index, row)| {
-            let (id, json) = row?;
-            let batch: Batch = serde_json::from_str(&json)?;
-            if index as u64 + 1 != id || batch.batch_id != id {
-                return Err("registry: inconsistent shared batch history".into());
-            }
-            Ok(batch)
-        })
-        .collect()
+    let mut accepted = rows.enumerate().map(|(index, row)| -> Result<Batch> {
+        let (id, json) = row?;
+        let batch: Batch = serde_json::from_str(&json)?;
+        if index as u64 + 1 != id || batch.batch_id != id {
+            return Err("registry: inconsistent shared batch history".into());
+        }
+        Ok(batch)
+    });
+    read(&mut accepted)
 }
 
 pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> Result<()> {
     let d = &r.definition;
     let schema = quote(&d.address.database);
+    let program = serde_json::to_string(plan)?;
     let json = serde_json::to_string(r)?;
+    // Recovery sends these two JSON objects verbatim as values in the
+    // fixed {"recovered":{"plan":…,"receipt":…}} envelope. SQL escaping
+    // and job results can exceed the planner's binary message size.
+    const RECOVERY_PAYLOAD: usize = typeql_protocol::protocol::MAX_MESSAGE_BYTES - 64;
+    if program
+        .len()
+        .checked_add(json.len())
+        .is_none_or(|n| n > RECOVERY_PAYLOAD)
+    {
+        let multiple = plan
+            .request
+            .discovery
+            .iter()
+            .flat_map(|d| &d.intervals)
+            .any(|i| i.batches.len() > 1);
+        let reason = if multiple {
+            "refresh: recovery reply exceeds the size budget, reduce TYPEQL_REFRESH_MAX_BATCHES and replan"
+        } else {
+            "refresh: recovery reply exceeds the size budget for this publication"
+        };
+        return Err(reason.into());
+    }
     db.execute(
         &format!("INSERT INTO {schema}._tq_runs VALUES(?,?,?)"),
-        params![r.plan_id, serde_json::to_string(plan)?, json],
+        params![r.plan_id, program, json],
     )?;
     if plan.action != Action::Verify {
         let logical_rows = r.counters.inserted + r.counters.deleted + r.counters.updated;

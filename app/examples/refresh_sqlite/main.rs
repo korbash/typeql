@@ -17,6 +17,10 @@ use typeql_protocol::refresh::*;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Keep discovery and the next receipt bounded independently of stream age.
+// The planner separately budgets the generated program for the chosen cut.
+const MAX_BATCHES: u64 = 256;
+
 fn main() -> Result<()> {
     let output = (|| {
         let request = serde_json::from_reader(io::stdin().lock())?;
@@ -47,6 +51,7 @@ struct Settings {
     path: PathBuf,
     raw: Option<PathBuf>,
     registry: Address,
+    max_batches: u64,
     scope: AccessScope,
     fail: Option<String>,
     coordinated: bool,
@@ -58,7 +63,18 @@ impl Settings {
         let (database, table) = registry
             .split_once('.')
             .ok_or("refresh: expected registry database.table")?;
+        let max_batches = match env::var("TYPEQL_REFRESH_MAX_BATCHES") {
+            Err(env::VarError::NotPresent) => MAX_BATCHES,
+            value => value
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| (1..=MAX_BATCHES).contains(n))
+                .ok_or_else(|| {
+                    format!("refresh: TYPEQL_REFRESH_MAX_BATCHES must be 1..={MAX_BATCHES}")
+                })?,
+        };
         Ok(Self {
+            max_batches,
             path: env::var_os("TYPEQL_REFRESH_SQLITE")
                 .ok_or("refresh: missing SQLite destination")?
                 .into(),

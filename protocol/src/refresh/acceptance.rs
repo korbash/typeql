@@ -209,6 +209,16 @@ impl RefreshPlan {
                 }
             }
         }
+        if let Some(last) = discovery.available_through {
+            require(
+                matches!(discovery.intervals.as_slice(), [raw]
+                    if self.definition.input.as_ref() == Some(&raw.to.address)
+                        && self.definition.every.is_none()
+                        && !raw.batches.is_empty()
+                        && raw.to.version < last),
+                "expected a nonempty raw prefix before the available boundary",
+            )?;
+        }
         require(reads.is_empty(), "missing refresh input position")
     }
 

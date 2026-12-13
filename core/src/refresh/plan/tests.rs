@@ -106,6 +106,7 @@ fn request(name: &str) -> RefreshRequest {
 fn binding(plan: &RefreshPlan) -> Discovery {
     Discovery {
         version: VERSION,
+        available_through: None,
         plan_id: plan.plan_id.clone(),
         scope: plan.request.scope.clone().unwrap(),
         capabilities: Capabilities {
@@ -149,6 +150,38 @@ fn applied(input: &mut Interval, upstream: &RefreshPlan, positions: Vec<Position
 
 fn bind_source(input: &mut Interval, source: &RefreshPlan) {
     applied(input, source, vec![binding(source).intervals.remove(0).to]);
+}
+
+#[test]
+fn raw_budget_accounts_for_the_complete_jobs_and_distinguishes_one_batch() {
+    let jobs = [Job {
+        id: "check".into(),
+        role: JobRole::Check,
+        sql: "SELECT 1".into(),
+    }];
+    let bytes = typeql_protocol::engine::encode(&jobs).unwrap().len();
+    let batch = Batch {
+        batch_id: 7,
+        kind: BatchKind::Delta,
+        breaking: false,
+        rows: 0,
+        published_at: 20,
+        fingerprint: "stamp".into(),
+    };
+    let mut budget = jobs[0].sql.len();
+    let err = charge_batch(&mut budget, &jobs, std::slice::from_ref(&batch), 0).unwrap_err();
+    assert!(matches!(err, CoreError::Limit(message) if message.contains("single raw batch 7")));
+    let batches = [
+        batch.clone(),
+        Batch {
+            batch_id: 8,
+            ..batch
+        },
+    ];
+    let mut budget = bytes;
+    charge_batch(&mut budget, &jobs, &batches, 0).unwrap();
+    let err = charge_batch(&mut budget, &jobs, &batches, 1).unwrap_err();
+    assert!(matches!(err, CoreError::Limit(message) if message.contains("at most 1")));
 }
 
 #[test]

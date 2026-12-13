@@ -107,6 +107,7 @@ fn publication() -> Publication {
     }
     let discovery = wire::Discovery {
         version: wire::VERSION,
+        available_through: None,
         plan_id: "static".into(),
         pin: "cut".into(),
         now: 20,
