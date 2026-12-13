@@ -1,0 +1,365 @@
+use super::*;
+use typeql_protocol::refresh::{
+    AccessScope, Address, Batch, Capabilities, Counters, Interval, Position, Slot, VERSION,
+};
+
+fn address(table: &str) -> Address {
+    Address {
+        database: "dwh".into(),
+        table: table.into(),
+    }
+}
+
+fn position(table: &str, version: u64) -> Position {
+    Position {
+        address: address(table),
+        generation: "one".into(),
+        version,
+    }
+}
+
+fn slot(name: &str, formula: &str) -> Slot {
+    Slot {
+        name: name.into(),
+        ty: "Integer".into(),
+        nullable: name != "ID",
+        formula: formula.into(),
+    }
+}
+
+fn target() -> Definition {
+    Definition {
+        target: "dwh.TOTALS".into(),
+        address: address("TOTALS"),
+        key: vec!["ID".into()],
+        domain: "paid.buyers".into(),
+        slots: vec![
+            slot("ID", "buyer"),
+            slot("TOTAL", "sum"),
+            slot("DEALS", "count"),
+        ],
+        contract: String::new(),
+        input: None,
+        mode: Mode::Incremental,
+        every: Some(3600),
+        max_lag: None,
+    }
+}
+
+fn source() -> Definition {
+    Definition {
+        target: "dwh.DEALS".into(),
+        address: address("DEALS"),
+        input: Some(address("RAW")),
+        domain: "deals".into(),
+        contract: "immutable_buyer".into(),
+        mode: Mode::Ingest,
+        every: None,
+        slots: vec![slot("ID", "deal_id"), slot("BUYER_ID", "buyer")],
+        ..target()
+    }
+}
+
+fn applied(old: &Definition) -> Discovery {
+    let scope = AccessScope {
+        connection: "test".into(),
+        role: "owner".into(),
+        policy: "all".into(),
+    };
+    let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
+    Discovery {
+        version: VERSION,
+        plan_id: "discover".into(),
+        scope: scope.clone(),
+        pin: "pinned".into(),
+        capabilities: Capabilities {
+            pinned_reads: true,
+            consistent_inputs: true,
+            transactions: true,
+            atomic_switch: false,
+        },
+        now: 4601,
+        previous: Some(RefreshReceipt {
+            version: VERSION,
+            plan_id: "applied".into(),
+            scope,
+            definition: old.clone(),
+            predecessor: None,
+            publication: position(&old.address.table, 1),
+            positions: vec![to.clone()],
+            ancestors: vec![],
+            breaking: false,
+            completed_at: 1000,
+            counters: Counters::default(),
+            results: vec![],
+        }),
+        intervals: vec![Interval {
+            from: Some(to.clone()),
+            to,
+            definition: old.input.is_none().then(source),
+            history: true,
+            ancestors: vec![],
+            breaking: false,
+            lag: Some(15),
+            batches: vec![],
+        }],
+    }
+}
+
+fn batch(batch_id: u64, kind: BatchKind) -> Batch {
+    Batch {
+        batch_id,
+        kind,
+        breaking: false,
+        rows: 0,
+        published_at: 100,
+        fingerprint: "digest".into(),
+    }
+}
+
+fn plan(definition: &Definition, state: &Discovery) -> Decision {
+    decide(definition, Some(state), false, false).unwrap()
+}
+
+#[test]
+fn discovery_distinguishes_static_initial_and_successful_verification() {
+    let def = target();
+    let mut state = applied(&def);
+    let initial = decide(&def, None, false, false).unwrap();
+    assert_eq!(initial.action, Action::Incremental);
+    assert_eq!(initial.schedule, None);
+    let periodic = plan(&def, &state);
+    assert_eq!(periodic.action, Action::Verify);
+    assert_eq!(
+        periodic.schedule.unwrap(),
+        Schedule {
+            deadline: Some(4600),
+            due: true,
+            overdue: true,
+            lag: Some(15),
+        }
+    );
+    state.previous = None;
+    state.intervals[0].from = None;
+    state.intervals[0].history = false;
+    state.intervals[0].lag = None;
+    let first = plan(&def, &state);
+    assert_eq!(first.action, Action::Initial);
+    assert_eq!(
+        first.schedule.unwrap(),
+        Schedule {
+            deadline: Some(4601),
+            due: true,
+            overdue: false,
+            lag: None,
+        }
+    );
+}
+
+#[test]
+fn settings_only_use_last_success_and_leave_values_alone() {
+    let mut new = target();
+    let state = applied(&new);
+    new.every = Some(7200);
+    new.max_lag = Some(0);
+    let decision = plan(&new, &state);
+    assert_eq!(decision.migration, Migration::default());
+    let schedule = decision.schedule.unwrap();
+    assert_eq!(schedule.deadline, Some(8200));
+    assert!(!schedule.due);
+    new.every = Some(u64::MAX);
+    assert!(decide(&new, Some(&state), false, false).is_err());
+}
+
+#[test]
+fn compare_applied_revision_even_after_multiple_edits_or_failed_publish() {
+    let mut edited = target();
+    let state = applied(&edited);
+    edited.slots.push(slot("MAX", "max"));
+    edited.slots[1].formula = "sum_discounts".into();
+    let attempted = plan(&edited, &state);
+    assert_eq!(attempted.migration.added, ["MAX"]);
+    assert_eq!(attempted.migration.backfill, ["TOTAL", "MAX"]);
+    assert!(!attempted.migration.membership);
+    assert!(!attempted.migration.transitions);
+    assert_eq!(attempted.action, Action::Incremental);
+
+    // Failed publication leaves the executor's receipt unchanged.
+    edited.slots[1].formula = "sum".into();
+    let retry = plan(&edited, &state);
+    assert_eq!(retry.migration.added, ["MAX"]);
+    assert_eq!(retry.migration.backfill, ["MAX"]);
+    let published = applied(&edited);
+    assert_eq!(plan(&edited, &published).action, Action::Verify);
+    edited.domain = "refunded.buyers".into();
+    edited.slots[3].formula = "min".into();
+    let changed = plan(&edited, &published);
+    assert!(changed.migration.membership);
+    assert!(changed.migration.added.is_empty());
+    assert_eq!(changed.migration.backfill, ["MAX"]);
+}
+
+#[test]
+fn physical_addition_upstream_does_not_invalidate_consumer_formulas() {
+    let def = target();
+    let mut state = applied(&def);
+    let input = &mut state.intervals[0];
+    input.to.version += 1;
+    input
+        .definition
+        .as_mut()
+        .unwrap()
+        .slots
+        .push(slot("EXTRA", "amount"));
+    let decision = plan(&def, &state);
+    assert_eq!(decision.action, Action::Incremental);
+    assert_eq!(decision.migration, Migration::default());
+}
+
+#[test]
+fn incompatible_layout_or_identity_never_silently_overwrites_a_generation() {
+    let mut def = target();
+    def.mode = Mode::Full;
+    let state = applied(&def);
+    for change in 0..5 {
+        let mut edited = def.clone();
+        match change {
+            0 => edited.slots[0].formula = "country".into(),
+            1 => edited.slots[1].nullable = false,
+            2 => edited.slots[1].name = "AMOUNT".into(),
+            3 => edited.slots[1].ty = "String".into(),
+            _ => edited.key.push("DEALS".into()),
+        }
+        let decision = plan(&edited, &state);
+        assert!(!decision.migration.incompatible.is_empty());
+        assert_eq!(decision.action, Action::FullRequired);
+        assert_eq!(
+            decide(&edited, Some(&state), true, false).unwrap().action,
+            Action::Reset
+        );
+    }
+    def.address = address("OTHER");
+    assert_eq!(
+        decide(&def, Some(&state), true, false).unwrap().action,
+        Action::MigrationRequired
+    );
+}
+
+#[test]
+fn future_transition_rules_require_a_clean_boundary_and_state_check() {
+    let mut edited = source();
+    let mut state = applied(&edited);
+    edited.contract = "new_graph".into();
+    let decision = plan(&edited, &state);
+    assert!(decision.migration.transitions);
+    assert!(decision.migration.backfill.is_empty());
+    assert_eq!(decision.action, Action::Ingest);
+    state.intervals[0].batches.push(batch(42, BatchKind::Delta));
+    state.intervals[0].to.version += 1;
+    assert_eq!(plan(&edited, &state).action, Action::MigrationRequired);
+}
+
+#[test]
+fn source_generation_requires_new_address_and_confirmed_initial_snapshot() {
+    let mut new = source();
+    let mut state = applied(&new);
+    let reset =
+        |def: &Definition, state: &Discovery| decide(def, Some(state), false, true).unwrap().action;
+    assert_eq!(reset(&new, &state), Action::MigrationRequired);
+    new.input = Some(address("RAW_V2"));
+    state.intervals[0].from = None;
+    state.intervals[0].to = position("RAW_V2", 1);
+    state.intervals[0].batches.push(batch(1, BatchKind::Delta));
+    assert_eq!(reset(&new, &state), Action::MigrationRequired);
+    state.intervals[0].batches[0].kind = BatchKind::Snapshot;
+    assert_eq!(plan(&new, &state).action, Action::MigrationRequired);
+    assert_eq!(reset(&new, &state), Action::Reset);
+    assert!(decide(&new, Some(&state), true, false).is_err());
+    assert!(decide(&target(), None, false, true).is_err());
+}
+
+#[test]
+fn lost_history_differs_from_lost_identity_and_breaking_corrections() {
+    let def = target();
+    let mut state = applied(&def);
+    let full = |state: &Discovery| decide(&def, Some(state), true, false).unwrap().action;
+    state.intervals[0].to.version += 1;
+    state.intervals[0].breaking = true;
+    assert_eq!(plan(&def, &state).action, Action::Incremental);
+    state.intervals[0].history = false;
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    assert_eq!(full(&state), Action::Full);
+    state.intervals[0].to.generation = "two".into();
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    assert_eq!(full(&state), Action::Reset);
+}
+
+#[test]
+fn changing_paths_cannot_hide_a_stale_shared_ancestor_or_skip_history() {
+    let def = target();
+    let mut state = applied(&def);
+    state
+        .previous
+        .as_mut()
+        .unwrap()
+        .ancestors
+        .push(position("RAW", 42));
+    state.intervals[0].to = position("NEW_PATH", 8);
+    state.intervals[0].from = None;
+    state.intervals[0].ancestors.push(position("RAW", 41));
+    assert_eq!(
+        decide(&def, Some(&state), true, false).unwrap().action,
+        Action::Unavailable
+    );
+    state.intervals[0].ancestors[0].version = 43;
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+}
+
+#[test]
+fn atomicity_and_consistency_are_independent_of_strategy() {
+    let def = target();
+    let mut state = applied(&def);
+    state.capabilities.transactions = false;
+    assert_eq!(plan(&def, &state).action, Action::Unavailable);
+    state.capabilities.atomic_switch = true;
+    assert_eq!(plan(&def, &state).action, Action::Verify);
+    state.capabilities.consistent_inputs = false;
+    assert_eq!(
+        decide(&def, Some(&state), true, false).unwrap().action,
+        Action::Unavailable
+    );
+}
+
+#[test]
+fn unchanged_input_publications_must_keep_their_transitive_cut() {
+    let def = target();
+    let mut state = applied(&def);
+    state
+        .previous
+        .as_mut()
+        .unwrap()
+        .ancestors
+        .push(position("RAW", 42));
+    state.intervals[0].ancestors.push(position("RAW", 42));
+    assert_eq!(plan(&def, &state).action, Action::Verify);
+    state.intervals[0].ancestors[0].version += 1;
+    assert_eq!(plan(&def, &state).action, Action::Unavailable);
+    state.intervals[0].ancestors.clear();
+    assert_eq!(plan(&def, &state).action, Action::Unavailable);
+}
+
+#[test]
+fn source_checks_distinguish_early_discovery_and_verified_noop() {
+    let def = source();
+    let mut state = applied(&def);
+    assert_eq!(plan(&def, &state).action, Action::Verify);
+    state.previous = None;
+    state.intervals[0].from = None;
+    state.intervals[0].to.version = 0;
+    assert_eq!(plan(&def, &state).action, Action::Unavailable);
+    state.intervals[0].to.version = 1;
+    state.intervals[0]
+        .batches
+        .push(batch(1, BatchKind::Snapshot));
+    assert_eq!(plan(&def, &state).action, Action::Ingest);
+}

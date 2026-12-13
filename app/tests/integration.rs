@@ -15,6 +15,7 @@ mod model_sandbox;
 mod packaging;
 mod persistent_model;
 mod project_layout;
+mod refresh_e2e;
 mod saved_rebuild;
 mod saved_syntax;
 mod target_acceptance;

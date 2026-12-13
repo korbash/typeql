@@ -1,0 +1,351 @@
+//! Plan against the last committed receipt. There is deliberately no local
+//! history of model edits, attempted migrations or attempted refreshes here.
+use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::{
+    Action, BatchKind, Definition, Discovery, Migration, Mode, RefreshReceipt, Schedule,
+};
+
+#[derive(Debug)]
+pub struct Decision {
+    pub mode: Mode,
+    pub action: Action,
+    pub diagnostics: Vec<String>,
+    pub migration: Migration,
+    pub schedule: Option<Schedule>,
+}
+
+impl Decision {
+    fn select(&mut self, action: Action, reason: impl Into<String>) {
+        self.action = action;
+        self.diagnostics.push(reason.into());
+    }
+}
+
+/// The caller must first bind discovery to the static plan via
+/// `accept_discovery`. That checks the scope, read set, predecessor, common
+/// ancestors at the new cut, and continuity of every raw batch interval.
+pub fn decide(
+    definition: &Definition,
+    state: Option<&Discovery>,
+    full: bool,
+    reset: bool,
+) -> Result<Decision, String> {
+    let source = definition.mode == Mode::Ingest;
+    if source && full {
+        return Err("--full requires a derived target".into());
+    }
+    if !source && reset {
+        return Err("--reset requires a changes source and a new input address".into());
+    }
+    let mode = if full { Mode::Full } else { definition.mode };
+    let mut plan = Decision {
+        mode,
+        action: match mode {
+            Mode::Ingest if reset => Action::Reset,
+            Mode::Ingest => Action::Ingest,
+            Mode::Full => Action::Full,
+            Mode::Incremental => Action::Incremental,
+        },
+        diagnostics: Vec::new(),
+        migration: Migration::default(),
+        schedule: None,
+    };
+    let Some(state) = state else {
+        return Ok(plan);
+    };
+    plan.schedule = Some(schedule(definition, state)?);
+    let caps = &state.capabilities;
+    if !caps.pinned_reads || !caps.consistent_inputs {
+        plan.select(
+            Action::Unavailable,
+            "executor cannot pin a consistent cut of all inputs",
+        );
+    } else if !caps.transactions && !caps.atomic_switch {
+        plan.select(
+            Action::Unavailable,
+            "executor cannot publish the state, journal and receipt atomically",
+        );
+    } else if let Some(previous) = &state.previous {
+        let old = &previous.definition;
+        if old.target != definition.target
+            || old.address != definition.address
+            || (old.mode == Mode::Ingest) != source
+        {
+            plan.select(
+                Action::MigrationRequired,
+                "publication key, physical address or writer changed; migrate the target explicitly",
+            );
+            return Ok(plan);
+        }
+        compare(&mut plan, old, definition);
+        if source {
+            ingest(&mut plan, state, Some(old), definition, reset);
+        } else {
+            derived(&mut plan, state, previous, definition, full);
+        }
+    } else if source {
+        ingest(&mut plan, state, None, definition, reset);
+    } else {
+        plan.mode = Mode::Full;
+        plan.select(
+            Action::Initial,
+            "initial full population without a previous publication",
+        );
+    }
+    Ok(plan)
+}
+
+fn schedule(definition: &Definition, state: &Discovery) -> Result<Schedule, String> {
+    let deadline = match (definition.every, &state.previous) {
+        (None, _) => None,
+        (Some(0), _) => return Err("every must be positive".into()),
+        (Some(_), None) => Some(state.now),
+        (Some(interval), Some(previous)) => Some(
+            previous
+                .completed_at
+                .checked_add(interval)
+                .ok_or("refresh deadline overflow")?,
+        ),
+    };
+    // A single unknown lag makes the combined lag unknown. Neither the local
+    // schedule nor the declared maximum is an observation of the input lag.
+    let lag = state
+        .intervals
+        .iter()
+        .try_fold(0, |worst, input| input.lag.map(|lag| worst.max(lag)));
+    Ok(Schedule {
+        deadline,
+        due: deadline.is_some_and(|at| state.now >= at),
+        overdue: deadline.is_some_and(|at| state.now > at),
+        lag,
+    })
+}
+
+fn compare(plan: &mut Decision, old: &Definition, new: &Definition) {
+    let migration = &mut plan.migration;
+    let mut slots: BTreeMap<_, _> = old.slots.iter().map(|slot| (&slot.name, slot)).collect();
+    if old.key != new.key {
+        migration.incompatible.push("row key layout changed".into());
+    }
+    for slot in &new.slots {
+        let name = &slot.name;
+        let Some(applied) = slots.remove(name) else {
+            migration.added.push(name.clone());
+            migration.backfill.push(name.clone());
+            continue;
+        };
+        if applied.ty != slot.ty || applied.nullable != slot.nullable {
+            migration
+                .incompatible
+                .push(format!("{name}: physical type or nullability changed"));
+        }
+        if applied.formula != slot.formula {
+            if new.key.contains(name) {
+                migration
+                    .incompatible
+                    .push(format!("{name}: key identity is no longer proven"));
+            } else {
+                migration.backfill.push(name.clone());
+            }
+        }
+    }
+    for name in slots.keys() {
+        migration.incompatible.push(format!(
+            "{name}: column removed or renamed without a mapping"
+        ));
+    }
+    migration.membership = old.domain != new.domain;
+    migration.transitions = old.contract != new.contract;
+    if migration.membership {
+        plan.diagnostics
+            .push("recheck membership on the union of the old and new domains".into());
+    }
+    if !migration.backfill.is_empty() {
+        plan.diagnostics.push(format!(
+            "backfill new or changed slots on the new domain: {}",
+            migration.backfill.join(", ")
+        ));
+    }
+    if migration.transitions {
+        plan.diagnostics.push(
+            "validate current state before switching transition rules and rederive future assumptions"
+                .into(),
+        );
+    }
+    if old.every != new.every {
+        plan.diagnostics
+            .push("recalculate deadline from last successful completion".into());
+    }
+    if old.max_lag != new.max_lag || old.mode != new.mode {
+        plan.diagnostics
+            .push("revalidate read eligibility and execution settings".into());
+    }
+    plan.diagnostics
+        .extend(migration.incompatible.iter().cloned());
+}
+
+fn ingest(
+    plan: &mut Decision,
+    state: &Discovery,
+    old: Option<&Definition>,
+    new: &Definition,
+    reset: bool,
+) {
+    let [input] = state.intervals.as_slice() else {
+        plan.select(Action::Unavailable, "expected exactly one raw input");
+        return;
+    };
+    if new.input.as_ref() != Some(&input.to.address) {
+        plan.select(
+            Action::Unavailable,
+            "raw input does not match the declared source",
+        );
+        return;
+    }
+    let moved = old.is_some_and(|old| old.input != new.input);
+    let new_snapshot = input.from.is_none()
+        && input
+            .batches
+            .first()
+            .is_some_and(|batch| batch.batch_id == 1 && batch.kind == BatchKind::Snapshot);
+    if reset && !moved {
+        plan.select(
+            Action::MigrationRequired,
+            "--reset requires a previous publication and a new raw input address",
+        );
+    } else if reset && new_snapshot {
+        plan.select(
+            Action::Reset,
+            "start a new generation from a confirmed snapshot without revalidating previous events",
+        );
+    } else if moved {
+        plan.select(
+            Action::MigrationRequired,
+            "new raw input requires --reset and a confirmed initial snapshot",
+        );
+    } else if old.is_none() {
+        if !new_snapshot {
+            plan.select(
+                Action::Unavailable,
+                "waiting for a confirmed initial snapshot",
+            );
+        }
+    } else if input
+        .from
+        .as_ref()
+        .is_none_or(|from| from.generation != input.to.generation)
+        || !plan.migration.incompatible.is_empty()
+        || !plan.migration.backfill.is_empty()
+        || plan.migration.membership
+    {
+        plan.select(
+            Action::MigrationRequired,
+            "raw history is incompatible, supply a new input address and snapshot with --reset",
+        );
+    } else if !input.history && !input.batches.is_empty() {
+        plan.select(
+            Action::Unavailable,
+            "missing raw history, recover from a snapshot at a new input address with --reset",
+        );
+    } else if plan.migration.transitions && !input.batches.is_empty() {
+        plan.select(
+            Action::MigrationRequired,
+            "finish pending batches under the applied contract before changing transition rules",
+        );
+    } else if old == Some(new) && input.batches.is_empty() {
+        plan.select(Action::Verify, "no pending batches or definition changes");
+    }
+}
+
+fn derived(
+    plan: &mut Decision,
+    state: &Discovery,
+    previous: &RefreshReceipt,
+    new: &Definition,
+    full: bool,
+) {
+    let mut generation_changed = !plan.migration.incompatible.is_empty();
+    let mut history_lost = previous.positions.len() != state.intervals.len();
+    let mut advanced = false;
+    let before: BTreeMap<_, _> = previous
+        .positions
+        .iter()
+        .chain(&previous.ancestors)
+        .map(|position| (&position.address, position))
+        .collect();
+    for input in &state.intervals {
+        for position in std::iter::once(&input.to).chain(&input.ancestors) {
+            let Some(&prior) = before.get(&position.address) else {
+                continue;
+            };
+            if prior.generation != position.generation {
+                // For an unmanaged table the content hash may itself be the
+                // generation. A different hash needs a full comparison only.
+                if position == &input.to && input.definition.is_none() {
+                    history_lost = true;
+                } else {
+                    generation_changed = true;
+                }
+            } else if prior.version > position.version {
+                plan.select(
+                    Action::Unavailable,
+                    format!(
+                        "{}: selected cut predates the applied input",
+                        position.address.table
+                    ),
+                );
+                return;
+            }
+        }
+        if input.from.as_ref() != Some(&input.to) {
+            advanced = true;
+            history_lost |= input.from.is_none() || !input.history;
+        }
+    }
+    // The ancestry of a pinned publication is immutable. A new cut can
+    // legitimately add or drop ancestors only if at least one read changed.
+    if !advanced && previous.positions.len() == state.intervals.len() {
+        let current: BTreeSet<_> = state
+            .intervals
+            .iter()
+            .flat_map(|input| std::iter::once(&input.to).chain(&input.ancestors))
+            .collect();
+        if current.len() != before.len() || before.values().any(|p| !current.contains(p)) {
+            plan.select(
+                Action::Unavailable,
+                "lineage changed for unchanged input publications",
+            );
+            return;
+        }
+    }
+    if generation_changed {
+        if full {
+            plan.select(
+                Action::Reset,
+                "rebuild in a new generation because old and new identities cannot be matched",
+            );
+        } else {
+            plan.select(
+                Action::FullRequired,
+                "incompatible layout or generation change, use --full to establish a new generation",
+            );
+        }
+    } else if history_lost {
+        plan.select(
+            if plan.mode == Mode::Full {
+                Action::Full
+            } else {
+                Action::FullRequired
+            },
+            "missing history or changed input coverage requires a full comparison",
+        );
+    } else if !advanced && new == &previous.definition && !full {
+        plan.select(
+            Action::Verify,
+            "unchanged inputs and definition, record successful verification only",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

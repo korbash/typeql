@@ -1,0 +1,473 @@
+//! Validate metadata, never infer data facts from a successful exchange.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn require(valid: bool, message: &'static str) -> Result<(), String> {
+    valid.then_some(()).ok_or_else(|| message.into())
+}
+
+impl Address {
+    fn valid(&self) -> bool {
+        !self.database.trim().is_empty() && !self.table.trim().is_empty()
+    }
+}
+
+impl Definition {
+    fn validate(&self) -> Result<(), String> {
+        let names = self.slots.iter().map(|s| &s.name).collect::<BTreeSet<_>>();
+        require(
+            self.address.valid()
+                && !self.target.is_empty()
+                && !self.domain.is_empty()
+                && self.every != Some(0)
+                && self.input.is_some() == (self.mode == Mode::Ingest)
+                && self.input.as_ref().is_none_or(Address::valid)
+                && self.input.as_ref() != Some(&self.address)
+                && self.slots.len() == names.len()
+                && (!self.key.is_empty() || self.mode != Mode::Ingest)
+                && !self.slots.is_empty()
+                && self.key.iter().collect::<BTreeSet<_>>().len() == self.key.len()
+                && self.key.iter().all(|key| names.contains(key))
+                && self
+                    .slots
+                    .iter()
+                    .all(|s| !s.name.is_empty() && !s.ty.is_empty() && !s.formula.is_empty()),
+            "invalid refresh definition, key or slots",
+        )
+    }
+}
+impl RefreshPlan {
+    pub fn validate(&self) -> Result<(), String> {
+        let mut copy = self.clone();
+        copy.seal();
+        require(
+            self.version == VERSION && self.plan_id == copy.plan_id,
+            "stale or invalid refresh plan",
+        )?;
+        self.definition.validate()?;
+        let req = &self.request;
+        let ingest = self.definition.mode == Mode::Ingest;
+        require(
+            req.target == self.definition.target
+                && !self.compiler.is_empty()
+                && !req.dialect.is_empty()
+                && (!req.full || !ingest)
+                && (!req.reset || ingest)
+                && req.scope.as_ref().is_none_or(|s| {
+                    !s.connection.trim().is_empty()
+                        && !s.role.trim().is_empty()
+                        && !s.policy.trim().is_empty()
+                }),
+            "invalid refresh request or access scope",
+        )?;
+        let mut reads = BTreeSet::new();
+        let mut checks = BTreeSet::new();
+        require(
+            self.reads
+                .iter()
+                .all(|a| a.valid() && a != &self.definition.address && reads.insert(a))
+                && self
+                    .check_reads
+                    .iter()
+                    .all(|(a, _)| reads.contains(a) && checks.insert(a))
+                && self
+                    .definition
+                    .input
+                    .as_ref()
+                    .is_none_or(|a| reads.contains(a) && !checks.contains(a)),
+            "invalid refresh read set",
+        )?;
+        let mut ids = BTreeSet::new();
+        require(
+            self.jobs
+                .iter()
+                .all(|j| !j.id.is_empty() && ids.insert(&j.id) && !j.sql.trim().is_empty()),
+            "invalid or duplicate refresh job",
+        )?;
+        if let Some(discovery) = &req.discovery {
+            self.validate_pins(discovery)?;
+            if self.action.executable() {
+                self.validate_execution(discovery)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn accept_discovery(&self, discovery: &Discovery) -> Result<(), String> {
+        self.validate()?;
+        require(
+            self.request.discovery.is_none() && self.plan_id == discovery.plan_id,
+            "discovery does not match the static plan",
+        )?;
+        self.validate_pins(discovery)
+    }
+
+    fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {
+        require(
+            discovery.version == VERSION
+                && self.request.scope.as_ref() == Some(&discovery.scope)
+                && !discovery.pin.trim().is_empty()
+                && !discovery.plan_id.is_empty(),
+            "refresh discovery version, scope or pin mismatch",
+        )?;
+        let target = &self.definition.address;
+        if let Some(previous) = &discovery.previous {
+            previous.definition.validate()?;
+            require(
+                previous.version == VERSION
+                    && previous.scope == discovery.scope
+                    && previous.definition.target == self.definition.target
+                    && previous.definition.address == *target
+                    && previous.publication.address == *target
+                    && previous.publication.version > 0
+                    && !previous.publication.generation.is_empty()
+                    && previous.completed_at <= discovery.now
+                    && !previous.plan_id.is_empty(),
+                "invalid prior refresh publication",
+            )?;
+            previous.counters.validate()?;
+            unique_positions(&previous.positions, target)?;
+            unique_positions(&previous.ancestors, target)?;
+            require(
+                !previous
+                    .positions
+                    .iter()
+                    .any(|p| previous.ancestors.iter().any(|a| a.address == p.address)),
+                "ambiguous prior refresh lineage",
+            )?;
+        }
+        let mut reads: BTreeSet<_> = self
+            .reads
+            .iter()
+            .filter(|a| !self.check_reads.iter().any(|(check, _)| check == *a))
+            .collect();
+        let mut lineage = BTreeMap::new();
+        for interval in &discovery.intervals {
+            let address = &interval.to.address;
+            let previous = discovery
+                .previous
+                .as_ref()
+                .and_then(|r| r.positions.iter().find(|p| p.address == *address));
+            require(
+                reads.remove(address)
+                    && interval.from.as_ref() == previous
+                    && previous.is_none_or(|p| {
+                        p.generation != interval.to.generation || p.version <= interval.to.version
+                    }),
+                "refresh input predecessor mismatch or regression",
+            )?;
+            unique_positions(&interval.ancestors, address)?;
+            for p in std::iter::once(&interval.to).chain(&interval.ancestors) {
+                require(
+                    p.address != *target
+                        && p.address.valid()
+                        && !p.generation.trim().is_empty()
+                        && lineage.insert(&p.address, p).is_none_or(|other| other == p),
+                    "inconsistent refresh ancestor or cyclic read",
+                )?;
+            }
+            if self.definition.input.as_ref() == Some(address) {
+                validate_registry(interval)?;
+            } else {
+                require(
+                    interval.batches.is_empty(),
+                    "unexpected raw batches on state input",
+                )?;
+                if let Some(definition) = &interval.definition {
+                    definition.validate()?;
+                    require(
+                        definition.address == *address,
+                        "input definition address mismatch",
+                    )?;
+                }
+            }
+        }
+        require(reads.is_empty(), "missing refresh input position")
+    }
+
+    fn validate_execution(&self, discovery: &Discovery) -> Result<(), String> {
+        let c = &discovery.capabilities;
+        require(
+            c.pinned_reads && c.consistent_inputs && (c.transactions || c.atomic_switch),
+            "executor cannot pin and atomically publish this refresh",
+        )?;
+        let source = self.definition.input.is_some();
+        let previous = discovery.previous.as_ref();
+        let changed = discovery
+            .intervals
+            .iter()
+            .any(|i| i.from.as_ref() != Some(&i.to));
+        let continuous = discovery.intervals.iter().all(|i| {
+            i.from
+                .as_ref()
+                .is_some_and(|p| p.generation == i.to.generation && (p == &i.to || i.history))
+        });
+        let allowed = match self.action {
+            Action::Initial => !source && previous.is_none(),
+            Action::Ingest => {
+                source
+                    && !self.request.reset
+                    && previous.is_none_or(|r| {
+                        self.definition.input == r.definition.input
+                            && (!changed || self.definition.contract == r.definition.contract)
+                    })
+            }
+            Action::Reset => previous.is_some_and(|r| {
+                if source {
+                    self.request.reset
+                        && r.definition.input.is_some()
+                        && r.definition.input != self.definition.input
+                } else {
+                    self.request.full
+                }
+            }),
+            Action::Full => !source && (self.request.full || self.definition.mode == Mode::Full),
+            Action::Incremental => {
+                !source
+                    && previous.is_some()
+                    && continuous
+                    && !self.request.full
+                    && self.definition.mode == Mode::Incremental
+            }
+            Action::Verify => {
+                !changed
+                    && !self.request.reset
+                    && !self.request.full
+                    && previous.is_some_and(|r| {
+                        r.definition == self.definition
+                            && r.positions.len() == discovery.intervals.len()
+                            && r.ancestors.iter().eq(ancestors(discovery))
+                    })
+            }
+            _ => false,
+        };
+        require(allowed, "invalid refresh action for this boundary")?;
+        if self.action == Action::Verify {
+            return require(self.jobs.is_empty(), "verification cannot write");
+        }
+        let mut checked = false;
+        let mut patches = vec![];
+        for job in &self.jobs {
+            match &job.role {
+                JobRole::Check => checked = true,
+                JobRole::Candidates { slot } => {
+                    require(
+                        slot.as_ref()
+                            .is_none_or(|s| self.definition.slots.iter().any(|t| t.name == *s)),
+                        "unknown candidate slot",
+                    )?;
+                }
+                JobRole::Patch { batch } => {
+                    require(!source || checked, "missing validation before source patch")?;
+                    checked = false;
+                    patches.push(*batch);
+                }
+            }
+        }
+        if source {
+            let input = discovery
+                .intervals
+                .iter()
+                .find(|i| Some(&i.to.address) == self.definition.input.as_ref())
+                .ok_or("missing source interval")?;
+            require(
+                input.to.version > 0
+                    && patches
+                        .iter()
+                        .copied()
+                        .eq(input.batches.iter().map(|b| Some(b.batch_id))),
+                "source patch order does not match the batch registry",
+            )
+        } else {
+            require(patches == [None], "expected one derived patch")
+        }
+    }
+
+    pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
+        self.validate()?;
+        let d = self
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("cannot accept a static refresh plan")?;
+        require(
+            self.action.executable()
+                && receipt.version == VERSION
+                && self.plan_id == receipt.plan_id
+                && receipt.scope == d.scope
+                && receipt.definition == self.definition
+                && receipt.completed_at >= d.now
+                && receipt.publication.address == self.definition.address
+                && !receipt.publication.generation.is_empty(),
+            "refresh receipt does not match the bound plan",
+        )?;
+        let prior = d.previous.as_ref().map(|r| &r.publication);
+        let reset = self.action == Action::Reset;
+        require(
+            receipt.predecessor.as_ref() == prior
+                && match (prior, self.action) {
+                    (Some(p), Action::Verify) => receipt.publication == *p,
+                    (Some(p), Action::Reset) => {
+                        receipt.publication.version == 1
+                            && receipt.publication.generation != p.generation
+                    }
+                    (Some(p), _) => {
+                        receipt.publication.generation == p.generation
+                            && p.version.checked_add(1) == Some(receipt.publication.version)
+                    }
+                    (None, _) => receipt.publication.version == 1,
+                },
+            "invalid refresh predecessor, generation or version",
+        )?;
+        require(
+            receipt
+                .positions
+                .iter()
+                .eq(d.intervals.iter().map(|i| &i.to))
+                && receipt.ancestors.iter().eq(ancestors(d))
+                && receipt.breaking == d.intervals.iter().any(|i| i.breaking),
+            "receipt input positions, ancestry or breaking marker mismatch",
+        )?;
+        let counts = &receipt.counters;
+        counts.validate()?;
+        let before = if reset {
+            0
+        } else {
+            d.previous.as_ref().map_or(0, |p| p.counters.rows_after)
+        };
+        let operations = d
+            .intervals
+            .iter()
+            .flat_map(|i| &i.batches)
+            .try_fold(0_u64, |sum, b| sum.checked_add(b.rows));
+        require(
+            counts.rows_before == before
+                && operations == Some(counts.operations)
+                && (!matches!(self.action, Action::Initial | Action::Full | Action::Reset)
+                    || counts.written == counts.rows_after)
+                && (self.action != Action::Verify || (counts.written == 0 && counts.deleted == 0)),
+            "inconsistent refresh operation or prior row count",
+        )?;
+        require(
+            receipt.results.len() == self.jobs.len(),
+            "incomplete refresh job results",
+        )?;
+        let mut source_patches = 0u64;
+        for (job, result) in self.jobs.iter().zip(&receipt.results) {
+            require(job.id == result.id, "mismatched refresh job result")?;
+            match &job.role {
+                JobRole::Check => {
+                    require(result.rows == 0, "cannot publish failed refresh checks")?
+                }
+                JobRole::Patch { batch: None } => require(
+                    Some(result.rows) == counts.written.checked_add(counts.deleted),
+                    "inconsistent refresh patch count",
+                )?,
+                JobRole::Patch { batch: Some(_) } => {
+                    source_patches = source_patches
+                        .checked_add(result.rows)
+                        .ok_or("source patch count overflow")?;
+                }
+                _ => {}
+            }
+        }
+        // A key can be patched more than once, including a return to the
+        // starting state. Only the final net difference enters the journal.
+        if self.definition.input.is_some() {
+            require(
+                counts
+                    .inserted
+                    .checked_add(counts.updated)
+                    .and_then(|n| n.checked_add(counts.deleted))
+                    .is_some_and(|n| n <= source_patches),
+                "insufficient source patch results",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn ancestors(discovery: &Discovery) -> BTreeSet<&Position> {
+    discovery
+        .intervals
+        .iter()
+        .flat_map(|i| &i.ancestors)
+        .filter(|a| {
+            !discovery
+                .intervals
+                .iter()
+                .any(|i| i.to.address == a.address)
+        })
+        .collect()
+}
+
+fn unique_positions(positions: &[Position], excluded: &Address) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    require(
+        positions.iter().all(|p| {
+            p.address.valid()
+                && p.address != *excluded
+                && !p.generation.trim().is_empty()
+                && seen.insert(&p.address)
+        }),
+        "invalid, cyclic or duplicate refresh position",
+    )
+}
+
+fn validate_registry(interval: &Interval) -> Result<(), String> {
+    let version = interval.from.as_ref().map_or(0, |p| p.version);
+    require(
+        interval.definition.is_none()
+            && interval.ancestors.is_empty()
+            && interval
+                .from
+                .as_ref()
+                .is_none_or(|p| p.generation == interval.to.generation),
+        "invalid raw input generation",
+    )?;
+    if !interval.batches.is_empty() {
+        validate_batches(version, &interval.batches)?;
+    }
+    require(
+        interval.batches.last().map_or(version, |b| b.batch_id) == interval.to.version
+            && interval.breaking == interval.batches.iter().any(|b| b.breaking),
+        "incomplete batches or breaking marker mismatch",
+    )
+}
+
+/// Validate the continuous raw registry prefix before building or applying SQL.
+pub fn validate_batches(mut version: u64, batches: &[Batch]) -> Result<(), String> {
+    require(
+        version != 0 || !batches.is_empty(),
+        "initial snapshot is missing",
+    )?;
+    for batch in batches {
+        require(
+            version.checked_add(1) == Some(batch.batch_id)
+                && (version > 0 || batch.kind == BatchKind::Snapshot)
+                && !batch.fingerprint.trim().is_empty(),
+            "refresh requires a contiguous registry starting with a snapshot",
+        )?;
+        version = batch.batch_id;
+    }
+    Ok(())
+}
+
+impl Counters {
+    fn validate(&self) -> Result<(), String> {
+        let retained = self
+            .rows_before
+            .checked_sub(self.deleted)
+            .ok_or("invalid refresh delete count")?;
+        require(
+            retained.checked_add(self.inserted) == Some(self.rows_after)
+                && self.updated <= retained
+                && self.written <= self.rows_after
+                && self
+                    .updated
+                    .checked_add(self.inserted)
+                    .is_some_and(|v| v <= self.written),
+            "inconsistent refresh counters",
+        )
+    }
+}

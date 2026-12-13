@@ -17,15 +17,7 @@ mod tests;
 
 pub const FORMAT_VERSION: u32 = 1;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AccessScope {
-    /// Opaque identity of the connection, never credentials.
-    pub connection: String,
-    pub role: String,
-    /// Effective visibility policy, including row filters.
-    pub policy: String,
-}
+pub use typeql_protocol::refresh::AccessScope;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
