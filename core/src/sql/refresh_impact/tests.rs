@@ -260,6 +260,7 @@ fn resolved_paid_image_and_all_six_aggregates_share_the_right_key_sets() -> Resu
             &new,
             &BTreeSet::new(),
             &changes,
+            &BTreeSet::new(),
             &mut ctes,
         )?;
         let mut scans = BTreeSet::new();
@@ -311,6 +312,156 @@ fn resolved_paid_image_and_all_six_aggregates_share_the_right_key_sets() -> Resu
                 "{name}"
             );
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn explicit_key_can_swap_two_persistent_facts_while_the_key_set_stays_the_same() -> Result<()> {
+    use refresh_reads::tests::{model, reads};
+    model(|store, root, fields| {
+        let mut old = reads();
+        let mut new = reads();
+        old.pin("main.SOURCE", "main.before")?;
+        new.pin("main.SOURCE", "main.after")?;
+        let changes = BTreeMap::from([(
+            "main.SOURCE".to_owned(),
+            Candidates {
+                relation: RelationRef::Table("main.changed".into()),
+                keys: vec!["ID".into()],
+            },
+        )]);
+        // BUYER is unique at each endpoint in this fixture and is the
+        // explicit target key CODE, distinct from the persistent source ID.
+        let columns = [
+            ("CODE".to_string(), fields["BUYER"], PhysicalType::Int),
+            ("ID".to_string(), fields["ID"], PhysicalType::Int),
+            // This new slot has no formula on the old side. Planning an
+            // impact for it instead of leaving it to the writer must fail.
+            (
+                "ADDED".to_string(),
+                CellId::digest(b"new slot"),
+                PhysicalType::Int,
+            ),
+        ];
+        let mut ctes = Vec::new();
+        let impact = plan(
+            store,
+            &LocalCells::new(),
+            &root,
+            &columns,
+            &["CODE".into()],
+            &old,
+            &new,
+            &BTreeSet::new(),
+            &changes,
+            &BTreeSet::from(["ADDED".into()]),
+            &mut ctes,
+        )?;
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "
+            CREATE TABLE before(id INTEGER, buyer INTEGER, amount NUMERIC, status TEXT);
+            CREATE TABLE after(id INTEGER, buyer INTEGER, amount NUMERIC, status TEXT);
+            CREATE TABLE changed(id INTEGER);
+            INSERT INTO changed VALUES (1),(2);
+            INSERT INTO before VALUES (1,7,10,'paid'),(2,8,20,'paid');
+            INSERT INTO after VALUES (1,8,10,'paid'),(2,7,20,'paid');
+        ",
+        )
+        .unwrap();
+        assert!(ints(&db, &ctes, &impact.domain).is_empty());
+        assert_eq!(ints(&db, &ctes, &impact.slots["ID"]), [7, 8]);
+        assert!(impact.reasons.iter().any(|r| r.contains("common-key slot")));
+        assert!(impact.reasons.iter().any(|r| r.contains("ADDED: backfill")));
+        Ok(())
+    })
+}
+
+#[test]
+fn shared_address_does_not_hide_an_alias_behind_an_unrelated_journal() -> Result<()> {
+    use refresh_reads::tests::model;
+    model(|store, root, fields| {
+        // main.RESULT has two distinct publications. Even with a separate
+        // key journal for SOURCE the actual read may come from either one.
+        let mut old = RefreshReads {
+            target: "main.CHILD".into(),
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        old.pin("main.RESULT", "main.old_alias")?;
+        new.pin("main.RESULT", "main.new_alias")?;
+        old.pin("main.SOURCE", "main.old_other")?;
+        new.pin("main.SOURCE", "main.new_other")?;
+        let changes = BTreeMap::from([(
+            "main.SOURCE".to_owned(),
+            Candidates {
+                relation: RelationRef::Table("main.changed".into()),
+                keys: vec!["ID".into()],
+            },
+        )]);
+        let columns = [
+            ("ID".to_string(), fields["ID"], PhysicalType::Int),
+            ("BUYER".to_string(), fields["BUYER"], PhysicalType::Int),
+        ];
+        let mut ctes = Vec::new();
+        let impact = plan(
+            store,
+            &LocalCells::new(),
+            &root,
+            &columns,
+            &["ID".into()],
+            &old,
+            &new,
+            &BTreeSet::new(),
+            &changes,
+            &BTreeSet::new(),
+            &mut ctes,
+        )?;
+        assert!(
+            impact
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("ambiguous journal mapping")),
+            "{:?}",
+            impact.reasons
+        );
+        for (_, query) in &ctes {
+            query.visit_tables(&mut |name| assert_ne!(name, "main.changed"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn identical_relation_names_do_not_certify_an_unchanged_input() -> Result<()> {
+    use refresh_reads::tests::{model, reads};
+    model(|store, root, fields| {
+        let mut old = reads();
+        old.pin("main.SOURCE", "main.snapshot")?;
+        let new = old.clone();
+        let columns = [("ID".to_string(), fields["ID"], PhysicalType::Int)];
+        let candidate = |old: &RefreshReads| {
+            plan(
+                store,
+                &LocalCells::new(),
+                &root,
+                &columns,
+                &["ID".into()],
+                old,
+                &new,
+                &BTreeSet::new(),
+                &Changes::new(),
+                &BTreeSet::new(),
+                &mut Vec::new(),
+            )
+        };
+        assert!(
+            matches!(candidate(&old),Err(crate::CoreError::UnavailableReference(message))
+            if message.contains("unchanged interval"))
+        );
+        old.unchanged.insert("main.SOURCE".into());
+        candidate(&old)?;
         Ok(())
     })
 }

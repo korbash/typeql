@@ -1,4 +1,4 @@
-//! Query nodes and the Snowflake printer. CTEs refer to named relation nodes.
+//! Query nodes and dialect lowering. CTEs refer to named relation nodes.
 use super::{numbered_name, PhysicalType, Result};
 use crate::formula::{Operator, Window};
 #[path = "relation/scalar_nodes.rs"]
@@ -1521,11 +1521,25 @@ impl Query {
     }
 
     pub(super) fn map_ctes(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
+        self.map_sources(&|source| match source {
+            RelationRef::Cte(name) => replace(name),
+            _ => None,
+        })
+    }
+
+    /// Pin scans of a finished relation to a snapshot. Lookup placement
+    /// precedes pinning so lookup targets are ordinary join inputs here.
+    pub(super) fn map_tables(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
+        self.map_sources(&|source| match source {
+            RelationRef::Table(name) => replace(name),
+            _ => None,
+        })
+    }
+
+    fn map_sources(&self, replace: &impl Fn(&RelationRef) -> Option<RelationRef>) -> Self {
         let rewrite = |from: &mut From| {
-            if let RelationRef::Cte(name) = &from.relation {
-                if let Some(relation) = replace(name) {
-                    from.relation = relation;
-                }
+            if let Some(relation) = replace(&from.relation) {
+                from.relation = relation;
             }
         };
         match self.0.as_ref() {
@@ -1544,7 +1558,7 @@ impl Query {
                 select.query()
             }
             Node::Union { inputs, all } => Self::union(
-                inputs.iter().map(|input| input.map_ctes(replace)).collect(),
+                inputs.iter().map(|input| input.map_sources(replace)).collect(),
                 *all,
             ),
         }
@@ -2629,7 +2643,46 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
 
 #[cfg(test)]
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
-    normalize(ctes, query, &flat::Roles::default(), &[])?.print()
+    print_for(ctes, query, Dialect::Snowflake)
+}
+
+/// A dialect is a property of the final SQL plan, never of the logical
+/// expression, physical table contract or metric resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dialect {
+    #[default]
+    Snowflake,
+    Sqlite,
+}
+
+impl Dialect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Snowflake => "snowflake",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+impl TryFrom<&str> for Dialect {
+    type Error = crate::CoreError;
+
+    fn try_from(value: &str) -> Result<Self> {
+        match value {
+            "snowflake" => Ok(Self::Snowflake),
+            "sqlite" => Ok(Self::Sqlite),
+            _ => Err(crate::CoreError::Invalid(format!("unsupported SQL dialect {value:?}"))),
+        }
+    }
+}
+
+pub(super) fn print_for(
+    ctes: &[(String, Query)],
+    query: &Query,
+    dialect: Dialect,
+) -> Result<String> {
+    normalize_for(ctes, query, &flat::Roles::default(), &[], dialect)?.print()
 }
 
 /// One closed, normalized DAG. Its private node IDs belong only to this
@@ -2661,6 +2714,16 @@ pub(super) fn normalize(
     roles: &flat::Roles,
     layouts: &[Arc<flat::TypeLayout>],
 ) -> Result<Plan> {
+    normalize_for(ctes, query, roles, layouts, Dialect::Snowflake)
+}
+
+pub(super) fn normalize_for(
+    ctes: &[(String, Query)],
+    query: &Query,
+    roles: &flat::Roles,
+    layouts: &[Arc<flat::TypeLayout>],
+    dialect: Dialect,
+) -> Result<Plan> {
     names::clear_hints();
     let flatten = crate::interrupt::Phase::Flatten.enter();
     let (ctes, query) = flat::normalize(ctes, query, roles, layouts)?;
@@ -2668,14 +2731,18 @@ pub(super) fn normalize(
     let _phase = crate::interrupt::Phase::Relational.enter();
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
-    let (ctes, query) = combine_grouping_sets(ctes, query);
+    // Keep the original aggregate branches on databases without GROUPING SETS.
+    let (ctes, query) = match dialect {
+        Dialect::Snowflake => combine_grouping_sets(ctes, query),
+        Dialect::Sqlite => (ctes, query),
+    };
     // After merged projections have brought literal columns to their readers.
     let (ctes, query) = facts::simplify_with_facts(ctes, query)?;
     // Selects the facts made equal in rows read one computation of them.
     let (ctes, query) = bodies::share_row_bodies(ctes, query);
     // A key or value the simplifier reduced to a column can leave a copy.
     let (ctes, query) = read_through_copies(ctes, query);
-    let (ctes, query) = share::share_physical_expressions(ctes, query)?;
+    let (ctes, query) = share::share_for(ctes, query, dialect)?;
     // After simplification: a condition of both sides of a pair is its `ON`.
     let (ctes, query) = pairs::pair_conditions(ctes, query);
     let mut requirements = HashMap::new();
@@ -2703,7 +2770,7 @@ pub(super) fn normalize(
     }
     let (normalized, query) = names::assign_names(normalized, query);
     let (normalized, query) = names::star_projections(normalized, query);
-    let summary = printer::preflight(&normalized, &query)?;
+    let summary = printer::preflight(&normalized, &query, dialect)?;
     Ok(Plan { reversed_ctes: normalized, output: query, summary })
 }
 

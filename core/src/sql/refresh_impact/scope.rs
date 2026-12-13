@@ -111,19 +111,96 @@ struct Journal {
     address: String,
     changes: Candidates,
     fields: Vec<CellId>,
+    whole: bool,
+}
+
+impl Journal {
+    /// Full correspondence, up to a permutation. A repeated projection
+    /// cannot silently take the place of another component.
+    fn mapped(&self, identity: &Key, fetch: &mut CellOverlay<'_>) -> Result<Option<Vec<String>>> {
+        if self.fields.len() != identity.0.len() {
+            return Ok(None);
+        }
+        let mut available = self
+            .fields
+            .iter()
+            .zip(&self.changes.keys)
+            .map(|(field, name)| Ok((subject::term(field, fetch)?, name)))
+            .collect::<Result<Vec<_>>>()?;
+        let mut names = Vec::new();
+        for (_, id, _) in &identity.0 {
+            let term = subject::term(id, fetch)?;
+            let Some(index) = available.iter().position(|(source, _)| source == &term) else {
+                return Ok(None);
+            };
+            names.push(available.swap_remove(index).1.clone());
+        }
+        Ok(Some(names))
+    }
 }
 
 impl Request<'_> {
+    /// Stability on a common *fact* does not imply stability at a key that
+    /// can be reassigned to another fact. A target uniqueness promise applies
+    /// to one snapshot. Require a whole identity from a change journal or
+    /// the complete typed image projection to elide slot comparisons.
+    pub(super) fn fixed_identity(&self, root: CellId, identity: &Key) -> Result<bool> {
+        let population = source::for_cell(&root, &mut self.fetch())?;
+        if population.is_image() {
+            let mut roles = BTreeSet::new();
+            for (_, id, _) in &identity.0 {
+                let origin = self.body(*id)?;
+                let cell = self.fetch().cell(&origin)?;
+                let Operation::PreparedProjection(path) = &cell.formula.operation else {
+                    return Ok(false);
+                };
+                if source::for_cell(&origin, &mut self.fetch())?.id() != population.id() {
+                    return Ok(false);
+                }
+                match path.as_slice() {
+                    [] => return Ok(identity.0.len() == 1),
+                    [role] => {
+                        roles.insert(role.clone());
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            let Some((_, Expr::Input(by))) = population.observed_key() else {
+                return Ok(false);
+            };
+            let cell = self.fetch().cell(by)?;
+            let Operation::Product { fields, .. } = &cell.formula.operation else {
+                return Ok(false);
+            };
+            return Ok(roles.len() == fields.len()
+                && fields.iter().enumerate().all(|(i, field)| {
+                    roles.contains(&field.name.clone().unwrap_or_else(|| (i + 1).to_string()))
+                }));
+        }
+        let Some(journals) = self.journals(base(&population).id())? else {
+            return Ok(false);
+        };
+        for journal in journals {
+            if journal.whole && journal.mapped(identity, &mut self.fetch())?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn journals(&self, domain: CellId) -> Result<Option<Vec<Journal>>> {
         let mut journals = Vec::new();
-        for (address, table) in &self.tables {
+        for (address, aliases) in &self.tables {
+            let [table] = aliases.as_slice() else {
+                return Ok(None);
+            };
             let root = table.domain.cell(self.store)?;
             let population = source::for_cell(&root, &mut self.fetch())?;
             if base(&population).id() != domain {
                 continue;
             }
             let Some(changes) = self.changed.get(address) else {
-                if self.sides[0].pins.get(address) == self.sides[1].pins.get(address) {
+                if self.sides[0].unchanged.contains(address) {
                     continue;
                 }
                 return Ok(None);
@@ -146,6 +223,9 @@ impl Request<'_> {
                 address: address.clone(),
                 changes: changes.clone(),
                 fields,
+                whole: !table.optional
+                    && population.id() == domain
+                    && matches!(table.fill, crate::refresh::Fill::Changes(_)),
             });
         }
         Ok((!journals.is_empty()).then_some(journals))
@@ -168,7 +248,11 @@ impl Request<'_> {
     ) -> Result<Option<Candidates>> {
         let population = source::for_cell(&root, &mut self.fetch())?;
         let mut stored = Vec::new();
-        for (address, table) in &self.tables {
+        for (address, aliases) in &self.tables {
+            let [table] = aliases.as_slice() else {
+                let reason = format!("{address} has multiple published representations with ambiguous journal mapping");
+                return Ok(self.wider(&reason));
+            };
             if !self.changed.contains_key(address) || table.optional {
                 continue;
             }
@@ -192,26 +276,9 @@ impl Request<'_> {
         let mut parts = Vec::new();
         let mut covered = BTreeSet::from([domain]);
         for journal in journals {
-            if journal.fields.len() != identity.0.len() {
-                return Ok(self.wider("journal and observation identities have different arity"));
-            }
-            let mut columns = Vec::new();
-            for (_, id, _) in &identity.0 {
-                let term = subject::term(id, &mut self.fetch())?;
-                let mut matched = None;
-                for (field, name) in journal.fields.iter().zip(&journal.changes.keys) {
-                    if subject::term(field, &mut self.fetch())? == term {
-                        matched = Some(name.clone());
-                        break;
-                    }
-                }
-                let Some(column) = matched else {
-                    return Ok(
-                        self.wider("journal identity is not the selected observation identity")
-                    );
-                };
-                columns.push(column);
-            }
+            let Some(columns) = journal.mapped(identity, &mut self.fetch())? else {
+                return Ok(self.wider("journal identity is not the selected observation identity"));
+            };
             self.reasons.insert(format!(
                 "{}: restrict both reads to normalized journal keys",
                 journal.address

@@ -137,6 +137,7 @@ impl Case {
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env_remove("TYPEQL_REFRESH_FAIL")
+            .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env("TYPEQL_REFRESH_SQLITE", self.project.join("managed.db"))
             .env("TYPEQL_REFRESH_RAW", self.project.join("raw.db"));
         if let Some(point) = failure {

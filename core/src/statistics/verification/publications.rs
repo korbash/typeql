@@ -83,15 +83,12 @@ impl Counters {
                 .discovery
                 .as_ref()
                 .ok_or_else(|| missing("unbound publication"))?;
-            let scope = &receipt.scope;
             let before = discovery
                 .previous
                 .as_ref()
                 .ok_or_else(|| missing("publication lacks a predecessor"))?;
             if plan.compiler != previous.full.compiler
-                || scope.connection != interval.scope.connection
-                || scope.role != interval.scope.role
-                || scope.policy != interval.scope.policy
+                || receipt.scope != interval.scope
                 || &before.publication != cursor
                 || prior.is_some_and(|prior| prior != before)
                 || receipt.definition != before.definition
