@@ -1,0 +1,338 @@
+use super::*;
+use crate::sql::relation::{Clause, JoinClause};
+use crate::storage::{
+    bindings::Contract,
+    cell_operation::{Argument, Datum, Method, Operation, TableKey},
+    CellInput,
+};
+use serde_json::json;
+
+/// Real publications, including two names for one of the scans.
+pub(in crate::sql) fn model(
+    check: impl FnOnce(&Store, CellId, BTreeMap<String, CellId>) -> Result<()>,
+) -> Result<()> {
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("refresh")?;
+    let location = json!({"path":"fixture.lua","line":1});
+    let number = json!({"$typeql_builtin":"Number"});
+    let string = json!({"$typeql_builtin":"String"});
+    let integer = json!({"$typeql_refinement":number,"predicate":"integer"});
+    let mut builtins = [
+        "Number",
+        "String",
+        "Null",
+        "Bool",
+        "Record",
+        "Time",
+        "TimeOfDay",
+        "Duration",
+        "CalendarDuration",
+        "Unit",
+    ]
+    .map(|name| json!({"name":name,"input":{"$typeql_builtin":name}}))
+    .to_vec();
+    builtins.push(json!({"name":"Integer","input":integer}));
+    let mut records = vec![
+        json!({"kind":"namespace","ref":"@typeql:ns","name":"dwh","location":location}),
+        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Deal","arguments":0,"location":location}),
+    ];
+    for (name, dtype) in [
+        ("id", &integer),
+        ("buyer", &integer),
+        ("amount", &number),
+        ("status", &string),
+    ] {
+        let mut field = json!({"kind":"field","ref":format!("@typeql:{name}"),"domain":"@typeql:d",
+          "namespace":"shop","name":name,"returns":dtype,"location":location});
+        if name == "id" {
+            field["options"] = json!({"kind":"table","entries":{"s:inverse":{"value":true}}});
+        }
+        records.push(field);
+    }
+    for (publication, table) in [
+        ("a", "RESULT"),
+        ("alias", "RESULT"),
+        ("b", "CHILD"),
+        ("c", "SOURCE"),
+    ] {
+        records.push(
+            json!({"kind":"export","ref":format!("@typeql:table_{publication}"),
+            "namespace":"@typeql:ns","name":publication,"location":location,
+            "table":{"domain":"@typeql:d","storage":{"kind":"table","entries":{
+                "s:database":{"value":"main"},"s:table":{"value":table}}},
+              "columns":[
+                {"name":"ID","value":{"reference":"@typeql:id"}},
+                {"name":"BUYER","value":{"reference":"@typeql:buyer"}},
+                {"name":"AMOUNT","value":{"reference":"@typeql:amount"}},
+                {"name":"STATUS","value":{"reference":"@typeql:status"}}
+              ],"scope":{}}}),
+        );
+    }
+    engine.name_facts(
+        serde_json::from_value(json!({"builtins":builtins,"records":records})).unwrap(),
+        false,
+    )?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(crate::Transaction::Commit)?;
+    engine.with(|| {
+        crate::context::with(|context| {
+            let store = &context.store;
+            let source = store
+                .physical_bindings()?
+                .into_iter()
+                .find_map(|(_, record)| match record.contract {
+                    Contract::Representation(source) => Some(source),
+                    _ => None,
+                })
+                .unwrap();
+            let root = source.domain.cell(store)?;
+            let formulas = source
+                .equations(store)?
+                .into_iter()
+                .map(|slot| (slot.label, slot.target))
+                .collect();
+            relation::with_interning(|| check(store, root, formulas))
+        })
+    })
+}
+
+pub(in crate::sql) fn reads() -> RefreshReads {
+    RefreshReads {
+        dependencies: BTreeMap::from([
+            ("main.child".into(), vec!["main.indirect".into()]),
+            ("MAIN.INDIRECT".into(), vec!["main.RESULT".into()]),
+            ("main.RESULT".into(), vec!["main.CHILD".into()]),
+        ]),
+        ..RefreshReads::new("main.result".into())
+    }
+}
+
+#[test]
+fn excludes_physical_aliases_and_indirect_cycles_before_selecting_and_pinning() -> Result<()> {
+    model(|store, root, cells| {
+        let mut reads = reads();
+        let mut temporary = LocalCells::new();
+        let (id, kind) = identity(store, &mut temporary, &root, &reads)?.expect("nominal identity");
+        let columns = [
+            ("ID".into(), id, kind),
+            ("BUYER".into(), cells["BUYER"], PhysicalType::Int),
+        ];
+        assert_eq!(
+            sources(store, &temporary, &root, &columns, &reads)?,
+            ["main.SOURCE"]
+        );
+        let error = project(
+            store, &temporary, &root, &columns, &reads, None, &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, CoreError::UnavailableReference(ref message)
+            if message.contains("missing refresh input pin for main.SOURCE")));
+        let mut all = Vec::new();
+        for side in ["snap.old", "snap.new"] {
+            let mut snapshot = reads.clone();
+            snapshot.pin("main.SOURCE", side)?;
+            let mut ctes = Vec::new();
+            project(
+                store, &temporary, &root, &columns, &snapshot, None, &mut ctes,
+            )?;
+            for (_, body) in ctes {
+                body.visit_tables(&mut |scan| all.push(scan.to_owned()));
+            }
+        }
+        assert_eq!(all, ["snap.old", "snap.new"]);
+        reads.pin("main.SOURCE", "main.RESULT")?;
+        let error = sources(store, &temporary, &root, &columns, &reads).unwrap_err();
+        assert!(
+            matches!(error, CoreError::UnavailableReference(ref message)
+            if message.contains("main.result") && message.contains("BUYER")),
+            "{error}"
+        );
+        let normal =
+            super::super::compile_metrics(store, &root, vec![("BUYER".into(), cells["BUYER"])])?;
+        assert!(normal.sql.contains("RESULT"), "{}", normal.sql);
+        Ok(())
+    })
+}
+
+#[test]
+fn restricts_group_members_before_each_aggregate_without_changing_multiplicity() -> Result<()> {
+    model(|store, root, fields| {
+        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut local = LocalCells::new();
+        let mut add = |operation, inputs: &[CellId]| -> Result<CellId> {
+            let formula = CellFormula {
+                operation,
+                inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
+            };
+            Ok(store.temporary_cell(&mut evaluator, &mut local, formula)?.0)
+        };
+        let by = fields["BUYER"];
+        let image = add(Operation::Image, &[by])?;
+        let key = add(Operation::PreparedProjection(vec![]), &[image])?;
+        let mut columns = vec![("BUYER".into(), key, PhysicalType::Int)];
+        for method in [
+            Method::Sum,
+            Method::Min,
+            Method::Max,
+            Method::Avg,
+            Method::Count,
+            Method::Uniq,
+        ] {
+            let measure = add(
+                Operation::Call {
+                    method,
+                    arguments: vec![Argument::Table(
+                        [(TableKey::Name("by".into()), Argument::Input(1))].into(),
+                    )],
+                },
+                &[fields["AMOUNT"], by],
+            )?;
+            let kind = if matches!(method, Method::Count | Method::Uniq) {
+                PhysicalType::Int
+            } else {
+                PhysicalType::Decimal
+            };
+            columns.push((method.name().to_owned(), measure, kind));
+        }
+        // Changing only the amount of a paid deal affects the same
+        // buyer's measures over two independent observation populations.
+        let predicate = add(
+            Operation::Call {
+                method: Method::Eq,
+                arguments: vec![Argument::Scalar(Datum::String("paid".into()))],
+            },
+            &[fields["STATUS"]],
+        )?;
+        let paid = add(
+            Operation::Call {
+                method: Method::Filter,
+                arguments: vec![Argument::Input(1)],
+            },
+            &[root, predicate],
+        )?;
+        let paid_amount = add(
+            Operation::Member(Default::default()),
+            &[paid, fields["AMOUNT"]],
+        )?;
+        let paid_buyer = add(Operation::Member(Default::default()), &[paid, by])?;
+        let paid_sum = add(
+            Operation::Call {
+                method: Method::Sum,
+                arguments: vec![Argument::Table(
+                    [(TableKey::Name("by".into()), Argument::Input(1))].into(),
+                )],
+            },
+            &[paid_amount, paid_buyer],
+        )?;
+        // The slot mask for an amount-only change requests just these
+        // sums. A new group, by contrast, must compute all its measures.
+        let sums = [
+            columns[0].clone(),
+            columns[1].clone(),
+            ("paid_sum".into(), paid_sum, PhysicalType::Decimal),
+        ];
+        columns.push(sums[2].clone());
+        let candidates = Candidates {
+            relation: RelationRef::Table("scratch.changed_buyers".into()),
+            keys: vec!["BUYER".into()],
+        };
+        let mut pinned = reads();
+        pinned.pin("main.SOURCE", "main.SOURCE")?;
+        for (requested, count) in [(columns.as_slice(), true), (sums.as_slice(), false)] {
+            let mut ctes = Vec::new();
+            project(
+                store,
+                &local,
+                &image,
+                requested,
+                &pinned,
+                Some(&candidates),
+                &mut ctes,
+            )?;
+            let (_, output) = ctes.pop().unwrap();
+            let sql = relation::print(&ctes, &output)?;
+            let mut stages = 0;
+            for (_, body) in &ctes {
+                body.visit_selects(&mut |select| {
+                    if select.projection.iter().any(Sql::contains_group_aggregate) {
+                        stages += 1;
+                        assert!(
+                            select.joins.iter().any(|join| matches!(
+                                join, JoinClause::Equal { inner: true, keys, .. }
+                                    if keys.len() == 1 && keys[0].column == "BUYER"
+                            )),
+                            "{sql}"
+                        );
+                        assert!(select
+                            .clauses
+                            .iter()
+                            .any(|clause| matches!(clause, Clause::Group(_))));
+                    }
+                });
+            }
+            assert_eq!(stages, 2, "{sql}");
+            assert!(
+                sql.contains("changed_buyers") && sql.contains("SOURCE"),
+                "{sql}"
+            );
+            assert!(sql.contains("SUM("), "{sql}");
+            assert_eq!(sql.contains("COUNT("), count, "{sql}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn pinned_ctes_cannot_hide_a_late_target_scan() -> Result<()> {
+    relation::with_interning(|| {
+        let mut ctes = Vec::new();
+        let mut source = RelationRef::Table("main.CHILD".into());
+        for _ in 0..2 {
+            let mut select = Select::new(vec![Sql::int(1).aliased("id")]);
+            select.from = Some(From::aliased(source, "s"));
+            source = append(&mut ctes, select.query());
+        }
+        let independent = Independent::new(&reads())?;
+        assert!(check_pin(&source, &ctes, &independent).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn candidate_keys_filter_completed_windows_and_match_null_roles() -> Result<()> {
+    relation::with_interning(|| {
+        let keys = Candidates {
+            relation: RelationRef::Table("scratch.changed_pairs".into()),
+            keys: vec!["a".into(), "b".into()],
+        };
+        let col = |key| Sql::column("s", key, PhysicalType::Int, true);
+        let window = Sql::window(
+            Some(crate::formula::Window::RowNumber),
+            vec![],
+            vec![col("a")],
+            vec![col("b")],
+            false,
+        );
+        let mut select = Select::new(vec![
+            col("a").aliased("a"),
+            col("b").aliased("b"),
+            window.aliased("rank"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.SOURCE".into()), "s"));
+        let query = select.query();
+        let columns =
+            ["a", "b", "rank"].map(|name| (name.into(), CellId::fixture(name), PhysicalType::Int));
+        let mut ctes = Vec::new();
+        let input = restrict::keys(&mut ctes, &keys, &columns)?;
+        let output = restrict::apply(&mut ctes, 1, query.clone(), &input, &columns)?;
+        assert_eq!(ctes[1].1, query);
+        output.visit_selects(&mut |select| {
+            assert!(matches!(select.joins.as_slice(),
+                [JoinClause::Equal { keys, inner: true, .. }] if keys.len() == 2 && keys.iter().all(|key| key.null_safe)
+            ));
+        });
+        Ok(())
+    })
+}
