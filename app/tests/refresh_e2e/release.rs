@@ -156,6 +156,69 @@ dwh.READ = alias
 }
 
 #[test]
+fn refresh_checks_only_requested_columns_of_a_managed_read_alias() {
+    let model = example::model();
+    let users = model.split_once("shop.Deal =").unwrap().0;
+    let c = Case::new(users);
+    c.users(7..=8);
+    let reader = |equations: &str| {
+        format!(
+            r#"{users}
+User:declare("extra", tq.Number)
+local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
+{equations}
+dwh.READ = alias
+local copy = User:materialized_as{{database = "dwh", table = "COPY", refresh = {{mode = "full"}}}}
+copy.ID = User.id
+copy.X = User.extra
+dwh.COPY = copy
+"#
+        )
+    };
+    for (column, equations) in [
+        (
+            "updated_at",
+            "alias.ID = User.id\nalias.updated_at = User.extra",
+        ),
+        (
+            "Updated_At",
+            r#"
+local row = alias:row{ID = tq.Integer, Updated_At = tq.Integer}
+alias.ID = User.id
+alias[row.ID + row.Updated_At] = User.extra"#,
+        ),
+    ] {
+        c.revise(&reader(equations));
+        assert!(c.preview("USERS").action.executable());
+        let plan = c.preview("COPY");
+        assert_eq!(plan.action, super::Action::Unavailable, "{plan:?}");
+        assert!(plan.jobs.is_empty());
+        assert!(
+            plan.diagnostics.iter().any(|d| d.contains(column)),
+            "{plan:?}"
+        );
+    }
+
+    // The full equation for X uses just ID. A separate invalid alias
+    // column is outside the refresh projection but still blocks release.
+    c.revise(&reader(
+        r#"
+User:declare("other", tq.Integer)
+local row = alias:row{ID = tq.Integer}
+alias.ID = User.id
+alias[row.ID + 1] = User.extra
+alias.updated_at = User.other"#,
+    ));
+    c.run("COPY", &[]);
+    let count: i64 = c
+        .dwh
+        .query_row("SELECT count(*) FROM COPY WHERE X=ID+1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    blocked(&c, None);
+}
+
+#[test]
 fn retired_heads_cannot_return_as_unmanaged_aliases() {
     let c = initial();
     let model = example::model();

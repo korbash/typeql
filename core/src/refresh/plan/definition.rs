@@ -5,6 +5,7 @@ use super::{address, Fill, Result};
 use crate::{
     model::{Column, PhysicalType},
     refresh::RefreshMode,
+    scalar::Conversion,
     semantic_plan::{
         identity::BuiltinKind,
         source,
@@ -137,11 +138,12 @@ impl Tables {
         store: &Store,
         scan: &str,
         demand: Option<&BTreeSet<String>>,
+        dialect: &str,
     ) -> Result<Vec<ReadEquation>> {
-        let address_of_scan = &self.writer(scan)?.address;
+        let writer = self.writer(scan)?;
         let mut result = Vec::new();
         for table in self.0.values().filter(|t| address(&t.address) == scan) {
-            table.record_equations(store, address_of_scan, demand, &mut result)?;
+            table.record_equations(store, writer, demand, dialect, &mut result)?;
         }
         Ok(result)
     }
@@ -208,14 +210,72 @@ impl Table {
         Ok(definition)
     }
 
+    /// Only writer slots can be read through an ordinary alias. Technical
+    /// columns such as updated_at have no before image or logical delta.
+    /// Check just the projected columns, or every column on a release.
+    pub(super) fn checked_read_columns(
+        &self,
+        store: &Store,
+        writer: &Table,
+        demand: Option<&BTreeSet<String>>,
+        dialect: &str,
+    ) -> Result<BTreeMap<String, CellId>> {
+        let read = &self.representation;
+        let physical = bindings::physical_columns(store, read)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        if matches!(writer.representation.fill, Fill::Unmanaged) {
+            return Ok(physical);
+        }
+        let identifier = |name: &str| {
+            if dialect == "sqlite" {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_owned()
+            }
+        };
+        let columns = bindings::physical_columns(store, &writer.representation)?
+            .into_iter()
+            .map(|(name, cell)| (identifier(&name), cell))
+            .collect::<BTreeMap<_, _>>();
+        for (name, cell) in &physical {
+            crate::interrupt::check()?;
+            if read.unused.contains(name) || demand.is_some_and(|names| !names.contains(name)) {
+                continue;
+            }
+            let Some(source) = columns.get(&identifier(name)) else {
+                return Err(CoreError::UnavailableReference(format!(
+                    "refresh: read alias {} needs missing column {}.{name}",
+                    read.name,
+                    address(&writer.address)
+                )));
+            };
+            let stored = bindings::declared_type(store, source)?;
+            let required = bindings::declared_type(store, cell)?;
+            if !stored.subtype(&required)?
+                || PhysicalType::logical(&stored)?.conversion(PhysicalType::logical(&required)?)
+                    != Conversion::Exact
+            {
+                return Err(CoreError::UnavailableReference(format!(
+                    "refresh: incompatible column {}.{name} for read alias {}",
+                    address(&writer.address),
+                    read.name
+                )));
+            }
+        }
+        Ok(physical)
+    }
+
     fn record_equations(
         &self,
         store: &Store,
-        scan: &Address,
+        writer: &Table,
         demand: Option<&BTreeSet<String>>,
+        dialect: &str,
         result: &mut Vec<ReadEquation>,
     ) -> Result<()> {
         crate::interrupt::check()?;
+        let scan = &writer.address;
         let rep = &self.representation;
         let key = store
             .row_key(&self.binding)?
@@ -286,9 +346,7 @@ impl Table {
             // Record both sides plus the typed column declarations. In
             // particular, swapping A and B changes the interpretation even
             // when the consumer sees the very same physical snapshot.
-            let physical = bindings::physical_columns(store, rep)?
-                .into_iter()
-                .collect::<BTreeMap<_, _>>();
+            let physical = self.checked_read_columns(store, writer, demand, dialect)?;
             for eq in rep.equations(store)? {
                 let columns = eq.columns.into_iter().collect::<Vec<_>>();
                 let carriers = columns

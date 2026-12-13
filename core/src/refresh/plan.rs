@@ -187,7 +187,7 @@ impl Planner<'_> {
 
     fn select_inputs(&self, plan: &RefreshPlan) -> Result<Inputs> {
         let Some(input) = &plan.definition.input else {
-            let (reads, equations, catalogs) = self.sources()?;
+            let (reads, equations, catalogs) = self.sources(&plan.request.dialect)?;
             self.validate_windows(&reads)?;
             return Ok(Inputs {
                 reads,

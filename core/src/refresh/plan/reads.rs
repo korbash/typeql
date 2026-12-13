@@ -32,7 +32,10 @@ impl Planner<'_> {
         )
     }
 
-    pub(super) fn sources(&self) -> Result<(Vec<Address>, Vec<ReadEquation>, BTreeSet<String>)> {
+    pub(super) fn sources(
+        &self,
+        dialect: &str,
+    ) -> Result<(Vec<Address>, Vec<ReadEquation>, BTreeSet<String>)> {
         let mut reads = reads_for(&self.target);
         if self.base_only {
             for table in self.tables.derived() {
@@ -93,6 +96,7 @@ impl Planner<'_> {
                         self.store,
                         &scan,
                         demand.as_ref(),
+                        dialect,
                     )?);
                 }
                 return Ok((selected, equations, catalogs));

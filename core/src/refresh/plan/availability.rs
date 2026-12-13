@@ -101,10 +101,12 @@ impl Planner<'_> {
             let Some(columns) = demand.get(&position.address) else {
                 return Err(format!("{scan}: missing read equations for {source}").into());
             };
-            equations.extend(
-                self.tables
-                    .read_equations(self.store, &source, Some(columns))?,
-            );
+            equations.extend(self.tables.read_equations(
+                self.store,
+                &source,
+                Some(columns),
+                dialect,
+            )?);
         }
         if !migration::compatible_reads(&applied.read_equations, &equations) {
             return Err(
