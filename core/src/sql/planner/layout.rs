@@ -1469,29 +1469,6 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
     Ok(())
 }
 
-#[cfg(test)]
-mod row_failure_tests {
-    use super::*;
-    #[test]
-    fn constant_only_failures_stay_constant_in_a_shared_dag() {
-        let mut value = Sql::binary(
-            crate::formula::Operator::Divide,
-            Sql::int(1),
-            Sql::int(0),
-            false,
-        );
-        let condition = Sql::column("r", "k", PhysicalType::Bool, false);
-        assert!(value.may_raise());
-        for _ in 0..32 {
-            value = Sql::case(
-                [(condition.clone(), value.clone())],
-                Sql::case([(condition.clone(), Sql::int(0))], value),
-            );
-        }
-        assert!(!value.row_may_raise());
-    }
-}
-
 /// The selected identity metric of the facts of a reference type and its
 /// value type: the total injective metric that decodes the fact.
 pub(super) fn reference_key_metric(
@@ -1536,4 +1513,27 @@ pub(super) fn recovery_key_metric(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod row_failure_tests {
+    use super::*;
+    #[test]
+    fn constant_only_failures_stay_constant_in_a_shared_dag() {
+        let mut value = Sql::binary(
+            crate::formula::Operator::Divide,
+            Sql::int(1),
+            Sql::int(0),
+            false,
+        );
+        let condition = Sql::column("r", "k", PhysicalType::Bool, false);
+        assert!(value.may_raise());
+        for _ in 0..32 {
+            value = Sql::case(
+                [(condition.clone(), value.clone())],
+                Sql::case([(condition.clone(), Sql::int(0))], value),
+            );
+        }
+        assert!(!value.row_may_raise());
+    }
 }
