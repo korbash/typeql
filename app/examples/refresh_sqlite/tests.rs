@@ -375,13 +375,15 @@ fn derived(f: &Fixture, action: Action, added: bool) -> Result<RefreshPlan> {
             role: JobRole::Candidates { slot: None },
             sql: "SELECT ID FROM dwh.T".into(),
         });
-        p.jobs.push(Job {
-            id: "extras".into(),
-            role: JobRole::Candidates {
-                slot: Some("EXTRA".into()),
-            },
-            sql: "SELECT ID FROM temp._tq_candidates".into(),
-        });
+        for name in ["V", "EXTRA"] {
+            p.jobs.push(Job {
+                id: format!("slot:{name}"),
+                role: JobRole::Candidates {
+                    slot: Some(name.into()),
+                },
+                sql: "SELECT ID FROM temp._tq_candidates".into(),
+            });
+        }
         "dwh.T t JOIN temp._tq_candidates_EXTRA USING(ID)"
     } else {
         "dwh.T t"
@@ -585,6 +587,13 @@ fn integrity_reads_need_the_applied_definition_and_a_coordinated_delivery() -> R
         .contains("DELIVERY"));
     f.0.coordinated = true;
     let bound = f.discover(p.clone())?;
+    let mut next = p.clone();
+    next.check_definitions[0].contract = "new rules".into();
+    assert_ne!(bound.pin, f.discover(next.clone())?.pin);
+    next.check_definitions[0]
+        .catalogs
+        .insert("users".into(), "new".into());
+    assert!(f.discover(next).unwrap_err().to_string().contains("stale"));
     p.check_definitions[0].slots[0].formula = "changed".into();
     assert!(f
         .discover(p.clone())
