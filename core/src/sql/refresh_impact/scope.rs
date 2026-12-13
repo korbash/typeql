@@ -7,8 +7,10 @@ use crate::storage::bindings;
 
 #[derive(Default)]
 struct Paths {
+    // Applications reached on ONE fact. A function applied to a metric
+    // starts its own traversal, even if both domains are the same set.
     references: BTreeSet<(CellId, CellId)>,
-    domains: BTreeSet<CellId>,
+    pending: Vec<CellId>,
     widen: Option<&'static str>,
 }
 
@@ -20,11 +22,31 @@ fn base(mut population: &ResolvedSource) -> &ResolvedSource {
 }
 
 impl Paths {
+    fn source(&mut self, source: &Source, fetch: &mut CellOverlay<'_>) -> Result<()> {
+        match source {
+            Source::Input(id) => self.pending.push(*id),
+            Source::Filter {
+                input, predicate, ..
+            } => {
+                self.source(input, fetch)?;
+                self.inspect(predicate, fetch)?;
+            }
+            Source::Unit | Source::Nominal { .. } => {}
+            _ => self.widen = Some("non-pointwise source has no local journal mapping"),
+        }
+        Ok(())
+    }
+
     fn inspect(&mut self, expr: &Expr, fetch: &mut CellOverlay<'_>) -> Result<()> {
         match expr {
             Expr::Apply { receiver, function } => {
-                if matches!(fetch.cell(receiver)?.result.value, Value::Metric(_)) {
-                    self.references.insert((*receiver, *function));
+                self.pending.push(*receiver);
+                match fetch.cell(receiver)?.result.value {
+                    Value::Metric(_) => {
+                        self.references.insert((*receiver, *function));
+                    }
+                    Value::Set { .. } => self.pending.push(*function),
+                    _ => self.widen = Some("application outside a journalled population"),
                 }
             }
             Expr::Lookup { .. } | Expr::ImplementationChoice(_) => {
@@ -43,28 +65,43 @@ impl Paths {
                     }
                     _ => {}
                 }
+                let mut plans = Vec::new();
+                let mut sources = Vec::new();
                 node.visit_refs(
                     &mut |v| self.inspect(v, fetch),
-                    &mut |_| Ok(()),
-                    &mut |_| Ok(()),
+                    &mut |plan| {
+                        plans.push(plan);
+                        Ok(())
+                    },
+                    &mut |source| {
+                        sources.push(source);
+                        Ok(())
+                    },
                 )?;
+                for source in plans.into_iter().chain(sources) {
+                    self.source(source, fetch)?;
+                }
             }
-            Expr::Input(_) => {}
+            Expr::Input(id) => self.pending.push(*id),
         }
         Ok(())
     }
 
     fn collect(
         root: CellId,
-        columns: &[Column],
+        domain: CellId,
+        inputs: &[CellId],
         stored: &[subject::Term],
         fetch: &mut CellOverlay<'_>,
     ) -> Result<Self> {
         let mut paths = Self::default();
-        let mut pending = vec![root];
-        pending.extend(columns.iter().map(|(_, id, _)| *id));
+        paths.pending.push(root);
+        paths.pending.extend_from_slice(inputs);
         let mut seen = BTreeSet::new();
-        while let Some(id) = pending.pop() {
+        while let Some(id) = paths.pending.pop() {
+            if paths.widen.is_some() {
+                break;
+            }
             if !seen.insert(id) {
                 continue;
             }
@@ -80,25 +117,31 @@ impl Paths {
             }
             if let Some(source) = source::cell_source(&cell, fetch)? {
                 let origin = base(&source);
-                if origin.nominal_domain().is_some() {
-                    paths.domains.insert(origin.id());
-                } else if !origin.is_unit() {
+                if origin.nominal_domain().is_none() && !origin.is_unit() {
                     paths.widen = Some("set, tuple or cube requires comparison after membership and role resolution");
+                    break;
+                }
+                if origin.id() != domain && !origin.is_unit() {
+                    paths.widen = Some("unmapped membership or lookup dependency");
+                    break;
                 }
             }
             match &cell.result.value {
-                Value::Metric(plan) => paths.inspect(&plan.expression, fetch)?,
+                Value::Metric(plan) => {
+                    paths.source(&plan.source, fetch)?;
+                    paths.inspect(&plan.expression, fetch)?;
+                }
                 Value::Literal { expression } => paths.inspect(expression, fetch)?,
-                Value::Set {
-                    source: Some(Source::Filter { predicate, .. }),
-                    ..
-                } => paths.inspect(predicate, fetch)?,
-                _ => {}
+                Value::Set { plan, source } => {
+                    if let values::SetPlan::Defined(id) = plan {
+                        paths.pending.push(*id);
+                    }
+                    if let Some(source) = source {
+                        paths.source(source, fetch)?;
+                    }
+                }
+                _ => paths.widen = Some("no pointwise interpretation of the selected input"),
             }
-            cell.result.value.visit_inputs(&mut |input| {
-                pending.push(*input);
-                Ok(())
-            })?;
         }
         Ok(paths)
     }
@@ -112,6 +155,15 @@ struct Journal {
     changes: Candidates,
     fields: Vec<CellId>,
     whole: bool,
+}
+
+/// One projection on a single pair of pins. A selected declaration fixes
+/// the population on which its body must be analysed. Share its candidates
+/// for a given scalar identity, retaining a distinct preimage per receiver.
+#[derive(Default)]
+struct Transfer {
+    targets: BTreeMap<(CellId, CellId), Candidates>,
+    reasons: BTreeSet<String>,
 }
 
 impl Journal {
@@ -246,6 +298,32 @@ impl Request<'_> {
         identity: &Key,
         columns: &[Column],
     ) -> Result<Option<Candidates>> {
+        let start = self.ctes.len();
+        let mut transfer = Transfer::default();
+        let inputs = columns.iter().map(|(_, id, _)| *id).collect::<Vec<_>>();
+        let result = match self.transfer(root, identity, &inputs, &mut transfer) {
+            Err(crate::CoreError::UnavailableReference(reason)) => {
+                self.wider(&format!("reference preimage is unavailable: {reason}"))
+            }
+            other => other?,
+        };
+        if result.is_some() {
+            self.reasons.extend(transfer.reasons);
+        } else {
+            // A stored expression may be readable even if one of its
+            // intermediate projections is not. Drop the whole attempt.
+            self.ctes.truncate(start);
+        }
+        Ok(result)
+    }
+
+    fn transfer(
+        &mut self,
+        root: CellId,
+        identity: &Key,
+        inputs: &[CellId],
+        transfer: &mut Transfer,
+    ) -> Result<Option<Candidates>> {
         let population = source::for_cell(&root, &mut self.fetch())?;
         let mut stored = Vec::new();
         for (address, aliases) in &self.tables {
@@ -265,21 +343,20 @@ impl Request<'_> {
                 stored.push(subject::term(&equation, &mut self.fetch())?);
             }
         }
-        let paths = Paths::collect(root, columns, &stored, &mut self.fetch())?;
+        let domain = base(&population).id();
+        let paths = Paths::collect(root, domain, inputs, &stored, &mut self.fetch())?;
         if let Some(reason) = paths.widen {
             return Ok(self.wider(reason));
         }
-        let domain = base(&population).id();
         let Some(journals) = self.journals(domain)? else {
             return Ok(self.wider("no complete key journal for this population"));
         };
         let mut parts = Vec::new();
-        let mut covered = BTreeSet::from([domain]);
         for journal in journals {
             let Some(columns) = journal.mapped(identity, &mut self.fetch())? else {
                 return Ok(self.wider("journal identity is not the selected observation identity"));
             };
-            self.reasons.insert(format!(
+            transfer.reasons.insert(format!(
                 "{}: restrict both reads to normalized journal keys",
                 journal.address
             ));
@@ -291,22 +368,12 @@ impl Request<'_> {
         for (receiver, function) in paths.references {
             let parent = source::for_cell(&receiver, &mut self.fetch())?;
             let target = source::for_cell(&function, &mut self.fetch())?;
-            // A second hop, a partial application or a guarded expression
-            // needs its own intermediate population. Never evaluate that
-            // receiver outside its original guards to guess a preimage.
-            let origin = values::metric_behind(receiver, &mut self.fetch())?;
-            if !population.filters_from(&parent)?
-                || !matches!(
-                    self.fetch().cell(&origin)?.formula.operation,
-                    Operation::SourceField { .. }
-                )
-            {
+            if !population.filters_from(&parent)? || !self.simple_reference(receiver)? {
                 return Ok(self.wider("non-local or guarded reference path"));
             }
             let Some(targets) = self.journals(base(&target).id())? else {
                 return Ok(self.wider("reference target has no complete journal"));
             };
-            covered.insert(base(&target).id());
             for journal in targets {
                 let [key] = journal.fields.as_slice() else {
                     return Ok(self.wider("reference has a composite journal identity"));
@@ -320,6 +387,11 @@ impl Request<'_> {
                 let Some(kind) = self.scalar(metric)? else {
                     return Ok(self.wider("reference key is not a scalar identity"));
                 };
+                let Some(changes) =
+                    self.reference_changes(function, metric, kind, &journal, transfer)?
+                else {
+                    return Ok(None);
+                };
                 let Some(applied) = self.apply(receiver, metric)? else {
                     return Ok(self.wider("journal key cannot be applied to this reference"));
                 };
@@ -327,17 +399,134 @@ impl Request<'_> {
                 let mut projection = identity.0.clone();
                 projection.extend_from_slice(&reference.0);
                 for side in self.project_both(root, &projection, None)? {
-                    parts.push(identity.preimage(&side, &reference, &journal.changes));
+                    parts.push(identity.preimage(&side, &reference, &changes));
                 }
-                self.reasons.insert(format!(
+                transfer.reasons.insert(format!(
                     "{}: old and new preimages of changed reference keys",
                     journal.address
                 ));
             }
         }
-        if !paths.domains.is_subset(&covered) {
-            return Ok(self.wider("unmapped membership or lookup dependency"));
-        }
         Ok(Some(identity.union(self.ctes, parts)))
     }
+
+    /// A(r.g) uses A(g), including any further applications inside g.
+    /// Only a base property can go straight to its own table journals.
+    /// Each recursive call follows a selected input in the immutable DAG,
+    /// so a self-relation never entails traversal of a cycle in the data.
+    fn reference_changes(
+        &mut self,
+        function: CellId,
+        metric: CellId,
+        kind: PhysicalType,
+        journal: &Journal,
+        transfer: &mut Transfer,
+    ) -> Result<Option<Candidates>> {
+        if matches!(
+            self.fetch().cell(&function)?.formula.operation,
+            Operation::SourceField { .. }
+        ) {
+            return Ok(Some(journal.changes.clone()));
+        }
+        if let Some(known) = transfer.targets.get(&(function, metric)) {
+            return Ok(Some(known.clone()));
+        }
+        let Some(root) = self.population(function)? else {
+            return Ok(self.wider("reference function has no pointwise population"));
+        };
+        let target = source::for_cell(&root, &mut self.fetch())?;
+        let key_source = source::for_cell(&metric, &mut self.fetch())?;
+        if !target.filters_from(&key_source)? {
+            return Ok(self.wider("reference key does not cover the intermediate population"));
+        }
+        let identity = Key(vec![("__related".into(), metric, kind)]);
+        let Some(changes) = self.transfer(root, &identity, &[function], transfer)? else {
+            return Ok(None);
+        };
+        transfer.targets.insert((function, metric), changes.clone());
+        Ok(Some(changes))
+    }
+
+    /// A preimage projects its receiver on every fact of this population.
+    /// Only lift unguarded chains of fields out of their enclosing formula.
+    fn simple_reference(&self, receiver: CellId) -> Result<bool> {
+        let mut fetch = self.fetch();
+        let mut pending = vec![receiver];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            let origin = values::metric_behind(id, &mut fetch)?;
+            if !seen.insert(origin) {
+                continue;
+            }
+            let cell = fetch.cell(&origin)?;
+            if matches!(cell.formula.operation, Operation::SourceField { .. }) {
+                continue;
+            }
+            let Value::Metric(plan) = &cell.result.value else {
+                return Ok(false);
+            };
+            let Expr::Apply { receiver, function } = plan.expression else {
+                return Ok(false);
+            };
+            if !matches!(fetch.cell(&receiver)?.result.value, Value::Metric(_)) {
+                return Ok(false);
+            }
+            pending.extend([receiver, function]);
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn shared_reference_edges_are_relative_to_the_receiving_fact() -> Result<()> {
+    use crate::semantic_plan::identity::MetricDeclKey;
+    refresh_reads::tests::model(|store, root, fields| {
+        let mut local = LocalCells::new();
+        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut add = |formula| -> Result<CellId> {
+            let (id, cell) = store.temporary_cell(&mut evaluator, &mut local, formula)?;
+            assert!(
+                matches!(cell.result.value, Value::Metric(_)),
+                "{:?}",
+                cell.result.value
+            );
+            Ok(id)
+        };
+        let parent = add(CellFormula {
+            operation: Operation::SourceField {
+                key: MetricDeclKey {
+                    namespace: "shop".into(),
+                    domain: root,
+                    name: "parent".into(),
+                },
+                fixture_identity: false,
+                unique: false,
+            },
+            inputs: vec![CellInput::Cell(root), CellInput::Cell(root)],
+        })?;
+        let status = fields["STATUS"];
+        let inner = add(CellFormula::application(parent, status))?;
+        let published = add(CellFormula {
+            operation: Operation::Formula { unique: false },
+            inputs: vec![CellInput::Cell(root), CellInput::Cell(inner)],
+        })?;
+        let outer = add(CellFormula::application(parent, published))?;
+        let mut fetch = CellOverlay {
+            store,
+            local: &local,
+        };
+        let domain = source::for_cell(&root, &mut fetch)?.id();
+        for (input, selected) in [(outer, published), (published, status)] {
+            let paths = Paths::collect(root, domain, &[input], &[], &mut fetch)?;
+            assert_eq!(paths.widen, None);
+            assert_eq!(paths.references, BTreeSet::from([(parent, selected)]));
+        }
+        // A stored inner equation ends the walk at its own level only.
+        let stored = [subject::term(&inner, &mut fetch)?];
+        let first = Paths::collect(root, domain, &[outer], &stored, &mut fetch)?;
+        assert_eq!(first.references, BTreeSet::from([(parent, published)]));
+        let next = Paths::collect(root, domain, &[published], &stored, &mut fetch)?;
+        assert!(next.references.is_empty());
+        Ok(())
+    })
 }

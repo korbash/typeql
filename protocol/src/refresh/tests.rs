@@ -1,5 +1,7 @@
 use super::*;
 
+mod candidates;
+
 fn address(name: &str) -> Address {
     Address {
         database: "dwh".into(),
@@ -359,14 +361,17 @@ fn unchanged_rows_may_be_written_for_full_refresh_or_new_slots() {
     d.previous.as_mut().unwrap().definition = plan.definition.clone();
     d.intervals[0].batches.clear();
     r.definition = plan.definition.clone();
+    plan.jobs[0].role = JobRole::Candidates { slot: None };
     plan.jobs[1].role = JobRole::Patch { batch: None };
     r.results[1].rows = 1;
     r.counters.written = 1;
     plan.seal();
+    plan.validate().unwrap();
     r.plan_id = plan.plan_id.clone();
     assert!(plan.accept(&r).is_err());
     plan.action = Action::Full;
     plan.mode = Mode::Full;
+    plan.jobs[0].role = JobRole::Check;
     plan.request.full = true;
     plan.seal();
     r.plan_id = plan.plan_id.clone();
@@ -375,6 +380,26 @@ fn unchanged_rows_may_be_written_for_full_refresh_or_new_slots() {
     plan.action = Action::Incremental;
     plan.mode = Mode::Incremental;
     plan.migration.added.push("NEW".into());
+    plan.migration.backfill.push("NEW".into());
+    plan.jobs[0].role = JobRole::Candidates { slot: None };
+    plan.jobs.insert(
+        1,
+        Job {
+            id: "new".into(),
+            role: JobRole::Candidates {
+                slot: Some("NEW".into()),
+            },
+            sql: "SELECT 1".into(),
+        },
+    );
+    r.results.insert(
+        1,
+        JobResult {
+            id: "new".into(),
+            rows: 1,
+            duration_us: None,
+        },
+    );
     plan.definition.slots.push(Slot {
         name: "NEW".into(),
         ..plan.definition.slots[0].clone()
@@ -635,6 +660,7 @@ fn estimates_distinguish_deliveries_journals_and_unknown_groups() {
         journal_rows: Some(1),
     });
     plan.request.discovery = Some(discovery);
+    plan.jobs[0].role = JobRole::Candidates { slot: None };
     plan.seal();
     plan.validate().unwrap();
     let estimate = Estimates::for_plan(&plan);

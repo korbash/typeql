@@ -6,9 +6,11 @@ mod differential;
 #[path = "../examples/support/refresh.rs"]
 mod example;
 mod fixture;
+mod fk_rules;
 mod generated;
 mod history;
 mod migrations;
+mod nested;
 mod portability;
 mod recovery;
 

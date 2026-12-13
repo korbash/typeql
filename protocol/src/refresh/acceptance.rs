@@ -259,6 +259,61 @@ impl RefreshPlan {
             && gaps.is_empty()
     }
 
+    // Keyed incremental plans stage membership and every non-key slot
+    // separately. Full comparisons and the singleton have no such stages.
+    fn candidate_roles(&self, discovery: &Discovery) -> Result<BTreeSet<Option<&str>>, String> {
+        let mut roles = BTreeSet::new();
+        if self.action != Action::Incremental {
+            return Ok(roles);
+        }
+        let old = &discovery
+            .previous
+            .as_ref()
+            .ok_or("missing previous target")?
+            .definition;
+        let new = &self.definition;
+        let migration = &self.migration;
+        let mut prior = old
+            .slots
+            .iter()
+            .map(|s| (&s.name, s))
+            .collect::<BTreeMap<_, _>>();
+        let mut added = migration.added.iter().collect::<BTreeSet<_>>();
+        let mut backfill = migration.backfill.iter().collect::<BTreeSet<_>>();
+        require(
+            old.key == new.key
+                && (old.domain == new.domain || migration.membership)
+                && added.len() == migration.added.len()
+                && backfill.len() == migration.backfill.len(),
+            "invalid incremental key, membership or backfill",
+        )?;
+        for slot in &new.slots {
+            let name = &slot.name;
+            let key = new.key.contains(name);
+            let recompute = !key && backfill.remove(name);
+            let valid = match prior.remove(name) {
+                Some(applied) => {
+                    applied.ty == slot.ty
+                        && applied.nullable == slot.nullable
+                        && (applied.formula == slot.formula || recompute)
+                }
+                None => added.remove(name) && recompute,
+            };
+            require(valid, "inconsistent incremental slot migration")?;
+            if !new.key.is_empty() && !key {
+                roles.insert(Some(name.as_str()));
+            }
+        }
+        require(
+            prior.is_empty() && added.is_empty() && backfill.is_empty(),
+            "inconsistent added, removed or backfilled slots",
+        )?;
+        if !new.key.is_empty() {
+            roles.insert(None);
+        }
+        Ok(roles)
+    }
+
     fn validate_execution(&self, discovery: &Discovery) -> Result<(), String> {
         let c = &discovery.capabilities;
         require(
@@ -316,14 +371,14 @@ impl RefreshPlan {
         }
         let mut checked = false;
         let mut patches = vec![];
+        let mut candidates = self.candidate_roles(discovery)?;
         for job in &self.jobs {
             match &job.role {
                 JobRole::Check => checked = true,
                 JobRole::Candidates { slot } => {
                     require(
-                        slot.as_ref()
-                            .is_none_or(|s| self.definition.slots.iter().any(|t| t.name == *s)),
-                        "unknown candidate slot",
+                        patches.is_empty() && candidates.remove(&slot.as_deref()),
+                        "unexpected, duplicate or late refresh candidate job",
                     )?;
                 }
                 JobRole::Patch { batch } => {
@@ -333,6 +388,7 @@ impl RefreshPlan {
                 }
             }
         }
+        require(candidates.is_empty(), "missing refresh candidate job")?;
         if source {
             let input = discovery
                 .intervals
@@ -377,6 +433,61 @@ impl RefreshPlan {
             }),
             "stale: observed lag unknown or exceeds max_lag at publication",
         )
+    }
+
+    // Return an upper bound on the number of updated common keys this
+    // job could account for. Only membership is confined to Old ∪ New.
+    // A group candidate may be outside the target's own filter.
+    fn candidate_capacity(
+        &self,
+        slot: Option<&String>,
+        rows: u64,
+        c: &Counters,
+    ) -> Result<u64, String> {
+        let changes = c
+            .inserted
+            .checked_add(c.deleted)
+            .ok_or("membership change count overflow")?;
+        let Some(name) = slot else {
+            let union = c.rows_before.checked_add(c.inserted);
+            require(
+                rows >= changes
+                    && if self.migration.membership {
+                        union == Some(rows)
+                    } else {
+                        union.is_none_or(|max| rows <= max)
+                    },
+                "inconsistent membership candidate count",
+            )?;
+            // SQLite can retain the same numeric key while changing its
+            // observable storage class, even without any value slots.
+            let numeric_key = self.request.dialect == "sqlite"
+                && self.definition.slots.iter().any(|slot| {
+                    self.definition.key.contains(&slot.name)
+                        && matches!(slot.ty.as_str(), "decimal" | "double" | "variant")
+                });
+            return Ok(if numeric_key { rows - changes } else { 0 });
+        };
+        if self.migration.backfill.contains(name) {
+            require(
+                rows == c.rows_after,
+                "backfill must cover the entire new domain",
+            )?;
+            // A new physical slot never changes a pre-existing value.
+            return Ok(if self.migration.added.contains(name) {
+                0
+            } else {
+                rows - c.inserted
+            });
+        }
+        // Normally every A(f) includes ΔD. When membership is redefined
+        // these are data-only candidates. The patch adds insertions itself.
+        if self.migration.membership {
+            Ok(rows)
+        } else {
+            rows.checked_sub(changes)
+                .ok_or_else(|| "slot candidates omit membership changes".into())
+        }
     }
 
     pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
@@ -450,9 +561,12 @@ impl RefreshPlan {
             receipt.results.len() == self.jobs.len(),
             "incomplete refresh job results",
         )?;
-        if matches!(self.action, Action::Ingest | Action::Incremental)
-            && self.migration.added.is_empty()
-        {
+        if self.action == Action::Incremental && !self.migration.added.is_empty() {
+            require(
+                counts.written == counts.rows_after,
+                "incomplete new slot writes",
+            )?;
+        } else if matches!(self.action, Action::Ingest | Action::Incremental) {
             require(
                 counts.inserted.checked_add(counts.updated) == Some(counts.written),
                 "physical writes do not match changes",
@@ -465,6 +579,7 @@ impl RefreshPlan {
         let (mut minimum, mut maximum) = (before, before);
         let mut source_patches = 0u64;
         let mut largest_patch = 0u64;
+        let mut uncovered = counts.updated;
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
             require(job.id == result.id, "mismatched refresh job result")?;
             match &job.role {
@@ -506,8 +621,19 @@ impl RefreshPlan {
                         .checked_add(patched)
                         .ok_or("source patch count overflow")?;
                 }
-                _ => {}
+                JobRole::Candidates { slot } => {
+                    // The union can be smaller than the sum. Subtract
+                    // possible contributions without summing huge counts.
+                    let capacity = self.candidate_capacity(slot.as_ref(), result.rows, counts)?;
+                    uncovered = uncovered.saturating_sub(capacity);
+                }
             }
+        }
+        if self.action == Action::Incremental && !self.definition.key.is_empty() {
+            require(
+                uncovered == 0,
+                "slot candidates cannot cover the reported updates",
+            )?;
         }
         // Each cancellation in the largest patch requires at least one
         // other patch to the same key. With one batch the net change must
