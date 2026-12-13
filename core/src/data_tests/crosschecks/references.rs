@@ -111,6 +111,7 @@ fn images<'a>(
                 probe: &reference.slot.label,
                 target_key: reference.key,
             },
+            &batch.previous,
         );
         match query {
             Ok(plan) => {
@@ -194,7 +195,7 @@ fn consistency(
             if keys.len() != probes.len() || (split && partners.len() == 1) {
                 continue;
             }
-            match sql::reference_consistency(store, &actual.rows, &keys) {
+            match sql::reference_consistency(store, &actual.rows, &keys, &batch.previous) {
                 Ok(plan) => return check.record(store, batch, &partners, Ok(plan)),
                 Err(error) if error.invalidates_data_test() => return Err(error),
                 Err(error) => unavailable = Some(error),

@@ -30,11 +30,13 @@ pub(crate) fn reference_consistency(
     store: &Store,
     actual: &TestRelation<'_>,
     keys: &[(&Equation, CellId, &TestRelation<'_>)],
+    previous: &scope::Previous,
 ) -> Result<(String, String)> {
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
             let mut ctes = Vec::new();
             let query = violations(store, &mut ctes, actual, keys)?;
+            let query = scope::joined_rows(previous, &mut ctes, query, actual.key.len())?;
             render(&mut ctes, query)
         })
     })

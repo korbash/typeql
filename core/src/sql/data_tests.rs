@@ -325,6 +325,7 @@ pub(crate) mod crosschecks;
 pub(crate) mod derived;
 pub(in crate::sql) mod integrity;
 mod equations;
+pub(crate) mod scope;
 
 use crate::data_tests::batch::{inputs, Batch};
 use crate::statistics::{Check, Counter, CounterSource, Evidence, Job, ObservationKey, Origin};
@@ -342,6 +343,7 @@ fn test_rows<'c, 's>(
         inputs: Cells::cells([domain]),
     })?;
     let mut untrusted = Untrusted {
+        scope: None,
         links: Default::default(),
         scan: crate::storage::bindings::constraints::ReadConstraint::pinned(representation)?,
         binding: relation.binding.into(),
@@ -435,8 +437,9 @@ pub(crate) fn compile(
     store: &Store,
     relation: &TestRelation<'_>,
     query: &TestQuery,
+    previous: Option<&scope::Previous>,
 ) -> Result<CompiledQuery> {
-    compile_query(store, relation, query, false)
+    compile_query(store, relation, query, false, previous)
 }
 
 fn compile_query(
@@ -444,10 +447,14 @@ fn compile_query(
     relation: &TestRelation<'_>,
     query: &TestQuery,
     count: bool,
+    previous: Option<&scope::Previous>,
 ) -> Result<CompiledQuery> {
     let mut cells = cells_for(store)?;
     let (mut rows, mut untrusted) = test_rows(&mut cells, relation)?;
     untrusted.null_keys = matches!(query, TestQuery::NullKey { .. });
+    if let Some(previous) = previous {
+        untrusted.scope = scope::PhysicalScope::plan(previous, relation, Some(query))?;
+    }
     // The columns the rows are shown with: the key, then the checked one.
     let (checked, check) = match query {
         TestQuery::Repeated { columns, .. } => (columns.clone(), None),
@@ -892,7 +899,7 @@ pub(crate) fn summaries(
     let mut scalar = Vec::new();
     for (id, query) in queries {
         if matches!(query, TestQuery::Repeated { .. } | TestQuery::NotOne) {
-            let counted = compile_query(store, relation, &query, true)?;
+            let counted = compile_query(store, relation, &query, true, Some(&batch.previous))?;
             batch.add_job(job(
                 store,
                 relation,
@@ -946,6 +953,7 @@ pub(crate) fn summaries(
         violation(id, p);
     }
     untrusted.null_keys = false;
+    untrusted.scope = scope::PhysicalScope::plan(&batch.previous, relation, None)?;
     let population_checks =
         equations::population_prerequisites(relation, batch, &rows, population, &summary)?;
     let mut unavailable = std::collections::BTreeSet::new();
@@ -1025,6 +1033,11 @@ pub(crate) fn summaries(
             let mut projection = vec![];
             let mut columns = vec![];
             for (i, p) in predicates.iter().enumerate() {
+                if untrusted.scope.is_some()
+                    && matches!(sources[i], CounterSource::Observation { .. })
+                {
+                    continue;
+                }
                 let name = format!("C{i}");
                 projection.push(count_if(p.conditions(shown, key.as_deref())?).aliased(&name));
                 columns.push(counter_column(&name));
@@ -1034,6 +1047,14 @@ pub(crate) fn summaries(
             Ok((select.query(), columns))
         },
     )?;
-    batch.add_summary(relation.binding, job(store, relation, compiled, sources)?);
+    // Keep the address of the full job while removing every measurement
+    // from a summary whose input was restricted to changed rows.
+    let mut summary = job(store, relation, compiled, sources)?;
+    if untrusted.scope.is_some() {
+        summary
+            .columns
+            .retain(|c| matches!(c.source, CounterSource::Violations { .. }));
+    }
+    batch.add_summary(relation.binding, summary);
     Ok(())
 }

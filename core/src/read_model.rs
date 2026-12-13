@@ -167,7 +167,7 @@ impl PublishedModel {
         })
     }
 
-    fn with_reader<T>(
+    pub(crate) fn with_reader<T>(
         &self,
         read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {

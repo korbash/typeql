@@ -232,6 +232,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         let kind = table.derived.unwrap_or(CheckKind::Coverage);
         let reference = ReadConstraint::excluding(actual.representation)?;
         let key = actual.row_key.subjects(store, &actual.equations)?;
+        let previous = batch.previous.clone();
         let compare = |slot: Option<&Equation>| {
             let Some(key) = &key else {
                 return Err(CoreError::UnavailableReference(
@@ -245,7 +246,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
                     "проверяемая мера входит в ключ сопоставления".into(),
                 ));
             }
-            sql::compile(store, actual, slot, allowed.clone(), &reference)
+            sql::compile(store, actual, slot, allowed.clone(), &reference, &previous)
         };
         record(store, batch, actual, &base, None, kind, compare(None))?;
         for (index, kind) in &table.measures {

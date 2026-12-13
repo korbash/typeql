@@ -20,6 +20,7 @@ pub(crate) mod equations;
 mod evidence;
 #[cfg(test)]
 pub(crate) mod failures;
+mod scoped;
 
 type Result<T> = std::result::Result<T, CoreError>;
 
@@ -472,7 +473,8 @@ fn table_tests(
                     subject: Option<String>,
                     mut premises: Vec<String>,
                     description: String,
-                    query: std::result::Result<TestQuery, String>| -> Result<()> {
+                    query: std::result::Result<TestQuery, String>|
+     -> Result<()> {
         premises.extend(row_premises.iter().cloned());
         let id = match column {
             Some(column) => format!("{check}:{name}:{column}"),
@@ -508,7 +510,12 @@ fn table_tests(
                 test.outcome = NO_EVIDENCE.into();
                 test.reason = Some(reason);
             }
-            Ok(query) => match crate::sql::data_tests::compile(store, &relation, &query) {
+            Ok(query) => match crate::sql::data_tests::compile(
+                store,
+                &relation,
+                &query,
+                batch.as_deref().map(|b| &b.previous),
+            ) {
                 Ok(compiled) => {
                     if batch.is_some() {
                         queries.push((test.fingerprint.clone(), query));

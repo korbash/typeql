@@ -343,6 +343,7 @@ fn compare(
                 &other.rows,
                 filters,
                 Comparison::Coverage,
+                &batch.previous,
             );
             coverage.record(store, batch, &[other], query)?;
         }
@@ -369,7 +370,15 @@ fn compare(
                     .map(|target| &target.rows)
                     .collect::<Vec<_>>()
             };
-            let plans = sql::independent(store, &actual.rows, &other.rows, filters, slot, &allowed);
+            let plans = sql::independent(
+                store,
+                &actual.rows,
+                &other.rows,
+                filters,
+                slot,
+                &allowed,
+                &batch.previous,
+            );
             match plans {
                 Ok(plans) => {
                     for (participants, plan) in plans {

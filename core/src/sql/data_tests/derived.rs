@@ -112,6 +112,7 @@ pub(crate) fn compile(
     slot: Option<&Equation>,
     inputs: Arc<BTreeSet<String>>,
     reference: &ReadConstraint,
+    previous: &scope::Previous,
 ) -> Result<Comparison> {
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
@@ -176,6 +177,14 @@ pub(crate) fn compile(
             )?;
             align(&mut ctes, &mut expected, &observed)?;
             align(&mut ctes, &mut observed, &expected)?;
+            scope::comparison(
+                previous,
+                &mut ctes,
+                &mut observed,
+                &mut expected,
+                &[],
+                false,
+            )?;
             let differences = if slot.is_some() {
                 crosschecks::values(&mut ctes, &observed, &expected, missing)?
             } else {
