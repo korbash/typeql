@@ -3,16 +3,31 @@
 use super::*;
 use crate::sql::relation::{Clause, Expression, JoinClause, JoinKey, NativeOp, ValueOp};
 
+/// Candidate relations may be wider than the target. A null component
+/// cannot match a required key of the projected population, even if a
+/// lookup or UNION in the SQL plan has lost that non-null guarantee.
+pub(super) struct Restriction {
+    relation: RelationRef,
+    keys: Vec<(String, bool)>,
+}
+
 /// Group just the candidate keys so that matching them cannot multiply
 /// facts. Unit has an empty key and is present iff the relation has a row.
-pub(super) fn keys(ctes: &mut Ctes, input: &Candidates, columns: &[Column]) -> Result<Candidates> {
+pub(super) fn keys(
+    ctes: &mut Ctes,
+    input: &Candidates,
+    columns: &[Column],
+    mut nullable: impl FnMut(&CellId) -> Result<bool>,
+) -> Result<Restriction> {
     let mut group = Vec::new();
     let mut projection = Vec::new();
+    let mut keys = Vec::new();
     for key in &input.keys {
-        let (_, _, carrier) = columns
+        let (_, cell, carrier) = columns
             .iter()
             .find(|c| &c.0 == key)
             .ok_or_else(|| CoreError::from(format!("missing refresh key {key}")))?;
+        keys.push((key.clone(), nullable(cell)?));
         let value = Sql::column("candidate", key, *carrier, true);
         group.push(value.clone());
         projection.push(value.aliased(key));
@@ -25,9 +40,9 @@ pub(super) fn keys(ctes: &mut Ctes, input: &Candidates, columns: &[Column]) -> R
     } else {
         select.clauses.push(Clause::Group(group));
     }
-    Ok(Candidates {
+    Ok(Restriction {
         relation: append(ctes, select.query()),
-        keys: input.keys.clone(),
+        keys,
     })
 }
 
@@ -39,7 +54,7 @@ fn value<'a>(select: &'a Select, name: &str) -> Option<&'a Sql> {
     })
 }
 
-fn join(select: &mut Select, input: &Candidates, probes: Vec<Sql>) {
+fn join(select: &mut Select, input: &Restriction, probes: Vec<Sql>) {
     let target = From::aliased(input.relation.clone(), "__refresh_keys");
     select.joins.push(if input.keys.is_empty() {
         JoinClause::Cross(target)
@@ -50,10 +65,10 @@ fn join(select: &mut Select, input: &Candidates, probes: Vec<Sql>) {
                 .keys
                 .iter()
                 .zip(probes)
-                .map(|(key, probe)| JoinKey {
+                .map(|((key, nullable), probe)| JoinKey {
                     column: key.clone(),
                     probe,
-                    null_safe: true,
+                    null_safe: *nullable,
                 })
                 .collect(),
             inner: true,
@@ -73,14 +88,14 @@ fn window(select: &Select) -> bool {
     })
 }
 
-/// Restrict the input of an unshared stage only if the projection reads
-/// its grouping columns directly. A measure or arbitrary output predicate
-/// is never a proof that a subset of the input suffices.
-fn restrict_group(
+/// Restrict the input of an unshared stage by its grouping columns or
+/// direct scan columns. A measure or arbitrary output predicate is never
+/// a proof that a subset of the input suffices.
+fn restrict_stage(
     stages: &mut [(String, Query)],
     stage: &str,
     fields: &[String],
-    input: &Candidates,
+    input: &Restriction,
 ) -> bool {
     if fields.is_empty() {
         return false;
@@ -102,15 +117,36 @@ fn restrict_group(
         {
             return;
         }
-        let Some(group) = select.clauses.iter().find_map(|clause| match clause {
+        let group = select.clauses.iter().find_map(|clause| match clause {
             Clause::Group(group) => Some(group),
             _ => None,
-        }) else {
+        });
+        // A direct scan may sit behind the filter of a population. Match
+        // journal keys here, before materializing rows for later lookups.
+        // Do not move a computed key past a filter or a left join.
+        if group.is_none()
+            && (!matches!(
+                &select.from,
+                Some(From {
+                    relation: RelationRef::Table(_),
+                    ..
+                })
+            ) || !select.joins.is_empty()
+                || select.distinct
+                || select.expressions().any(Sql::contains_group_aggregate))
+        {
             return;
-        };
+        }
         let Some(probes) = fields
             .iter()
-            .map(|field| value(select, field).filter(|v| group.contains(v)).cloned())
+            .map(|field| {
+                value(select, field)
+                    .filter(|v| match group {
+                        Some(group) => group.contains(v),
+                        None => v.as_column().is_some(),
+                    })
+                    .cloned()
+            })
             .collect::<Option<Vec<_>>>()
         else {
             return;
@@ -132,7 +168,7 @@ pub(super) fn apply(
     ctes: &mut Ctes,
     start: usize,
     query: Query,
-    input: &Candidates,
+    input: &Restriction,
     columns: &[Column],
 ) -> Result<Query> {
     // Never cut an inline window's partition or change the rows seen by
@@ -160,7 +196,7 @@ pub(super) fn apply(
         let probes = input
             .keys
             .iter()
-            .map(|name| value(&select, name).unwrap().clone())
+            .map(|(name, _)| value(&select, name).unwrap().clone())
             .collect();
         join(&mut select, input, probes);
         return Ok(select.query());
@@ -176,7 +212,7 @@ pub(super) fn apply(
         let probes = input
             .keys
             .iter()
-            .map(|key| {
+            .map(|(key, _)| {
                 value(&select, key).cloned().ok_or_else(|| {
                     CoreError::Internal(format!("refresh projection lost key {key}"))
                 })
@@ -203,7 +239,7 @@ pub(super) fn apply(
                 .collect::<Option<Vec<_>>>();
             restricted = uses.get(name) == Some(&1)
                 && fields
-                    .is_some_and(|fields| restrict_group(&mut ctes[start..], name, &fields, input));
+                    .is_some_and(|fields| restrict_stage(&mut ctes[start..], name, &fields, input));
         }
         // A measure read by identity on another domain (e.g. User)
         // remains a left join. A missing group yields a null measure.
@@ -232,7 +268,7 @@ pub(super) fn apply(
                 })
                 .collect::<Option<Vec<_>>>()
             {
-                restrict_group(&mut ctes[start..], name, &fields, input);
+                restrict_stage(&mut ctes[start..], name, &fields, input);
             }
         }
         if !restricted {

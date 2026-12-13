@@ -267,7 +267,7 @@ fn restricts_group_members_before_each_aggregate_without_changing_multiplicity()
                         assert!(
                             select.joins.iter().any(|join| matches!(
                                 join, JoinClause::Equal { inner: true, keys, .. }
-                                    if keys.len() == 1 && keys[0].column == "BUYER"
+                                    if keys.len() == 1 && keys[0].column == "BUYER" && !keys[0].null_safe
                             )),
                             "{sql}"
                         );
@@ -331,7 +331,7 @@ fn candidate_keys_filter_completed_windows_and_match_null_roles() -> Result<()> 
         let columns =
             ["a", "b", "rank"].map(|name| (name.into(), CellId::fixture(name), PhysicalType::Int));
         let mut ctes = Vec::new();
-        let input = restrict::keys(&mut ctes, &keys, &columns)?;
+        let input = restrict::keys(&mut ctes, &keys, &columns, |_| Ok(true))?;
         let output = restrict::apply(&mut ctes, 1, query.clone(), &input, &columns)?;
         assert_eq!(ctes[1].1, query);
         output.visit_selects(&mut |select| {
@@ -339,6 +339,26 @@ fn candidate_keys_filter_completed_windows_and_match_null_roles() -> Result<()> 
                 [JoinClause::Equal { keys, inner: true, .. }] if keys.len() == 2 && keys.iter().all(|key| key.null_safe)
             ));
         });
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS scratch;
+             CREATE TABLE scratch.changed_pairs(a,b);
+             INSERT INTO scratch.changed_pairs VALUES (NULL,2),(NULL,2);
+             CREATE TABLE SOURCE(a,b);
+             INSERT INTO SOURCE VALUES (NULL,1),(NULL,2),(1,2);",
+        )
+        .unwrap();
+        let sql = relation::print_for(&ctes, &output, relation::Dialect::Sqlite)?;
+        // The NULL role still matches. Neither filtering nor duplicated
+        // candidates may change the window's rank or repeat its rows.
+        let ranks = db
+            .prepare(&sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(2))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(ranks, [2]);
         Ok(())
     })
 }

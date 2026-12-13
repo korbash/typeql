@@ -123,3 +123,60 @@ pub(super) fn verify(c: &Case, run: &Run, exact: Option<(&[i64], &[i64])>) {
         }
     }
 }
+
+#[test]
+fn empty_journal_and_many_groups_bound_the_work_of_the_buyer_plan() {
+    use super::{example, fixture::Deal};
+    use rusqlite::StatementStatus;
+
+    let c = Case::new(&example::model());
+    let size = 1024;
+    let groups = 128;
+    c.users(1..=groups);
+    let deals = |amount| {
+        (1..=size)
+            .map(|id| Deal(id, 1 + id % groups, Some(amount), "paid"))
+            .collect::<Vec<_>>()
+    };
+    c.ingest(1, "snapshot", false, &deals(1));
+    c.run("BUYER_TOTALS", &[]);
+
+    for (batch, delta, expected) in [(2, vec![], 0), (3, deals(2), groups)] {
+        c.ingest(batch, "delta", false, &delta);
+        let run = c.run("BUYER_TOTALS", &[]);
+        assert_eq!(
+            run.plan.action,
+            typeql_protocol::refresh::Action::Incremental
+        );
+        assert_eq!(run.candidates(None), 0);
+        assert_eq!(run.candidates(Some("DEALS")), 0);
+        assert_eq!(run.candidates(Some("TOTAL")), expected as u64);
+        c.check_totals();
+
+        let db = stage(&c, &run);
+        for job in &run.plan.jobs {
+            // The empty interval must not scan both entire inputs to find
+            // no candidates. For many keys, allow several linear passes,
+            // but never scan all the groups for every observation.
+            let limit = match (&job.role, expected) {
+                (JobRole::Candidates { .. }, 0) => size,
+                (JobRole::Patch { batch: None }, n) if n > 0 => 16 * size,
+                _ => continue,
+            };
+            let mut query = db.prepare(&job.sql).unwrap();
+            let mut rows = query.query([]).unwrap();
+            let mut observed = 0;
+            while rows.next().unwrap().is_some() {
+                observed += 1;
+            }
+            drop(rows);
+            assert_eq!(observed, expected);
+            let steps = query.get_status(StatementStatus::FullscanStep);
+            assert!(
+                i64::from(steps) < limit,
+                "{}: {steps} full scan steps",
+                job.id
+            );
+        }
+    }
+}
