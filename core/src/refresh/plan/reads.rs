@@ -186,7 +186,14 @@ impl Planner<'_> {
                 }
             }
         }
-        if plan.action == Action::Verify {
+        // An ordinary snapshot pins the bag of rows, not their scan order.
+        // Equal positions alone cannot verify a result that observes which
+        // numeric representative SQLite chose from that bag.
+        if plan.action == Action::Verify
+            && (dialect != Dialect::Sqlite
+                || inputs.numeric_choices.is_empty()
+                || state.intervals.iter().all(|i| i.definition.is_some()))
+        {
             return Ok(());
         }
         let missing_history = if missing.is_empty() {

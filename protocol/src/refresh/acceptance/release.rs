@@ -91,7 +91,7 @@ impl ReleaseRequest {
                     && !r.publication.generation.trim().is_empty(),
                 "mismatched release head",
             )?;
-            r.counters.validate()?;
+            r.definition.validate_counts(&r.counters)?;
             let ancestors = r
                 .positions
                 .iter()

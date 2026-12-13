@@ -306,7 +306,7 @@ impl Settings {
             bound.previous.as_ref().map_or(0, |r| r.counters.rows_after)
         };
         counters.rows_after = counters.rows_before;
-        let results = if plan.action == Action::Verify {
+        let results = if plan.action == Action::Verify && plan.jobs.is_empty() {
             vec![]
         } else {
             storage::prepare(db, d, bound.previous.as_ref(), plan.action)?;
@@ -324,7 +324,9 @@ impl Settings {
             for name in placeholders {
                 db.execute(&format!("DROP TABLE {name}"), [])?;
             }
-            jobs::publish(db, d, publication.version, &mut counters)?;
+            if plan.action != Action::Verify {
+                jobs::publish(db, d, publication.version, &mut counters)?;
+            }
             if matches!(plan.action, Action::Full | Action::Initial | Action::Reset)
                 && d.input.is_none()
                 && counters.written != counters.rows_after

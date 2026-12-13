@@ -903,6 +903,7 @@ fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
     let derived = |name: &str, input: &RefreshReceipt| {
         let mut r = input.clone();
         r.definition.mode = Mode::Full;
+        r.definition.single_row = Some(SingleRow::Required);
         r.definition.input = None;
         r.definition.target = format!("dwh.{name}");
         r.definition.address = address(name);
@@ -956,6 +957,8 @@ fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
         },
         |s| s.heads[2].ancestors[0].version = 3,
         |s| s.heads[1].positions[0].version = 1,
+        // Balanced counters alone do not prove the required Unit row.
+        |s| s.heads[1].counters = Counters::default(),
     ];
     for change in changes {
         let mut bad = snapshot.clone();

@@ -105,7 +105,7 @@ fn ordinary_readers_of_active_writers_must_fit_the_physical_columns() {
     let model = example::model();
     let users = model.split_once("shop.Deal =").unwrap().0;
     let c = Case::new(users);
-    c.users(7..=8);
+    c.users(7..=12);
     let definition = c.preview("USERS").definition;
     for column in ["EXTRA", "updated_at"] {
         c.revise(&format!(

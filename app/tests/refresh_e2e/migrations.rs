@@ -438,6 +438,11 @@ dwh.CHILD = child
     let (source, slots) = &result.plan.migration.missing_history[0];
     assert_eq!(source.table, "GEOGRAPHY");
     assert_eq!(slots, &["COUNTRY"]);
+    let estimates = &result.plan.estimates;
+    assert_eq!(estimates.incremental_rows, None);
+    let partial = estimates.incremental.as_ref().unwrap();
+    assert_eq!(partial.written_rows.max, Some(BEFORE.len() as u64));
+    assert_eq!(partial.compared_keys.max, Some(2 * BEFORE.len() as u64));
     assert_eq!(result.candidates(None), 0);
     assert_eq!(result.candidates(Some("AMOUNT")), 1);
     assert_eq!(result.candidates(Some("COUNTRY")), BEFORE.len() as u64);

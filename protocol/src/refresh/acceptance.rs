@@ -454,7 +454,20 @@ impl RefreshPlan {
         };
         require(allowed, "invalid refresh action for this boundary")?;
         if self.action == Action::Verify {
-            return require(self.jobs.is_empty(), "verification cannot write");
+            let snapshot_check = !source
+                && self.request.dialect == "sqlite"
+                && discovery.intervals.iter().any(|i| i.definition.is_none())
+                && matches!(
+                    self.jobs.as_slice(),
+                    [Job {
+                        role: JobRole::Check,
+                        ..
+                    }]
+                );
+            return require(
+                self.jobs.is_empty() || snapshot_check,
+                "verification cannot write",
+            );
         }
         let mut checked = false;
         let mut patches = vec![];
