@@ -506,7 +506,7 @@ impl RefreshPlan {
 }
 
 mod acceptance;
-pub use acceptance::release::{ReleaseHead, ReleaseRequest, ReleaseSnapshot};
+pub use acceptance::release::{ReleaseRequest, ReleaseSnapshot};
 pub use acceptance::validate_batches;
 #[cfg(test)]
 mod tests;

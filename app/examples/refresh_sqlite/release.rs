@@ -41,6 +41,7 @@ impl Settings {
         }
 
         let mut heads = Vec::new();
+        let mut publications = BTreeMap::new();
         let mut contents = Vec::new();
         for (target, address) in &request.targets {
             let receipt = storage::head(&tx, address, &self.scope)?
@@ -52,10 +53,8 @@ impl Settings {
             // Hash typed rows inside SQLite, preserving duplicates and storage
             // classes. A replacement with the same row count changes the pin.
             contents.push(discovery::table_fingerprint(&tx, address)?);
-            heads.push(ReleaseHead {
-                publications: pins::applied_inputs(&tx, &receipt)?,
-                receipt,
-            });
+            pins::collect_applied_inputs(&tx, &receipt, &mut publications)?;
+            heads.push(receipt);
         }
         let snapshot = ReleaseSnapshot {
             version: VERSION,
@@ -63,6 +62,7 @@ impl Settings {
             request_id: fingerprint(&request),
             pin: fingerprint(&contents),
             heads,
+            publications: publications.into_values().collect(),
         };
         request.accept(&snapshot)?;
         Ok(AdapterResponse::Release(snapshot))

@@ -4,11 +4,11 @@
 //! returns its violators. Building ordinary queries does not depend on it.
 use crate::semantic_plan::{identity::BuiltinKind, values::StaticType, Type};
 use crate::storage::bindings::{
-    physical_columns,
+    declared_type, physical_columns,
     row_key::{requires_unit, unit_domain, RowKey, RowKeyRule},
     BindingKind, Contract, Representation, Storage,
 };
-use crate::storage::{cell_operation::Operation, CellId, CellInput, Store};
+use crate::storage::{cell_operation::Operation, CellId, Store};
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -224,24 +224,6 @@ fn origin(store: &Store, binding: &str) -> Result<Option<TestOrigin>> {
             line: place.line,
         })
     }))
-}
-
-/// The declared type of a physical column: that of `t:row` (in an optional
-/// table without the added `| nil`) or the formula's.
-fn declared_type(store: &Store, cell: &CellId) -> Result<Type> {
-    if let Some(formula) = store.formula(cell)? {
-        if let (Operation::RowColumn(_), [_, _, CellInput::Cell(declared)]) =
-            (&formula.operation, formula.inputs.as_slice())
-        {
-            if let StaticType::Set(dtype) = store.require_result(declared)?.r#type {
-                return Ok(dtype);
-            }
-        }
-    }
-    match store.require_result(cell)?.r#type {
-        StaticType::Metric(dtype) => Ok(dtype.result),
-        _ => Err("a physical column must be a metric".into()),
-    }
 }
 
 /// How a test reads a column.
