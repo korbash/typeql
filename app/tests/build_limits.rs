@@ -494,7 +494,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         package.path = ... .. '/lua/?.lua'
         local packets,ref={},0
         package.loaded['typeql._host']={
-          abi=23,array_metatable={},null={},
+          abi=24,array_metatable={},null={},
           file_access=function(f) return f end,
           file_location=function() return 'a.lua',3 end,
           reference_generation=function() return 1 end,

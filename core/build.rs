@@ -51,6 +51,7 @@ fn main() {
     for path in [
         "src/storage.rs",
         "src/storage/bindings.rs",
+        "src/refresh.rs",
         "src/storage/cells.rs",
         "src/storage/name_metadata.rs",
         "../protocol/src/lua_recovery.rs",

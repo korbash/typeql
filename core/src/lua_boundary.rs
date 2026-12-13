@@ -444,6 +444,8 @@ pub(crate) struct TableBinding {
     /// Maximum end-to-end delay, in seconds. None means unknown.
     #[serde(default)]
     pub(crate) max_lag: Option<u64>,
+    #[serde(default)]
+    pub(crate) fill: crate::refresh::Fill,
 }
 
 /// A local table published by `ns.NAME = t` (reverse-sources.md «Таблица»):
@@ -452,7 +454,7 @@ pub(crate) struct TableBinding {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableDeclaration {
     pub(crate) domain: Option<DimensionInput>,
-    /// `materialized_as { database, table [, key, optional, max_lag] }`.
+    /// `materialized_as { database, table [, key, optional, max_lag, changes or refresh] }`.
     pub(crate) storage: Option<LuaArgument>,
     /// `tq.catalog { schema, rows }`.
     pub(crate) catalog: Option<LuaArgument>,

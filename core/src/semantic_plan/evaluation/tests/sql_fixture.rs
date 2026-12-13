@@ -362,6 +362,7 @@ fn bind(
             slots: None,
             optional: false,
             max_lag: None,
+            fill: Default::default(),
             scope: scope.clone(),
             storage,
             name: "fixture.rows".into(),

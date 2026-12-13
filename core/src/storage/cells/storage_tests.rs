@@ -886,6 +886,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
                 slots: None,
                 optional: false,
                 max_lag,
+                fill: Default::default(),
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),

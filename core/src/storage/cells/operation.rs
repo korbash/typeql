@@ -93,6 +93,9 @@ pub(crate) enum Operation {
     PreparedFields(Vec<String>),
     Witness,
     ImplementationRead(String),
+    /// A managed publication checks its own representation, its domain
+    /// and the selected writer of this physical address.
+    ImplementationWriter(String),
     /// A published table (reverse-sources.md «Таблица»): the object of its
     /// `(namespace, name)` key. Its inputs are the composition of the column
     /// formulas, the stored dimension, the row types, the slot expressions,
@@ -114,6 +117,9 @@ pub(crate) enum Operation {
         /// Maximum end-to-end lag in seconds. A change invalidates storage proofs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_lag: Option<u64>,
+        /// Checked along with the equations before claiming a writer name.
+        #[serde(default, skip_serializing_if = "crate::refresh::Fill::unmanaged")]
+        fill: crate::refresh::Fill,
     },
     ImplementationColumn(String),
     /// The value of a slot (semantics §5.3) on the read: the expression of

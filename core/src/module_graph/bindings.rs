@@ -4,6 +4,7 @@ use super::automatic::{automatic_key, PreparedGroups};
 use super::derivation::Identifying;
 use super::*;
 use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableDeclaration};
+use crate::refresh::Fill;
 use crate::storage::{bindings::*, CellInput, CellNameKey, DiagnosticSubject, ProjectName};
 
 pub(super) fn binding_key(value: &impl serde::Serialize) -> Result<String> {
@@ -115,11 +116,13 @@ impl Graph {
         let catalog = table.catalog.is_some();
         let mut optional = false;
         let mut max_lag = None;
+        let mut fill = Fill::Unmanaged;
         let (storage, explicit) = match (&table.storage, &table.catalog) {
             (Some(storage), None) => {
                 let binding = declaration_syntax::table_binding(self, storage)?;
                 max_lag = binding.max_lag;
                 optional = binding.optional;
+                fill = binding.fill;
                 (
                     Storage::Table {
                         database: binding.database,
@@ -160,6 +163,24 @@ impl Graph {
             "materialized_as expects a dimension"
         };
         let domain = self.syntax_cell(table.domain.ok_or(message)?)?;
+        if !fill.unmanaged() {
+            if optional {
+                return Err("changes and refresh do not support optional tables".into());
+            }
+            if !table.row_inverse.is_empty() {
+                return Err("changes and refresh do not support t:with_inverse".into());
+            }
+            for column in &table.columns {
+                let name = column.name.as_deref().ok_or("changes and refresh do not support full bindings t[expression]")?;
+                if column.unused {
+                    return Err(format!("managed column {name} cannot be tq.unused").into());
+                }
+                if name == "updated_at" || (matches!(fill, Fill::Changes(_))
+                    && matches!(name, "_batch_id" | "_seq" | "_op" | "_updated_at")) {
+                    return Err(format!("reserved managed column {name}").into());
+                }
+            }
+        }
         let domain_ready = self.error_message(&domain)?.is_none();
         if domain_ready {
             self.require_binding_dimension(&domain, message)?;
@@ -264,7 +285,7 @@ impl Graph {
             CellInput::Cell(slots),
         ];
         inputs.extend(row_inverse.iter().copied().map(CellInput::Cell));
-        let root = complete(CellFormula {
+        let mut root = complete(CellFormula {
             operation: Operation::ImplementationRepresentation {
                 binding: key.clone(),
                 table: storage.table().map(|(_, table)| table.to_owned()),
@@ -276,9 +297,31 @@ impl Graph {
                 unused: unused.clone(),
                 optional,
                 max_lag,
+                fill: fill.clone(),
             },
             inputs,
         })?;
+        if !fill.unmanaged() {
+            let (database, table) = storage.table().ok_or("only a physical table can be managed")?;
+            let address = constraints::scan(database, table);
+            if matches!(&fill, Fill::Changes(changes) if constraints::scan(&changes.input.database, &changes.input.table) == address) {
+                return Err("changes.input must be separate from the managed state table".into());
+            }
+            let candidate = CellNameKey::Project(ProjectName::WriterCandidate {
+                address: address.clone(),
+                publication: format!("{namespace}.{name}"),
+            });
+            crate::context::current().store.cell_put_name(&candidate, &CellName {
+                source: None,
+                cell: root,
+                metadata: NameMetadata::new(origin.clone(), NameProvenance::ImplementationInput),
+            })?;
+            let writer = self.named_input(CellNameKey::Project(ProjectName::Writer(address)))?;
+            root = complete(CellFormula {
+                operation: Operation::ImplementationWriter(key.clone()),
+                inputs: vec![CellInput::Cell(root), CellInput::Cell(domain), CellInput::Cell(writer)],
+            })?;
+        }
         // A failed table is still published, so warm and cold builds agree and
         // a repair upstream reaches it. Its own error is reported at the
         // publication; one inherited from a column at that column only.
@@ -298,6 +341,7 @@ impl Graph {
                 ),
                 optional,
                 max_lag,
+                fill,
                 scope,
                 storage,
                 name: format!("{namespace}.{name}"),
@@ -1102,12 +1146,13 @@ impl Graph {
                 return Ok(Err(bound.cell));
             }
             match store.formula(&bound.cell)?.map(|formula| formula.operation) {
-                Some(Operation::ImplementationRepresentation { binding, .. })
+                Some(Operation::ImplementationRepresentation { binding, .. }
+                    | Operation::ImplementationWriter(binding))
                     if binding == table_key(&namespace.to_string(), table)? =>
                 {
                     bindings.insert(label, binding);
                 }
-                Some(Operation::ImplementationRepresentation { .. }) => {
+                Some(Operation::ImplementationRepresentation { .. } | Operation::ImplementationWriter(_)) => {
                     return Err(
                         format!("{label}: from выбирает таблицу по имени её публикации").into(),
                     )

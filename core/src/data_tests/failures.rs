@@ -59,6 +59,7 @@ pub(super) fn check_record(
         slots: None,
         optional: false,
         max_lag: None,
+        fill: Default::default(),
         scope: Default::default(),
         storage: Storage::Table {
             database: "db".into(),

@@ -149,6 +149,7 @@ mod tests {
                             slots: None,
                             optional: false,
                             max_lag: None,
+                            fill: Default::default(),
                             scope: Default::default(),
                             storage: Storage::Table {
                                 database: "db".into(),
@@ -235,6 +236,7 @@ mod tests {
                 slots: None,
                 optional: false,
                 max_lag: None,
+                fill: Default::default(),
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),
@@ -397,6 +399,8 @@ pub(crate) struct Representation {
     /// Declared end-to-end delay, in seconds. None gives no guarantee.
     #[serde(default)]
     pub max_lag: Option<u64>,
+    #[serde(default, skip_serializing_if = "crate::refresh::Fill::unmanaged")]
+    pub fill: crate::refresh::Fill,
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
     /// `(namespace, name)` of the table object, `namespace.name`.

@@ -279,6 +279,11 @@ impl Evaluator {
                     return Err(format!("no namespace export {key}").into());
                 }
                 let (selected, value) = input(0)?;
+                // A writer name selects a checked physical representation.
+                // Its empty composition is never visible to a user formula.
+                if matches!(key, crate::storage::CellNameKey::Project(crate::storage::ProjectName::Writer(_))) {
+                    return Ok(value.clone());
+                }
                 if let (Value::Metric(plan), StaticType::Metric(dtype)) =
                     (&value.value, &value.r#type)
                 {

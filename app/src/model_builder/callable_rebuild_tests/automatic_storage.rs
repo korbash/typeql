@@ -8,6 +8,7 @@ use typeql_core::{interrupt, CoreError, PublishedModel, ReadFailure};
 use typeql_protocol::protocol::SavedAddress;
 
 mod hidden_keys;
+mod managed;
 mod partition_keys;
 mod qualified;
 mod requirements;

@@ -107,6 +107,7 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
             slots: None,
             optional: kind == ReadKind::Optional,
             max_lag,
+            fill: Default::default(),
             scope: Default::default(),
             storage: if name == "catalog" {
                 Storage::Finite { rows: vec![] }
