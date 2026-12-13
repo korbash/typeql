@@ -373,14 +373,17 @@ pub(super) fn prepare(
             quote(&format!("{}_CHANGES", d.address.table))
         ))?;
         if !d.key.is_empty() {
-            db.execute(
-                &format!(
-                    "CREATE INDEX {schema}._tq_lookup_{id} ON {} ({})",
-                    quote(&d.address.table),
-                    keys(d, quote, ", ")
-                ),
-                [],
-            )?;
+            // The unique expression indexes enforce nullable identity but
+            // cannot answer k.ID IS j.key_ID. Without a physical key lookup,
+            // each first-version join scans every change at that version.
+            db.execute_batch(&format!(
+                "CREATE INDEX {schema}._tq_lookup_{id} ON {} ({});
+                 CREATE INDEX {schema}._tq_history_{id} ON {} (version, {});",
+                quote(&d.address.table),
+                keys(d, quote, ", "),
+                quote(&format!("{}_CHANGES", d.address.table)),
+                keys(d, |k| quote(&format!("key_{k}")), ", "),
+            ))?;
         }
     }
     // A view preserves the PREVIOUS layout across compatible ALTER TABLE.
@@ -424,6 +427,30 @@ pub(super) fn empty_checks(db: &Connection, plan: &RefreshPlan) -> Result<Vec<St
     Ok(temporary)
 }
 
+/// One first-before row for each key in the half-open history interval.
+pub(super) fn first_changes(d: &Definition, from: u64, to: u64) -> String {
+    let log = journal(d);
+    if d.key.is_empty() {
+        return format!(
+            "SELECT * FROM {log} WHERE version > {from} AND version <= {to}
+             ORDER BY version LIMIT 1"
+        );
+    }
+    let key = keys(
+        d,
+        |k| format!("{} AS {}", quote(&format!("key_{k}")), quote(k)),
+        ", ",
+    );
+    let group = keys(d, |k| quote(&format!("key_{k}")), ", ");
+    let matches = key_match(d, "k", "j");
+    format!(
+        "SELECT j.* FROM {log} j JOIN
+            (SELECT {key}, min(version) AS _tq_first FROM {log}
+             WHERE version > {from} AND version <= {to} GROUP BY {group}) k
+         ON j.version=k._tq_first AND {matches}"
+    )
+}
+
 // Reconstruct the consumer's lower bound, even when it skipped many versions.
 // First-before includes a presence bit; the value of a nullable key component
 // never serves as evidence of presence.
@@ -434,7 +461,6 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let changed = quote(&Stage::Changed(&d.address).name());
     let before = quote(&Stage::Before(&d.address).name());
     let current = table(&d.address);
-    let log = journal(d);
     // Publish only the actual previous layout. A column added after the
     // lower bound has no old value; a nullable placeholder is not evidence.
     let receipt: String = db.query_row(
@@ -471,26 +497,8 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
             ));
         }
     }
-    let group = if d.key.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " GROUP BY {}",
-            keys(d, |k| quote(&format!("key_{k}")), ", ")
-        )
-    };
-    let key = if d.key.is_empty() {
-        "1 AS _tq_unit".into()
-    } else {
-        keys(
-            d,
-            |k| format!("{} AS {}", quote(&format!("key_{k}")), quote(k)),
-            ", ",
-        )
-    };
+    let earliest = first_changes(d, from.version, i.to.version);
     let join_s = key_match(d, "s", "j");
-    let join_j = key_match(d, "k", "j");
-    let range = format!("version > {} AND version <= {}", from.version, i.to.version);
     let first = quote(&format!("_tq_first_{suffix}"));
     let first_index = quote(&format!("_tq_first_idx_{suffix}"));
     let first_key = keys(d, |k| quote(&format!("key_{k}")), ", ");
@@ -512,10 +520,7 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     // Reuse the same first-before rows for every candidate job. A -> B -> A
     // and absent -> inserted -> deleted cancel across publication boundaries.
     db.execute_batch(&format!(
-        "CREATE TEMP TABLE {first} AS
-             SELECT j.* FROM {log} j JOIN
-                 (SELECT {key}, min(version) AS _tq_first FROM {log} WHERE {range}{group}) k
-              ON j.version=k._tq_first AND {join_j};
+        "CREATE TEMP TABLE {first} AS {earliest};
          CREATE INDEX temp.{first_index} ON {first} ({first_key});
          CREATE TEMP VIEW {changed} AS
              SELECT {result_key} FROM {first} j LEFT JOIN {current} s ON {join_s}

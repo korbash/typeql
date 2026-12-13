@@ -265,6 +265,31 @@ fn stale_input_and_intermediate_violation_never_advance() -> Result<()> {
 }
 
 #[test]
+fn history_lookup_uses_the_physical_key_within_one_large_version() -> Result<()> {
+    use rusqlite::StatementStatus;
+    let f = Fixture::new()?;
+    let mut d = f.plan().definition;
+    d.key.push("V".into());
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ':memory:' AS dwh", [])?;
+    storage::prepare(&db, &d, None, Action::Initial)?;
+    db.execute_batch(
+        "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<512)
+         INSERT INTO dwh.T_CHANGES(version,was_present,is_present,key_ID,key_V)
+         SELECT 2,1,1,i,NULL FROM seq UNION ALL SELECT 3,1,1,i,NULL FROM seq;",
+    )?;
+    let mut stmt = db.prepare(&storage::first_changes(&d, 1, 3))?;
+    let versions = stmt
+        .query_map([], |r| r.get::<_, i64>("version"))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(versions, vec![2; 512]);
+    // A version-only lookup inspects at least 512 * 512 entries.
+    let steps = stmt.get_status(StatementStatus::VmStep);
+    assert!(steps > 0 && steps < 512 * 256, "{steps} VM steps");
+    Ok(())
+}
+
+#[test]
 fn old_cut_uses_first_before_even_when_the_value_was_null() -> Result<()> {
     let f = Fixture::new()?;
     let first = f.execute(f.bound()?)?;
