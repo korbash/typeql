@@ -5,14 +5,13 @@
 //! Only the comparison and preservation of untouched slots may read the old target.
 
 use super::planner::refresh_reads::{self, Candidates, RefreshReads};
-use super::relation::{
-    self, Clause, Dialect, From, JoinClause, JoinKey, Query, RelationRef, Select, Sql,
-};
+pub(crate) use super::relation::Dialect;
+use super::relation::{self, Clause, From, JoinClause, JoinKey, Query, RelationRef, Select, Sql};
 use super::{refresh_impact, refresh_input, typed_null, PhysicalType, Result};
 use crate::storage::{CellId, LocalCells, Store};
 use crate::CoreError;
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{Action, Definition, Job, JobRole};
+use typeql_protocol::refresh::{Action, Address, Definition, Job, JobRole, Stage};
 
 type Column = (String, CellId, PhysicalType);
 type Ctes = Vec<(String, Query)>;
@@ -21,8 +20,8 @@ pub(crate) struct Context<'a> {
     pub(crate) old: Option<&'a RefreshReads>,
     pub(crate) new: &'a RefreshReads,
     pub(crate) breaking: &'a BTreeSet<String>,
-    pub(crate) changed_keys: &'a BTreeMap<String, Vec<String>>,
-    pub(crate) dialect: &'a str,
+    pub(crate) changed_keys: &'a BTreeMap<String, (&'a Address, Vec<String>)>,
+    pub(crate) dialect: Dialect,
     pub(crate) previous: Option<&'a Definition>,
     pub(crate) action: Action,
     pub(crate) backfill: &'a BTreeSet<String>,
@@ -44,7 +43,7 @@ pub(crate) fn build(
     context: Context<'_>,
 ) -> Result<Jobs> {
     relation::with_interning(|| {
-        let dialect = Dialect::try_from(context.dialect)?;
+        let dialect = context.dialect;
         let full = match context.action {
             Action::Initial | Action::Full => true,
             Action::Incremental => false,
@@ -77,10 +76,10 @@ pub(crate) fn build(
             let changed = context
                 .changed_keys
                 .iter()
-                .map(|(address, keys)| {
-                    let name = format!("temp._tq_changed_{}", address.replace('.', "_"));
+                .map(|(scan, (address, keys))| {
+                    let name = dialect.stage(Stage::Changed(address));
                     (
-                        address.clone(),
+                        scan.clone(),
                         Candidates {
                             relation: RelationRef::Table(name),
                             keys: keys.clone(),
@@ -120,7 +119,7 @@ pub(crate) fn build(
             };
             let domain = if context.reevaluate_domain {
                 let new_keys = current_keys(&mut ctes)?;
-                target.union_keys(&mut ctes, vec![old_target(), new_keys])
+                target.union_keys(&mut ctes, vec![old_target(dialect), new_keys])
             } else {
                 impact.domain.relation
             };
@@ -159,7 +158,7 @@ pub(crate) fn build(
             Vec::new()
         };
         let mut ctes = Vec::new();
-        let patch = target.patch(&mut ctes, full, &scopes, project)?;
+        let patch = target.patch(&mut ctes, dialect, full, &scopes, project)?;
         jobs.jobs.push(Job {
             id: "patch".into(),
             role: JobRole::Patch { batch: None },
@@ -176,11 +175,8 @@ struct Scope {
     columns: Vec<Column>,
 }
 
-fn candidate_table(slot: Option<&str>) -> RelationRef {
-    RelationRef::Table(match slot {
-        None => "temp._tq_candidates".into(),
-        Some(name) => format!("temp._tq_candidates_{name}"),
-    })
+fn candidate_table(dialect: Dialect, slot: Option<&str>) -> RelationRef {
+    RelationRef::Table(dialect.stage(Stage::Candidates(slot)))
 }
 
 impl Jobs {
@@ -209,7 +205,7 @@ impl Jobs {
                 let index = scopes.len();
                 staged.insert(source.clone(), index);
                 scopes.push(Scope {
-                    keys: candidate_table(slot.as_deref()),
+                    keys: candidate_table(dialect, slot.as_deref()),
                     columns: target.keys.clone(),
                 });
                 let query = target.read_keys(source).query();
@@ -230,8 +226,8 @@ impl Jobs {
     }
 }
 
-fn old_target() -> RelationRef {
-    RelationRef::Table("temp._tq_old".into())
+fn old_target(dialect: Dialect) -> RelationRef {
+    RelationRef::Table(dialect.stage(Stage::Old))
 }
 
 fn stage(ctes: &mut Ctes, query: Query) -> RelationRef {
@@ -348,13 +344,14 @@ impl<'a> Target<'a> {
     fn patch(
         &self,
         ctes: &mut Ctes,
+        dialect: Dialect,
         full: bool,
         scopes: &[Scope],
         project: impl Fn(&[Column], Option<&Candidates>, &mut Ctes) -> Result<RelationRef>,
     ) -> Result<Query> {
         let old = self.marked(
             ctes,
-            old_target(),
+            old_target(dialect),
             self.columns.iter().filter(|c| !self.added.contains(&c.0)),
         );
         let mut select = Select::new(Vec::new());

@@ -12,7 +12,7 @@ use crate::storage::bindings::{equations::Reference, BindingKind, Contract, Repr
 use crate::storage::{CellId, Store};
 use crate::CoreError;
 use std::collections::BTreeSet;
-use typeql_protocol::refresh::{Address, Job, JobRole};
+use typeql_protocol::refresh::{Address, Job, JobRole, Stage};
 
 mod incoming;
 
@@ -30,8 +30,8 @@ fn physical(addr: &Address) -> String {
     format!("{}.{}", addr.database, addr.table)
 }
 
-fn stage() -> RelationRef {
-    RelationRef::Table("temp._tq_old".into())
+fn stage(sql: Dialect) -> RelationRef {
+    RelationRef::Table(sql.stage(Stage::Old))
 }
 
 /// Redirect only the verified physical scan, before printing. Both roles
@@ -70,7 +70,7 @@ fn unique(column: &str, kind: P, sql: Dialect) -> Result<Job> {
     let value = Sql::column("s", column, kind, true);
     let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
     let mut group = Select::new(vec![value.clone().aliased("value"), count.aliased("n")]);
-    group.from = Some(From::aliased(stage(), "s"));
+    group.from = Some(From::aliased(stage(sql), "s"));
     group.clauses.push(Clause::Where(vec![value.clone().is_null(true)]));
     group.clauses.push(Clause::Group(vec![value]));
     let mut bad = Select::new(vec![Sql::column("g", "value", kind, false).aliased(column)]);
@@ -199,7 +199,7 @@ fn reference(
             .collect::<Vec<_>>();
         crosschecks::consistency::violations(store, &mut ctes, &actual.rows, &keys)?
     };
-    redirect(&mut ctes, &mut violations, &physical(source), stage())?;
+    redirect(&mut ctes, &mut violations, &physical(source), stage(sql))?;
     check(id.into(), &ctes, violations, sql)
 }
 
@@ -268,7 +268,11 @@ pub(crate) fn source_integrity(
                         (t.address != address_of_source, !t.managed(), t.rows.binding)
                     });
                     let column = probes[0].slot.display_name();
-                    let id = format!("reference_{}_{}", jobs.len(), column);
+                    let id = format!(
+                        "reference_{}_{}.{column}",
+                        jobs.len(),
+                        physical(&actual.address)
+                    );
                     let mut failure = None;
                     let mut selected = None;
                     for target in candidates {

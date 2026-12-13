@@ -111,7 +111,7 @@ impl Case {
         fs::write(self.project.join("model.lua"), source).unwrap();
     }
 
-    fn invoke(&self, table: &str, flags: &[&str], failure: Option<&str>) -> Output {
+    pub(super) fn invoke(&self, table: &str, flags: &[&str], failure: Option<&str>) -> Output {
         let cli = Path::new(env!("CARGO_BIN_EXE_typeql-lsp"));
         let adapter = cli
             .parent()

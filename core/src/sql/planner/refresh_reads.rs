@@ -190,6 +190,108 @@ pub(crate) fn sources(
     })
 }
 
+/// Exact column demand after pruning and before substituting the pinned
+/// relations. A wildcard or a scan without a local alias conservatively
+/// requires every equation of that scan.
+pub(crate) fn source_columns(
+    store: &Store,
+    temporary: &LocalCells,
+    root: &CellId,
+    columns: &[Column],
+    reads: &RefreshReads,
+) -> Result<BTreeMap<String, Option<BTreeSet<String>>>> {
+    relation::with_interning(|| {
+        let independent = Independent::new(reads)?;
+        let plan = compile(store, temporary, root, columns, reads, &independent)?;
+        let mut used = BTreeMap::new();
+        for body in plan
+            .ctes
+            .iter()
+            .map(|(_, query)| query)
+            .chain([&plan.query])
+        {
+            body.visit_selects(&mut |select| physical_columns(select, &mut used));
+        }
+        for name in plan.scans {
+            used.entry(name).or_insert(None);
+        }
+        Ok(used)
+    })
+}
+
+fn physical_columns(select: &Select, used: &mut BTreeMap<String, Option<BTreeSet<String>>>) {
+    use relation::{Expression, JoinClause};
+    let mut scans = BTreeMap::<&str, &str>::new();
+    let joins = select.joins.iter().map(|join| match join {
+        JoinClause::Cross(from)
+        | JoinClause::Role(from)
+        | JoinClause::Equal { target: from, .. }
+        | JoinClause::Temporal { target: from, .. }
+        | JoinClause::On { target: from, .. } => from,
+    });
+    let inputs = select.from.iter().chain(joins);
+    for from in inputs.clone() {
+        if let RelationRef::Table(scan) = &from.relation {
+            if let Some(alias) = &from.alias {
+                scans.insert(alias, scan);
+                used.entry(scan.clone())
+                    .or_insert_with(|| Some(BTreeSet::new()));
+            } else {
+                used.insert(scan.clone(), None);
+            }
+        }
+    }
+    if scans.is_empty() {
+        return;
+    }
+    let flattened = inputs.filter_map(|input| match &input.relation {
+        RelationRef::Flatten(expression) => Some(expression),
+        _ => None,
+    });
+    for value in select.expressions().chain(flattened) {
+        if let Expression::AllColumns(alias) = value.0.as_ref() {
+            if let Some(&scan) = scans.get(alias.as_str()) {
+                used.insert(scan.to_owned(), None);
+            }
+        }
+        value.visit_columns(&mut |column| {
+            if let Some(&scan) = scans.get(column.relation.as_str()) {
+                if let Some(Some(names)) = used.get_mut(scan) {
+                    names.insert(column.name.clone());
+                }
+            }
+        });
+    }
+    // The target half of an equijoin is a named field, not a scalar node.
+    for join in &select.joins {
+        if let JoinClause::Temporal {
+            target:
+                From {
+                    relation: RelationRef::Table(scan),
+                    ..
+                },
+            ..
+        } = join
+        {
+            used.insert(scan.clone(), None);
+        }
+        if let JoinClause::Equal {
+            target:
+                From {
+                    relation: RelationRef::Table(scan),
+                    ..
+                },
+            keys,
+            ..
+        } = join
+        {
+            if let Some(Some(names)) = used.get_mut(scan) {
+                names.extend(keys.iter().map(|key| key.column.clone()));
+            }
+        }
+    }
+}
+
 /// Append a raw formula projection to the caller's relational DAG. The
 /// caller keeps one relation::with_interning scope for all its operations.
 pub(in crate::sql) fn project(

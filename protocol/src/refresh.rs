@@ -40,6 +40,8 @@ pub struct AccessScope {
 
 mod address;
 pub use address::Address;
+mod stage;
+pub use stage::Stage;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +157,17 @@ pub enum BatchKind {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ReadEquation {
+    pub used: bool,
+    pub address: Address,
+    pub formula: String,
+    pub columns: Vec<String>,
+    /// Interpretation of the columns actually used for this formula.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RefreshPlan {
     pub version: u32,
     pub plan_id: String,
@@ -164,6 +177,11 @@ pub struct RefreshPlan {
     /// Subset of reads used only by integrity checks. Covered by the pin,
     /// excluded from value lineage. Slots describe empty managed relations.
     pub check_reads: Vec<(Address, Vec<Slot>)>,
+    /// Expected publications for managed integrity-only reads.
+    #[serde(default)]
+    pub check_definitions: Vec<Definition>,
+    #[serde(default)]
+    pub read_equations: Vec<ReadEquation>,
     pub compiler: String,
     pub migration: Migration,
     pub schedule: Option<Schedule>,
@@ -219,6 +237,8 @@ pub struct RefreshReceipt {
     pub plan_id: String,
     pub scope: AccessScope,
     pub definition: Definition,
+    #[serde(default)]
+    pub read_equations: Vec<ReadEquation>,
     pub predecessor: Option<Position>,
     pub publication: Position,
     pub positions: Vec<Position>,

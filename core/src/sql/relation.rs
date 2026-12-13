@@ -2657,6 +2657,13 @@ pub enum Dialect {
 }
 
 impl Dialect {
+    pub(crate) fn stage(self, stage: typeql_protocol::refresh::Stage<'_>) -> String {
+        match self {
+            Self::Snowflake => stage.name(),
+            Self::Sqlite => format!("temp.{}", stage.name()),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Snowflake => "snowflake",

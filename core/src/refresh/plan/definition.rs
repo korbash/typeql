@@ -17,8 +17,8 @@ use crate::{
     },
     CoreError,
 };
-use std::collections::BTreeMap;
-use typeql_protocol::refresh::{Address, Definition, Mode, Slot};
+use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, Slot};
 
 pub(super) struct Table {
     binding: String,
@@ -88,6 +88,22 @@ impl Tables {
             .values()
             .filter(|table| matches!(table.representation.fill, Fill::Refresh(_)))
     }
+
+    /// One physical scan can combine several publications. A change to a
+    /// read-only alias is significant even if the writer never changed.
+    pub fn read_equations(
+        &self,
+        store: &Store,
+        scan: &str,
+        demand: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<ReadEquation>> {
+        let address_of_scan = &self.writer(scan)?.address;
+        let mut result = Vec::new();
+        for table in self.0.values().filter(|t| address(&t.address) == scan) {
+            table.record_equations(store, address_of_scan, demand, &mut result)?;
+        }
+        Ok(result)
+    }
 }
 
 pub(super) fn digest(value: &impl serde::Serialize) -> Result<String> {
@@ -126,6 +142,113 @@ impl Physical {
 }
 
 impl Table {
+    fn record_equations(
+        &self,
+        store: &Store,
+        scan: &Address,
+        demand: Option<&BTreeSet<String>>,
+        result: &mut Vec<ReadEquation>,
+    ) -> Result<()> {
+        crate::interrupt::check()?;
+        let rep = &self.representation;
+        let key = store
+            .row_key(&self.binding)?
+            .ok_or("missing input row key")?;
+        let parts = key
+            .parts
+            .iter()
+            .map(|p| {
+                (
+                    &p.column,
+                    p.metric,
+                    &p.role,
+                    &p.role_name,
+                    p.dtype.identity(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let inverse = rep
+            .row_inverse
+            .iter()
+            .map(|c| c.cell(store))
+            .collect::<Result<Vec<_>>>()?;
+        // Even COUNT(*) depends on enumeration, recovered identity and the
+        // row predicate. Neither the observation count nor the SQL text is
+        // evidence for unchanged membership.
+        let population = digest(&(
+            "population",
+            &rep.name,
+            rep.domain.cell(store)?,
+            rep.optional,
+            key.rule.name(),
+            parts,
+            &key.premises,
+            inverse,
+        ))?;
+        result.push(ReadEquation {
+            address: scan.clone(),
+            formula: digest(&("membership", &rep.name))?,
+            columns: vec![],
+            fingerprint: population.clone(),
+            used: true,
+        });
+        let used = |column: &String| {
+            demand.is_none_or(|names| names.contains(column))
+                || key.parts.iter().any(|part| part.column == *column)
+        };
+        if !matches!(rep.fill, Fill::Unmanaged) {
+            // Managed slots are direct, typed and validated at publication.
+            // Two columns holding the exact same formula can share the old
+            // image. Keep the column names separate from that proof.
+            for slot in self.resolve(store)?.definition.slots {
+                result.push(ReadEquation {
+                    address: scan.clone(),
+                    used: used(&slot.name),
+                    fingerprint: digest(&(
+                        "managed",
+                        &population,
+                        &slot.formula,
+                        slot.ty,
+                        slot.nullable,
+                    ))?,
+                    formula: slot.formula,
+                    columns: vec![slot.name],
+                });
+            }
+        } else {
+            // A trusted equation over an ordinary table may be non-invertible.
+            // Record both sides plus the typed column declarations. In
+            // particular, swapping A and B changes the interpretation even
+            // when the consumer sees the very same physical snapshot.
+            let physical = bindings::physical_columns(store, rep)?
+                .into_iter()
+                .collect::<BTreeMap<_, _>>();
+            for eq in rep.equations(store)? {
+                let columns = eq.columns.into_iter().collect::<Vec<_>>();
+                let carriers = columns
+                    .iter()
+                    .map(|name| physical.get(name))
+                    .collect::<Vec<_>>();
+                result.push(ReadEquation {
+                    address: scan.clone(),
+                    used: columns.is_empty() || columns.iter().any(used),
+                    formula: eq.target.to_string(),
+                    fingerprint: digest(&(
+                        "ordinary",
+                        &population,
+                        eq.target,
+                        eq.expression,
+                        eq.result.identity(),
+                        &columns,
+                        carriers,
+                    ))?,
+                    columns,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Seal the static proposal against a change to any input equation,
     /// including custom left-hand expressions on ordinary readable tables.
     pub fn describe_input(&self, store: &Store) -> Result<String> {

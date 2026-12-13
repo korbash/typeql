@@ -1,6 +1,6 @@
 use super::*;
 use typeql_protocol::refresh::{
-    AccessScope, Address, Batch, Capabilities, Counters, Interval, Position, Slot, VERSION,
+    AccessScope, Batch, Capabilities, Counters, Interval, Position, Slot, VERSION,
 };
 
 fn address(table: &str) -> Address {
@@ -84,6 +84,7 @@ fn applied(old: &Definition) -> Discovery {
             plan_id: "applied".into(),
             scope,
             definition: old.clone(),
+            read_equations: vec![],
             predecessor: None,
             publication: position(&old.address.table, 1),
             positions: vec![to.clone()],
@@ -118,14 +119,14 @@ fn batch(batch_id: u64, kind: BatchKind) -> Batch {
 }
 
 fn plan(definition: &Definition, state: &Discovery) -> Decision {
-    decide(definition, Some(state), false, false).unwrap()
+    decide(definition, Some(state), false, false, &[]).unwrap()
 }
 
 #[test]
 fn discovery_distinguishes_static_initial_and_successful_verification() {
     let def = target();
     let mut state = applied(&def);
-    let initial = decide(&def, None, false, false).unwrap();
+    let initial = decide(&def, None, false, false, &[]).unwrap();
     assert_eq!(initial.action, Action::Incremental);
     assert_eq!(initial.schedule, None);
     let periodic = plan(&def, &state);
@@ -168,7 +169,7 @@ fn settings_only_use_last_success_and_leave_values_alone() {
     assert_eq!(schedule.deadline, Some(8200));
     assert!(!schedule.due);
     new.every = Some(u64::MAX);
-    assert!(decide(&new, Some(&state), false, false).is_err());
+    assert!(decide(&new, Some(&state), false, false, &[]).is_err());
 }
 
 #[test]
@@ -217,6 +218,52 @@ fn physical_addition_upstream_does_not_invalidate_consumer_formulas() {
 }
 
 #[test]
+fn old_snapshot_requires_proof_for_every_selected_equation() {
+    let def = target();
+    let mut state = applied(&def);
+    let equation = |column: &str, formula: &str, used: bool| ReadEquation {
+        used,
+        address: address("DEALS"),
+        columns: vec![column.into()],
+        formula: formula.into(),
+        fingerprint: format!("decimal:{formula}"),
+    };
+    let amount = equation("A", "amount", true);
+    let tax = equation("B", "tax", false);
+    let action = |state: &Discovery, eq: &[ReadEquation], full| {
+        decide(&def, Some(state), full, false, eq).unwrap().action
+    };
+    let prior = [amount.clone(), tax.clone()];
+    assert_eq!(action(&state, &prior, false), Action::FullRequired);
+    state.previous.as_mut().unwrap().read_equations = prior.to_vec();
+    assert_eq!(action(&state, &prior, false), Action::Verify);
+    let swapped = [equation("A", "tax", false), equation("B", "amount", true)];
+    assert_eq!(action(&state, &swapped, false), Action::FullRequired);
+    assert_eq!(action(&state, &swapped, true), Action::Full);
+    let mut revised = prior.clone();
+    revised[0].fingerprint.push_str("different domain");
+    assert_eq!(action(&state, &revised, false), Action::FullRequired);
+
+    state.intervals[0].to.version += 1;
+    let mut added = vec![amount, tax, equation("C", "cost", false)];
+    assert_eq!(action(&state, &added, false), Action::Incremental);
+    added[2].used = true;
+    assert_eq!(action(&state, &added, false), Action::FullRequired);
+    added[2] = equation("C", "amount", true);
+    added[0].used = false;
+    assert_eq!(action(&state, &added, false), Action::Incremental);
+    added[2].fingerprint = "integer:amount".into();
+    assert_eq!(action(&state, &added, false), Action::FullRequired);
+    // Unlike a new column, an existing column cannot be substituted in
+    // the old physical snapshot just because its new formula is identical.
+    let rebound = [
+        equation("A", "amount", false),
+        equation("B", "amount", true),
+    ];
+    assert_eq!(action(&state, &rebound, false), Action::FullRequired);
+}
+
+#[test]
 fn incompatible_layout_or_identity_never_silently_overwrites_a_generation() {
     let mut def = target();
     def.mode = Mode::Full;
@@ -234,13 +281,15 @@ fn incompatible_layout_or_identity_never_silently_overwrites_a_generation() {
         assert!(!decision.migration.incompatible.is_empty());
         assert_eq!(decision.action, Action::FullRequired);
         assert_eq!(
-            decide(&edited, Some(&state), true, false).unwrap().action,
+            decide(&edited, Some(&state), true, false, &[])
+                .unwrap()
+                .action,
             Action::Reset
         );
     }
     def.address = address("OTHER");
     assert_eq!(
-        decide(&def, Some(&state), true, false).unwrap().action,
+        decide(&def, Some(&state), true, false, &[]).unwrap().action,
         Action::MigrationRequired
     );
 }
@@ -263,8 +312,9 @@ fn future_transition_rules_require_a_clean_boundary_and_state_check() {
 fn source_generation_requires_new_address_and_confirmed_initial_snapshot() {
     let mut new = source();
     let mut state = applied(&new);
-    let reset =
-        |def: &Definition, state: &Discovery| decide(def, Some(state), false, true).unwrap().action;
+    let reset = |def: &Definition, state: &Discovery| {
+        decide(def, Some(state), false, true, &[]).unwrap().action
+    };
     assert_eq!(reset(&new, &state), Action::MigrationRequired);
     new.input = Some(address("RAW_V2"));
     state.intervals[0].from = None;
@@ -274,15 +324,15 @@ fn source_generation_requires_new_address_and_confirmed_initial_snapshot() {
     state.intervals[0].batches[0].kind = BatchKind::Snapshot;
     assert_eq!(plan(&new, &state).action, Action::MigrationRequired);
     assert_eq!(reset(&new, &state), Action::Reset);
-    assert!(decide(&new, Some(&state), true, false).is_err());
-    assert!(decide(&target(), None, false, true).is_err());
+    assert!(decide(&new, Some(&state), true, false, &[]).is_err());
+    assert!(decide(&target(), None, false, true, &[]).is_err());
 }
 
 #[test]
 fn lost_history_differs_from_lost_identity_and_breaking_corrections() {
     let def = target();
     let mut state = applied(&def);
-    let full = |state: &Discovery| decide(&def, Some(state), true, false).unwrap().action;
+    let full = |state: &Discovery| decide(&def, Some(state), true, false, &[]).unwrap().action;
     state.intervals[0].to.version += 1;
     state.intervals[0].breaking = true;
     assert_eq!(plan(&def, &state).action, Action::Incremental);
@@ -308,7 +358,7 @@ fn changing_paths_cannot_hide_a_stale_shared_ancestor_or_skip_history() {
     state.intervals[0].from = None;
     state.intervals[0].ancestors.push(position("RAW", 41));
     assert_eq!(
-        decide(&def, Some(&state), true, false).unwrap().action,
+        decide(&def, Some(&state), true, false, &[]).unwrap().action,
         Action::Unavailable
     );
     state.intervals[0].ancestors[0].version = 43;
@@ -325,7 +375,7 @@ fn atomicity_and_consistency_are_independent_of_strategy() {
     assert_eq!(plan(&def, &state).action, Action::Verify);
     state.capabilities.consistent_inputs = false;
     assert_eq!(
-        decide(&def, Some(&state), true, false).unwrap().action,
+        decide(&def, Some(&state), true, false, &[]).unwrap().action,
         Action::Unavailable
     );
 }

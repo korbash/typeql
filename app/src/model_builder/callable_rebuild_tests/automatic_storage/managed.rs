@@ -102,15 +102,26 @@ const BINDINGS: &str = "a.ID=d.id; a.AMOUNT=d.amount";
 const INPUT: &str = "input={database='raw',table='SOURCE'}";
 
 fn rejected_table(p: &mut Project, options: &str, body: &str, expected: &str) {
+    rejected_table_with_diagnostics(p, options, body, &[expected]);
+}
+
+fn rejected_table_with_diagnostics(
+    p: &mut Project,
+    options: &str,
+    body: &str,
+    expected: &[&str],
+) {
     p.write("storage.lua", Some(&table(options, body)));
     let model = build(p);
     let diagnostics = model.checked_diagnostics(None).unwrap();
-    assert_eq!(diagnostics.len(), 1, "{options}, {body}: {diagnostics:?}");
-    let message = diagnostics[0].to_string();
-    assert!(
-        message.contains("storage.lua") && message.contains(expected),
-        "{options}, {body}: {message}"
-    );
+    assert_eq!(diagnostics.len(), expected.len(), "{options}, {body}: {diagnostics:?}");
+    for (diagnostic, expected) in diagnostics.iter().zip(expected) {
+        let message = diagnostic.to_string();
+        assert!(
+            message.contains("storage.lua") && message.contains(*expected),
+            "{options}, {body}: {message}"
+        );
+    }
     // An invalid table can carry a diagnostic, but exposes no usable slots.
     let schema = json!(model.schema().unwrap());
     assert!(
@@ -148,10 +159,6 @@ fn invalid_options_never_publish_equations() {
         ),
         ("refresh={mode='full', every=tq.hours(-1)}", "refresh.every"),
         (
-            "refresh={mode='full', every=tq.hours(1.5)}",
-            "refresh.every",
-        ),
-        (
             "refresh={mode='full', every=tq.hours(9223372036854775807)}",
             "every overflows seconds",
         ),
@@ -160,6 +167,13 @@ fn invalid_options_never_publish_equations() {
     ] {
         rejected_table(&mut p, options, BINDINGS, expected);
     }
+    // Both the duration constructor and the publication reject this value.
+    rejected_table_with_diagnostics(
+        &mut p,
+        "refresh={mode='full', every=tq.hours(1.5)}",
+        BINDINGS,
+        &["duration count must be a finite integer", "refresh.every"],
+    );
     for (options, expected) in [
         ("allow_delete=1", "changes.allow_delete"),
         ("mutable={AMOUNT=false}", "changes.mutable.AMOUNT"),

@@ -13,7 +13,8 @@ fn interval(fixture: &Fixture, from: &str, to: &str) -> Value {
     for table in ["DEALS", "PAID"] {
         inputs[format!("main.{table}")] = json!({
             "previous":{"database":"main","table": format!("OLD_{table}")},
-            "independent":true, "single_writer":true
+            "independent":true, "single_writer":true,
+            "comparison": {"previous":"sqlite-binary-v1", "current":"sqlite-binary-v1", "exact":true}
         });
     }
     json!({"scope":read(fixture, "scope.json"), "from":from,"to":to,"inputs":inputs})
@@ -147,6 +148,10 @@ fn scoped_checks_replay_from_the_full_verification_for_reporting_and_planning() 
             json!(false),
         ),
         ("/steps/1/interval/from", json!("a")),
+        (
+            "/steps/1/interval/inputs/main.PAID/comparison/current",
+            json!("sqlite-nocase-v1"),
+        ),
         ("/steps/1/answer/run/sources/main.DEALS/slice", json!("b")),
     ] {
         let mut bad = history.clone();
@@ -182,6 +187,22 @@ fn failed_or_unattested_checks_require_full_work() {
         .unwrap()
         .iter()
         .any(|job| job["inputs"].as_object().unwrap().len() == 2 && !scoped.contains(&job["id"])));
+    // Unchanged values such as 'A' and 'a' can collide under a new collation.
+    // Even an unchanged NOCASE collation can hide a case-sensitive edit.
+    for comparison in [
+        Value::Null,
+        json!({"previous":"binary","current":"nocase","exact":true}),
+        json!({"previous":"nocase","current":"nocase","exact":false}),
+        json!({"previous":"","current":"","exact":true}),
+    ] {
+        let mut unknown = interval.clone();
+        for input in unknown["inputs"].as_object_mut().unwrap().values_mut() {
+            input["comparison"] = comparison.clone();
+        }
+        let full = generate(&unknown);
+        assert_eq!(full["scoped_jobs"], json!([]));
+        assert_eq!(full["manifest"]["jobs"], baseline["manifest"]["jobs"]);
+    }
     interval["inputs"]["main.PAID"]["single_writer"] = json!(false);
     interval["inputs"]
         .as_object_mut()

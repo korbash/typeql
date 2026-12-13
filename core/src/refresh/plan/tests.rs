@@ -8,6 +8,13 @@ use typeql_protocol::refresh::{
 /// Publish actual declaration packets. The publication keys deliberately
 /// differ from physical addresses and from the raw operation table.
 fn model(with_source: bool) -> Result<PublishedModel> {
+    model_with_bindings(with_source, |_| {})
+}
+
+fn model_with_bindings(
+    with_source: bool,
+    configure: impl Fn(&mut serde_json::Value),
+) -> Result<PublishedModel> {
     let mut engine = Engine::memory()?;
     engine.command(Transaction::Begin)?;
     engine.saved_names_begin("refresh_plan")?;
@@ -37,6 +44,8 @@ fn model(with_source: bool) -> Result<PublishedModel> {
             "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","namespace":"shop",
             "name":"amount","returns":{"$typeql_builtin":"Number"},"location":location}),
+        json!({"kind":"field","ref":"@typeql:tax","domain":"@typeql:d","namespace":"shop",
+            "name":"tax","returns":{"$typeql_builtin":"Number"},"location":location}),
     ];
     for (name, table) in [("events", "ORDERS"), ("copy", "COPY")] {
         if !with_source && name == "events" {
@@ -60,6 +69,9 @@ fn model(with_source: bool) -> Result<PublishedModel> {
             {"name":"ID","value":{"reference":"@typeql:id"}},
             {"name":"AMOUNT","value":{"reference":"@typeql:amount"}}
         ]}}));
+        if name == "events" {
+            configure(&mut records.last_mut().unwrap()["table"]);
+        }
     }
     engine.name_facts(
         serde_json::from_value(json!({"builtins":builtins,"records":records})).unwrap(),
@@ -193,7 +205,9 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
     let preview = model.refresh_plan(&req)?;
     let mut d = binding(&preview);
     let input = &mut d.intervals[0];
-    input.ancestors.push(binding(&source).intervals.remove(0).to);
+    input
+        .ancestors
+        .push(binding(&source).intervals.remove(0).to);
     input.definition = Some(source.definition);
     req.discovery = Some(d.clone());
     let initial = model.refresh_plan(&req)?;
@@ -208,6 +222,7 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
         plan_id: "applied".into(),
         scope: d.scope.clone(),
         definition: preview.definition.clone(),
+        read_equations: preview.read_equations.clone(),
         predecessor: None,
         publication: Position {
             address: preview.definition.address,
@@ -225,6 +240,63 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
     let reset = model.refresh_plan(&req)?;
     assert_eq!(reset.action, Action::Reset);
     assert_eq!(reset.jobs, initial.jobs);
+    Ok(())
+}
+
+#[test]
+fn ordinary_binding_swap_requires_comparison_even_at_the_same_position() -> Result<()> {
+    use typeql_protocol::refresh::RefreshReceipt;
+
+    let ordinary = |amount: &str, tax: &str| {
+        model_with_bindings(true, |table| {
+            table["storage"]["entries"]
+                .as_object_mut()
+                .unwrap()
+                .remove("s:changes");
+            table["columns"][1]["name"] = json!(amount);
+            table["columns"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name":tax,"value":{"reference":"@typeql:tax"}}));
+        })
+    };
+    let mut req = request("copy");
+    let prior = ordinary("A", "B")?.refresh_plan(&req)?;
+    assert!(prior
+        .read_equations
+        .iter()
+        .any(|eq| eq.used && eq.columns == ["A"]));
+    let revised = ordinary("B", "A")?;
+    let preview = revised.refresh_plan(&req)?;
+    assert_eq!(prior.definition, preview.definition);
+    assert_ne!(prior.read_equations, preview.read_equations);
+    let mut d = binding(&preview);
+    let position = d.intervals[0].to.clone();
+    d.intervals[0].from = Some(position.clone());
+    d.intervals[0].history = false;
+    d.previous = Some(RefreshReceipt {
+        version: VERSION,
+        plan_id: "applied".into(),
+        scope: d.scope.clone(),
+        definition: prior.definition.clone(),
+        read_equations: prior.read_equations,
+        predecessor: None,
+        publication: Position {
+            address: prior.definition.address,
+            generation: "one".into(),
+            version: 1,
+        },
+        positions: vec![position],
+        ancestors: vec![],
+        breaking: false,
+        completed_at: 10,
+        counters: Default::default(),
+        results: vec![],
+    });
+    req.discovery = Some(d);
+    let blocked = revised.refresh_plan(&req)?;
+    assert_eq!(blocked.action, Action::FullRequired);
+    assert!(blocked.jobs.is_empty());
     Ok(())
 }
 

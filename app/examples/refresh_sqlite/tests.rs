@@ -40,6 +40,7 @@ impl Fixture {
                 policy: "all".into(),
             },
             fail: None,
+            coordinated: false,
         };
         let f = Self(s);
         f.source()?.execute_batch(
@@ -87,6 +88,8 @@ impl Fixture {
             action: Action::Ingest,
             reads: vec![input],
             check_reads: vec![],
+            check_definitions: vec![],
+            read_equations: vec![],
             migration: Migration::default(),
             schedule: None,
             jobs: vec![],
@@ -460,5 +463,170 @@ fn old_cut_cancels_round_trip_for_independent_consumers() -> Result<()> {
         })?;
         assert_eq!(rows, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn raw_fingerprints_are_shared_but_consumption_positions_are_not() -> Result<()> {
+    let f = Fixture::new()?;
+    let initial = f.bound()?;
+    f.execute(initial.clone())?;
+    let mut second = f.plan();
+    second.request.target = "shop.Other".into();
+    second.definition.target = second.request.target.clone();
+    second.definition.address.table = "Other".into();
+    // The second consumer has yet to ingest its own initial snapshot.
+    let cut = f.discover(second.clone())?;
+    assert_eq!(cut.intervals[0].from, None);
+    assert_eq!(cut.intervals[0].batches.len(), 1);
+    f.source()?.execute("UPDATE EVENTS SET V=4", [])?;
+    assert!(f
+        .discover(second.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("fingerprint"));
+    f.source()?.execute("UPDATE EVENTS SET V=NULL", [])?;
+    second.jobs = initial.jobs;
+    second.request.discovery = Some(cut);
+    second.seal();
+    f.execute(second.clone())?;
+    f.append(2, Some(7))?;
+    f.execute(f.bound()?)?;
+    second.request.discovery = None;
+    second.jobs.clear();
+    let cut = f.discover(second)?;
+    assert_eq!(cut.intervals[0].from.as_ref().unwrap().version, 1);
+    assert_eq!(cut.intervals[0].batches[0].batch_id, 2);
+    Ok(())
+}
+
+#[test]
+fn integrity_reads_need_the_applied_definition_and_a_coordinated_delivery() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let mut p = f.plan();
+    let mut related = p.definition.clone();
+    related.target = "shop.Other".into();
+    related.address.table = "Other".into();
+    p.reads.push(related.address.clone());
+    p.check_reads
+        .push((related.address.clone(), related.slots.clone()));
+    p.check_definitions.push(related.clone());
+    // An uninitialized referencing table has no references.
+    f.discover(p.clone())?;
+    f.current()?.execute("CREATE TABLE Other(ID,V)", [])?;
+    assert!(f
+        .discover(p.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("unowned"));
+    f.current()?.execute("DROP TABLE Other", [])?;
+    let mut related_plan = f.plan();
+    related_plan.request.target = related.target.clone();
+    related_plan.definition = related;
+    related_plan.request.discovery = Some(f.discover(related_plan.clone())?);
+    related_plan.jobs = f.bound()?.jobs;
+    related_plan.seal();
+    f.execute(related_plan)?;
+    assert!(f
+        .discover(p.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("DELIVERY"));
+    f.0.coordinated = true;
+    let bound = f.discover(p.clone())?;
+    p.check_definitions[0].slots[0].formula = "changed".into();
+    assert!(f
+        .discover(p.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("stale"));
+    p.check_definitions[0].slots[0].formula = "ID".into();
+    p.jobs = f.bound()?.jobs;
+    p.request.discovery = Some(bound);
+    p.seal();
+    // An attested preview is not permission to run after revocation.
+    f.0.coordinated = false;
+    assert!(f.execute(p).unwrap_err().to_string().contains("DELIVERY"));
+    Ok(())
+}
+
+#[test]
+fn reset_cannot_redirect_a_view_to_an_archive() -> Result<()> {
+    let f = Fixture::new()?;
+    f.execute(f.bound()?)?;
+    let first = f.execute(derived(&f, Action::Initial, false)?)?;
+    let db = f.current()?;
+    db.execute("CREATE VIEW consumer AS SELECT ID FROM D", [])?;
+    let reset = derived(&f, Action::Reset, false)?;
+    assert!(f
+        .execute(reset)
+        .unwrap_err()
+        .to_string()
+        .contains("dependent view"));
+    let sql: String = db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='consumer'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(!sql.contains("_tq_archive"));
+    assert_eq!(
+        db.query_row("SELECT ID FROM consumer", [], |r| r.get::<_, i64>(0))?,
+        1
+    );
+    let next = derived(&f, Action::Full, false)?;
+    assert_eq!(
+        next.request
+            .discovery
+            .unwrap()
+            .previous
+            .unwrap()
+            .publication,
+        first.publication
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_historical_slots_are_not_null_observations() -> Result<()> {
+    let f = Fixture::new()?;
+    f.execute(f.bound()?)?;
+    let initial = f.execute(derived(&f, Action::Initial, false)?)?;
+    let migrated = f.execute(derived(&f, Action::Incremental, true)?)?;
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+    let i = pins::managed(&db, migrated, Some(initial.publication), now()?.as_secs())?;
+    storage::prior_input(&db, &i)?;
+    assert!(db
+        .prepare("SELECT t.EXTRA FROM temp._tq_before_dwh_D t")
+        .is_err());
+    let v: Option<i64> =
+        db.query_row("SELECT t.V FROM temp._tq_before_dwh_D t", [], |r| r.get(0))?;
+    assert_eq!(v, None);
+    Ok(())
+}
+
+#[test]
+fn added_alias_recovers_the_actual_lower_bound() -> Result<()> {
+    let f = Fixture::new()?;
+    f.execute(f.bound()?)?;
+    f.append(2, Some(15))?;
+    f.execute(f.bound()?)?;
+    let initial = f.execute(derived(&f, Action::Initial, false)?)?;
+    f.append(3, Some(42))?;
+    f.execute(f.bound()?)?;
+    let mut p = derived(&f, Action::Incremental, true)?;
+    p.definition.slots.last_mut().unwrap().formula = "V".into();
+    p.request.discovery = None;
+    p.request.discovery = Some(f.discover(p.clone())?);
+    p.seal();
+    let migrated = f.execute(p)?;
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+    let i = pins::managed(&db, migrated, Some(initial.publication), now()?.as_secs())?;
+    storage::prior_input(&db, &i)?;
+    let v: i64 = db.query_row("SELECT t.EXTRA FROM temp._tq_before_dwh_D t", [], |r| {
+        r.get(0)
+    })?;
+    assert_eq!(v, 15);
     Ok(())
 }

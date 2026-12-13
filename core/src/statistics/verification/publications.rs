@@ -25,7 +25,7 @@ pub enum TransitionCheck {
 
 #[derive(Default)]
 pub(super) struct Counters {
-    pub(super) positions: BTreeMap<String, Position>,
+    pub(super) receipts: BTreeMap<String, RefreshReceipt>,
     pub(super) transitions: Vec<TransitionReport>,
     // Compare paths through any common ancestor at the destination slice.
     ancestors: BTreeMap<Address, Position>,
@@ -48,10 +48,7 @@ impl Counters {
             || address(&first.address.database, &first.address.table) != name
             || publications.to.address != first.address
             || publications.to.generation != first.generation
-            || previous
-                .positions
-                .get(name)
-                .is_some_and(|last| last != first)
+            || publications.entries.is_empty()
         {
             return Err(missing("publication generation or predecessor changed"));
         }
@@ -66,7 +63,7 @@ impl Counters {
             .get(&key)
             .filter(|_| publications.same_visibility);
         let mut cursor = first;
-        let mut prior = None;
+        let mut prior = previous.receipts.get(name);
         let mut seen = BTreeMap::new();
         for entry in &publications.entries {
             let Publication { plan, receipt } = entry;
@@ -111,7 +108,7 @@ impl Counters {
                 {
                     return Err(missing("verification changed physical data"));
                 }
-                prior = Some(before);
+                prior = Some(receipt);
                 self.completed_at = self.completed_at.max(receipt.completed_at);
                 continue;
             }
@@ -177,7 +174,7 @@ impl Counters {
                 return Err(missing("mismatched common ancestor"));
             }
         }
-        self.positions.insert(name.into(), cursor.clone());
+        self.receipts.insert(name.into(), last.clone());
         if let Some(value) = count {
             self.counts.insert(key, value);
         }
@@ -245,7 +242,7 @@ impl Counters {
 
     pub(super) fn check_slice(&self, run: &CompletedRun) -> Result<()> {
         if run.observed_at < self.completed_at
-            || !self.positions.keys().all(|name| pinned(run, name))
+            || !self.receipts.keys().all(|name| pinned(run, name))
         {
             return Err(missing("unconfirmed publication slice"));
         }

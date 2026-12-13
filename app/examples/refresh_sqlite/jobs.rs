@@ -24,10 +24,7 @@ pub(super) fn run(
                 0
             }
             JobRole::Candidates { slot } => {
-                let name = quote(&slot.as_ref().map_or_else(
-                    || "_tq_candidates".to_owned(),
-                    |s| format!("_tq_candidates_{s}"),
-                ));
+                let name = quote(&Stage::Candidates(slot.as_deref()).name());
                 materialize(db, &name, sql)?
             }
             JobRole::Patch { batch } => {
@@ -168,10 +165,11 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         " AND ",
     );
     // Verify that each batch starts exactly where the preceding one ended.
+    let baseline = quote(&Stage::Old.name());
     let bad: bool = db.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM temp._tq_stage s
-         LEFT JOIN (SELECT *,1 AS _tq_present FROM temp._tq_old) o ON {join}
+         LEFT JOIN (SELECT *,1 AS _tq_present FROM temp.{baseline}) o ON {join}
          WHERE {})",
             mismatch.join(" OR ")
         ),
@@ -224,8 +222,8 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         let fields = slots(d, |s| format!("t.{}", quote(s)));
         let after = slots(d, |s| format!("p.{}", names(s).1));
         db.execute_batch(&format!(
-            "DROP VIEW temp._tq_old;
-             CREATE TEMP VIEW _tq_old AS
+            "DROP VIEW temp.{baseline};
+             CREATE TEMP VIEW {baseline} AS
                  SELECT {fields} FROM {} t WHERE NOT EXISTS (SELECT 1 FROM temp._tq_delta p WHERE {join})
                  UNION ALL SELECT {after} FROM temp._tq_delta p WHERE p.is_present;",table(&d.address)))?;
     }

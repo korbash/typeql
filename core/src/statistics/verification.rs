@@ -64,8 +64,31 @@ pub struct VerificationInput<E = Publication> {
     /// False for an untrusted journal, a dependent copy, or partial snapshots.
     pub independent: bool,
     pub single_writer: bool,
+    /// Omit when either snapshot's comparison semantics are unknown.
+    pub comparison: Option<Comparison>,
     /// Optional. Without this evidence R still requires an unfiltered count.
     pub publications: Option<Publications<E>>,
+}
+
+/// Executor fingerprints include the physical value carriers, collations
+/// and session settings that determine the results of these checks.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Comparison {
+    pub previous: String,
+    pub current: String,
+    /// Equality on both sides preserves every observable difference, including
+    /// binary text distinctions and exact numeric values.
+    pub exact: bool,
+}
+
+impl Comparison {
+    fn stable(&self, prior: Option<&String>) -> bool {
+        self.exact
+            && !self.current.trim().is_empty()
+            && self.previous == self.current
+            && prior.is_none_or(|fingerprint| fingerprint == &self.previous)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +124,7 @@ impl VerificationInterval {
                             previous: input.previous.clone(),
                             independent: input.independent,
                             single_writer: input.single_writer,
+                            comparison: input.comparison.clone(),
                             publications: input.publications.as_ref().map(|history| Publications {
                                 from: history.from.clone(),
                                 to: history.to.clone(),
@@ -190,7 +214,8 @@ struct Chain<'a> {
     run: &'a CompletedRun,
     head: String,
     report: VerificationReport,
-    positions: BTreeMap<String, Position>,
+    receipts: BTreeMap<String, RefreshReceipt>,
+    comparisons: BTreeMap<String, String>,
 }
 
 impl<'a> Chain<'a> {
@@ -211,7 +236,8 @@ impl<'a> Chain<'a> {
                 transitions: Vec::new(),
                 acceptance,
             },
-            positions: BTreeMap::new(),
+            receipts: BTreeMap::new(),
+            comparisons: BTreeMap::new(),
         })
     }
 
@@ -246,7 +272,14 @@ impl<'a> Chain<'a> {
             {
                 return Err(missing("unknown or aliased verification input"));
             }
-            if !input.independent || !input.single_writer || !pinned(self.run, name) {
+            if !input.independent
+                || !input.single_writer
+                || !pinned(self.run, name)
+                || !input
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|c| c.stable(self.comparisons.get(name)))
+            {
                 continue;
             }
             previous.insert(
@@ -347,7 +380,18 @@ impl<'a> Chain<'a> {
         )?;
         self.head = digest(&(&plan.plan_id, &acceptance.run_id));
         self.run = &answer.run;
-        self.positions = counters.positions;
+        // A Verify changes the published receipt even when the version stays
+        // fixed. Never bridge a missing receipt by matching version and size.
+        self.receipts.extend(counters.receipts);
+        self.comparisons = plan
+            .interval
+            .inputs
+            .into_iter()
+            .filter_map(|(name, input)| {
+                let current = input.comparison?.current;
+                (!current.trim().is_empty()).then_some((name, current))
+            })
+            .collect();
         self.report = VerificationReport {
             plan_id: plan.plan_id,
             scoped_jobs: plan.scoped_jobs,

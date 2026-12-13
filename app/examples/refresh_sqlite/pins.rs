@@ -43,6 +43,7 @@ pub(super) fn discover(
     }
     let mut intervals = Vec::new();
     let mut checks = Vec::new();
+    let mut active_checks = 0_usize;
     let mut aliases = BTreeSet::new();
     for a in &plan.reads {
         let from = previous
@@ -66,13 +67,16 @@ pub(super) fn discover(
         let head = storage::head(db, a, &settings.scope)?;
         let exists = storage::exists(db, &a.database, &a.table)?;
         if plan.check_reads.iter().any(|(check, _)| check == a) {
-            let hash = if let Some(r) = head {
-                Some(fingerprint(&r.publication))
-            } else if exists {
-                Some(discovery::table_fingerprint(db, a)?)
-            } else {
-                None
+            let expected = plan.check_definitions.iter().find(|d| d.address == *a);
+            let hash = match (expected, head, exists) {
+                (Some(def), Some(r), true) if *def == r.definition => {
+                    Some(fingerprint(&(r.publication, r.definition)))
+                }
+                (Some(def), None, false) if storage::uninitialized(db, def)? => None, // genuinely uninitialized inbound FK relation
+                (None, None, true) => Some(discovery::table_fingerprint(db, a)?),
+                _ => return Err("refresh: stale, missing or unowned integrity input".into()),
             };
+            active_checks += usize::from(hash.is_some());
             checks.push((a, hash));
         } else if let Some(r) = head {
             intervals.push(managed(db, r, from, time)?);
@@ -114,7 +118,29 @@ pub(super) fn discover(
             }
         }
     }
-    let pin = fingerprint(&(&settings.scope, d, &previous, &intervals, checks));
+    // A single published cut covers its ancestors. Separate cuts, including
+    // mutable check-only dependencies, need the consumer's delivery contract.
+    // Equal timestamps, batch numbers or declared lag cannot attest it.
+    let nested = intervals.iter().any(|outer| {
+        intervals
+            .iter()
+            .all(|other| other.to == outer.to || outer.ancestors.contains(&other.to))
+    });
+    let independent = active_checks + intervals.len() > 1 && (active_checks > 0 || !nested);
+    if independent && !settings.coordinated {
+        return Err(
+            "refresh: independent inputs require TYPEQL_REFRESH_DELIVERY=coordinated".into(),
+        );
+    }
+    let pin = fingerprint(&(
+        &settings.scope,
+        d,
+        &previous,
+        &intervals,
+        checks,
+        &plan.check_definitions,
+        independent && settings.coordinated,
+    ));
     Ok(Discovery {
         version: VERSION,
         plan_id: plan.plan_id.clone(),
@@ -141,16 +167,16 @@ fn raw(
     time: u64,
 ) -> Result<Interval> {
     let generation = fingerprint(address);
-    let accepted = if let Some(lower) = &from {
-        let batches = storage::accepted(db, d, &generation)?;
-        if lower.generation != generation || batches.len() as u64 != lower.version {
-            return Err("refresh: accepted batch history unavailable".into());
-        }
-        batches
-    } else {
-        vec![]
-    };
-    let batches = discovery::discover(db, &settings.registry, d, &accepted)?;
+    // The supplier's numbering and immutability belong to the physical
+    // stream. Only the consumed lower bound belongs to a particular target.
+    let mut accepted = storage::accepted(db, d, &settings.scope, &generation)?;
+    let lower = from.as_ref().map_or(0, |p| p.version);
+    if from.as_ref().is_some_and(|p| p.generation != generation) || lower > accepted.len() as u64 {
+        return Err("refresh: accepted batch history unavailable".into());
+    }
+    let pending = discovery::discover(db, &settings.registry, d, &accepted)?;
+    let mut batches = accepted.split_off(usize::try_from(lower)?);
+    batches.extend(pending);
     let last = batches
         .last()
         .or_else(|| accepted.last())
@@ -194,6 +220,9 @@ pub(super) fn managed(
         params![d.target,to.generation,lower,to.version],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
     let history = from.as_ref().is_none_or(|p| p.generation == to.generation)
         && versions == to.version - lower
+        && (lower == 0 || db.query_row(&format!(
+            "SELECT EXISTS(SELECT 1 FROM {schema}._tq_publications WHERE target=? AND generation=? AND version=?)"),
+            params![d.target,to.generation,lower],|r|r.get::<_,bool>(0))?)
         && storage::exists(
             db,
             &d.address.database,

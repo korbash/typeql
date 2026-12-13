@@ -9,7 +9,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
-    Action, Address, Discovery, Job, RefreshPlan, RefreshRequest, Slot, VERSION,
+    Action, Address, Definition, Discovery, Job, ReadEquation, RefreshPlan, RefreshRequest, Slot,
+    VERSION,
 };
 
 mod definition;
@@ -74,6 +75,8 @@ struct Inputs {
     /// Integrity checks pin their own tables without advancing positions on
     /// those tables. In particular inbound and outbound FKs can coexist.
     checks: Vec<(Address, Vec<Slot>)>,
+    check_definitions: Vec<Definition>,
+    equations: Vec<ReadEquation>,
     integrity: Vec<Job>,
 }
 
@@ -81,7 +84,7 @@ impl Planner<'_> {
     fn build(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
         let mut proposed = request.clone();
         proposed.discovery = None;
-        let mut plan = self.decision(&proposed)?;
+        let mut plan = self.decision(&proposed, &[])?;
         let inputs = match self.select_inputs(&plan) {
             Ok(inputs) => inputs,
             Err(error) if request.discovery.is_some() => return Err(error),
@@ -96,7 +99,7 @@ impl Planner<'_> {
         // response. A save between discovery and execution can change a
         // formula, a chosen implementation or an integrity check.
         preview.accept_discovery(discovery)?;
-        let mut plan = self.decision(request)?;
+        let mut plan = self.decision(request, &inputs.equations)?;
         self.explain(&mut plan, &inputs)?;
         if plan.action.executable() {
             if let Err(error) = self.jobs(&mut plan, &inputs, discovery) {
@@ -106,13 +109,18 @@ impl Planner<'_> {
         finish(plan)
     }
 
-    fn decision(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+    fn decision(
+        &self,
+        request: &RefreshRequest,
+        equations: &[ReadEquation],
+    ) -> Result<RefreshPlan> {
         let definition = self.target.definition.clone();
         let d = migration::decide(
             &definition,
             request.discovery.as_ref(),
             request.full,
             request.reset,
+            equations,
         )?;
         Ok(RefreshPlan {
             version: VERSION,
@@ -122,6 +130,8 @@ impl Planner<'_> {
             reads: definition.input.iter().cloned().collect(),
             definition,
             check_reads: vec![],
+            check_definitions: vec![],
+            read_equations: vec![],
             mode: d.mode,
             action: d.action,
             jobs: vec![],
@@ -146,9 +156,12 @@ impl Planner<'_> {
 
     fn select_inputs(&self, plan: &RefreshPlan) -> Result<Inputs> {
         let Some(input) = &plan.definition.input else {
+            let (reads, equations) = self.sources()?;
             return Ok(Inputs {
-                reads: self.sources()?,
+                reads,
+                equations,
                 checks: vec![],
+                check_definitions: vec![],
                 integrity: vec![],
             });
         };
@@ -158,19 +171,30 @@ impl Planner<'_> {
             &plan.request.dialect,
         )?;
         let mut checks = vec![];
+        let mut check_definitions = vec![];
         for read in reads.into_iter().collect::<BTreeSet<_>>() {
             let table = self.tables.writer(&address(&read))?;
-            checks.push((read, table.check_slots(self.store)?));
+            if matches!(table.representation.fill, Fill::Unmanaged) {
+                checks.push((read, table.check_slots(self.store)?));
+            } else {
+                let definition = table.resolve(self.store)?.definition;
+                checks.push((read, definition.slots.clone()));
+                check_definitions.push(definition);
+            }
         }
         Ok(Inputs {
             reads: vec![input.clone()],
             checks,
+            check_definitions,
+            equations: vec![],
             integrity,
         })
     }
 
     fn explain(&self, plan: &mut RefreshPlan, inputs: &Inputs) -> Result<()> {
         plan.check_reads.clone_from(&inputs.checks);
+        plan.check_definitions.clone_from(&inputs.check_definitions);
+        plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
         plan.reads
             .extend(inputs.checks.iter().map(|(a, _)| a.clone()));

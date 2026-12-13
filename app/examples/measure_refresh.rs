@@ -121,6 +121,7 @@ impl Project {
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_FAIL")
+            .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env_remove("TYPEQL_REFRESH_BATCHES");
         cmd
     }

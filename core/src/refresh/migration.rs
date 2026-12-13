@@ -2,7 +2,8 @@
 //! history of model edits, attempted migrations or attempted refreshes here.
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Action, BatchKind, Definition, Discovery, Migration, Mode, RefreshReceipt, Schedule,
+    Action, Address, BatchKind, Definition, Discovery, Migration, Mode, ReadEquation,
+    RefreshReceipt, Schedule,
 };
 
 #[derive(Debug)]
@@ -29,6 +30,7 @@ pub fn decide(
     state: Option<&Discovery>,
     full: bool,
     reset: bool,
+    equations: &[ReadEquation],
 ) -> Result<Decision, String> {
     let source = definition.mode == Mode::Ingest;
     if source && full {
@@ -81,7 +83,7 @@ pub fn decide(
         if source {
             ingest(&mut plan, state, Some(old), definition, reset);
         } else {
-            derived(&mut plan, state, previous, definition, full);
+            derived(&mut plan, state, previous, definition, full, equations);
         }
     } else if source {
         ingest(&mut plan, state, None, definition, reset);
@@ -263,6 +265,7 @@ fn derived(
     previous: &RefreshReceipt,
     new: &Definition,
     full: bool,
+    equations: &[ReadEquation],
 ) {
     let mut generation_changed = !plan.migration.incompatible.is_empty();
     let mut history_lost = previous.positions.len() != state.intervals.len();
@@ -339,12 +342,60 @@ fn derived(
             },
             "missing history or changed input coverage requires a full comparison",
         );
+    } else if !compatible_reads(&previous.read_equations, equations) {
+        plan.select(
+            if plan.mode == Mode::Full {
+                Action::Full
+            } else {
+                Action::FullRequired
+            },
+            "input equations or recovered identity changed, use --full to compare the new result to the published target",
+        );
     } else if !advanced && new == &previous.definition && !full {
         plan.select(
             Action::Verify,
             "unchanged inputs and definition, record successful verification only",
         );
     }
+}
+
+/// Positions identify physical states. To re-evaluate both endpoints with
+/// today's equations we must also prove that the *interpretation* of the
+/// columns we use is unchanged. Check both directions: the old calculation
+/// may have depended on a different physical path.
+fn compatible_reads(old: &[ReadEquation], new: &[ReadEquation]) -> bool {
+    fn exact(eq: &ReadEquation) -> (&Address, &str, &str, &[String]) {
+        (&eq.address, &eq.formula, &eq.fingerprint, &eq.columns)
+    }
+    let before = old.iter().map(exact).collect::<BTreeSet<_>>();
+    let after = new.iter().map(exact).collect::<BTreeSet<_>>();
+    if old.iter().any(|eq| eq.used && !after.contains(&exact(eq))) {
+        return false;
+    }
+    let old_columns = old
+        .iter()
+        .flat_map(|eq| eq.columns.iter().map(move |name| (&eq.address, name)))
+        .collect::<BTreeSet<_>>();
+    let surviving = old
+        .iter()
+        .filter(|eq| after.contains(&exact(eq)))
+        .map(|eq| (&eq.address, &eq.formula, &eq.fingerprint))
+        .collect::<BTreeSet<_>>();
+    new.iter().filter(|eq| eq.used).all(|eq| {
+        if before.contains(&exact(eq)) {
+            return true;
+        }
+        // The only new column readable on the old side is an additional
+        // direct copy of an existing typed slot. Its old value comes from
+        // that slot, including NULL. An existing name rebound to a different
+        // formula is never such a copy. Ordinary left expressions include
+        // their exact physical inputs in the fingerprint.
+        let [column] = eq.columns.as_slice() else {
+            return false;
+        };
+        !old_columns.contains(&(&eq.address, column))
+            && surviving.contains(&(&eq.address, &eq.formula, &eq.fingerprint))
+    })
 }
 
 #[cfg(test)]

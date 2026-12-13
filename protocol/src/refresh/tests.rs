@@ -53,6 +53,8 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         definition: definition.clone(),
         reads: vec![address("raw"), address("fk")],
         check_reads: vec![(address("fk"), definition.slots.clone())],
+        check_definitions: vec![],
+        read_equations: vec![],
         migration: Migration::default(),
         schedule: None,
         mode: Mode::Ingest,
@@ -114,6 +116,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         scope,
         definition,
         predecessor: None,
+        read_equations: vec![],
         publication: position("Deals", 1),
         positions: vec![position("raw", 1)],
         ancestors: vec![],
@@ -329,4 +332,26 @@ fn an_empty_snapshot_is_explicit_and_registry_numbers_never_wrap() {
     validate_batches(1, &[]).unwrap();
     batch.batch_id = 0;
     assert!(validate_batches(u64::MAX, &[batch]).is_err());
+}
+
+#[test]
+fn receipt_rejects_replaced_read_evidence_and_expired_age() {
+    let (mut plan, mut receipt) = ingest();
+    receipt.read_equations.push(ReadEquation {
+        address: address("raw"),
+        formula: "domain".into(),
+        columns: vec![],
+        fingerprint: "changed".into(),
+        used: true,
+    });
+    assert!(plan.accept(&receipt).is_err());
+    plan.definition.input = None;
+    plan.definition.max_lag = Some(10);
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.intervals[0].lag = Some(8);
+    let now = d.now;
+    assert!(plan.check_freshness(now + 2).is_ok());
+    assert!(plan.check_freshness(now + 3).is_err());
+    plan.request.discovery.as_mut().unwrap().intervals[0].lag = None;
+    assert!(plan.check_freshness(now).is_err());
 }

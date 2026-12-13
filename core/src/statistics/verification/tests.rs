@@ -56,6 +56,7 @@ fn publication() -> Publication {
         max_lag: None,
     };
     let previous = RefreshReceipt {
+        read_equations: vec![],
         version: wire::VERSION,
         plan_id: "initial".into(),
         scope: scope.clone(),
@@ -141,6 +142,8 @@ fn publication() -> Publication {
         definition: definition.clone(),
         reads: vec![source.address.clone()],
         check_reads: vec![],
+        check_definitions: vec![],
+        read_equations: vec![],
         compiler: crate::ENGINE_HASH.into(),
         migration: Default::default(),
         schedule: None,
@@ -152,6 +155,7 @@ fn publication() -> Publication {
     };
     plan.seal();
     let receipt = RefreshReceipt {
+        read_equations: vec![],
         version: wire::VERSION,
         plan_id: plan.plan_id.clone(),
         scope,
@@ -193,21 +197,135 @@ fn publication() -> Publication {
 fn verified(entries: Vec<Publication>, visible: bool) -> Result<publications::Counters> {
     let baseline = baseline();
     let chain = Chain::start(baseline.manifest.clone(), &baseline, 150)?;
+    verify_entries(&chain, entries, visible)
+}
+
+fn verify_entries(
+    chain: &Chain<'_>,
+    entries: Vec<Publication>,
+    visible: bool,
+) -> Result<publications::Counters> {
     let interval = VerificationInterval {
         from: "42".into(),
         to: "43".into(),
-        scope: baseline.run.scope.clone(),
+        scope: chain.run.scope.clone(),
         inputs: Default::default(),
     };
     let mut counters = publications::Counters::default();
     let publications = Publications {
         from: position("fixture", 1),
-        to: position("fixture", 2),
+        to: entries
+            .last()
+            .map_or_else(|| position("fixture", 1), |p| p.receipt.publication.clone()),
         same_visibility: visible,
         entries,
     };
-    counters.verify(INPUT, &publications, &chain, &interval)?;
+    counters.verify(INPUT, &publications, chain, &interval)?;
     Ok(counters)
+}
+
+fn verification(previous: RefreshReceipt) -> Publication {
+    let mut plan = publication().plan;
+    plan.action = wire::Action::Verify;
+    plan.jobs.clear();
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.now = previous.completed_at + 1;
+    d.previous = Some(previous.clone());
+    let input = &mut d.intervals[0];
+    input.to = previous.positions[0].clone();
+    input.from = Some(input.to.clone());
+    input.breaking = false;
+    input.batches.clear();
+    plan.seal();
+    let rows = previous.counters.rows_after;
+    let receipt = RefreshReceipt {
+        plan_id: plan.plan_id.clone(),
+        predecessor: Some(previous.publication.clone()),
+        completed_at: previous.completed_at + 1,
+        counters: wire::Counters {
+            rows_before: rows,
+            rows_after: rows,
+            ..Default::default()
+        },
+        results: vec![],
+        ..previous
+    };
+    plan.accept(&receipt).unwrap();
+    Publication { plan, receipt }
+}
+
+fn ingest_after(previous: RefreshReceipt) -> Publication {
+    let mut entry = publication();
+    entry.plan.request.discovery.as_mut().unwrap().previous = Some(previous);
+    entry.plan.seal();
+    entry.receipt.plan_id = entry.plan.plan_id.clone();
+    entry.plan.accept(&entry.receipt).unwrap();
+    entry
+}
+
+#[test]
+fn comparison_evidence_cannot_relabel_the_previous_slice() {
+    let comparison = Comparison {
+        previous: "binary-v2".into(),
+        current: "binary-v2".into(),
+        exact: true,
+    };
+    assert!(comparison.stable(None));
+    assert!(comparison.stable(Some(&comparison.current)));
+    assert!(!comparison.stable(Some(&String::from("binary-v1"))));
+    assert!(!Comparison::default().stable(None));
+}
+
+#[test]
+fn each_successful_verification_becomes_the_next_predecessor() -> Result<()> {
+    let initial = publication()
+        .plan
+        .request
+        .discovery
+        .unwrap()
+        .previous
+        .unwrap();
+    let first = verification(initial);
+    let next = verification(first.receipt.clone());
+    let ingest = ingest_after(first.receipt.clone());
+    let checked = verified(vec![first.clone(), next.clone()], true)?;
+    assert_eq!(checked.receipts[INPUT], next.receipt);
+    assert!(checked.transitions.is_empty());
+    let applied = verified(vec![first, ingest.clone()], true)?;
+    assert_eq!(applied.receipts[INPUT], ingest.receipt);
+    assert_eq!(applied.transitions.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn next_interval_must_continue_the_exact_receipt_even_at_the_same_version() -> Result<()> {
+    let baseline = baseline();
+    let mut chain = Chain::start(baseline.manifest.clone(), &baseline, 150)?;
+    let initial = publication()
+        .plan
+        .request
+        .discovery
+        .unwrap()
+        .previous
+        .unwrap();
+    let first = verification(initial.clone());
+    chain.receipts = verify_entries(&chain, vec![first.clone()], true)?.receipts;
+    let valid = ingest_after(first.receipt.clone());
+    verify_entries(&chain, vec![valid], true)?;
+    // All three alternate plans pass their own wire acceptance. Their target
+    // version and physical row count also match the end of the prior step.
+    let mut rollback = first.receipt.clone();
+    rollback.positions[0].version -= 1;
+    let mut foreign = first.receipt;
+    foreign.ancestors.push(position("other", 2));
+    for substituted in [
+        ingest_after(initial),
+        verification(rollback),
+        ingest_after(foreign),
+    ] {
+        assert!(verify_entries(&chain, vec![substituted], true).is_err());
+    }
+    Ok(())
 }
 
 #[test]

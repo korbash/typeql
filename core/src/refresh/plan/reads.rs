@@ -11,7 +11,9 @@ use crate::{
     CoreError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{Action, Address, Definition, Discovery, Interval, RefreshPlan};
+use typeql_protocol::refresh::{
+    Action, Address, Definition, Discovery, Interval, ReadEquation, RefreshPlan,
+};
 
 fn reads_for(target: &Target) -> RefreshReads {
     RefreshReads::new(address(&target.definition.address))
@@ -32,7 +34,7 @@ impl Planner<'_> {
         )
     }
 
-    pub(super) fn sources(&self) -> Result<Vec<Address>> {
+    pub(super) fn sources(&self) -> Result<(Vec<Address>, Vec<ReadEquation>)> {
         let mut reads = reads_for(&self.target);
         if self.base_only {
             for table in self.tables.derived() {
@@ -42,7 +44,13 @@ impl Planner<'_> {
         let mut excluded = Vec::new();
         loop {
             crate::interrupt::check()?;
-            let scans = match self.scans(&self.target, &reads) {
+            let scans = match refresh_reads::source_columns(
+                self.store,
+                &LocalCells::new(),
+                &self.target.root,
+                &self.target.expressions,
+                &reads,
+            ) {
                 Ok(scans) => scans,
                 Err(e) if e.invalidates_data_test() => return Err(e),
                 Err(e) => {
@@ -59,7 +67,7 @@ impl Planner<'_> {
                 }
             };
             let mut selected = Vec::new();
-            for scan in &scans {
+            for scan in scans.keys() {
                 let table = self.tables.writer(scan)?;
                 if matches!(table.representation.fill, Fill::Refresh(_)) {
                     match self.independent(scan) {
@@ -80,7 +88,15 @@ impl Planner<'_> {
                 selected.push(table.address.clone());
             }
             if selected.len() == scans.len() {
-                return Ok(selected);
+                let mut equations = Vec::new();
+                for (scan, demand) in scans {
+                    equations.extend(self.tables.read_equations(
+                        self.store,
+                        &scan,
+                        demand.as_ref(),
+                    )?);
+                }
+                return Ok((selected, equations));
             }
         }
     }
@@ -120,6 +136,10 @@ impl Planner<'_> {
     }
 
     pub(super) fn derived(&self, plan: &mut RefreshPlan, state: &Discovery) -> Result<()> {
+        use refresh_write::Dialect;
+        use typeql_protocol::refresh::Stage;
+
+        let dialect = Dialect::try_from(plan.request.dialect.as_str())?;
         let mut new = reads_for(&self.target);
         let mut old = reads_for(&self.target);
         let mut changed_keys = BTreeMap::new();
@@ -152,12 +172,12 @@ impl Planner<'_> {
                 // ordinary inputs with no journal. Otherwise history must
                 // cover both sides of the interval, including old absences.
                 if let Some(definition) = expected.filter(|_| interval.history) {
-                    let name = scan.replace('.', "_");
-                    if !aliases.insert(name.to_ascii_uppercase()) {
+                    let name = dialect.stage(Stage::Before(read));
+                    if dialect == Dialect::Sqlite && !aliases.insert(name.to_ascii_uppercase()) {
                         return Err("ambiguous temporary input relation names".into());
                     }
-                    old.pin(&scan, &format!("temp._tq_before_{name}"))?;
-                    changed_keys.insert(scan, definition.key);
+                    old.pin(&scan, &name)?;
+                    changed_keys.insert(scan, (read, definition.key));
                 } else if interval.from.as_ref() == Some(&interval.to) {
                     old.pin(&scan, &scan)?;
                     old.unchanged.insert(scan);
@@ -185,7 +205,7 @@ impl Planner<'_> {
             new: &new,
             breaking: &breaking,
             changed_keys: &changed_keys,
-            dialect: &plan.request.dialect,
+            dialect,
             previous,
             backfill: &backfill,
             reevaluate_domain: plan.migration.membership,

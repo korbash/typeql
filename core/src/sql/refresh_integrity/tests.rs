@@ -16,7 +16,7 @@ fn example(source: &str) -> String {
         };
         let mut ctes = Vec::new();
         let mut query = single(&mut ctes, &deals, users).unwrap();
-        redirect(&mut ctes, &mut query, source, stage()).unwrap();
+        redirect(&mut ctes, &mut query, source, stage(Dialect::Sqlite)).unwrap();
         check("buyer".into(), &ctes, query, Dialect::Sqlite)
             .unwrap()
             .sql

@@ -77,6 +77,24 @@ impl RefreshPlan {
                     .is_none_or(|a| reads.contains(a) && !checks.contains(a)),
             "invalid refresh read set",
         )?;
+        let mut expected = BTreeSet::new();
+        for d in &self.check_definitions {
+            d.validate()?;
+            require(
+                checks.contains(&d.address) && expected.insert(&d.address),
+                "unexpected or repeated integrity definition",
+            )?;
+        }
+        for e in &self.read_equations {
+            require(
+                reads.contains(&e.address)
+                    && !checks.contains(&e.address)
+                    && !e.formula.is_empty()
+                    && !e.fingerprint.is_empty()
+                    && e.columns.iter().all(|c| !c.is_empty()),
+                "invalid refresh read equation",
+            )?;
+        }
         let mut ids = BTreeSet::new();
         require(
             self.jobs
@@ -283,6 +301,33 @@ impl RefreshPlan {
         }
     }
 
+    /// A preview only establishes observed age at discovery. Recheck at
+    /// publication, including time queued and spent executing SQL.
+    pub fn check_freshness(&self, at: u64) -> Result<(), String> {
+        if self.definition.input.is_some() {
+            return Ok(());
+        }
+        let Some(limit) = self.definition.max_lag else {
+            return Ok(());
+        };
+        let d = self
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("missing bound refresh plan")?;
+        let elapsed = at
+            .checked_sub(d.now)
+            .ok_or("refresh: publication predates discovery")?;
+        require(
+            d.intervals.iter().all(|i| {
+                i.lag
+                    .and_then(|age| age.checked_add(elapsed))
+                    .is_some_and(|age| age <= limit)
+            }),
+            "stale: observed lag unknown or exceeds max_lag at publication",
+        )
+    }
+
     pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
         self.validate()?;
         let d = self
@@ -296,11 +341,13 @@ impl RefreshPlan {
                 && self.plan_id == receipt.plan_id
                 && receipt.scope == d.scope
                 && receipt.definition == self.definition
+                && receipt.read_equations == self.read_equations
                 && receipt.completed_at >= d.now
                 && receipt.publication.address == self.definition.address
                 && !receipt.publication.generation.is_empty(),
             "refresh receipt does not match the bound plan",
         )?;
+        self.check_freshness(receipt.completed_at)?;
         let prior = d.previous.as_ref().map(|r| &r.publication);
         let reset = self.action == Action::Reset;
         require(

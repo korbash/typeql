@@ -9,19 +9,38 @@ fn columns(names: &[&str]) -> Vec<Column> {
         .collect()
 }
 
+#[test]
+fn stage_names_follow_the_sql_dialect_without_rewriting_identifiers() {
+    let address = Address {
+        database: "a_b".into(),
+        table: "C".into(),
+    };
+    for stage in [
+        Stage::Old,
+        Stage::Before(&address),
+        Stage::Changed(&address),
+        Stage::Candidates(None),
+        Stage::Candidates(Some("My.Slot")),
+    ] {
+        let name = stage.name();
+        assert_eq!(Dialect::Snowflake.stage(stage), name);
+        assert_eq!(Dialect::Sqlite.stage(stage), format!("temp.{name}"));
+    }
+}
+
 /// Exercise the write stage independently of formula lowering. The test
 /// supplies the current projection in a database view and restricts it by
 /// the exact evaluation keys requested by the write stage.
 fn run(db: &Connection, target: &Target<'_>, full: bool) -> Vec<Vec<String>> {
     let mut scopes = vec![Scope {
-        keys: candidate_table(None),
+        keys: candidate_table(Dialect::Sqlite, None),
         columns: target.keys.clone(),
     }];
     for slot in target.slots() {
         let mut columns = target.keys.clone();
         columns.push(slot.clone());
         scopes.push(Scope {
-            keys: candidate_table(Some(&slot.0)),
+            keys: candidate_table(Dialect::Sqlite, Some(&slot.0)),
             columns,
         });
     }
@@ -69,7 +88,30 @@ fn run_scoped(
             Ok(stage(ctes, rows.query()))
         };
         let mut ctes = Vec::new();
-        let patch = target.patch(&mut ctes, full, scopes, project).unwrap();
+        let snow_scopes = scopes
+            .iter()
+            .enumerate()
+            .map(|(index, scope)| {
+                let slot = (index != 0).then(|| scope.columns[target.keys.len()].0.as_str());
+                Scope {
+                    keys: candidate_table(Dialect::Snowflake, slot),
+                    columns: scope.columns.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let patch = target
+            .patch(&mut ctes, Dialect::Snowflake, full, &snow_scopes, &project)
+            .unwrap();
+        let sql = relation::print_for(&ctes, &patch, Dialect::Snowflake).unwrap();
+        assert!(
+            sql.contains(r#""_tq_old""#) && !sql.contains(r#""temp"."#),
+            "{sql}"
+        );
+        requests.borrow_mut().clear();
+        let mut ctes = Vec::new();
+        let patch = target
+            .patch(&mut ctes, Dialect::Sqlite, full, scopes, project)
+            .unwrap();
         let mut tables = BTreeSet::new();
         for query in ctes.iter().map(|(_, q)| q).chain([&patch]) {
             query.visit_tables(&mut |name| {
@@ -82,7 +124,6 @@ fn run_scoped(
             tables.contains("temp._tq_candidates"),
             !full && !target.keys.is_empty()
         );
-        relation::print_for(&ctes, &patch, Dialect::Snowflake).unwrap();
         let sql = relation::print_for(&ctes, &patch, Dialect::Sqlite).unwrap();
         db.execute_batch(&format!("CREATE TEMP TABLE patch AS {sql}"))
             .unwrap_or_else(|e| panic!("{e}\n{sql}"));
@@ -125,7 +166,7 @@ fn shared_candidates_reuse_the_first_stage_and_project_each_scope_once() {
         let JobRole::Candidates { slot } = &job.role else {
             panic!("expected candidate job")
         };
-        let RelationRef::Table(output) = candidate_table(slot.as_deref()) else {
+        let RelationRef::Table(output) = candidate_table(Dialect::Sqlite, slot.as_deref()) else {
             unreachable!()
         };
         db.execute_batch(&format!("CREATE TEMP TABLE {output} AS {}", job.sql))

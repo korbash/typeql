@@ -12,7 +12,7 @@ use super::{typed_null, PhysicalType as P, Result};
 use crate::formula::{Operator, Window};
 use crate::model::Column;
 use crate::refresh::{transitions::reachable, Changes, Mutation};
-use typeql_protocol::refresh::{Batch, BatchKind, Job, JobRole};
+use typeql_protocol::refresh::{Batch, BatchKind, Job, JobRole, Stage};
 
 mod checks;
 mod steps;
@@ -189,11 +189,7 @@ impl<'a> Schema<'a> {
     }
 
     fn baseline(&self) -> Query {
-        let table = match self.dialect {
-            Dialect::Sqlite => "temp._tq_old",
-            Dialect::Snowflake => "_tq_old",
-        };
-        self.scan(table.into(), vec![]).query()
+        self.scan(self.dialect.stage(Stage::Old), vec![]).query()
     }
 
     fn raw(&self, batch: &Batch) -> Query {

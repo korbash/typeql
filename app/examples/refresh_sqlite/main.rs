@@ -49,6 +49,7 @@ struct Settings {
     registry: Address,
     scope: AccessScope,
     fail: Option<String>,
+    coordinated: bool,
 }
 
 impl Settings {
@@ -76,6 +77,7 @@ impl Settings {
                 Err(e) => return Err(e.into()),
             },
             fail: env::var("TYPEQL_REFRESH_FAIL").ok(),
+            coordinated: env::var("TYPEQL_REFRESH_DELIVERY").as_deref() == Ok("coordinated"),
         })
     }
 
@@ -178,6 +180,7 @@ impl Settings {
         plan.accept(&receipt)?;
         storage::save(&tx, &plan, &receipt)?;
         self.fail_at("before_commit")?;
+        plan.check_freshness(now()?.as_secs())?;
         tx.commit()?;
         self.fail_at("after_commit")?;
         Ok(AdapterResponse::Published(receipt))
@@ -259,6 +262,7 @@ impl Settings {
             plan_id: plan.plan_id.clone(),
             scope: self.scope.clone(),
             definition: d.clone(),
+            read_equations: plan.read_equations.clone(),
             predecessor,
             publication,
             positions,
