@@ -106,19 +106,23 @@ fn rejected_table(p: &mut Project, options: &str, body: &str, expected: &str) {
 }
 
 fn rejected_table_with_diagnostics(p: &mut Project, options: &str, body: &str, expected: &[&str]) {
-    p.write("storage.lua", Some(&table(options, body)));
+    rejected_source(p, &table(options, body), expected);
+}
+
+fn rejected_source(p: &mut Project, source: &str, expected: &[&str]) {
+    p.write("storage.lua", Some(source));
     let model = build(p);
     let diagnostics = model.checked_diagnostics(None).unwrap();
     assert_eq!(
         diagnostics.len(),
         expected.len(),
-        "{options}, {body}: {diagnostics:?}"
+        "{source}: {diagnostics:?}"
     );
     for (diagnostic, expected) in diagnostics.iter().zip(expected) {
         let message = diagnostic.to_string();
         assert!(
             message.contains("storage.lua") && message.contains(*expected),
-            "{options}, {body}: {message}"
+            "{source}: {message}"
         );
     }
     // An invalid table can carry a diagnostic, but exposes no usable slots.
@@ -218,6 +222,34 @@ fn invalid_options_never_publish_equations() {
         Some(&table("refresh={mode='incremental'}", BINDINGS)),
     );
     Reader::open(&mut p).sales(None, "STATE");
+}
+
+#[test]
+fn managed_tables_need_a_writable_column_and_only_unit_can_use_an_empty_key() {
+    let mut p = project(SCHEMA, &table("key={}", BINDINGS));
+    Reader::open(&mut p);
+    for mode in [
+        "refresh={mode='incremental'}",
+        "refresh={mode='full'}",
+        "changes={input={database='raw',table='SOURCE'}}",
+    ] {
+        rejected_table(
+            &mut p,
+            &format!("{mode}, key={{}}"),
+            BINDINGS,
+            "only a single-row refresh target can have an empty row key",
+        );
+        let unit = format!(
+            "local w=tq.namespace('warehouse')
+             local a=tq.Unit:materialized_as{{database='fixture', table='STATE', {mode}}}
+             w.State=a"
+        );
+        rejected_source(
+            &mut p,
+            &unit,
+            &["managed table requires at least one short binding"],
+        );
+    }
 }
 
 #[test]

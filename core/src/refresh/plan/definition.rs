@@ -379,9 +379,7 @@ impl Table {
         } else {
             None
         };
-        if row_key.parts.is_empty() && row_key.rule != row_key::RowKeyRule::SingleRow {
-            return Err("only a single-row refresh target can have an empty row key".into());
-        }
+        row_key.validate_managed()?;
         let key = row_key
             .parts
             .iter()

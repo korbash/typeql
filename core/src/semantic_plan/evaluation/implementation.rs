@@ -314,6 +314,10 @@ impl Evaluator {
                 if let Some(column) = row.keys().find(|column| !types.contains_key(*column)) {
                     return Err(format!("managed column {column} requires a short binding").into());
                 }
+                if types.is_empty() {
+                    return Err("managed table requires at least one short binding".into());
+                }
+                row_key.validate_managed()?;
                 // An explicit key promises unique rows. Recovering a fact
                 // also needs an identity derived from the actual equations.
                 if key.is_some() {

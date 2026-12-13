@@ -71,6 +71,15 @@ pub(crate) struct RowKey {
     pub premises: Vec<CellId>,
 }
 
+impl RowKey {
+    pub(crate) fn validate_managed(&self) -> Result<()> {
+        if self.parts.is_empty() && self.rule != RowKeyRule::SingleRow {
+            return Err("only a single-row refresh target can have an empty row key".into());
+        }
+        Ok(())
+    }
+}
+
 type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 
 /// An explicit physical key does not change the cardinality of the domain.
