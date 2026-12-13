@@ -45,6 +45,7 @@ pub(super) fn discover(
     let mut checks = Vec::new();
     let mut active_checks = 0_usize;
     let mut aliases = BTreeSet::new();
+    let mut missing = false;
     for a in &plan.reads {
         let from = previous
             .as_ref()
@@ -101,9 +102,15 @@ pub(super) fn discover(
                 lag: None,
                 batches: vec![],
             });
+        } else if storage::exists(db, &a.database, &format!("{}_CHANGES", a.table))? {
+            return Err("refresh: unowned upstream journal".into());
         } else {
-            return Err("refresh: upstream unavailable".into());
+            // Still inspect the other inputs for broken state or scope.
+            missing = true;
         }
+    }
+    if missing {
+        return Err(InputIssue::MissingInput.into());
     }
 
     // One SQLite database represents a single consumer scope. Within its
@@ -116,7 +123,7 @@ pub(super) fn discover(
                     .insert(&p.address, p)
                     .is_some_and(|other| other != p)
             {
-                return Err("refresh: upstream unavailable, inconsistent lineage".into());
+                return Err(InputIssue::InconsistentLineage.into());
             }
         }
     }
@@ -205,7 +212,7 @@ fn raw(
 // A downstream target can lag several versions behind its ancestors. Read
 // immutable receipts by exact generation and version. The current head maps
 // a physical address to its owner only, never to the desired historical cut.
-fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInput>> {
+pub(super) fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInput>> {
     let schema = quote(&r.publication.address.database);
     let mut statement = db.prepare(&format!(
         "SELECT p.receipt FROM {schema}._tq_heads h
@@ -263,6 +270,16 @@ pub(super) fn managed(
     time: u64,
 ) -> Result<Interval> {
     let publications = applied_inputs(db, &r)?;
+    // Validate each head independently before interpreting a disagreement
+    // between otherwise valid cuts as a reason to replan.
+    let schema = quote(&r.definition.address.database);
+    let saved: String = db.query_row(
+        &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
+        [&r.plan_id],
+        |row| row.get(0),
+    )?;
+    let plan: RefreshPlan = serde_json::from_str(&saved)?;
+    plan.accept(&r)?;
     let to = r.publication;
     let d = r.definition;
     let lower = from
@@ -272,7 +289,6 @@ pub(super) fn managed(
     if lower > to.version {
         return Err("refresh: upstream position regressed".into());
     }
-    let schema = quote(&d.address.database);
     let (versions,expected,breaking):(u64,u64,bool) = db.query_row(&format!(
         "SELECT count(*),coalesce(sum(logical_rows),0),coalesce(max(breaking),0)
          FROM {schema}._tq_publications WHERE target=? AND generation=? AND version>? AND version<=?"),
@@ -297,12 +313,6 @@ pub(super) fn managed(
         )? == expected;
     // A recent verification is not a new source event. Propagate observed
     // input age from the actual publication, preserving unknowns.
-    let saved: String = db.query_row(
-        &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
-        [&r.plan_id],
-        |row| row.get(0),
-    )?;
-    let plan: RefreshPlan = serde_json::from_str(&saved)?;
     let lag = plan.request.discovery.and_then(|bound| {
         let elapsed = time.checked_sub(bound.now)?;
         bound

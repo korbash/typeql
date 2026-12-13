@@ -48,6 +48,23 @@ impl RefreshPlan {
         let req = &self.request;
         let ingest = self.definition.mode == Mode::Ingest;
         require(
+            (self.read_strategy == ReadStrategy::Automatic || !ingest)
+                && (self.read_strategy != ReadStrategy::Managed || !self.reads.is_empty())
+                && self.input_issue.is_none_or(|issue| {
+                    self.read_strategy == ReadStrategy::Managed
+                        && self.action == Action::Unavailable
+                        && req.discovery.is_some()
+                        && self.jobs.is_empty()
+                        && matches!(
+                            issue,
+                            InputIssue::StaleDefinition
+                                | InputIssue::StaleEquations
+                                | InputIssue::ExcessiveLag
+                        )
+                }),
+            "invalid refresh read strategy or input issue",
+        )?;
+        require(
             req.target == self.definition.target
                 && !self.compiler.is_empty()
                 && !req.dialect.is_empty()
@@ -118,6 +135,27 @@ impl RefreshPlan {
             "discovery does not match the static plan",
         )?;
         self.validate_pins(discovery)
+    }
+
+    pub fn accept_unavailable(
+        &self,
+        plan_id: &str,
+        scope: &AccessScope,
+        reason: InputIssue,
+    ) -> Result<(), String> {
+        self.validate()?;
+        require(
+            self.request.discovery.is_none()
+                && self.plan_id == plan_id
+                && self.request.scope.as_ref() == Some(scope)
+                && self.action.executable()
+                && self.read_strategy == ReadStrategy::Managed
+                && matches!(
+                    reason,
+                    InputIssue::MissingInput | InputIssue::InconsistentLineage
+                ),
+            "unexpected refresh discovery refusal",
+        )
     }
 
     fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {

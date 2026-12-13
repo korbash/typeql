@@ -12,7 +12,9 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use typeql_protocol::refresh::{AccessScope, Action, RefreshPlan, RefreshReceipt, RefreshRequest};
+use typeql_protocol::refresh::{
+    AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest,
+};
 
 pub const REFRESH_USAGE: &str =
     "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)";
@@ -94,14 +96,13 @@ fn saved_plan(
     Ok(*plan)
 }
 
-// If an intermediate has not been published, try an independent reading
-// of the base tables before any execution. Discover all its pins afresh.
+// Retry a rejected managed cut only once, before any execution. The
+// independent proposal must discover all its pins afresh.
 fn prepare(
     mut request: RefreshRequest,
     executable: Option<&Path>,
     mut plan: impl FnMut(&RefreshRequest, bool) -> Result<RefreshPlan>,
 ) -> Result<RefreshPlan> {
-    const UNAVAILABLE: &str = "refresh: upstream unavailable";
     let mut base_only = false;
     loop {
         request.discovery = None;
@@ -109,27 +110,15 @@ fn prepare(
         let Some(program) = executable.filter(|_| candidate.action.executable()) else {
             return Ok(candidate);
         };
-        let can_retry = !base_only
-            && candidate
-                .diagnostics
-                .iter()
-                .any(|reason| reason == "refresh: using managed intermediates");
-        match refresh_runner::discover(program, &candidate) {
-            Err(error) if can_retry && error == UNAVAILABLE => {}
-            Err(error) => return Err(error),
-            Ok(discovery) => {
-                request.discovery = Some(discovery);
-                let bound = plan(&request, base_only)?;
-                if !can_retry
-                    || bound.action != Action::Unavailable
-                    || !bound
-                        .diagnostics
-                        .iter()
-                        .any(|reason| reason.starts_with(UNAVAILABLE))
-                {
-                    return Ok(bound);
-                }
+        let can_retry = !base_only && candidate.read_strategy == ReadStrategy::Managed;
+        if let Some(discovery) = refresh_runner::discover(program, &candidate)? {
+            request.discovery = Some(discovery);
+            let bound = plan(&request, base_only)?;
+            if !can_retry || bound.input_issue.is_none() {
+                return Ok(bound);
             }
+        } else if !can_retry {
+            return Err("unexpected refresh discovery refusal".into());
         }
         base_only = true;
     }

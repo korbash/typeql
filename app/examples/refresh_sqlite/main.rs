@@ -153,7 +153,23 @@ impl Settings {
         }
         if !execute {
             let tx = db.transaction()?;
-            let discovered = pins::discover(&tx, &plan, self, now()?.as_secs())?;
+            let discovered = match pins::discover(&tx, &plan, self, now()?.as_secs()) {
+                Ok(discovered) => discovered,
+                Err(error) => {
+                    // This signal is valid only on the read-only proposal.
+                    // Refusing a recheck inside Execute aborts the transaction.
+                    if plan.read_strategy == ReadStrategy::Managed {
+                        if let Some(&reason) = error.downcast_ref::<InputIssue>() {
+                            return Ok(AdapterResponse::Unavailable {
+                                plan_id: plan.plan_id,
+                                scope: self.scope.clone(),
+                                reason,
+                            });
+                        }
+                    }
+                    return Err(error);
+                }
+            };
             plan.accept_discovery(&discovered)?;
             return Ok(AdapterResponse::Discovered(discovered));
         }

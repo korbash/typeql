@@ -223,6 +223,7 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
     d.intervals[0].publications[0].definition = d.intervals[0].definition.clone().unwrap();
     let unavailable = model.refresh_plan(&req)?;
     assert_eq!(unavailable.action, Action::Unavailable);
+    assert_eq!(unavailable.input_issue, None);
     assert!(unavailable.jobs.is_empty());
     Ok(())
 }
@@ -401,15 +402,13 @@ fn ordinary_binding_swap_disqualifies_a_stored_copy_but_keeps_bases_available() 
             .check_inputs(&cut, "sqlite")
         })
     };
-    check(&original)?;
-    let stale = check(&revised).unwrap_err();
-    assert!(
-        stale.to_string().contains("applied read equations"),
-        "{stale}"
-    );
+    assert!(check(&original)?.is_none());
+    let (issue, _) = check(&revised)?.unwrap();
+    assert_eq!(issue, typeql_protocol::refresh::InputIssue::StaleEquations);
 
     let mut ledger = request("ledger");
     let base = revised.refresh_base_plan(&ledger)?;
+    assert_eq!(base.read_strategy, ReadStrategy::BaseOnly);
     assert_eq!(base.reads, [orders.address]);
     ledger.discovery = Some(binding(&base));
     let fresh = revised.refresh_base_plan(&ledger)?;

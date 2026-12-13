@@ -9,8 +9,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
-    Action, Address, Definition, Discovery, Job, ReadEquation, RefreshPlan, RefreshRequest, Slot,
-    VERSION,
+    Action, Address, Definition, Discovery, Job, ReadEquation, ReadStrategy, RefreshPlan,
+    RefreshRequest, Slot, VERSION,
 };
 
 mod availability;
@@ -115,15 +115,24 @@ impl Planner<'_> {
         // recommend --full when the *new* intermediate is stale. Return the
         // original choice so the caller can discover a new base-only pin.
         if preview.definition.input.is_none() {
-            if let Err(error) = self.check_inputs(discovery, &request.dialect) {
-                let mut plan = preview;
-                plan.request = request.clone();
-                if error.invalidates_data_test() {
+            let mut plan = preview;
+            let failure = match self.check_inputs(discovery, &request.dialect) {
+                Ok(None) => None,
+                Ok(Some((issue, reason))) => {
+                    plan.input_issue = Some(issue);
+                    Some(reason)
+                }
+                Err(error) if error.invalidates_data_test() => {
+                    plan.request = request.clone();
                     return self.blocked(plan, error);
                 }
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(reason) = failure {
+                plan.request = request.clone();
                 plan.action = Action::Unavailable;
                 plan.diagnostics
-                    .push(format!("refresh: upstream unavailable {error}"));
+                    .push(format!("refresh: upstream unavailable {reason}"));
                 return finish(plan);
             }
         }
@@ -157,6 +166,8 @@ impl Planner<'_> {
             compiler: crate::ENGINE_HASH.into(),
             plan_id: String::new(),
             request: request.clone(),
+            read_strategy: ReadStrategy::Automatic,
+            input_issue: None,
             reads: definition.input.iter().cloned().collect(),
             definition,
             check_reads: vec![],
@@ -262,10 +273,12 @@ impl Planner<'_> {
                 plan.diagnostics.push(table.describe_input(self.store)?);
             }
             if intermediates {
+                plan.read_strategy = ReadStrategy::Managed;
                 plan.diagnostics
                     .push("refresh: using managed intermediates".into());
             }
             if self.base_only {
+                plan.read_strategy = ReadStrategy::BaseOnly;
                 plan.diagnostics
                     .push("refresh: recompute from independent base tables".into());
             }

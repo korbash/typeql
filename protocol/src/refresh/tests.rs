@@ -52,6 +52,8 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
             discovery: None,
         },
         definition: definition.clone(),
+        read_strategy: ReadStrategy::Automatic,
+        input_issue: None,
         reads: vec![address("raw"), address("fk")],
         check_reads: vec![(address("fk"), definition.slots.clone())],
         check_definitions: vec![],
@@ -147,6 +149,54 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     };
     plan.accept(&receipt).unwrap();
     (plan, receipt)
+}
+
+#[test]
+fn legacy_plan_ids_survive_and_discovery_refusals_are_scoped() {
+    let (mut plan, receipt) = ingest();
+    let archived = serde_json::to_string(&plan).unwrap();
+    assert!(!archived.contains("read_strategy") && !archived.contains("input_issue"));
+    let restored: RefreshPlan = serde_json::from_str(&archived).unwrap();
+    restored.accept(&receipt).unwrap();
+
+    plan.request.discovery = None;
+    plan.jobs.clear();
+    plan.diagnostics
+        .push("refresh: using managed intermediates".into());
+    plan.read_strategy = ReadStrategy::Managed;
+    plan.seal();
+    assert!(plan.validate().is_err()); // ingestion cannot choose intermediates
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Full;
+    plan.mode = Mode::Full;
+    plan.action = Action::Full;
+    plan.check_reads.clear();
+    plan.diagnostics.clear();
+    plan.seal();
+    let scope = receipt.scope;
+    let issue = InputIssue::InconsistentLineage;
+    plan.accept_unavailable(&plan.plan_id, &scope, issue)
+        .unwrap();
+    assert!(plan.accept_unavailable("another", &scope, issue).is_err());
+    let mut other = scope.clone();
+    other.role.push('x');
+    assert!(plan
+        .accept_unavailable(&plan.plan_id, &other, issue)
+        .is_err());
+    assert!(plan
+        .accept_unavailable(&plan.plan_id, &scope, InputIssue::StaleEquations)
+        .is_err());
+    plan.input_issue = Some(InputIssue::StaleDefinition);
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.input_issue = None;
+    plan.read_strategy = ReadStrategy::BaseOnly;
+    plan.diagnostics
+        .push("refresh: using managed intermediates".into());
+    plan.seal();
+    assert!(plan
+        .accept_unavailable(&plan.plan_id, &scope, issue)
+        .is_err());
 }
 
 #[test]

@@ -66,13 +66,25 @@ fn public_error(message: String) -> String {
     }
 }
 
-pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Discovery> {
+/// None means the adapter explicitly declined this managed cut. Never
+/// interpret an Error message as permission to try a different proposal.
+pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Option<Discovery>> {
     let response = exchange(executable, &AdapterRequest::Discover(plan.clone()))?;
-    let AdapterResponse::Discovered(discovery) = response else {
-        return Err("expected refresh discovery".into());
-    };
-    plan.accept_discovery(&discovery)?;
-    Ok(discovery)
+    match response {
+        AdapterResponse::Discovered(discovery) => {
+            plan.accept_discovery(&discovery)?;
+            Ok(Some(discovery))
+        }
+        AdapterResponse::Unavailable {
+            plan_id,
+            scope,
+            reason,
+        } => {
+            plan.accept_unavailable(&plan_id, &scope, reason)?;
+            Ok(None)
+        }
+        _ => Err("expected refresh discovery".into()),
+    }
 }
 
 pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshReceipt> {

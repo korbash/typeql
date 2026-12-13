@@ -87,6 +87,8 @@ impl Fixture {
             },
             mode: Mode::Ingest,
             action: Action::Ingest,
+            read_strategy: ReadStrategy::Automatic,
+            input_issue: None,
             reads: vec![input],
             check_reads: vec![],
             check_definitions: vec![],

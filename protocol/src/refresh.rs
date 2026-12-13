@@ -24,9 +24,59 @@ pub enum AdapterRequest {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AdapterResponse {
     Discovered(Discovery),
+    /// Only discovery may decline a particular cut and allow replanning.
+    Unavailable {
+        plan_id: String,
+        scope: AccessScope,
+        reason: InputIssue,
+    },
     Published(RefreshReceipt),
     Error(String),
 }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadStrategy {
+    /// Also used for v1 plans without explicit routing metadata.
+    #[default]
+    Automatic,
+    /// The chosen implementation reads at least one derived publication.
+    Managed,
+    /// The search explicitly excluded all derived publications.
+    BaseOnly,
+}
+
+impl ReadStrategy {
+    fn automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
+/// Reasons to discard the whole proposal and discover a new independent cut.
+/// Missing evidence, invalid metadata and execution errors are never retryable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputIssue {
+    MissingInput,
+    InconsistentLineage,
+    StaleDefinition,
+    StaleEquations,
+    ExcessiveLag,
+}
+
+impl std::fmt::Display for InputIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingInput => "refresh: upstream unavailable",
+            Self::InconsistentLineage => "refresh: upstream unavailable, inconsistent lineage",
+            Self::StaleDefinition => "refresh: stale input definition",
+            Self::StaleEquations => "refresh: stale input equations",
+            Self::ExcessiveLag => "refresh: input freshness not established",
+        })
+    }
+}
+
+impl std::error::Error for InputIssue {}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -192,6 +242,11 @@ pub struct RefreshPlan {
     pub plan_id: String,
     pub request: RefreshRequest,
     pub definition: Definition,
+    // Omit defaults so archived v1 plans preserve their original plan_id.
+    #[serde(default, skip_serializing_if = "ReadStrategy::automatic")]
+    pub read_strategy: ReadStrategy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_issue: Option<InputIssue>,
     pub reads: Vec<Address>,
     /// Subset of reads used only by integrity checks. Covered by the pin,
     /// excluded from value lineage. Slots describe empty managed relations.

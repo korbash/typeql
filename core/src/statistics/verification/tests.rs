@@ -143,6 +143,8 @@ fn publication() -> Publication {
             discovery: Some(discovery),
         },
         definition: definition.clone(),
+        read_strategy: wire::ReadStrategy::Automatic,
+        input_issue: None,
         reads: vec![source.address.clone()],
         check_reads: vec![],
         check_definitions: vec![],
