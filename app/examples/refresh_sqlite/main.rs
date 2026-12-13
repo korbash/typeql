@@ -18,9 +18,23 @@ use typeql_protocol::refresh::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
-    let output = (|| {
+    let output = (|| -> Result<_> {
         let request = serde_json::from_reader(io::stdin().lock())?;
-        Settings::load()?.run(request)
+        let settings = Settings::load()?;
+        let mut response = settings.run(request)?;
+        // Simulate process loss after commit, before any response reaches
+        // the CLI. The longer outage also interrupts its immediate lookup.
+        match (&mut response, settings.fail.as_deref()) {
+            (AdapterResponse::Published(_), Some("after_commit" | "after_commit_offline"))
+            | (AdapterResponse::Recovered { .. }, Some("after_commit_offline")) => {
+                std::process::exit(1)
+            }
+            // A complete, inconsistent reply must fail strict acceptance
+            // even though the committed receipt could be looked up.
+            (AdapterResponse::Published(r), Some("wrong_receipt")) => r.plan_id.clear(),
+            _ => {}
+        }
+        Ok(response)
     })()
     .unwrap_or_else(|error| {
         // Keep driver messages, SQL text, configuration and paths local.
@@ -88,9 +102,48 @@ impl Settings {
         Ok(())
     }
 
+    fn recover(&self, lookup: RecoveryRequest) -> Result<AdapterResponse> {
+        if lookup.version != VERSION || lookup.scope != self.scope || lookup.dialect != "sqlite" {
+            return Err("refresh: SQLite recovery version, scope or dialect mismatch".into());
+        }
+        // No initialization, source connection, or current head required.
+        // Both records are from the same commit, even if the target has
+        // since advanced or switched generations.
+        let missing = "refresh: no committed run for the requested plan";
+        if !self.path.try_exists()? {
+            return Err(missing.into());
+        }
+        let db =
+            Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.execute_batch("PRAGMA trusted_schema = OFF")?;
+        if !storage::exists(&db, "main", "_tq_runs")? {
+            return Err(missing.into());
+        }
+        let (plan, receipt): (String, String) = db
+            .query_row(
+                "SELECT plan, receipt FROM main._tq_runs WHERE plan_id=?",
+                [&lookup.plan_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(missing)?;
+        let plan = serde_json::from_str(&plan)?;
+        let receipt = serde_json::from_str(&receipt)?;
+        lookup
+            .accept(&plan, &receipt)
+            .map_err(|_| "refresh: saved plan or receipt does not match the requested run")?;
+        Ok(AdapterResponse::Recovered {
+            plan: Box::new(plan),
+            receipt,
+        })
+    }
+
     fn run(&self, request: AdapterRequest) -> Result<AdapterResponse> {
-        let execute = matches!(request, AdapterRequest::Execute(_));
-        let (AdapterRequest::Discover(plan) | AdapterRequest::Execute(plan)) = request;
+        let (plan, execute) = match request {
+            AdapterRequest::Discover(plan) => (plan, false),
+            AdapterRequest::Execute(plan) => (plan, true),
+            AdapterRequest::Recover(lookup) => return self.recover(lookup),
+        };
         plan.validate()?;
         if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
             return Err("refresh: SQLite scope or dialect mismatch".into());
@@ -182,7 +235,6 @@ impl Settings {
         self.fail_at("before_commit")?;
         plan.check_freshness(now()?.as_secs())?;
         tx.commit()?;
-        self.fail_at("after_commit")?;
         Ok(AdapterResponse::Published(receipt))
     }
 

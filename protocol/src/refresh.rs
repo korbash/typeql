@@ -1,5 +1,5 @@
 //! Versioned exchange between the planner and a consumer-owned executor.
-//! A discover request is read-only. Execution requires a second, bound plan.
+//! Discovery and recovery are read-only. Execution requires a bound plan.
 //! Timestamps are Unix seconds and durations are seconds. Rows, keys and
 //! credentials stay with the executor.
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ pub fn fingerprint(value: &impl Serialize) -> String {
 pub enum AdapterRequest {
     Discover(RefreshPlan),
     Execute(RefreshPlan),
+    Recover(RecoveryRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -25,7 +26,39 @@ pub enum AdapterRequest {
 pub enum AdapterResponse {
     Discovered(Discovery),
     Published(RefreshReceipt),
+    Recovered {
+        plan: Box<RefreshPlan>,
+        receipt: RefreshReceipt,
+    },
     Error(String),
+}
+
+/// Look up a committed run by its bound ID. There is deliberately no
+/// execution payload and no option to fall back to the current head.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRequest {
+    pub version: u32,
+    pub plan_id: String,
+    pub target: String,
+    pub scope: AccessScope,
+    pub dialect: String,
+}
+
+impl RecoveryRequest {
+    /// Validate the original plan against the caller's ID before trusting
+    /// its pins, predecessor, definition or receipt. No new discovery.
+    pub fn accept(&self, plan: &RefreshPlan, receipt: &RefreshReceipt) -> Result<(), String> {
+        if self.version != VERSION
+            || self.plan_id != plan.plan_id
+            || self.target != plan.request.target
+            || Some(&self.scope) != plan.request.scope.as_ref()
+            || self.dialect != plan.request.dialect
+        {
+            return Err("refresh recovery does not match the requested run".into());
+        }
+        plan.accept(receipt)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

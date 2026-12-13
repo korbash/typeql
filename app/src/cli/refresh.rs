@@ -14,8 +14,8 @@ use std::{
 };
 use typeql_protocol::refresh::{AccessScope, Action, RefreshPlan, RefreshReceipt, RefreshRequest};
 
-pub const REFRESH_USAGE: &str =
-    "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)";
+pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
+    usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID --run EXEC --scope FILE";
 
 #[derive(Debug)]
 struct Options<'a> {
@@ -23,6 +23,7 @@ struct Options<'a> {
     preview: bool,
     full: bool,
     reset: bool,
+    recover: Option<&'a str>,
     adapter: Option<(&'a Path, &'a Path)>,
 }
 
@@ -37,16 +38,27 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
         })
         .ok_or(REFRESH_USAGE)?;
     let (mut preview, mut full, mut reset) = (false, false, false);
+    let mut recover = None;
     let (mut program, mut scope) = (None, None);
     while let Some(flag) = args.next() {
         match flag {
             "--plan" if !preview => preview = true,
             "--full" if !full && !reset => full = true,
             "--reset" if !reset && !full => reset = true,
+            "--recover" if recover.is_none() => {
+                let id = value(&mut args, flag)?;
+                if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return Err("--recover requires a complete refresh plan ID".into());
+                }
+                recover = Some(id);
+            }
             "--run" if program.is_none() => program = Some(Path::new(value(&mut args, flag)?)),
             "--scope" if scope.is_none() => scope = Some(Path::new(value(&mut args, flag)?)),
             _ => return Err(REFRESH_USAGE.into()),
         }
+    }
+    if recover.is_some() && (preview || full || reset) {
+        return Err(REFRESH_USAGE.into());
     }
     let adapter = match (program, scope) {
         (None, None) if preview => None,
@@ -58,6 +70,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
         preview,
         full,
         reset,
+        recover,
         adapter,
     })
 }
@@ -155,19 +168,26 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
             .transpose()?,
         discovery: None,
     };
-    let model = ModelBuilder::shared(workspace)?;
     let mut elapsed = Duration::ZERO;
     let program = options.adapter.map(|(program, _)| program);
-    let plan = prepare(request, program, |request, base_only| {
-        let start = Instant::now();
-        let result = saved_plan(&model, request, base_only);
-        elapsed += start.elapsed();
-        result
-    })?;
-    let receipt = program
-        .filter(|_| !options.preview && plan.action.executable())
-        .map(|program| refresh_runner::execute(program, &plan))
-        .transpose()?;
+    let (plan, receipt) = if let Some(id) = options.recover {
+        // Historical results belong to the original model and input cut.
+        let (plan, receipt) = refresh_runner::recover(program.ok_or(REFRESH_USAGE)?, &request, id)?;
+        (plan, Some(receipt))
+    } else {
+        let model = ModelBuilder::shared(workspace)?;
+        let plan = prepare(request, program, |request, base_only| {
+            let start = Instant::now();
+            let result = saved_plan(&model, request, base_only);
+            elapsed += start.elapsed();
+            result
+        })?;
+        let receipt = program
+            .filter(|_| !options.preview && plan.action.executable())
+            .map(|program| refresh_runner::execute(program, &plan))
+            .transpose()?;
+        (plan, receipt)
+    };
     let success = options.preview || receipt.is_some();
     let report = Report {
         plan,
@@ -210,6 +230,27 @@ mod tests {
                 .map(String::from)
                 .collect::<Vec<_>>();
             assert!(parse(&args).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn recovery_is_a_separate_read_only_operation() {
+        let id = "a".repeat(64);
+        let mut args = ["dwh.T", "--recover", &id].map(String::from).to_vec();
+        assert!(parse(&args).is_err());
+        args.extend(["--run", "a", "--scope", "s"].map(String::from));
+        assert_eq!(parse(&args).unwrap().recover, Some(id.as_str()));
+        for flag in ["--full", "--reset", "--plan", "--recover"] {
+            let mut invalid = args.clone();
+            invalid.push(flag.to_owned());
+            if flag == "--recover" {
+                invalid.push(id.clone());
+            }
+            assert!(parse(&invalid).is_err(), "{flag}");
+        }
+        for invalid in ["short".to_owned(), "x".repeat(64), "0".repeat(65)] {
+            args[2] = invalid;
+            assert!(parse(&args).is_err());
         }
     }
 
