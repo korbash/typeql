@@ -187,6 +187,30 @@ fn one(alias: &str) -> Sql {
     Sql::binary(Operator::Equal, cardinality(alias), Sql::int(1), false)
 }
 
+/// Match observed counts by typed identity. With no keys the aggregate
+/// always returns a row, so a count of zero marks an absent Unit.
+fn observed_group(right: RelationRef, keys: Vec<Sql>) -> (JoinClause, Sql) {
+    if keys.is_empty() {
+        return (
+            JoinClause::Cross(From::aliased(right, "a")),
+            Sql::binary(Operator::Equal, cardinality("a"), Sql::int(0), false),
+        );
+    }
+    let join = JoinClause::keys(
+        right,
+        "a",
+        keys.into_iter()
+            .enumerate()
+            .map(|(i, probe)| JoinKey {
+                probe,
+                column: key_name(i),
+                null_safe: true,
+            })
+            .collect(),
+    );
+    (join, cardinality("a").is_null(false))
+}
+
 fn stored(rows: &Rows, alias: &str) -> Result<Sql> {
     Ok(Sql::column(
         alias,
@@ -228,37 +252,18 @@ fn checked_values(
         .enumerate()
         .map(|(i, (_, kind))| Sql::column("e", &key_name(i), *kind, true))
         .collect::<Vec<_>>();
+    let mut cols = labeled(&keys);
+    let (join, absent) = observed_group(right, keys);
     let eligible = if let Some(value) = missing {
-        let absent = if keys.is_empty() {
-            Sql::binary(Operator::Equal, cardinality("a"), Sql::int(0), false)
-        } else {
-            cardinality("a").is_null(false)
-        };
         found = Sql::case([(absent.clone(), value)], found);
         Sql::predicates(false, true, [absent, one("a")])
     } else {
         one("a")
     };
-    let mut cols = labeled(&keys);
     cols.push(wanted.clone().aliased("expected_value"));
     cols.push(found.clone().aliased("actual_value"));
     let mut query = select(&left, "e", cols);
-    query.joins.push(if keys.is_empty() {
-        JoinClause::Cross(From::aliased(right, "a"))
-    } else {
-        JoinClause::keys(
-            right,
-            "a",
-            keys.into_iter()
-                .enumerate()
-                .map(|(i, probe)| JoinKey {
-                    probe,
-                    column: key_name(i),
-                    null_safe: true,
-                })
-                .collect(),
-        )
-    });
+    query.joins.push(join);
     query.clauses.push(Clause::Where(vec![
         one("e"),
         eligible,
@@ -284,6 +289,51 @@ pub(in crate::sql) fn render(ctes: &mut Ctes, violations: Query) -> Result<(Stri
 pub(crate) enum Comparison<'a> {
     Reference { probe: &'a str, target_key: CellId },
     Coverage,
+    AbsentWhen(&'a FactCheck),
+}
+
+/// Physical rows, including duplicates, have their own check. Here only
+/// missing rows count. The left input supplies each key; *every* physical
+/// column of the missing row is NULL before evaluating either equation.
+fn absent_when(
+    store: &Store,
+    ctes: &mut Ctes,
+    table: &TestRelation<'_>,
+    observed: &Rows,
+    expected: &Rows,
+    check: &FactCheck,
+) -> Result<Query> {
+    observed.compatible(expected)?;
+    let keys = observed.keys_at("s");
+    let mut projection = labeled(&keys);
+    projection.push(count().aliased("multiplicity"));
+    let right = cte(
+        ctes,
+        grouped(select(&observed.source, "s", projection), keys),
+    );
+    let keys = expected.keys_at("e");
+    let projection = if keys.is_empty() {
+        vec![Sql::int(1).aliased("VIOLATION")]
+    } else {
+        keys.iter()
+            .zip(&table.key)
+            .map(|(key, name)| key.clone().aliased(name))
+            .collect()
+    };
+    let mut query = select(&expected.source, "e", projection);
+    let (join, missing) = observed_group(right, keys);
+    query.joins.push(join);
+    let bad = check.violation(store, |name| {
+        let declared = table.columns.get(name).ok_or_else(|| {
+            CoreError::Internal(format!("missing optional condition input {name}"))
+        })?;
+        let (carrier, _) = untrusted_type(declared)?;
+        Ok(crate::sql::scalar::typed_null(PhysicalType::logical(
+            &carrier,
+        )?))
+    })?;
+    query.clauses.push(Clause::Where(vec![missing, bad]));
+    Ok(query.query())
 }
 
 pub(in crate::sql) fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
@@ -596,12 +646,27 @@ pub(crate) fn compile(
                     scope::comparison(previous, &mut ctes, &mut actual, &mut image, &[], true)?;
                     reference(&actual, &image)?
                 }
-                Comparison::Coverage => {
-                    let optional = actual.representation.optional;
-                    let (mut actual, _) = input(actual, None, None, &[])?;
+                Comparison::Coverage | Comparison::AbsentWhen(_) => {
+                    let (mut observed, _) = input(actual, None, None, &[])?;
                     let (mut expected, _) = input(expected, None, None, filters)?;
-                    scope::comparison(previous, &mut ctes, &mut actual, &mut expected, &[], false)?;
-                    coverage(&mut ctes, &actual, &expected, optional)?
+                    scope::comparison(
+                        previous,
+                        &mut ctes,
+                        &mut observed,
+                        &mut expected,
+                        &[],
+                        false,
+                    )?;
+                    if let Comparison::AbsentWhen(check) = comparison {
+                        absent_when(store, &mut ctes, actual, &observed, &expected, check)?
+                    } else {
+                        coverage(
+                            &mut ctes,
+                            &observed,
+                            &expected,
+                            actual.representation.optional,
+                        )?
+                    }
                 }
             };
             render(&mut ctes, violations)

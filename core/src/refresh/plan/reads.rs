@@ -92,7 +92,14 @@ impl Planner<'_> {
             }
             if selected.len() == scans.len() {
                 let mut equations = Vec::new();
-                for (scan, demand) in scans {
+                for (scan, mut demand) in scans {
+                    if let Some(columns) = &mut demand {
+                        refresh_reads::include_when_arguments(
+                            self.store,
+                            &self.tables.writer(&scan)?.representation,
+                            columns,
+                        )?;
+                    }
                     equations.extend(self.tables.read_equations(
                         self.store,
                         &scan,

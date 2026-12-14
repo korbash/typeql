@@ -69,11 +69,14 @@ fn stage(raw: &Path, base: &Path) -> Result<Connection> {
     db.execute_batch(&format!(
         "CREATE TEMP VIEW {} AS SELECT BUYER_ID,TOTAL,DEALS FROM dwh.BUYER_TOTALS;
          CREATE TEMP TABLE {before} AS
-            SELECT ID,BUYER_ID,AMOUNT,STATUS FROM raw.DEALS WHERE _batch_id=1;
+            SELECT d.ID,d.BUYER_ID,d.AMOUNT,d.STATUS,d.VERSION,
+                   strftime('%Y-%m-%dT%H:%M:%S.000000000Z',b.published_at,'unixepoch') AS INGESTED_AT
+              FROM raw.DEALS d JOIN raw.BATCHES b ON b.source='raw.DEALS' AND b.batch_id=d._batch_id
+             WHERE d._batch_id=1;
          CREATE TEMP TABLE {} AS
             SELECT ID FROM (SELECT * FROM {before}
-                EXCEPT SELECT ID,BUYER_ID,AMOUNT,STATUS FROM dwh.DEALS);
-         CREATE TEMP VIEW {} AS SELECT ID FROM dwh.USERS;
+                EXCEPT SELECT ID,BUYER_ID,AMOUNT,STATUS,VERSION,INGESTED_AT FROM dwh.DEALS);
+         CREATE TEMP VIEW {} AS SELECT ID,VERSION,INGESTED_AT FROM dwh.USERS;
          CREATE TEMP TABLE {} (ID);",
         Stage::Old.name(),
         Stage::Changed(&input("DEALS")).name(),

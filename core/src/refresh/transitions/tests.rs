@@ -126,6 +126,18 @@ impl Model {
     }
 
     fn field(&mut self, domain: CellId, name: &str, ty: CellId) -> Result<CellId> {
+        self.field_when(domain, name, ty, None)
+    }
+
+    fn field_when(
+        &mut self,
+        domain: CellId,
+        name: &str,
+        ty: CellId,
+        condition: Option<CellId>,
+    ) -> Result<CellId> {
+        let mut inputs = vec![domain, ty];
+        inputs.extend(condition);
         self.put(
             Operation::SourceField {
                 key: MetricDeclKey {
@@ -136,7 +148,7 @@ impl Model {
                 fixture_identity: false,
                 unique: name == "id",
             },
-            &[domain, ty],
+            &inputs,
         )
     }
 
@@ -196,9 +208,59 @@ impl Model {
                 },
                 mutable,
                 allow_delete: false,
+                on_schema_change: Default::default(),
             }),
         })
     }
+}
+
+#[test]
+fn a_fixed_slot_still_depends_on_each_condition_argument() -> Result<()> {
+    let mut m = Model::new()?;
+    let number = m.put(
+        Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
+        &[],
+    )?;
+    let deal = m.dimension("Deal")?;
+    let id = m.field(deal, "id", number)?;
+    let version = m.field(deal, "version", number)?;
+    let read = m.put(Operation::Member(Default::default()), &[deal, version])?;
+    let condition = m.call(Method::Gt, &[read], Argument::Scalar(1.into()))?;
+    let discount = m.field_when(deal, "discount", number, Some(condition))?;
+    let property = m.put(Operation::Member(Default::default()), &[deal, discount])?;
+    let user = m.dimension("User")?;
+    let user_id = m.field(user, "id", number)?;
+    let buyer = m.field_when(deal, "buyer", user, Some(condition))?;
+    let encoded = m.put(Operation::Member(Default::default()), &[buyer, user_id])?;
+    let mut deals = m.table(
+        "DEALS",
+        deal,
+        &[
+            ("ID", id),
+            ("VERSION", version),
+            ("DISCOUNT", discount),
+            ("BUYER_ID", encoded),
+        ],
+        [("VERSION".into(), Mutation::Any)].into(),
+    )?;
+    let mut analysis = Analysis::new(&m.store, [(&deals, false)])?;
+    for cell in [discount, property, encoded] {
+        let proof = analysis.prove(cell, deal)?;
+        assert!(proof.changed);
+        assert!(proof
+            .reasons
+            .iter()
+            .any(|reason| matches!(reason, Reason::Column { column, .. } if column == "VERSION")));
+    }
+    let Fill::Changes(contract) = &mut deals.fill else {
+        unreachable!()
+    };
+    contract.mutable.clear();
+    let mut immutable = Analysis::new(&m.store, [(&deals, false)])?;
+    for cell in [property, encoded] {
+        assert!(!immutable.prove(cell, deal)?.changed);
+    }
+    Ok(())
 }
 
 #[test]

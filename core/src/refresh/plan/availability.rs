@@ -84,7 +84,7 @@ impl Tables {
             return Err(format!("{scan}: no published version").into());
         }
         let table = self.writer(&scan)?;
-        let expected = match table.representation.fill {
+        let mut expected = match table.representation.fill {
             Fill::Changes(_) => self.source_definition(store, table, dialect)?,
             Fill::Refresh(_) => {
                 let mut expected = table.resolve(store)?.definition;
@@ -95,6 +95,16 @@ impl Tables {
                 return Err(format!("{scan}: managed input has no matching writer").into())
             }
         };
+        // A legacy receipt can still certify this exact calculation. Only
+        // a future change of population needs the additional key proof.
+        if applied.definition.key_proof.is_none() {
+            expected.key_proof = None;
+        }
+        // The next raw format is checked at ingestion. An accepted slice
+        // remains a valid input under either admission policy.
+        if expected.input.is_some() {
+            expected.on_schema_change = applied.definition.on_schema_change;
+        }
         if expected != applied.definition
             && (expected.input.is_some()
                 || applied.definition.input.is_some()

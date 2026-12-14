@@ -104,15 +104,21 @@ impl Schema<'_> {
                 equal(kind, Sql::text("integer")),
                 Sql::in_list(value, [Sql::int(0), Sql::int(1)], true),
             ]),
-            P::Decimal | P::Double => {
-                Sql::in_list(kind, [Sql::text("integer"), Sql::text("real")], true)
-            }
+            P::Decimal | P::Double => and([
+                Sql::in_list(kind, [Sql::text("integer"), Sql::text("real")], true),
+                // SQLite stores infinity as REAL. Subtraction is exact for
+                // all finite inputs, including i64::MIN, and NULL for ±Inf.
+                equal(
+                    Sql::binary(Operator::Subtract, &value, &value, true),
+                    Sql::int(0),
+                ),
+            ]),
             P::Text | P::Date | P::Timestamp | P::Time => equal(kind, Sql::text("text")),
             P::Variant => Sql::bool(false),
         }
     }
 
-    pub(super) fn values(&self, batch: Option<&Batch>) -> Query {
+    pub(super) fn values(&self, batch: Option<&Batch>) -> Result<Query> {
         let mut problems = Vec::new();
         let mut output = Vec::new();
         let update = if let Some(batch) = batch {
@@ -171,7 +177,42 @@ impl Schema<'_> {
                 ));
             }
         }
-        violation(
+        if let Some(source) = &self.source {
+            for &(a, b) in &source.duplicates {
+                let (left, right) = (&self.fields[a], &self.fields[b]);
+                let mismatch = different(left.read("d"), right.read("d"));
+                problems.push((
+                    if left.key && right.key {
+                        mismatch
+                    } else {
+                        and([update.clone(), mismatch])
+                    },
+                    Sql::text(format!(
+                        "inconsistent bindings for {} and {}",
+                        left.name, right.name
+                    )),
+                ));
+            }
+            // Read the original slots even outside the applicability set.
+            // A delete ignores non-key data, including any conversions
+            // needed to evaluate applicability.
+            let violations = fact_predicate::violations(source.store, &source.rows, |name| {
+                self.fields
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.read("d"))
+                    .ok_or_else(|| format!("unbound fact column {name}").into())
+            })?;
+            for (bad, message) in violations {
+                let active = if batch.is_some_and(|b| b.kind == BatchKind::Delta) {
+                    choose(update.clone(), bad, Sql::bool(false))
+                } else {
+                    bad
+                };
+                problems.push((active, Sql::text(message)));
+            }
+        }
+        Ok(violation(
             read(
                 if batch.is_some() {
                     "delivery"
@@ -182,16 +223,14 @@ impl Schema<'_> {
                 output,
             ),
             problems,
-        )
+        ))
     }
 
-    pub(super) fn transitions(&self, batch: &Batch) -> Result<Option<Query>> {
-        // A snapshot cannot tell a continuous row from a delete followed by
-        // a new presence of the same key. Via absence every admitted state
-        // is reachable. The value, key and reference checks are independent.
-        if self.contract.allow_delete && batch.kind == BatchKind::Snapshot {
-            return Ok(None);
-        }
+    pub(super) fn transitions(
+        &self,
+        batch: &Batch,
+        previous: Option<&Previous<'_>>,
+    ) -> Result<Option<Query>> {
         let was = col("p", "was", P::Bool);
         let is = col("p", "present", P::Bool);
         let mut output = vec![
@@ -208,12 +247,12 @@ impl Schema<'_> {
             ));
         }
         let common = and([was, is]);
-        for f in &self.fields {
+        for f in self.paired(previous) {
             let old = col("p", &f.previous(), f.carrier);
             let new = f.read("p");
             output.push(old.clone().aliased(&format!("old_{}", f.name)));
             output.push(new.clone().aliased(&format!("new_{}", f.name)));
-            if f.key {
+            if previous.map_or(f.key, |p| p.is_key(f.name)) {
                 continue;
             }
             let changed = and([common.clone(), different(old.clone(), new.clone())]);

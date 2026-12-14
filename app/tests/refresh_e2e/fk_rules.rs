@@ -150,9 +150,13 @@ fn an_uninitialized_source_has_no_ordinary_witness_under_another_spelling() {
 shop.Account = tq.dimension()
 local Account = shop.Account
 Account:declare("id",tq.Integer,{{inverse=true}})
+Account:declare("version", tq.Integer)
+Account:declare("ingested_at", tq.Time)
 local accounts=Account:materialized_as{{database="dwh",table="U",
     changes={{input={{database="raw",table="U"}}}}}}
 accounts.ID=Account.id
+accounts.VERSION = Account.version
+accounts.INGESTED_AT = Account.ingested_at
 dwh.ACCOUNTS=accounts
 local users=User:materialized_as{{database="dwh",table="u"}}
 users.ID ={after}"#

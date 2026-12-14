@@ -653,6 +653,7 @@ builtins! {
         AddSeconds => "add_elapsed_seconds", "Time", 2, 2, ScalarOp::AddSeconds;
         AddMonths => "add_calendar_months", "Time", 2, 2, ScalarOp::AddMonths;
         ElapsedSeconds => "elapsed_seconds", "Number", 2, 2, ScalarOp::ElapsedSeconds;
+        IsInteger => "is_integer", "Bool", 1, 1, ScalarOp::Function;
     }
 }
 
@@ -661,6 +662,16 @@ impl ScalarCall {
         let (_, carrier, minimum, maximum) = self.signature();
         (carrier, minimum, maximum)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn integer_test_is_internal_to_membership() {
+    assert!(matches!(
+        ScalarCall::from_name("is_integer"),
+        Some(ScalarCall::IsInteger)
+    ));
+    assert!(Method::from_name("is_integer").is_none());
 }
 
 #[cfg(test)]

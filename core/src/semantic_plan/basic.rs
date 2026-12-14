@@ -32,8 +32,11 @@ pub(crate) fn method(
         return None;
     };
     let operation = match method {
-        BasicMethod::Operation(Operation::Call(ScalarCall::CastBoolean)) if kind == Kind::String =>
-            Operation::Call(ScalarCall::ParseBoolean),
+        BasicMethod::Operation(Operation::Call(ScalarCall::CastBoolean))
+            if kind == Kind::String =>
+        {
+            Operation::Call(ScalarCall::ParseBoolean)
+        }
         BasicMethod::Operation(operation) => operation,
         BasicMethod::Contains if kind == Kind::String => Operation::Call(ScalarCall::Contains),
         BasicMethod::ToString if argument_count == 0 => Operation::Call(if kind == Kind::Number {
@@ -88,10 +91,10 @@ pub(crate) struct Public {
     pub method: Verb,
     pub precision: Option<f64>,
 }
-fn kind(m: &Input, accepted: Kind, name: &str) -> Result<()> {
+fn kind(m: &Input, accepted: &[Kind], name: &str) -> Result<()> {
     crate::metrics::require_scalar(m.value.shape, name)?;
     let actual = m.value.dtype.storage_kind()?;
-    crate::metrics::require_kind(actual, &[accepted], &m.value.dtype, name)
+    crate::metrics::require_kind(actual, accepted, &m.value.dtype, name)
 }
 pub(crate) fn apply(
     operation: &Operation,
@@ -140,14 +143,7 @@ pub(crate) fn apply(
                 return Err(format!("{name} expects two arguments").into());
             }
             let (condition, yes, no) = (&receiver, &arguments[0], &arguments[1]);
-            crate::metrics::require_scalar(condition.value.shape, name)?;
-            let condition_kind = condition.value.dtype.storage_kind()?;
-            crate::metrics::require_kind(
-                condition_kind,
-                &[Kind::Boolean, Kind::Null],
-                &condition.value.dtype,
-                name,
-            )?;
+            kind(condition, &[Kind::Boolean, Kind::Null], name)?;
             for branch in [yes, no] {
                 crate::metrics::require_scalar(branch.value.shape, name)?;
             }
@@ -218,7 +214,7 @@ pub(crate) fn apply(
         }
         Unary(operator) => match operator {
             Operator::Subtract => {
-                kind(&receiver, Kind::Number, "unary -")?;
+                kind(&receiver, &[Kind::Number], "unary -")?;
                 returns = if crate::temporal::is_temporal(&receiver.value.value_type, types)? {
                     receiver.value.value_type.clone()
                 } else {
@@ -234,7 +230,7 @@ pub(crate) fn apply(
                 };
             }
             Operator::Not => {
-                kind(&receiver, Kind::Boolean, "not")?;
+                kind(&receiver, &[Kind::Boolean], "not")?;
                 returns = types.require("Bool")?.clone();
                 if let Some(value) = truth(&receiver, types)? {
                     returns = returns.literal(&(!value).into())?;
@@ -243,26 +239,10 @@ pub(crate) fn apply(
             _ => return Err("invalid unary operator".into()),
         },
         Boolean(operator) => {
-            kind(&receiver, Kind::Boolean, name)?;
+            kind(&receiver, &[Kind::Boolean, Kind::Null], name)?;
             let b = arguments.first().ok_or("missing boolean operand")?;
-            kind(b, Kind::Boolean, name)?;
-            if !matches!(operator, Operator::And | Operator::Or) {
-                return Err("invalid boolean operator".into());
-            }
-            returns = types.require("Bool")?.clone();
-            // `false and x` is false and `true or x` is true for every x.
-            let absorbing = *operator == Operator::Or;
-            let (left, right) = (truth(&receiver, types)?, truth(b, types)?);
-            let value = if left == Some(absorbing) || right == Some(absorbing) {
-                Some(absorbing)
-            } else if left == Some(!absorbing) && right == Some(!absorbing) {
-                Some(!absorbing)
-            } else {
-                None
-            };
-            if let Some(value) = value {
-                returns = returns.literal(&value.into())?;
-            }
+            kind(b, &[Kind::Boolean, Kind::Null], name)?;
+            (returns, nullable) = boolean_result(*operator, &receiver, b, types)?;
         }
         Call(function) => {
             let (name, result, min, max) = function.signature();
@@ -284,7 +264,11 @@ pub(crate) fn apply(
             // The text of an integer is a string that parses as an integer
             // (`tq.String(tq.Integer)`): no other text literal equals it.
             if matches!(function, ScalarCall::CastString | ScalarCall::NumberText)
-                && receiver.value.dtype.without_null(types.require("Null")?)?.subtype(types.require("Integer")?)?
+                && receiver
+                    .value
+                    .dtype
+                    .without_null(types.require("Null")?)?
+                    .subtype(types.require("Integer")?)?
             {
                 returns = crate::sets::TextParser::Integer.refinement();
             }
@@ -429,7 +413,46 @@ fn equality(left: &Input, right: &Input, types: &crate::temporal::Types) -> Resu
 fn truth(input: &Input, types: &crate::temporal::Types) -> Result<Option<bool>> {
     let null = types.require("Null")?;
     let value = exact(input).without_null(null)?;
-    Ok(value.single_literal().and_then(|(_, value)| value.as_bool()))
+    Ok(value
+        .single_literal()
+        .and_then(|(_, value)| value.as_bool()))
+}
+
+/// AND and OR use three-valued logic. An operand narrowed to Null in a
+/// reachable CASE still allows the other operand to decide the result.
+fn boolean_result(
+    operator: Operator,
+    a: &Input,
+    b: &Input,
+    types: &crate::temporal::Types,
+) -> Result<(Type, bool)> {
+    let absorbing = match operator {
+        Operator::And => false,
+        Operator::Or => true,
+        _ => return Err("invalid boolean operator".into()),
+    };
+    let boolean = types.require("Bool")?;
+    let null = types.require("Null")?;
+    for (input, peer) in [(a, b), (b, a)] {
+        if exact(input) == null {
+            // Only FALSE AND NULL and TRUE OR NULL have a non-null result.
+            let decisive = boolean.literal(&absorbing.into())?;
+            if exact(peer).disjoint(&decisive)? {
+                return Ok((null.clone(), true));
+            }
+            let nullable = peer.value.nullable || !exact(peer).subtype(&decisive)?;
+            return Ok((decisive, nullable));
+        }
+    }
+    let (left, right) = (truth(a, types)?, truth(b, types)?);
+    let result = if left == Some(absorbing) || right == Some(absorbing) {
+        boolean.literal(&absorbing.into())?
+    } else if left == Some(!absorbing) && right == Some(!absorbing) {
+        boolean.literal(&(!absorbing).into())?
+    } else {
+        boolean.clone()
+    };
+    Ok((result, a.value.nullable || b.value.nullable))
 }
 
 #[cfg(test)]
@@ -461,6 +484,57 @@ mod tests {
             literal_value: Datum::Null,
         }
     }
+    #[test]
+    fn boolean_operands_accept_exact_null_on_either_side_and_keep_the_decisive_value() -> Result<()>
+    {
+        use crate::semantic_plan::identity::BuiltinKind::*;
+        let types: crate::temporal::Types = [Bool, Null]
+            .into_iter()
+            .map(|kind| (kind.name().into(), Type::builtin(kind)))
+            .collect();
+        let truth_type = |value: Option<bool>| match value {
+            Some(value) => types["Bool"].literal(&value.into()),
+            None => Ok(types["Null"].clone()),
+        };
+        let operand = |value: Option<bool>| -> Result<In> {
+            let mut item = input("operand", "boolean", "Row");
+            item.value.nullable = value.is_none();
+            item.value.dtype = truth_type(value)?;
+            item.value.value_type = item.value.dtype.clone();
+            Ok(item)
+        };
+        let (f, t, n) = (Some(false), Some(true), None);
+        for (operator, rows, decisive) in [
+            (Operator::And, [[f, f, f], [f, t, n], [f, n, n]], f),
+            (Operator::Or, [[f, t, n], [t, t, t], [n, t, n]], t),
+        ] {
+            let operation = Operation::Boolean(operator);
+            let run = |left, right| apply(&operation, left, vec![right], &types, None);
+            for (a, row) in [f, t, n].into_iter().zip(rows) {
+                for (b, expected) in [f, t, n].into_iter().zip(row) {
+                    let result = run(operand(a)?, operand(b)?)?;
+                    assert_eq!(
+                        result.returns,
+                        truth_type(expected)?,
+                        "{a:?} {operator:?} {b:?}"
+                    );
+                    assert_eq!(result.nullable, expected.is_none());
+                }
+            }
+            // A nullable singleton may still be absent, even when its
+            // non-null value would decide the entire operation.
+            let mut optional = operand(decisive)?;
+            optional.value.nullable = true;
+            optional.value.value_type = optional.value.dtype.union(&types["Null"])?;
+            let result = run(optional, operand(n)?)?;
+            assert_eq!(result.returns, truth_type(decisive)?);
+            assert!(result.nullable);
+            assert!(run(operand(n)?, input("number", "number", "Row")).is_err());
+            assert!(run(input("number", "number", "Row"), operand(n)?).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn comparisons_distinguish_literal_nil_and_validate_sources() {
         use crate::semantic_plan::identity::BuiltinKind::*;

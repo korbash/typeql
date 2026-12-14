@@ -2,6 +2,8 @@ use super::identity_tests::{append_fixture, reference};
 use super::*;
 use crate::formula::ExpressionKind;
 
+mod facts;
+
 /// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`
 /// with `columns`, as Lua sends the publication of a local table.
 fn table_records(table: &str, columns: Value) -> Vec<Value> {
@@ -43,10 +45,16 @@ fn published_changes_are_canonical_and_survive_the_physical_codec() -> Result<()
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:status","domain":"@typeql:d","name":"status",
             "returns":"string"}),
+        json!({"kind":"field","ref":"@typeql:v","domain":"@typeql:d","name":"version",
+            "returns":"integer"}),
+        json!({"kind":"field","ref":"@typeql:arrival","domain":"@typeql:d","name":"ingested_at",
+            "returns":"time"}),
     ];
     let mut table = table_with_key("Deals", json!([
         {"name":"ID","value":{"reference":"@typeql:id"}},
         {"name":"Status","value":{"reference":"@typeql:status"}},
+        {"name":"Revision","value":{"reference":"@typeql:v"}},
+        {"name":"Arrival","value":{"reference":"@typeql:arrival"}},
     ]), json!({"n:1":{"value":"ID"}}));
     table[1]["table"]["storage"]["entries"]["s:changes"] = json!({"kind":"table","entries":{
         "s:input":{"kind":"table","entries":{"s:database":{"value":"raw"},"s:table":{"value":"Deals"}}},
@@ -70,6 +78,7 @@ fn published_changes_are_canonical_and_survive_the_physical_codec() -> Result<()
         assert_eq!(table.fill, Fill::Changes(Changes {
             input: Address {database:"raw".into(), table:"Deals".into()},
             allow_delete: false,
+            on_schema_change: Default::default(),
             mutable: BTreeMap::from([("Status".into(), Mutation::Graph(BTreeMap::from([
                 ("paid".into(), BTreeSet::new()),
                 ("pending".into(), BTreeSet::from(["paid".into()])),

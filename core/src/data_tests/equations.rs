@@ -1,6 +1,6 @@
 //! An equation is independent of every other slot that reads none of its
 //! physical inputs. A second label for the same column is not evidence.
-use super::{fingerprint, origin, untrusted_type, ReadAs, Result, TestRelation};
+use super::{fingerprint, origin, untrusted_type, BuiltinKind, ReadAs, Result, TestRelation, Type};
 use crate::{
     lua_boundary::DeclarationLocation,
     statistics::{Check, CheckKind, Evidence, Unit},
@@ -61,7 +61,10 @@ impl TestRelation<'_> {
     /// The physical inputs must remain comparable even when their logical
     /// promises fail. Reject display encodings of facts, tuples and variants.
     pub(crate) fn scalar(&self, slot: &Equation) -> Result<bool> {
-        if untrusted_type(&slot.result)?.1 != ReadAs::Carrier {
+        // A direct column can have a scalar carrier even when the current
+        // population proves that its only legal value is NULL.
+        let null_column = slot.column.is_some() && slot.result == Type::builtin(BuiltinKind::Null);
+        if !null_column && untrusted_type(&slot.result)?.1 != ReadAs::Carrier {
             return Ok(false);
         }
         for column in &slot.columns {

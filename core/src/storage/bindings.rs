@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 mod lag;
 pub(crate) mod constraints;
 pub(crate) mod equations;
+pub(crate) mod fact;
 pub(crate) mod row_key;
 pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
@@ -1070,6 +1071,24 @@ pub(crate) fn physical_columns(store: &Store, representation: &Representation) -
     Ok(physical)
 }
 
+/// A conditional property (or the total key representing its value) keeps
+/// its declared carrier and nullability across changes in the population.
+/// The right-hand side can still narrow to T or even Null.
+pub(crate) fn physical_result(cell: CellId, fetch: &mut dyn ReadCells) -> Result<(Type, bool)> {
+    use crate::semantic_plan::{evaluation::set_type, identity::BuiltinKind};
+
+    if let Some(binding) = fact::conditional_binding(cell, fetch)? {
+        let carrier = fetch.source_cell(&binding.carrier)?;
+        let dtype = set_type(&carrier.result)?.union(&Type::builtin(BuiltinKind::Null))?;
+        return Ok((dtype, true));
+    }
+    let column = fetch.cell(&cell)?;
+    let Value::Metric(plan) = &column.result.value else {
+        return Err("a physical column must be a metric".into());
+    };
+    Ok((set_type(&column.result)?, plan.properties.nullable))
+}
+
 /// The declared type of a physical column: that of `t:row` (in an optional
 /// table without the added `| nil`) or the formula's.
 pub(crate) fn declared_type(store: &Store, cell: &CellId) -> Result<Type> {
@@ -1082,10 +1101,7 @@ pub(crate) fn declared_type(store: &Store, cell: &CellId) -> Result<Type> {
             }
         }
     }
-    match store.require_result(cell)?.r#type {
-        StaticType::Metric(dtype) => Ok(dtype.result),
-        _ => Err("a physical column must be a metric".into()),
-    }
+    Ok(physical_result(*cell, &mut store.fetch())?.0)
 }
 
 /// The expressions of the full bindings, by slot label.

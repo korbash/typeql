@@ -48,7 +48,7 @@ mod top;
 mod union;
 mod window;
 
-pub(crate) use declarations::is_base_declaration;
+pub(crate) use declarations::{is_base_declaration, set_type, when_fields};
 #[cfg(test)]
 pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};

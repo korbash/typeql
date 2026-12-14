@@ -1,6 +1,6 @@
 //! Reconstruct the prior input directly from published raw rows, then replay
 //! each candidate query. The full comparisons below do not use the adapter's log.
-use super::fixture::{rows, Case, Run};
+use super::fixture::{deliveries, rows, Case, Run, DEAL_COLUMNS, USER_COLUMNS};
 use rusqlite::Connection;
 use typeql_protocol::refresh::{Address, JobRole, Stage};
 
@@ -43,23 +43,24 @@ pub(super) fn stage(c: &Case, run: &Run) -> Connection {
     let buyers = Stage::Before(&users).name();
     let changed_buyers = Stage::Changed(&users).name();
     let old = Stage::Old.name();
+    let published = deliveries("raw", "DEALS");
     db.execute_batch(&format!(
-        "CREATE TEMP TABLE {buyers} AS SELECT ID FROM dwh.USERS;
+        "CREATE TEMP TABLE {buyers} AS SELECT {USER_COLUMNS} FROM dwh.USERS;
          CREATE TEMP TABLE {changed_buyers} (ID INTEGER);
          CREATE TEMP TABLE {before} AS
             WITH ranked AS (
                 SELECT d.*, ROW_NUMBER() OVER (
                     PARTITION BY ID ORDER BY _batch_id DESC, _seq DESC) AS priority
-                FROM raw.DEALS d JOIN raw.BATCHES b ON b.batch_id=d._batch_id
-                WHERE b.source='raw.DEALS' AND b.batch_id <= {cut} AND b.batch_id >= (
+                FROM ({published}) d
+                WHERE _batch_id <= {cut} AND _batch_id >= (
                     SELECT MAX(batch_id) FROM raw.BATCHES WHERE source='raw.DEALS'
                     AND kind='snapshot' AND batch_id <= {cut}))
-            SELECT ID,BUYER_ID,AMOUNT,STATUS FROM ranked WHERE priority=1 AND _op='update';
+            SELECT {DEAL_COLUMNS} FROM ranked WHERE priority=1 AND _op='update';
          CREATE TEMP TABLE {changed} AS
             SELECT ID FROM (SELECT * FROM {before}
-                EXCEPT SELECT ID,BUYER_ID,AMOUNT,STATUS FROM dwh.DEALS)
+                EXCEPT SELECT {DEAL_COLUMNS} FROM dwh.DEALS)
             UNION
-            SELECT ID FROM (SELECT ID,BUYER_ID,AMOUNT,STATUS FROM dwh.DEALS
+            SELECT ID FROM (SELECT {DEAL_COLUMNS} FROM dwh.DEALS
                 EXCEPT SELECT * FROM {before});
          CREATE TEMP TABLE {old} AS
             SELECT BUYER_ID,SUM(AMOUNT) AS TOTAL,COUNT(*) AS DEALS FROM {before}

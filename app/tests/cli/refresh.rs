@@ -8,6 +8,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
+use typeql_protocol::refresh::{InputSchema, SchemaColumn, SchemaField, SchemaRegistry};
 
 fn project() -> TempProject {
     let dir = TempProject::new("refresh contract");
@@ -22,11 +23,15 @@ tq.set_default_namespace(dwh)
 dwh.User = tq.dimension()
 local User = dwh.User
 User:declare("id", tq.Integer, {inverse = true})
+User:declare("version", tq.Integer)
+User:declare("ingested_at", tq.Time)
 local users = User:materialized_as {
     database = "dwh", table = "USERS",
     changes = {input = {database = "raw", table = "USERS"}},
 }
 users.ID = User.id
+users.VERSION = User.version
+users.INGESTED_AT = User.ingested_at
 dwh.USERS = users
 "#,
     )
@@ -88,6 +93,32 @@ const RUN: &[&str] = &[
     "scope.json",
 ];
 
+fn users_schema(plan: &Value) -> InputSchema {
+    InputSchema {
+        address: serde_json::from_value(plan["definition"]["input"].clone()).unwrap(),
+        columns: [
+            ("_batch_id", "INTEGER"),
+            ("_seq", "INTEGER"),
+            ("_op", "TEXT"),
+            ("ID", "INTEGER"),
+            ("VERSION", "INTEGER"),
+        ]
+        .map(|(name, ty)| {
+            (
+                name.into(),
+                SchemaColumn {
+                    ty: ty.into(),
+                    nullable: true,
+                },
+            )
+        })
+        .into(),
+        fields: ["ID", "VERSION"]
+            .map(|name| (name.into(), SchemaField::Column(name.into())))
+            .into(),
+    }
+}
+
 #[test]
 fn refresh_requires_a_checked_discovery_and_a_matching_receipt() {
     let dir = project();
@@ -113,18 +144,31 @@ fn refresh_requires_a_checked_discovery_and_a_matching_receipt() {
     assert_eq!(plan["request"]["scope"], scope);
     assert_eq!(plan["definition"], plan_only["plan"]["definition"]);
     let raw = json!({"address":plan["definition"]["input"],"generation":"source","version":1});
+    let schema = users_schema(plan);
+    let fingerprint = schema.fingerprint(&schema.address, 1);
+    let schemas = SchemaRegistry {
+        direct: true,
+        previous: None,
+        formats: [(1, schema)].into(),
+        confirmations: Default::default(),
+    };
     let discovery = json!({"discovered":{
         "version":plan["version"],"plan_id":plan["plan_id"],"scope":scope,
         "capabilities":{"transactions":true,"atomic_switch":false,"pinned_reads":true,"consistent_inputs":true},
-        "pin":"fixture","now":20,"previous":null,
+        "pin":"fixture","now":20,"previous":null,"schemas":schemas,
         "intervals":[{
             "from":null, "to":raw, "ancestors":[], "definition":null, "history":true, "breaking":false, "lag":null,
-            "batches":[{"batch_id":1,"kind":"snapshot","breaking":false,"rows":0,"published_at":10,"fingerprint":"empty"}]
+            "batches":[{
+                "batch_id":1,"kind":"snapshot","breaking":false,"rows":0,"published_at":10,
+                "fingerprint":"empty","schema_version":1,"format":fingerprint
+            }]
         }]
     }});
     for pointer in [
         "/discovered/capabilities/transactions",
         "/discovered/capabilities/pinned_reads",
+        // Changing the physical layout invalidates the batch fingerprint.
+        "/discovered/schemas/formats/1/columns/ID/nullable",
     ] {
         let mut tampered = discovery.clone();
         *tampered.pointer_mut(pointer).unwrap() = json!(false);

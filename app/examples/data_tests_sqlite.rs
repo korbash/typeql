@@ -1,4 +1,4 @@
-//! Synthetic consumer for the SQLite-compatible subset of generated summaries.
+//! Synthetic consumer for generated summaries using the Snowflake test adapter.
 //! Build with cargo build --manifest-path app/Cargo.toml --example data_tests_sqlite.
 //! Use --run app/target/debug/examples/data_tests_sqlite with --slice clean
 //! or --slice dirty and --scope pointing at a file containing
@@ -6,7 +6,12 @@
 //! The refresh integration test opts into a separate single-table fixture
 //! with TYPEQL_DATA_TESTS_SQLITE_FIXTURE=users. It reads managed.db and
 //! prior.db in the isolated test project. No path comes from the manifest.
+#[allow(dead_code)]
+#[path = "support/sql.rs"]
+mod sql_execution;
+
 use rusqlite::Connection;
+use sql_execution::{fixture_database, prepare_data_test};
 use std::{
     collections::BTreeMap,
     io,
@@ -52,29 +57,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn fixture_database() -> rusqlite::Result<Connection> {
-    use rusqlite::{
-        functions::FunctionFlags,
-        types::{Value, ValueRef},
-    };
-    let db = Connection::open_in_memory()?;
-    // SQLite's math functions are optional. An integer ID must never pass
-    // through f64, even for the integrality test ID = FLOOR(ID).
-    db.create_scalar_function(
-        "FLOOR",
-        1,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            Ok(match ctx.get_raw(0) {
-                ValueRef::Integer(n) => Value::Integer(n),
-                ValueRef::Real(n) => Value::Real(n.floor()),
-                ValueRef::Null | ValueRef::Text(_) | ValueRef::Blob(_) => Value::Null,
-            })
-        },
-    )?;
-    Ok(db)
-}
-
 fn execute(manifest: StatisticsManifest) -> Result<CompletedRun, Box<dyn std::error::Error>> {
     execute_pinned(manifest, None)
 }
@@ -98,7 +80,7 @@ fn execute_pinned(
     if manifest.version != expected_version {
         return Err("unsupported fixture version".into());
     }
-    let db = fixture_database()?;
+    let db = fixture_database();
     let managed = std::env::var("TYPEQL_DATA_TESTS_SQLITE_FIXTURE").as_deref() == Ok("users");
     let tables = if managed {
         pin_users(&db, &manifest, interval)?
@@ -240,26 +222,27 @@ fn pin_users(
         db.execute_batch("ATTACH 'file:prior.db?mode=ro' AS prior")?;
     }
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")?;
-    let pin = |schema: &str,
-               slice: Option<&str>|
-     -> Result<RefreshReceipt, Box<dyn std::error::Error>> {
-        let json: String = db.query_row(
-            &format!(
-                "SELECT r.receipt FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
-             WHERE h.address='USERS' AND h.plan_id=?"
-            ),
-            [slice],
-            |r| r.get(0),
-        )?;
-        let head: RefreshReceipt = serde_json::from_str(&json)?;
-        let integer_id: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('USERS',?) WHERE name='ID' AND type='INTEGER')",
-            [schema], |r| r.get(0))?;
-        if !integer_id || Some(head.plan_id.as_str()) != slice || head.scope != scope {
-            return Err("unavailable managed fixture slice".into());
-        }
-        Ok(head)
-    };
+    let pin =
+        |schema: &str, slice: Option<&str>| -> Result<RefreshReceipt, Box<dyn std::error::Error>> {
+            let query = format!(
+                "SELECT r.receipt FROM {schema}._tq_heads h
+                   JOIN {schema}._tq_runs r USING(plan_id)
+                  WHERE h.address='USERS' AND h.plan_id=?"
+            );
+            let json: String = db.query_row(&query, [slice], |r| r.get(0))?;
+            let head: RefreshReceipt = serde_json::from_str(&json)?;
+            let expected_schema: bool = db.query_row(
+                "SELECT COUNT(*) = 3 FROM pragma_table_info('USERS', ?)
+                 WHERE (name IN ('ID', 'VERSION') AND type = 'INTEGER')
+                    OR (name = 'INGESTED_AT' AND type = 'TEXT')",
+                [schema],
+                |r| r.get(0),
+            )?;
+            if !expected_schema || Some(head.plan_id.as_str()) != slice || head.scope != scope {
+                return Err("unavailable managed fixture slice".into());
+            }
+            Ok(head)
+        };
     let current = pin("dwh", manifest.slice.as_deref())?;
     if let Some(interval) = interval {
         let prior = pin("prior", Some(&interval.from))?;
@@ -275,7 +258,7 @@ fn pin_users(
             || input.previous.database != "prior"
             || input.previous.table != "USERS"
             || !input.comparison.as_ref().is_some_and(|c| {
-                c.exact && c.previous == "sqlite-integer-v1" && c.current == c.previous
+                c.exact && c.previous == "sqlite-integer-utc-v1" && c.current == c.previous
             })
             || chain.from != prior.publication
             || chain.to != current.publication
@@ -301,7 +284,11 @@ fn pin_users(
     }
     Ok(BTreeMap::from([(
         "dwh.USERS".into(),
-        BTreeMap::from([("ID".into(), "integer".into())]),
+        BTreeMap::from([
+            ("ID".into(), "integer".into()),
+            ("VERSION".into(), "integer".into()),
+            ("INGESTED_AT".into(), "datetime".into()),
+        ]),
     )]))
 }
 
@@ -353,7 +340,7 @@ fn load(
 }
 
 fn summary(db: &Connection, job: &Job) -> rusqlite::Result<Outcome> {
-    let mut statement = db.prepare(&job.sql)?;
+    let mut statement = prepare_data_test(db, &job.sql)?;
     let columns: Vec<_> = statement
         .column_names()
         .into_iter()
@@ -388,7 +375,7 @@ mod tests {
 
     #[test]
     fn integer_summary_preserves_large_ids_and_rejects_fractional_and_missing_ids() {
-        let db = fixture_database().unwrap();
+        let db = fixture_database();
         let counts: (i64, i64, i64) = db
             .query_row(
                 r#"WITH "users"("ID") AS (
@@ -404,6 +391,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(counts, (3, 1, 1));
+    }
+
+    #[test]
+    fn summary_resolves_lateral_aliases_and_rejects_unknown_quoted_names() {
+        let db = fixture_database();
+        db.execute_batch(
+            "CREATE TABLE deals(tier_plus INTEGER, cached INTEGER);
+             INSERT INTO deals VALUES (3,0),(2,1),(4,1),(NULL,NULL),(2,0);",
+        )
+        .unwrap();
+        let mut job = Job {
+            id: "summary".into(),
+            sql: r#"WITH "facts" AS (
+                SELECT (("deals"."tier_plus" - 1) >= 2.0) AS "expected",
+                       (("deals"."cached" IS NULL) <> ("expected" IS NULL))
+                       OR ("deals"."cached" <> "expected") AS "bad"
+                FROM "deals"
+            ) SELECT COUNT(CASE WHEN "facts"."bad" THEN 1 END) AS "C0" FROM "facts""#
+                .into(),
+            parameters: vec![],
+            inputs: Default::default(),
+            columns: vec![Counter {
+                column: "C0".into(),
+                source: CounterSource::Violations {
+                    checks: vec!["cached".into()],
+                },
+            }],
+        };
+        let Outcome::Summary { rows, .. } = summary(&db, &job).unwrap() else {
+            panic!("expected summary")
+        };
+        assert_eq!(rows, vec![vec![Datum::Unsigned(2)]]);
+        job.sql = r#"SELECT COUNT("unknown") AS "C0" FROM "deals""#.into();
+        assert!(summary(&db, &job).is_err());
     }
 
     #[test]

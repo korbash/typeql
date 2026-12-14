@@ -2,6 +2,8 @@
 //! these formulas or the logical declaration/type graph.
 use super::*;
 use crate::formula::ExpressionKind;
+mod catalog;
+
 impl Evaluator {
     pub(super) fn implementation(
         &mut self,
@@ -79,6 +81,12 @@ impl Evaluator {
         if let Operation::ImplementationWriter(_) = &formula.operation {
             let (candidate, checked) = input(0, fetch)?;
             if matches!(checked.value, Value::Error(_)) {
+                return Ok(checked);
+            }
+            if matches!(formula.inputs.get(2), Some(CellInput::Name(_))) {
+                if formula.inputs.get(3) != Some(&CellInput::Cell(candidate)) {
+                    return Err("changes requires a single source of ingested_at for each fact root, use refresh to store another copy".into());
+                }
                 return Ok(checked);
             }
             let (selected, result) = input(2, fetch)?;
@@ -293,7 +301,7 @@ impl Evaluator {
                 }
             }
             if let Some(rows) = catalog_rows {
-                self.validate_catalog_rows(rows, members, &types, fetch)?;
+                self.validate_catalog_rows(domain_cell, rows, members, &slots, &types, fetch)?;
             }
             // The row key is inferred from the slots that are one column; an
             // explicit key may name any column of `t:row` (semantics §5.4).
@@ -318,6 +326,19 @@ impl Evaluator {
                     return Err("managed table requires at least one short binding".into());
                 }
                 row_key.validate_managed()?;
+                if let crate::refresh::Fill::Changes(changes) = fill {
+                    if let Some(part) = row_key
+                        .parts
+                        .iter()
+                        .find(|part| changes.mutable.contains_key(&part.column))
+                    {
+                        return Err(format!(
+                            "changes.mutable cannot include key column {}",
+                            part.column
+                        )
+                        .into());
+                    }
+                }
                 // An explicit key promises unique rows. Recovering a fact
                 // also needs an identity derived from the actual equations.
                 if key.is_some() {
@@ -333,11 +354,20 @@ impl Evaluator {
                             .into());
                         }
                     }
+                    let stable;
+                    let identity = if let crate::refresh::Fill::Changes(changes) = fill {
+                        stable = crate::storage::bindings::fact::identity_columns(
+                            changes, &domain_cell, members, fetch,
+                        )?;
+                        &stable
+                    } else {
+                        members
+                    };
                     crate::storage::bindings::infer_row_key(
                         table.as_deref(),
                         &domain_cell,
                         &domain,
-                        members,
+                        identity,
                         None,
                         fetch,
                     )
@@ -356,12 +386,6 @@ impl Evaluator {
                         let dtype = types
                             .get(column)
                             .ok_or_else(|| format!("unknown changes.mutable column {column}"))?;
-                        if row_key.parts.iter().any(|part| &part.column == column) {
-                            return Err(format!(
-                                "changes.mutable cannot include key column {column}"
-                            )
-                            .into());
-                        }
                         if matches!(rule, crate::refresh::Mutation::Graph(_))
                             && !(dtype.subtype(string)? && string.subtype(dtype)?)
                         {
@@ -371,6 +395,9 @@ impl Evaluator {
                             .into());
                         }
                     }
+                    crate::storage::bindings::fact::validate(
+                        changes, &domain_cell, members, &row_key, fetch,
+                    )?;
                 }
             }
             return Completed::new(
@@ -491,62 +518,6 @@ impl Evaluator {
                 result: dtype.result,
             }),
         )
-    }
-
-    /// Validate finite rows as part of the representation recipe so column
-    /// types can be resolved during saved recomputation.
-    fn validate_catalog_rows(
-        &self,
-        rows: &[BTreeMap<String, crate::datum::Datum>],
-        members: &[(String, CellId)],
-        types: &BTreeMap<String, Type>,
-        fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<()> {
-        for row in rows {
-            for name in row.keys() {
-                if !types.contains_key(name) {
-                    return Err(format!("catalog record names no column {name}").into());
-                }
-            }
-            for (name, dtype) in types {
-                let value = row.get(name).cloned().unwrap_or_default();
-                if !crate::membership::accepts(dtype, &value, &self.builtins)? {
-                    return Err(format!("catalog value does not belong to column {name}").into());
-                }
-            }
-        }
-        // A declared inverse for a catalog column promises distinct literals.
-        for (name, cell) in members {
-            let crate::semantic_plan::subject::Term::Leaf(leaf) =
-                crate::semantic_plan::subject::term(cell, fetch)?
-            else {
-                continue;
-            };
-            let (formula, value) = fetch.read(&leaf)?;
-            let (Operation::SourceField { key, .. }, StaticType::Metric(dtype)) =
-                (formula.operation, value.r#type)
-            else {
-                continue;
-            };
-            if crate::invertibility::invertibility(&leaf, fetch)?.is_none() {
-                continue;
-            }
-            let mut seen = Vec::new();
-            for row in rows {
-                let Some(value) = row.get(name).filter(|value| !value.is_null()) else {
-                    continue;
-                };
-                if seen.contains(&value) {
-                    let metric = format!("{}.{}", dtype.domain.presentation()?, key.name);
-                    return Err(format!(
-                        "значение {value} колонки {name} повторяется в записях каталога, а {metric} объявлена inverse = true"
-                    )
-                    .into());
-                }
-                seen.push(value);
-            }
-        }
-        Ok(())
     }
 }
 

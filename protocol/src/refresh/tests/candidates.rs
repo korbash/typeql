@@ -133,6 +133,66 @@ fn migration_uses_the_union_for_membership_and_current_keys_for_backfill() {
 }
 
 #[test]
+fn changing_a_filter_can_retain_only_the_same_proven_key() {
+    fn prove(d: &mut Definition, formula: &str) {
+        d.slots[0].formula = formula.into();
+        d.key_proof = Some(KeyProof {
+            identity: "Sale.id".into(),
+            formula: formula.into(),
+        });
+    }
+    fn old(plan: &mut RefreshPlan) -> &mut Definition {
+        let state = plan.request.discovery.as_mut().unwrap();
+        &mut state.previous.as_mut().unwrap().definition
+    }
+
+    let (mut plan, mut receipt) = buyers();
+    prove(old(&mut plan), "restricted to the old filter");
+    prove(&mut plan.definition, "restricted to the new filter");
+    plan.definition.domain = "new filter".into();
+    plan.migration.membership = true;
+    bind(&mut plan, &mut receipt);
+    let archive = serde_json::to_string(&plan).unwrap();
+    let restored: RefreshPlan = serde_json::from_str(&archive).unwrap();
+    assert!(report(&restored, &receipt, [5, 0, 2]));
+    assert!(!report(&restored, &receipt, [4, 0, 2]));
+
+    let changes: &[fn(&mut RefreshPlan)] = &[
+        |p| p.migration.membership = false,
+        |p| p.definition.domain = "domain".into(),
+        |p| p.definition.key_proof = None,
+        |p| old(p).key_proof = None,
+        |p| old(p).slots[0].formula.push('x'),
+        |p| p.definition.key_proof.as_mut().unwrap().formula.push('x'),
+        |p| p.definition.key_proof.as_mut().unwrap().identity.push('x'),
+        |p| p.definition.slots[1].formula.push('x'),
+        |p| p.definition.single_row = Some(SingleRow::Optional),
+        |p| p.definition.fixed_key_role = Some("tenant".into()),
+        |p| p.definition.key.push("TOTAL".into()),
+        |p| p.definition.slots[0].nullable = true,
+    ];
+    for change in changes {
+        let mut bad = plan.clone();
+        change(&mut bad);
+        bad.seal();
+        assert!(bad.validate().is_err());
+    }
+
+    // Missing historical evidence remains harmless for an unchanged equation.
+    let unchanged = plan.definition.slots[0].formula.clone();
+    let legacy = old(&mut plan);
+    legacy.key_proof = None;
+    legacy.slots[0].formula = unchanged;
+    plan.seal();
+    plan.validate().unwrap();
+
+    let (mut source, _) = ingest();
+    prove(&mut source.definition, "id");
+    source.seal();
+    assert!(source.validate().is_err());
+}
+
+#[test]
 fn candidate_jobs_are_unique_complete_and_precede_the_patch() {
     let (plan, _) = buyers();
     let changes: &[fn(&mut RefreshPlan)] = &[

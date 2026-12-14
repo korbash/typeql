@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn snowflake_input_types_match_the_sql_printer() {
+    use typeql_protocol::refresh::SchemaProfile;
+    use PhysicalType::*;
+
+    for (slot, physical) in [
+        ("bool", Bool),
+        ("int", Int),
+        ("decimal", Decimal),
+        ("double", Double),
+        ("text", Text),
+        ("date", Date),
+        ("timestamp", Timestamp),
+        ("time", Time),
+        ("variant", Variant),
+    ] {
+        assert_eq!(SchemaProfile::snowflake_type(slot), Some(physical.name()));
+    }
+}
+
+#[test]
 fn implicit_conversion_rejects_loss_even_inside_a_guard() {
     let value = Sql::column("row", "integer", PhysicalType::Int, false);
     let guard = guarded(Sql::column("row", "selected", PhysicalType::Bool, false));

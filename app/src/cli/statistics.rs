@@ -17,7 +17,6 @@ use typeql_core::statistics::{AccessScope, StatisticsManifest};
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum StatisticsFile {
-    History(Box<VerificationHistory>),
     Archive(Box<crate::data_test_runner::SavedRun>),
     Raw(Box<typeql_core::statistics::CompletedRun>),
 }
@@ -57,9 +56,12 @@ pub(super) fn value<'a>(args: &mut impl Iterator<Item = &'a str>, flag: &str) ->
         .ok_or_else(|| format!("{flag} requires a value"))
 }
 
+fn read_bytes(file: &str) -> Result<Vec<u8>> {
+    std::fs::read(file).map_err(|error| format!("{file}: {error}"))
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(file: &str) -> Result<T> {
-    let bytes = std::fs::read(file).map_err(|error| format!("{file}: {error}"))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{file}: {error}"))
+    serde_json::from_slice(&read_bytes(file)?).map_err(|error| format!("{file}: {error}"))
 }
 
 #[derive(Default, Debug)]
@@ -118,8 +120,14 @@ impl<'a> StatisticsArgs<'a> {
 
     pub fn input(&self, file: &str) -> Result<Box<StatisticsInput>> {
         let scope = self.scope()?;
-        let (run, original) = match read_json::<StatisticsFile>(file)? {
-            StatisticsFile::History(history) => return self.history_input(history),
+        let bytes = read_bytes(file)?;
+        // Let serde_json decode schema version keys as u64. An untagged
+        // enum buffers the keys as strings before trying the history type.
+        if let Ok(history) = serde_json::from_slice(&bytes) {
+            return self.history_input(history);
+        }
+        let input = serde_json::from_slice(&bytes).map_err(|error| format!("{file}: {error}"))?;
+        let (run, original) = match input {
             StatisticsFile::Archive(saved) => (
                 saved.run,
                 Some(saved::OriginalManifest::Full(Box::new(saved.manifest))),

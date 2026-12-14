@@ -8,7 +8,7 @@ use super::case::{Fetch, Implication, Outcome, PredicateBound};
 use super::*;
 use crate::datum::Datum;
 use crate::sets::Node;
-use crate::semantic_plan::subject::{projection_bucket, projection_relative_to, Term, TermBucket};
+use crate::semantic_plan::subject::{projection_bucket, projection_relative_to, OtherKind, Term, TermBucket};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -47,6 +47,32 @@ pub(crate) fn literal_order(left: &Type, right: &Type) -> Option<Ordering> {
 }
 
 impl End {
+    /// First (or last) integer admitted by this end. Widen integer literals
+    /// before stepping so adjacent values above 2^53 and at i64/u64 limits
+    /// stay distinct. Out-of-range float conversions supply no evidence.
+    fn integer_edge(&self, lower: bool) -> Option<i128> {
+        let (_, value) = self.literal.single_literal()?;
+        let exact = match value {
+            Datum::Integer(value) => i128::from(*value),
+            Datum::Unsigned(value) => i128::from(*value),
+            Datum::Number(value) if value.abs() < i128::MAX as f64 => {
+                let rounded = if lower { value.ceil() } else { value.floor() };
+                if rounded != *value {
+                    return Some(rounded as i128);
+                }
+                rounded as i128
+            }
+            _ => return None,
+        };
+        if self.inclusive {
+            Some(exact)
+        } else if lower {
+            exact.checked_add(1)
+        } else {
+            exact.checked_sub(1)
+        }
+    }
+
     /// Whether `literal` lies on the inner side of this end.
     fn admits(&self, literal: &Type, lower: bool) -> Option<bool> {
         let order = literal_order(literal, &self.literal)?;
@@ -75,6 +101,12 @@ impl End {
 }
 
 impl Interval {
+    pub(super) fn contains_no_integer(&self) -> bool {
+        let lower = self.lower.as_ref().and_then(|end| end.integer_edge(true));
+        let upper = self.upper.as_ref().and_then(|end| end.integer_edge(false));
+        matches!((lower, upper), (Some(lower), Some(upper)) if lower > upper)
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         let (Some(lower), Some(upper)) = (&self.lower, &self.upper) else { return false };
         match literal_order(&lower.literal, &upper.literal) {
@@ -213,8 +245,15 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
         may_keep_open: impl Fn(&Type) -> bool,
     ) -> Result<Type> {
-        if let Some((facts, part)) = filtered.filter(|(facts, part)| facts.has_type_bounds() || part.is_some()) {
-            let mut context = facts.clone();
+        let conditional = (!branch.is_empty() || filtered.as_ref().is_some_and(|(facts, _)| !facts.is_empty()))
+            && super::super::values::reads_conditional(&cell, fetch)?;
+        if conditional || filtered.as_ref().is_some_and(|(facts, part)| facts.has_type_bounds() || part.is_some()) {
+            let (mut context, part) = filtered.map(|(facts, part)| (facts.clone(), part)).unwrap_or_default();
+            if conditional {
+                // A filter and a CASE arm may establish different conjuncts
+                // of a single property on these rows.
+                context.extend(branch)?;
+            }
             let population = if let Some(part) = part {
                 for (term, bound) in part.facts {
                     context.insert(term, bound)?;
@@ -254,22 +293,32 @@ impl Evaluator {
     ) -> Result<Refinement> {
         let mut changed = false;
         let mut impossible = false;
-        self.for_each_test(predicate, accepted, fetch, |proof| {
+        let null = self.builtins.require("Null")?.clone();
+        let mut present = Vec::new();
+        let residual = self.for_each_test(predicate, accepted, fetch, |proof| {
             match proof.implication(Outcome::branch(accepted))? {
-                Some(Implication::Restrict { entire, bound, .. })
+                Some(Implication::Restrict { subject, entire, bound, .. })
                     if bound.bound != *entire || !bound.excluded.is_empty() => {
                     impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
+                    if !entire.disjoint(&null)? && bound.bound.disjoint(&null)? {
+                        present.push(subject);
+                    }
                     changed = true;
                 }
-                Some(Implication::Range(_, subject, range)) => {
+                Some(Implication::Range(id, subject, range)) => {
                     facts.insert_range(subject.clone(), range.clone());
                     impossible |= facts.range(subject).is_some_and(|range| range.is_empty());
+                    present.push(id);
                     changed = true;
                 }
                 _ => {}
             }
             Ok(())
         })?;
+        impossible |= residual == crate::semantic_plan::domains::Decision::Disproved;
+        for id in present {
+            self.add_presence_premises(id, facts, fetch)?;
+        }
         Ok(if impossible { Refinement::Unreachable }
             else if changed { Refinement::Narrower }
             else { Refinement::Same })
@@ -313,6 +362,11 @@ impl Evaluator {
                 break;
             }
             pending.push(Step::Save(vertex.clone()));
+            if let Value::Set { plan: super::super::values::SetPlan::Defined(observed), .. } = &vertex.result.value {
+                if let Some(condition) = super::case::property_at_read(*observed, fetch)?.formula.source_when() {
+                    pending.push(Step::Apply(condition));
+                }
+            }
             current = match &vertex.result.value {
                 Value::Set { source: Some(source), .. } => parent(source, &mut pending)?,
                 _ => None,
@@ -328,6 +382,26 @@ impl Evaluator {
         }
         Ok(facts)
     }
+
+    /// A table filtered by `filter` covers the applicability of a field if
+    /// every fact satisfying its `when` also passes the filter. Both tests
+    /// must refer to the same fact, on the full population being recovered.
+    pub(crate) fn condition_covers(
+        &mut self,
+        filter: CellId,
+        when: CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<bool> {
+        let required = self.predicate_proof(filter, fetch)?;
+        let given = self.predicate_proof(when, fetch)?;
+        if required.filter.covers(&given.filter)? {
+            return Ok(true);
+        }
+        let mut facts = FilterAssumptions::default();
+        self.add_predicate_premises(when, &mut facts, fetch)?;
+        Ok(self.condition_decision(filter, |term| facts.known(term), fetch)?
+            == crate::semantic_plan::domains::Decision::Proved)
+    }
 }
 
 /// A persistent prefix of decisions on one fact. Literal exclusions are
@@ -336,6 +410,27 @@ impl Evaluator {
 pub(crate) struct FilterAssumptions {
     exact: im::HashMap<TermBucket, Vec<SubjectBounds>>,
     ranges: im::HashMap<TermBucket, im::Vector<(Term, Interval)>>,
+}
+
+/// Two unguarded field reads can have different spelling or lookup scopes.
+/// A binary comparison between them has no other arguments. Keep the actual
+/// expression cells in the premises, matching just the operation and both
+/// selected properties when looking for an equivalent Boolean test.
+fn field_comparison(term: &Term) -> Option<(Method, CellId, CellId)> {
+    let Term::Other { kind: OtherKind::Call(name), parts, .. } = term else { return None };
+    let [left, right] = parts.as_slice() else { return None };
+    let (Term::Leaf(left), Term::Leaf(right)) = (left.as_ref(), right.as_ref()) else { return None };
+    let method = Method::from_name(name)?;
+    matches!(method, Method::Eq | Method::Ne | Method::Lt | Method::Lte | Method::Gt | Method::Gte)
+        .then_some((method, *left, *right))
+}
+
+fn premise_bucket(term: &Term) -> TermBucket {
+    if let Some((_, left, _)) = field_comparison(term) {
+        (std::mem::discriminant(term), Some(left))
+    } else {
+        projection_bucket(term)
+    }
 }
 
 impl FilterAssumptions {
@@ -357,7 +452,7 @@ impl FilterAssumptions {
     }
 
     fn candidates(&self, subject: &Term) -> impl Iterator<Item = &SubjectBounds> {
-        self.exact.get(&projection_bucket(subject)).into_iter().flatten()
+        self.exact.get(&premise_bucket(subject)).into_iter().flatten()
     }
 
     pub(crate) fn narrow(&self, subject: &Term, dtype: Type, may_keep_open: impl Fn(&Type) -> bool) -> Result<Type> {
@@ -409,7 +504,7 @@ impl FilterAssumptions {
     }
 
     fn entry(&mut self, subject: &Term) -> &mut SubjectBounds {
-        let terms = self.exact.entry(projection_bucket(subject)).or_default();
+        let terms = self.exact.entry(premise_bucket(subject)).or_default();
         let index = terms.iter().position(|fact| &fact.subject == subject);
         let index = index.unwrap_or_else(|| {
             terms.push(SubjectBounds { subject: subject.clone(), bound: None, excluded: Default::default() });
@@ -427,6 +522,13 @@ impl FilterAssumptions {
     }
 
     pub(super) fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
+        if let Some(key) = field_comparison(subject) {
+            if let Some(entry) = self.candidates(subject).find(|entry| field_comparison(&entry.subject) == Some(key)) {
+                return SubjectBounds::intersection(
+                    std::iter::once(entry), &entry.subject, null, None, |_| false,
+                );
+            }
+        }
         SubjectBounds::intersection(self.candidates(subject), subject, null, None, |_| false)
     }
 }
@@ -738,6 +840,25 @@ mod tests {
         assert_eq!(interval.contains(&integer(a)), Some(false));
         assert_eq!(interval.contains(&integer(a + 1)), Some(true));
         assert_eq!(interval.contains(&integer(a + 2)), Some(false));
+    }
+
+    #[test]
+    fn discrete_intervals_do_not_round_or_wrap_their_endpoints() {
+        for first in [i64::MIN, -2, 1_i64 << 53, i64::MAX - 1] {
+            let gap = Interval { lower: end(first, false), upper: end(first + 1, false) };
+            assert!(!gap.is_empty());
+            assert!(gap.contains_no_integer());
+            assert!(!Interval { upper: end(first + 1, true), ..gap }.contains_no_integer());
+        }
+        let number = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
+        let unsigned = |value| Some(End {
+            literal: number.literal(&Datum::Unsigned(value)).unwrap(),
+            inclusive: false,
+        });
+        let across = Interval { lower: end(i64::MAX, false), upper: unsigned(1_u64 << 63) };
+        assert!(across.contains_no_integer());
+        let limit = Interval { lower: unsigned(u64::MAX), upper: None };
+        assert!(!limit.contains_no_integer());
     }
 
     #[test]

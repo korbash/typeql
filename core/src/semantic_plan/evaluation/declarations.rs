@@ -4,6 +4,9 @@ use crate::formula::ExpressionKind;
 use crate::formula::Metadata;
 use crate::metric_properties::Properties;
 use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
+mod when;
+pub(crate) use when::when_fields;
+
 fn is_defined(value: &Completed) -> bool {
     matches!(
         value.value,
@@ -14,7 +17,7 @@ fn is_defined(value: &Completed) -> bool {
     )
 }
 
-fn set_type(value: &Completed) -> Result<Type> {
+pub(crate) fn set_type(value: &Completed) -> Result<Type> {
     match &value.r#type {
         StaticType::Set(dtype) | StaticType::Literal(dtype) => Ok(dtype.clone()),
         StaticType::Metric(dtype) => Ok(dtype.result.clone()),
@@ -447,7 +450,14 @@ impl Evaluator {
                 }
                 let domain = set_type(domain)?;
                 let returns = set_type(&input(1)?.1)?;
-                let nullable = !returns.disjoint(self.builtins.require("Null")?)?;
+                let null = self.builtins.require("Null")?;
+                let returns = if let Some(predicate) = formula.source_when() {
+                    self.validate_when(&domain, predicate, fetch)?;
+                    returns.union(null)?
+                } else {
+                    returns
+                };
+                let nullable = !returns.disjoint(null)?;
                 let unique = *unique;
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());

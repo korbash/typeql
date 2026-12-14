@@ -206,6 +206,21 @@ impl Evaluator {
         if let Operation::ImportOptions { import, .. } = &formula.operation {
             return self.select_import_options(formula, import, name, fetch);
         }
+        if let Operation::ImplementationWriter(_) = &formula.operation {
+            use crate::storage::ProjectName::ArrivalOwner;
+            if let [CellInput::Cell(candidate), _, CellInput::Name(CellNameKey::Project(ArrivalOwner(_))), ..] =
+                formula.inputs.as_slice()
+            {
+                let root = crate::storage::bindings::fact::owner_key(*candidate, &mut fetch)?;
+                let selector = CellNameKey::Project(ArrivalOwner(root));
+                let mut selected = formula.clone();
+                selected.inputs.truncate(2);
+                let owner = name(&selector)?;
+                selected.inputs.push(CellInput::Name(selector));
+                selected.inputs.extend(owner.into_iter().map(|n| CellInput::Cell(n.cell)));
+                return Ok(Selection::empty(selected));
+            }
+        }
         let mut base = formula.clone();
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {

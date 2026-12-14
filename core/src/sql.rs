@@ -4,6 +4,7 @@ use crate::model::{Column, StorageKind};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod data_tests;
+pub(crate) use data_tests::fact_predicate;
 pub(crate) mod planner;
 mod refresh_impact;
 pub(crate) mod refresh_input;

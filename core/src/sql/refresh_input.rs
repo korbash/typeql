@@ -8,28 +8,44 @@ use super::relation::{
     self, Binary, Call, Clause, Dialect, From, JoinClause, JoinKey, NativeOp, Query, RelationRef,
     Select, Sql, Unary,
 };
-use super::{typed_null, PhysicalType as P, Result};
+use super::{fact_predicate, refresh_integrity, typed_null, PhysicalType as P, Result};
+use crate::data_tests::TestRelation;
 use crate::formula::{Operator, Window};
 use crate::model::Column;
-use crate::refresh::{transitions::reachable, Changes, Mutation};
-use typeql_protocol::refresh::{Batch, BatchKind, Job, JobRole, Stage};
+use crate::refresh::{transitions::reachable, Changes, Fill, Mutation};
+use crate::semantic_plan::values;
+use crate::storage::{bindings::Representation, Store};
+use std::collections::BTreeMap;
+use typeql_protocol::refresh::{Batch, BatchKind, Definition, Job, JobRole, Stage};
 
 mod checks;
+mod reset;
 mod steps;
 #[cfg(test)]
 mod tests;
 
+use reset::Previous;
+
 pub(crate) fn ingest(
-    contract: &Changes,
-    columns: &[Column],
-    key: &[String],
+    schema: &Schema<'_>,
     batch: &Batch,
-    dialect: &str,
+    reset_from: Option<&Definition>,
 ) -> Result<Vec<Job>> {
     relation::with_interning(|| {
-        let schema = Schema::new(contract, columns, key, dialect)?;
         let mut jobs = Vec::new();
-        let raw = schema.raw(batch);
+        jobs.extend(schema.refinements(Some(batch))?);
+        // Through absence every admissible snapshot state is reachable if
+        // deletes are allowed. A breaking exemption covers this batch only.
+        let via_absence = schema.contract.allow_delete && batch.kind == BatchKind::Snapshot;
+        let check_transitions = !batch.breaking && !via_absence;
+        let previous = match reset_from.filter(|_| check_transitions) {
+            Some(prior) => {
+                let source = schema.source.as_ref().ok_or("missing reset definition")?;
+                Previous::for_reset(prior, source.definition, schema.contract)?
+            }
+            None => None,
+        };
+        let raw = schema.raw(batch, previous.as_ref());
         let mut add =
             |name: &str, role, query: Query, mut ctes: Vec<(String, Query)>| -> Result<()> {
                 ctes.insert(0, ("delivery".into(), raw.clone()));
@@ -49,7 +65,12 @@ pub(crate) fn ingest(
             schema.sequence(batch),
             vec![("counts".into(), schema.counts())],
         )?;
-        add("values", JobRole::Check, schema.values(Some(batch)), vec![])?;
+        add(
+            "values",
+            JobRole::Check,
+            schema.values(Some(batch))?,
+            vec![],
+        )?;
         if batch.kind == BatchKind::Snapshot {
             add(
                 "keys",
@@ -59,13 +80,14 @@ pub(crate) fn ingest(
             )?;
         }
 
-        if !batch.breaking {
-            if let Some(check) = schema.transitions(batch)? {
-                let ctes = schema.pairs(batch.kind, Purpose::Transitions);
+        if check_transitions {
+            if let Some(check) = schema.transitions(batch, previous.as_ref())? {
+                let ctes = schema.pairs(batch.kind, Purpose::Transitions, previous.as_ref());
                 add("transitions", JobRole::Check, check, ctes)?;
             }
         }
-        let ctes = schema.pairs(batch.kind, Purpose::Endpoints);
+        // A reset writes a fresh generation even when no fact has changed.
+        let ctes = schema.pairs(batch.kind, Purpose::Endpoints, None);
         add(
             "patch",
             JobRole::Patch {
@@ -78,33 +100,27 @@ pub(crate) fn ingest(
     })
 }
 
-/// On tightening a contract, check the pinned state against the new vertices
-/// without making any assertions about unobserved historical transitions.
-pub(crate) fn validate_state(
-    contract: &Changes,
-    columns: &[Column],
-    key: &[String],
-    dialect: &str,
-) -> Result<Vec<Job>> {
+/// Validate the pinned state under the new contract without making any
+/// assertions about unobserved historical transitions.
+pub(crate) fn validate_state(schema: &Schema<'_>) -> Result<Vec<Job>> {
     relation::with_interning(|| {
-        let schema = Schema::new(contract, columns, key, dialect)?;
+        let mut jobs = Vec::new();
+        jobs.extend(schema.refinements(None)?);
         let ctes = [
-            ("baseline".into(), schema.baseline()),
+            ("baseline".into(), schema.baseline(None)),
             ("keys".into(), schema.group_keys("baseline")),
         ];
-        [
-            ("values", schema.values(None)),
+        for (name, query) in [
+            ("values", schema.values(None)?),
             ("keys", schema.duplicates()),
-        ]
-        .into_iter()
-        .map(|(name, query)| {
-            Ok(Job {
+        ] {
+            jobs.push(Job {
                 id: format!("state_{name}"),
                 role: JobRole::Check,
                 sql: relation::print_for(&ctes, &query, schema.dialect)?,
-            })
-        })
-        .collect()
+            });
+        }
+        Ok(jobs)
     })
 }
 
@@ -126,17 +142,85 @@ impl Field<'_> {
     }
 }
 
-struct Schema<'a> {
+struct Source<'a> {
+    store: &'a Store,
+    rows: TestRelation<'a>,
+    definition: &'a Definition,
+    /// Pairs of physical fields bound to the same logical value.
+    duplicates: Vec<(usize, usize)>,
+}
+
+pub(crate) struct Schema<'a> {
     fields: Vec<Field<'a>>,
     contract: &'a Changes,
     dialect: Dialect,
+    source: Option<Source<'a>>,
 }
 
 impl<'a> Schema<'a> {
+    pub(crate) fn for_source(
+        store: &'a Store,
+        binding: &'a str,
+        representation: &'a Representation,
+        definition: &'a Definition,
+        columns: &'a [Column],
+        dialect: &str,
+    ) -> Result<Self> {
+        let Fill::Changes(contract) = &representation.fill else {
+            return Err("expected ingest source".into());
+        };
+        let mut schema = Self::new(
+            contract,
+            columns,
+            &definition.key,
+            definition.is_scalar_key(),
+            dialect,
+        )?;
+        let rows = TestRelation::new(store, binding, representation)?;
+        // Compare the right sides themselves. A row key's storage
+        // fingerprint also includes its role in the physical key.
+        let mut fetch = store.fetch();
+        let mut first = BTreeMap::new();
+        let mut applications = values::StoredApplications::default();
+        let mut duplicates = Vec::new();
+        for equation in &rows.equations {
+            let Some(name) = &equation.column else {
+                continue;
+            };
+            let index = schema
+                .fields
+                .iter()
+                .position(|f| f.name == name)
+                .ok_or_else(|| format!("unbound input column {name}"))?;
+            // Use the same direct field and tuple roles as history_key.
+            // On F = D:filter(...), D.id and F.id have different stored
+            // populations but must agree on every row of F.
+            let target = match equation.term.direct_slot() {
+                Some(slot) => slot,
+                None => {
+                    let stored = values::stored_key(equation.target, &mut fetch)?;
+                    (applications.register(stored, &mut fetch)?, None)
+                }
+            };
+            let prior = *first.entry(target).or_insert(index);
+            if prior != index {
+                duplicates.push((prior, index));
+            }
+        }
+        schema.source = Some(Source {
+            store,
+            rows,
+            definition,
+            duplicates,
+        });
+        Ok(schema)
+    }
+
     fn new(
         contract: &'a Changes,
         columns: &'a [Column],
         key: &[String],
+        scalar_key: bool,
         dialect: &str,
     ) -> Result<Self> {
         let mut fields = Vec::with_capacity(columns.len());
@@ -157,7 +241,7 @@ impl<'a> Schema<'a> {
                 slot: format!("v{index}"),
                 carrier,
                 key: is_key,
-                nullable: column.nullable && !(is_key && key.len() == 1),
+                nullable: column.nullable && !(is_key && scalar_key),
             });
         }
         if fields.iter().filter(|field| field.key).count() != key.len() {
@@ -167,42 +251,89 @@ impl<'a> Schema<'a> {
             fields,
             contract,
             dialect: Dialect::try_from(dialect)?,
+            source: None,
         })
+    }
+
+    // Both scalar refinements and normalization read exactly the same rows.
+    // The executor maps a versioned feed into the current physical columns
+    // and supplies its first-appearance timestamp before any check runs.
+    fn delivery(&self, batch: &Batch) -> String {
+        if batch.schema_version.is_some()
+            || self
+                .source
+                .as_ref()
+                .is_some_and(|s| s.definition.fact.is_some())
+        {
+            self.dialect.stage(Stage::Delivery(batch.batch_id))
+        } else {
+            let address = &self.contract.input;
+            format!("{}.{}", address.database, address.table)
+        }
+    }
+
+    fn refinements(&self, batch: Option<&Batch>) -> Result<Option<Job>> {
+        let Some(source) = &self.source else {
+            return Ok(None);
+        };
+        refresh_integrity::incoming_values(
+            source.store,
+            &source.rows,
+            source.definition.fact.as_ref(),
+            self.dialect,
+            batch.map(|b| (self.delivery(b), b.batch_id)),
+        )
     }
 
     fn keys(&self) -> impl Iterator<Item = &Field<'a>> {
         self.fields.iter().filter(|field| field.key)
     }
 
-    fn scan(&self, table: String, mut output: Vec<Sql>) -> Select {
+    fn paired<'s>(
+        &'s self,
+        previous: Option<&'s Previous<'s>>,
+    ) -> impl Iterator<Item = &'s Field<'a>> + 's {
+        self.fields
+            .iter()
+            .filter(move |f| previous.is_none_or(|p| p.columns.contains_key(f.name)))
+    }
+
+    fn scan(&self, table: String, mut output: Vec<Sql>, previous: Option<&Previous<'_>>) -> Select {
         // Field names cannot collide with internal roles, even when a user
         // calls a physical column "present", "sequence" or "previous_v0".
         output.push(Sql::int(1).aliased("witness"));
-        output.extend(
-            self.fields
-                .iter()
-                .map(|f| col("r", f.name, f.carrier).aliased(&f.slot)),
-        );
+        output.extend(self.paired(previous).map(|f| {
+            let name = previous.map_or(f.name, |p| p.columns[f.name]);
+            col("r", name, f.carrier).aliased(&f.slot)
+        }));
         let mut scan = Select::new(output);
         scan.from = Some(From::aliased(RelationRef::Table(table), "r"));
         scan
     }
 
-    fn baseline(&self) -> Query {
-        self.scan(self.dialect.stage(Stage::Old), vec![]).query()
+    fn baseline(&self, previous: Option<&Previous<'_>>) -> Query {
+        let stage = previous.map_or(Stage::Old, |p| Stage::Before(p.address));
+        let mut scan = self.scan(self.dialect.stage(stage), vec![], previous);
+        if let Some(layout) = previous {
+            scan.projection.extend(layout.baseline());
+        }
+        scan.query()
     }
 
-    fn raw(&self, batch: &Batch) -> Query {
-        let address = &self.contract.input;
+    fn raw(&self, batch: &Batch, previous: Option<&Previous<'_>>) -> Query {
         let batch_id = col("r", "_batch_id", P::Int);
         let mut scan = self.scan(
-            format!("{}.{}", address.database, address.table),
+            self.delivery(batch),
             vec![
                 batch_id.clone().aliased("batch"),
                 col("r", "_seq", P::Int).aliased("seq"),
                 col("r", "_op", P::Text).aliased("op"),
             ],
+            None,
         );
+        if let Some(layout) = previous {
+            scan.projection.extend(layout.delivery());
+        }
         scan.clauses.push(Clause::Where(vec![Sql::binary(
             Operator::Equal,
             batch_id,
@@ -212,15 +343,25 @@ impl<'a> Schema<'a> {
         scan.query()
     }
 
-    fn lookup(&self, source: &str, target: &str, alias: &str) -> JoinClause {
+    fn lookup(
+        &self,
+        source: &str,
+        target: &str,
+        alias: &str,
+        layout: Option<&Previous<'_>>,
+    ) -> JoinClause {
         let mut keys = self
-            .keys()
+            .paired(layout)
+            .filter(|f| layout.map_or(f.key, |p| p.is_key(f.name)))
             .map(|f| JoinKey {
                 probe: f.read(source),
                 column: f.slot.clone(),
                 null_safe: f.nullable,
             })
             .collect::<Vec<_>>();
+        if let Some(layout) = layout {
+            keys.extend(layout.keys(source));
+        }
         if keys.is_empty() {
             // Unit has a single possible key even when either side is empty.
             keys.push(JoinKey {

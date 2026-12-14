@@ -2,9 +2,11 @@
 //! diagnostics cross the process boundary. All data operations stay in SQLite.
 //! Build with cargo build --manifest-path app/Cargo.toml --example refresh_sqlite.
 mod discovery;
+mod history;
 mod jobs;
 mod pins;
 mod release;
+mod schema_approvals;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -65,6 +67,7 @@ fn main() -> Result<()> {
 struct Settings {
     path: PathBuf,
     raw: Option<PathBuf>,
+    approvals: Option<PathBuf>,
     registry: Address,
     max_batches: u64,
     paused_at: Option<Position>,
@@ -98,6 +101,9 @@ impl Settings {
                 .ok_or("refresh: missing SQLite destination")?
                 .into(),
             raw: env::var_os("TYPEQL_REFRESH_RAW").map(Into::into),
+            // A committed run is replayable without the supplier or the
+            // approvals file. Open it only for pending schema transitions.
+            approvals: env::var_os("TYPEQL_REFRESH_SCHEMA_APPROVALS").map(Into::into),
             registry: Address {
                 database: database.into(),
                 table: table.into(),
@@ -223,7 +229,7 @@ impl Settings {
         if !execute {
             let tx = db.transaction()?;
             let discovered = match pins::discover(&tx, &plan, self, now()?.as_secs()) {
-                Ok(discovered) => discovered,
+                Ok((discovered, _)) => discovered,
                 Err(error) => {
                     // This signal is valid only on the read-only proposal.
                     // Refusing a recheck inside Execute aborts the transaction.
@@ -239,7 +245,8 @@ impl Settings {
                     return Err(error);
                 }
             };
-            plan.accept_discovery(&discovered)?;
+            plan.accept_discovery(&discovered)
+                .map_err(|why| format!("registry: {why}"))?;
             return Ok(AdapterResponse::Discovered(discovered));
         }
 
@@ -253,7 +260,12 @@ impl Settings {
             return Ok(AdapterResponse::Published(saved));
         }
         let bound = plan.request.discovery.as_ref().unwrap();
-        let current = pins::discover(&tx, &plan, self, bound.now)?;
+        let (current, first_schema) = pins::discover(&tx, &plan, self, bound.now)?;
+        if current.schemas != bound.schemas
+            || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
+        {
+            return Err("stale: input schemas or approvals changed, replan".into());
+        }
         if current.pin != bound.pin
             || current.intervals != bound.intervals
             || current.previous != bound.previous
@@ -263,8 +275,9 @@ impl Settings {
         self.fail_at("before_prepare")?;
         let receipt = self.apply(&tx, &plan, bound, start)?;
         plan.accept(&receipt)?;
-        storage::save(&tx, &plan, &receipt)?;
+        storage::save(&tx, &plan, &receipt, first_schema.as_ref())?;
         self.fail_at("before_commit")?;
+        schema_approvals::recheck(self, bound)?;
         plan.check_freshness(now()?.as_secs())?;
         tx.commit()?;
         Ok(AdapterResponse::Published(receipt))
@@ -309,7 +322,13 @@ impl Settings {
         let results = if plan.action == Action::Verify && plan.jobs.is_empty() {
             vec![]
         } else {
-            storage::prepare(db, d, bound.previous.as_ref(), plan.action)?;
+            storage::prepare(
+                db,
+                d,
+                bound.previous.as_ref(),
+                plan.action,
+                &plan.migration.copies,
+            )?;
             if plan.action == Action::Incremental {
                 for input in bound
                     .intervals

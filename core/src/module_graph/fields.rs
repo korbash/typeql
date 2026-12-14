@@ -5,6 +5,9 @@ use crate::lua_boundary::{FieldPublication, FormulaPublication, LuaDatum, Metric
 use crate::semantic_plan::identity::MetricDeclKey;
 use crate::storage::{CellInput, CellNameKey};
 
+#[cfg(test)]
+mod field_when;
+
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
         let FieldPublication {
@@ -23,10 +26,17 @@ impl Graph {
             )?;
             let mut inverse = false;
             let mut doc = None;
+            let mut when = None;
             if let Some(options) = options.as_ref().filter(|options| !options.is_null()) {
                 let options =
                     declaration_syntax::options(options, "declare options must be a table")?;
-                declaration_syntax::option_names(options, &["inverse", "doc"], "declare")?;
+                declaration_syntax::option_names(options, &["inverse", "doc", "when"], "declare")?;
+                if let Some(option) = declaration_syntax::option(options, "when") {
+                    if option.scalar().is_none() && option.reference().is_none() {
+                        return Err("declare option when expects a Bool expression".into());
+                    }
+                    when = Some(self.scalar_argument(option)?);
+                }
                 if let Some(option) = declaration_syntax::option(options, "inverse") {
                     inverse = match option.scalar().map(|value| &value.value) {
                         Some(LuaDatum::Boolean(value)) => *value,
@@ -42,18 +52,20 @@ impl Graph {
                     );
                 }
             }
-            Ok((result, inverse, doc))
+            Ok((result, inverse, doc, when))
         })();
-        let (result, inverse, doc) = match options {
+        let (result, inverse, doc, when) = match options {
             Ok(valid) => valid,
             Err(error) if !error.invalidates_command() => {
                 return self.constructor_error(&site, &declaration.name, error.to_string());
             }
             Err(error) => return Err(error),
         };
-        // A declared result can refer to an object published by a later
-        // file. The field retains that input and the name wave retypes it.
+        // Keep both the declared type and the predicate as ordinary cell
+        // inputs. A change to either retypes the field in the name wave.
         self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
+            let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
+            inputs.extend(when.map(CellInput::Cell));
             Ok(CellFormula {
                 operation: Operation::SourceField {
                     key: key.clone(),
@@ -61,7 +73,7 @@ impl Graph {
                     fixture_identity: false,
                     unique: inverse,
                 },
-                inputs: vec![CellInput::Cell(domain), CellInput::Cell(result)],
+                inputs,
             })
         })
     }

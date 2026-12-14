@@ -2,7 +2,7 @@
 //! execution state belong to the semantic model.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-pub use typeql_protocol::refresh::Address;
+pub use typeql_protocol::refresh::{Address, SchemaPolicy};
 
 pub mod migration;
 mod plan;
@@ -21,12 +21,32 @@ impl Fill {
     pub(crate) fn unmanaged(&self) -> bool {
         matches!(self, Self::Unmanaged)
     }
+
+    /// The next format decision cannot change accepted rows or the rules
+    /// used to reason about their transitions. Keep their fingerprints
+    /// identical to publications made before the policy was introduced.
+    pub(crate) fn read_contract(&self) -> std::borrow::Cow<'_, Self> {
+        use std::borrow::Cow;
+        match self {
+            Self::Changes(changes) if !changes.on_schema_change.is_compatible() => {
+                Cow::Owned(Self::Changes(Changes {
+                    on_schema_change: SchemaPolicy::Compatible,
+                    ..changes.clone()
+                }))
+            }
+            _ => Cow::Borrowed(self),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Changes {
     pub input: Address,
+    /// Admission of future input formats. Existing rows and transition
+    /// rules have the same meaning under either policy.
+    #[serde(default, skip_serializing_if = "SchemaPolicy::is_compatible")]
+    pub on_schema_change: SchemaPolicy,
     pub allow_delete: bool,
     /// Exact physical column names. A missing column is immutable.
     pub mutable: BTreeMap<String, Mutation>,

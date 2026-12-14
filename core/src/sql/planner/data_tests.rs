@@ -246,3 +246,74 @@ fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
         ));
     })
 }
+
+/// Translate pointwise checks over the physical columns of one pinned read.
+/// The caller already owns the rows (either an incoming batch or a check's
+/// projection), so only the typed scalar DAG crosses this boundary. In
+/// particular we must not apply the read's key filter or deduplicate it.
+pub(in crate::sql) fn row_scalars(
+    store: &Store,
+    temporary: &LocalCells,
+    read: CellId,
+    untrusted: &Untrusted,
+    values: impl IntoIterator<Item = CellId>,
+    column: impl Fn(&str) -> super::super::Result<Sql>,
+) -> super::super::Result<BTreeMap<CellId, Sql>> {
+    let context = Attempt::direct(store);
+    let formulas = DisplayFormulas::default();
+    let conditions = HashMap::new();
+    let decisions = materializations::Decisions::default();
+    let mut planner = planner(
+        &context,
+        temporary,
+        &formulas,
+        &conditions,
+        &decisions,
+        None,
+    )
+    .map_err(Failure::into_error)?;
+    planner.untrusted = Some(untrusted);
+    let scopes = planner.populations(&read).map_err(Failure::into_error)?;
+    let [scope] = scopes.as_slice() else {
+        return Err(crate::CoreError::Internal(
+            "expected a single physical row".into(),
+        ));
+    };
+    let alias = planner
+        .rows(scope.rows)
+        .alias()
+        .ok_or("missing physical row")?;
+    let alias = alias.to_owned();
+    let mut scalars = BTreeMap::new();
+    let mut inputs = std::collections::BTreeSet::new();
+    for cell in values {
+        if scalars.contains_key(&cell) {
+            continue;
+        }
+        let value = planner
+            .cell(&cell, scope.rows)
+            .map_err(Failure::into_error)?
+            .sql;
+        if value.reads_lookup() || !planner.parameters.is_empty() {
+            return Err(crate::CoreError::UnavailableReference(
+                "условие требует данных вне проверяемой строки".into(),
+            ));
+        }
+        value.visit_columns(&mut |input| {
+            inputs.insert((input.relation.clone(), input.name.clone()));
+        });
+        scalars.insert(cell, value);
+    }
+    let mut physical = BTreeMap::new();
+    for (relation, name) in inputs {
+        if relation != alias {
+            return Err(crate::CoreError::UnavailableReference(
+                "условие требует другой таблицы".into(),
+            ));
+        }
+        physical.insert(name.clone(), column(&name)?);
+    }
+    let mut substitute = Sql::column_mapper(|input| physical.get(&input.name).cloned());
+    scalars.values_mut().for_each(&mut substitute);
+    Ok(scalars)
+}

@@ -85,7 +85,8 @@ end,'materialized_as')
 ---@field table string
 
 ---@class TypeQLChanges
----@field input TypeQLTableAddress Append-only input operations.
+---@field input TypeQLTableAddress Logical source of append-only batches. Each format can use its own table.
+---@field on_schema_change? 'compatible'|'stop' Accept a proven compatible format by default. 'stop' also requires confirmation of each change.
 ---@field allow_delete? boolean Defaults to false.
 ---@field mutable? table<string, true|table<string, string[]>> Physical columns and allowed transitions.
 
@@ -109,6 +110,15 @@ local publish=require('typeql.native').file_access(function(path,receiver,name,v
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil)
 end,'publishing a metric')
+
+---@class TypeQLDeclareOptions
+---@field when? table|boolean Symbolic Bool or Bool | nil predicate on this fact. The property is null unless true.
+---@field inverse? boolean Promise a total injective property. Cannot be true with when.
+---@field doc? string Documentation for this property.
+
+---@param name string
+---@param dtype table Result type required when the predicate holds.
+---@param options? TypeQLDeclareOptions
 function methods.declare(receiver,site,_,name,dtype,options)
   local q=qualified[receiver];local domain=q and q.receiver or receiver
   return require('typeql.runtime.declarations').declare(domain,name,dtype,options,q and q.namespace,site,q~=nil)

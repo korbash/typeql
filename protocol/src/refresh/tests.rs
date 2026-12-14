@@ -1,6 +1,8 @@
 use super::*;
 
 mod candidates;
+mod facts;
+mod schemas;
 
 fn address(name: &str) -> Address {
     Address {
@@ -26,8 +28,11 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     let definition = Definition {
         target: "dwh.Deals".into(),
         refresh_semantics: None,
+        fact: None,
         address: address("Deals"),
         key: vec!["ID".into()],
+        fixed_key_role: None,
+        key_proof: None,
         single_row: None,
         domain: "domain".into(),
         slots: vec![Slot {
@@ -39,6 +44,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         contract: "contract".into(),
         catalogs: Default::default(),
         input: Some(address("raw")),
+        on_schema_change: SchemaPolicy::default(),
         mode: Mode::Ingest,
         every: None,
         max_lag: None,
@@ -64,6 +70,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         read_equations: vec![],
         order_independent: false,
         migration: Migration::default(),
+        schema_changes: vec![],
         schedule: None,
         mode: Mode::Ingest,
         action: Action::Ingest,
@@ -74,6 +81,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     plan.seal();
     let discovery = Discovery {
         version: VERSION,
+        schemas: None,
         available_through: None,
         plan_id: plan.plan_id.clone(),
         scope: scope.clone(),
@@ -102,6 +110,9 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
                 breaking: true,
                 rows: 1,
                 published_at: 42,
+                published_at_nanos: 0,
+                schema_version: None,
+                format: None,
                 fingerprint: "payload".into(),
             }],
         }],
@@ -164,6 +175,19 @@ fn legacy_plan_ids_survive_and_discovery_refusals_are_scoped() {
     let archived = serde_json::to_string(&plan).unwrap();
     assert!(!archived.contains("read_strategy") && !archived.contains("input_issue"));
     assert!(!archived.contains("order_independent"));
+    for field in [
+        "fact",
+        "schema_version",
+        "format",
+        "published_at_nanos",
+        "copies",
+        "key_proof",
+        "on_schema_change",
+        "schemas",
+        "schema_changes",
+    ] {
+        assert!(!archived.contains(&format!("\"{field}\"")));
+    }
     let restored: RefreshPlan = serde_json::from_str(&archived).unwrap();
     restored.accept(&receipt).unwrap();
 
@@ -359,6 +383,9 @@ fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) 
             rows,
             breaking: false,
             published_at: 56,
+            published_at_nanos: 0,
+            schema_version: None,
+            format: None,
             fingerprint: format!("batch-{batch_id}"),
         });
         receipt.counters.operations += rows;

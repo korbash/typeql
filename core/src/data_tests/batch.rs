@@ -96,6 +96,14 @@ pub(crate) fn inputs(
             .map(|c| c.cell(store))
             .collect::<Result<Vec<_>>>()?,
     ))?;
+    // The same version column on an unmanaged table carries only its
+    // declared type. Enabling changes adds a positive-version promise.
+    // Transition rules do not affect a snapshot's identity.
+    let contract = if matches!(&r.fill, crate::refresh::Fill::Changes(_)) {
+        fingerprint(&(contract, "fact_version"))?
+    } else {
+        contract
+    };
     let vertices = super::graph_vertices(r);
     let contract = if vertices.is_empty() {
         contract
@@ -369,6 +377,8 @@ impl Batch {
             "fact_key" => (CheckKind::FactKey, Unit::Rows),
             "not_null" => (CheckKind::NotNull, Unit::Rows),
             "value_type" => (CheckKind::ValueType, Unit::Rows),
+            "fact_version" => (CheckKind::FactVersion, Unit::Rows),
+            "when" => (CheckKind::When, Unit::Rows),
             "unique" => (CheckKind::Unique, Unit::Values),
             _ => return Err("unknown table check".into()),
         };

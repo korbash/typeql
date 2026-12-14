@@ -81,6 +81,42 @@ fn membership(
     insert(cells, formula, value)
 }
 #[test]
+fn conditional_fields_ne_with_a_null_operand_cannot_select_a_row() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut evaluator = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let x = super::application::field(&mut cells, &rows, &item, &types["Integer"], "x", false, false);
+    let nil = literal(&mut evaluator, &mut cells, Json::Null);
+    // :literal(nil, T) can carry the declared T | Null instead of the
+    // singleton. Neither annotation makes this a presence test.
+    for annotation in [types["Null"].clone(), types["Integer"].union(&types["Null"])?] {
+        cells.get_mut(&nil).unwrap().1.r#type = StaticType::Literal(annotation);
+        let call = |method, left, right| CellFormula {
+            operation: Operation::Call { method, arguments: vec![Syntax::Input(1)] },
+            inputs: vec![CellInput::Cell(left), CellInput::Cell(right)],
+        };
+        let formula = call(Method::Literal, x, nil);
+        let value = evaluate(&mut evaluator, &formula, &cells);
+        let absent = insert(&mut cells, formula, value);
+        for (lhs, rhs) in [(x, absent), (absent, x)] {
+            let formula = call(Method::Ne, lhs, rhs);
+            let value = evaluate(&mut evaluator, &formula, &cells);
+            assert_eq!(result_type(&value), &types["Null"]);
+            let predicate = insert(&mut cells, formula, value);
+            let mut fetch = |id: &CellId| Ok(cells[id].clone());
+            assert!(evaluator.predicate_proof(predicate, &mut fetch)?.filter.is_empty()?);
+            let mut facts = FilterAssumptions::default();
+            assert_eq!(
+                evaluator.assume_predicate(predicate, true, &mut facts, &mut fetch, |_| false)?,
+                Refinement::Unreachable
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows() {
     let (types, item) = temporal_types();
     let mut e = Evaluator::new(&types).unwrap();

@@ -65,22 +65,8 @@ return Item
     }
     #[track_caller]
     fn run(&self, args: &[&str]) -> Output {
-        let mut child = self
-            .command()
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        while child.try_wait().unwrap().is_none() {
-            if started.elapsed() > Duration::from_secs(30) {
-                child.kill().unwrap();
-                panic!("CLI blocked behind an idle LSP owner");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let output = child.wait_with_output().unwrap();
+        let [output] = crate::cli_output::run([self.command()], args, Duration::from_secs(30))
+            .expect("CLI blocked behind an idle LSP owner");
         assert!(
             output.status.success(),
             "{}",
@@ -377,31 +363,12 @@ fn saved_source_changes_invalidate_the_persisted_model() {
 #[test]
 fn concurrent_cli_processes_share_one_completed_default_model() {
     let fixture = Fixture::new();
-    let mut first = fixture
-        .command()
-        .args(["sql", MODEL])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut second = fixture
-        .command()
-        .args(["sql", MODEL])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while first.try_wait().unwrap().is_none() || second.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(30) {
-            let _ = first.kill();
-            let _ = second.kill();
-            panic!("concurrent CLI owners did not release the store");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let first = first.wait_with_output().unwrap();
-    let second = second.wait_with_output().unwrap();
+    let [first, second] = crate::cli_output::run(
+        [fixture.command(), fixture.command()],
+        &["sql", MODEL],
+        Duration::from_secs(30),
+    )
+    .expect("concurrent CLI owners did not release the store");
     assert!(
         first.status.success(),
         "{}",

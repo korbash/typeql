@@ -26,5 +26,13 @@ mod local_transport;
 
 pub mod journal;
 
+// The shared SQL fixture adapter also builds in examples and integration tests.
+#[cfg(test)]
+extern crate self as typeql_lsp;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/support/sql.rs"]
+mod sql_execution;
+
 #[cfg(test)]
 mod syntax_propagation_tests;

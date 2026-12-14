@@ -27,7 +27,12 @@ pub(super) fn table_publication(entry: &Name) -> bool {
 fn binding_member(key: &NameKey) -> bool {
     matches!(
         key,
-        NameKey::Project(ProjectName::Binding(_) | ProjectName::BindingInput { .. } | ProjectName::WriterCandidate { .. })
+        NameKey::Project(
+            ProjectName::Binding(_)
+                | ProjectName::BindingInput { .. }
+                | ProjectName::WriterCandidate { .. }
+                | ProjectName::ArrivalCandidate { .. }
+        )
     )
 }
 
@@ -1261,6 +1266,13 @@ impl Store {
         if let NameKey::Project(ProjectName::Parked { key: exact, .. }) = key {
             return self.cell_current_domain_key(exact, cell);
         }
+        if let NameKey::Project(ProjectName::ArrivalCandidate { publication, .. }) = key {
+            let root = crate::storage::bindings::fact::owner_key(*cell, &mut self.fetch())?;
+            return Ok(NameKey::Project(ProjectName::ArrivalCandidate {
+                root,
+                publication: publication.clone(),
+            }));
+        }
         // A saved local descriptor is addressed by its source site and cell.
         // It follows a replacement just as a publication follows its domain;
         // retaining the old cell in the address differs from a cold build.
@@ -2111,11 +2123,16 @@ impl Store {
             NameKey::NamespaceIncludes { namespace } => {
                 self.raw_names(&NameKey::include_prefix(namespace), None, None)
             }
-            NameKey::Project(ProjectName::Writer(address)) => {
+            NameKey::Project(writer @ (ProjectName::Writer(_) | ProjectName::ArrivalOwner(_))) => {
                 // Like an ordinary duplicate export, keep one deterministic
                 // holder and reject the other publications at their own sites.
                 // Failed equations and keys reserve no physical address.
-                for (key, name) in self.raw_names(&NameKey::writer_prefix(address), None, None) {
+                let prefix = match writer {
+                    ProjectName::Writer(address) => NameKey::writer_prefix(address),
+                    ProjectName::ArrivalOwner(root) => NameKey::arrival_prefix(root),
+                    _ => unreachable!(),
+                };
+                for (key, name) in self.raw_names(&prefix, None, None) {
                     if self.cell_error(&name.cell)?.is_none() {
                         return Ok(vec![Self::selection_binding(key, name)]);
                     }

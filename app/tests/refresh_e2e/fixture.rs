@@ -6,12 +6,29 @@ use serde::Deserialize;
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 use typeql_protocol::refresh::{JobRole, RefreshPlan, RefreshReceipt};
 
 use super::example;
+
+pub(super) const USER_COLUMNS: &str = "ID,VERSION,INGESTED_AT";
+pub(super) const DEAL_COLUMNS: &str = "ID,BUYER_ID,AMOUNT,STATUS,VERSION,INGESTED_AT";
+
+// Derive the first accepted update from *all* published batches, before
+// restricting the latest state to the most recent snapshot. An earlier delete
+// or a publication with a smaller wall-clock time cannot supply the timestamp.
+pub(super) fn deliveries(database: &str, table: &str) -> String {
+    format!(
+        "SELECT d.*, CASE WHEN d._op='update' THEN
+             strftime('%Y-%m-%dT%H:%M:%S.000000000Z', first_value(b.published_at) OVER (
+                 PARTITION BY d.ID ORDER BY d._op='update' DESC, d._batch_id, d._seq
+             ), 'unixepoch') END AS INGESTED_AT
+         FROM {database}.{table} d JOIN {database}.BATCHES b ON b.batch_id=d._batch_id
+         WHERE b.source='raw.{table}'"
+    )
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Deal(pub i64, pub i64, pub Option<i64>, pub &'static str);
@@ -20,6 +37,7 @@ pub struct Case {
     pub raw: Connection,
     pub dwh: Connection,
     pub max_batches: Option<u64>,
+    pub schema_approvals: Option<PathBuf>,
     project: TempProject,
 }
 
@@ -79,15 +97,15 @@ impl Case {
         // Full state = latest operation per id since the most recent snapshot.
         // Rank *after* joining the registry, so a hidden event cannot win.
         for table in ["USERS", "DEALS"] {
+            let published = deliveries("main", table);
             raw.execute_batch(&format!(
                 "CREATE TEMP VIEW live_{table} AS
                    WITH history AS (
                      SELECT d.*, row_number() OVER (
                          PARTITION BY ID ORDER BY _batch_id DESC, _seq DESC) AS priority
-                     FROM {table} d JOIN BATCHES b ON b.batch_id=d._batch_id
-                     WHERE b.source='raw.{table}' AND b.batch_id >= (
+                     FROM ({published}) d WHERE _batch_id >= (
                          SELECT max(batch_id) FROM BATCHES
-                         WHERE source=b.source AND kind='snapshot'))
+                         WHERE source='raw.{table}' AND kind='snapshot'))
                    SELECT * FROM history WHERE priority=1 AND _op='update';"
             ))
             .unwrap();
@@ -97,6 +115,7 @@ impl Case {
             dwh,
             project,
             max_batches: None,
+            schema_approvals: None,
         };
         case.revise(source);
         case
@@ -115,6 +134,39 @@ impl Case {
     pub fn revise(&self, source: &str) {
         self.trace(source);
         fs::write(self.project.join("model.lua"), source).unwrap();
+    }
+
+    pub fn enable_schemas(&self) {
+        self.raw
+            .execute_batch(
+                "ALTER TABLE BATCHES ADD COLUMN schema_version INTEGER DEFAULT 1;
+                 CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, input_table TEXT,
+                     columns TEXT, layout TEXT, PRIMARY KEY(source, schema_version));",
+            )
+            .unwrap();
+    }
+
+    // The supplier freezes the entire physical layout at registration,
+    // including service and unused columns. A rowid alias is non-null even
+    // when table_xinfo omits the flag and has no separate primary key index.
+    pub fn register_schema(&self, source: &str, version: u64, input_table: &str, columns: &str) {
+        self.trace(&format!(
+            "schema {source} {version} {input_table} {columns}"
+        ));
+        let inserted = self
+            .raw
+            .execute(
+                r#"INSERT INTO SCHEMAS(source, schema_version, input_table, columns, layout)
+               SELECT ?1, ?2, ?3, ?4, json_group_object(name, json_object(
+                   'type', type, 'nullable', json(CASE WHEN "notnull" OR
+                       (pk=1 AND type='INTEGER' AND NOT EXISTS (
+                           SELECT 1 FROM pragma_index_list(?3) WHERE origin='pk'
+                       )) THEN 'false' ELSE 'true' END)))
+               FROM pragma_table_xinfo(?3) HAVING count(*) > 0"#,
+                params![source, version, input_table, columns],
+            )
+            .unwrap();
+        assert_eq!(inserted, 1, "missing input table {input_table}");
     }
 
     pub(super) fn invoke(&self, table: &str, flags: &[&str], failure: Option<&str>) -> Output {
@@ -153,6 +205,7 @@ impl Case {
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
+            .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env("TYPEQL_REFRESH_SQLITE", self.project.join("managed.db"))
@@ -162,6 +215,9 @@ impl Case {
         }
         if let Some(limit) = self.max_batches {
             cmd.env("TYPEQL_REFRESH_MAX_BATCHES", limit.to_string());
+        }
+        if let Some(path) = &self.schema_approvals {
+            cmd.env("TYPEQL_REFRESH_SCHEMA_APPROVALS", path);
         }
         cmd.output().unwrap()
     }
@@ -213,7 +269,12 @@ impl Case {
         }
         self.publish("USERS", 1, "snapshot", false);
         self.run("USERS", &[]);
-        self.compare("USERS", "ID", 1, "SELECT ID FROM live_users");
+        self.compare(
+            "USERS",
+            USER_COLUMNS,
+            1,
+            &format!("SELECT {USER_COLUMNS} FROM live_users"),
+        );
     }
 
     pub fn stage(&self, batch: u64, deals: &[Deal]) {
@@ -257,9 +318,9 @@ impl Case {
     pub fn check_deals(&self) {
         self.compare(
             "DEALS",
-            "ID,BUYER_ID,AMOUNT,STATUS",
+            DEAL_COLUMNS,
             1,
-            "SELECT ID,BUYER_ID,AMOUNT,STATUS FROM live_deals",
+            &format!("SELECT {DEAL_COLUMNS} FROM live_deals"),
         );
     }
 

@@ -30,10 +30,14 @@ fn slot(name: &str, formula: &str) -> Slot {
 fn target() -> Definition {
     Definition {
         target: "dwh.TOTALS".into(),
+        fact: None,
         refresh_semantics: None,
         catalogs: Default::default(),
         address: address("TOTALS"),
         key: vec!["ID".into()],
+        fixed_key_role: None,
+        key_proof: None,
+        on_schema_change: Default::default(),
         single_row: None,
         domain: "paid.buyers".into(),
         slots: vec![
@@ -63,6 +67,58 @@ fn source() -> Definition {
     }
 }
 
+fn facts() -> Definition {
+    let mut d = source();
+    d.slots.extend([
+        Slot {
+            ty: "int".into(),
+            nullable: false,
+            ..slot("VERSION", "version")
+        },
+        Slot {
+            ty: "timestamp".into(),
+            nullable: false,
+            ..slot("INGESTED_AT", "ingested_at")
+        },
+    ]);
+    d.fact = Some(typeql_protocol::refresh::FactContract {
+        version: "VERSION".into(),
+        ingested_at: "INGESTED_AT".into(),
+        identity: "deal.id".into(),
+        key: vec!["ID".into()],
+        fixed: None,
+        properties: d
+            .slots
+            .iter()
+            .map(|s| (s.name.clone(), s.formula.clone()))
+            .collect(),
+        declarations: Default::default(),
+    });
+    d.refresh_semantics = Some(RefreshSemantics::V2);
+    d
+}
+
+fn with_discount(mut d: Definition) -> Definition {
+    d.slots.push(slot("DISCOUNT", "discount when version >= 3"));
+    d.fact
+        .as_mut()
+        .unwrap()
+        .properties
+        .insert("DISCOUNT".into(), "deal.discount".into());
+    d
+}
+
+fn next_delivery(d: &Definition, kind: BatchKind) -> Discovery {
+    let mut state = applied(d);
+    state.intervals[0].to.version += 1;
+    state.intervals[0].batches.push(Batch {
+        schema_version: Some(2),
+        format: Some("new format".into()),
+        ..batch(42, kind)
+    });
+    state
+}
+
 fn applied(old: &Definition) -> Discovery {
     let scope = AccessScope {
         connection: "test".into(),
@@ -72,6 +128,7 @@ fn applied(old: &Definition) -> Discovery {
     let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
     Discovery {
         version: VERSION,
+        schemas: None,
         available_through: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
@@ -121,12 +178,253 @@ fn batch(batch_id: u64, kind: BatchKind) -> Batch {
         breaking: false,
         rows: 0,
         published_at: 100,
+        published_at_nanos: 0,
+        schema_version: None,
+        format: None,
         fingerprint: "digest".into(),
     }
 }
 
 fn plan(definition: &Definition, state: &Discovery) -> Decision {
     decide(definition, Some(state), false, false, &[]).unwrap()
+}
+
+#[test]
+fn schema_policy_changes_do_not_require_draining_pending_deltas() {
+    use typeql_protocol::refresh::SchemaPolicy;
+    for (before, after) in [
+        (SchemaPolicy::Stop, SchemaPolicy::Compatible),
+        (SchemaPolicy::Compatible, SchemaPolicy::Stop),
+    ] {
+        let mut d = facts();
+        d.on_schema_change = before;
+        let state = next_delivery(&d, BatchKind::Delta);
+        d.on_schema_change = after;
+        let decision = plan(&d, &state);
+        assert_eq!(decision.action, Action::Ingest);
+        assert_eq!(decision.migration, Migration::default());
+    }
+}
+
+#[test]
+fn a_changed_filter_needs_evidence_for_both_selected_keys() {
+    let mut old = target();
+    let mut new = old.clone();
+    let proof = |d: &Definition| typeql_protocol::refresh::KeyProof {
+        identity: "Sale.id".into(),
+        formula: d.slots[0].formula.clone(),
+    };
+    new.key_proof = Some(proof(&new));
+    // Installing evidence alone must not invalidate an old receipt.
+    assert!(plan(&new, &applied(&old)).migration.incompatible.is_empty());
+    new.domain = "another filter".into();
+    new.slots[0].formula = "the same id on another filter".into();
+    new.key_proof = Some(proof(&new));
+    assert_eq!(plan(&new, &applied(&old)).action, Action::FullRequired);
+    old.key_proof = Some(proof(&old));
+    let result = plan(&new, &applied(&old));
+    assert_eq!(result.action, Action::Incremental);
+    assert!(result.migration.membership);
+    assert!(result.migration.backfill.is_empty());
+    new.key_proof.as_mut().unwrap().identity = "Sale.order_no".into();
+    assert_eq!(plan(&new, &applied(&old)).action, Action::FullRequired);
+}
+
+#[test]
+fn a_different_fixed_tuple_role_cannot_reuse_the_physical_row_address() {
+    let mut def = facts();
+    def.fixed_key_role = Some("tenant A".into());
+    def.slots[0].nullable = true;
+    def.fact.as_mut().unwrap().properties.remove("ID");
+    let state = next_delivery(&def, BatchKind::Delta);
+    assert_eq!(plan(&def, &state).action, Action::Ingest);
+    def.fixed_key_role = Some("tenant B".into());
+    let decision = plan(&def, &state);
+    assert_eq!(decision.action, Action::MigrationRequired);
+    assert!(decision
+        .migration
+        .incompatible
+        .iter()
+        .any(|s| s.contains("row key layout")));
+}
+
+#[test]
+fn nullable_properties_can_continue_deltas_without_weakening_prior_rules() {
+    let old = facts();
+    let state = next_delivery(&old, BatchKind::Delta);
+    let mut new = with_discount(old.clone());
+    // A standalone decision has only fingerprints. Only the model reader
+    // can confirm the new property was absent from the retained equations.
+    assert_eq!(plan(&new, &state).action, Action::MigrationRequired);
+    let apply = |new: &Definition, projection: &str| {
+        let baseline = SourceBaseline {
+            transitions: projection.into(),
+            additions: BTreeMap::from([("DISCOUNT".into(), PropertyBaseline::Independent)]),
+        };
+        decide_with_baseline(new, Some(&state), false, false, &[], Some(&baseline)).unwrap()
+    };
+    let extended = apply(&new, &old.contract);
+    assert_eq!(extended.action, Action::Ingest);
+    assert_eq!(extended.migration.added, ["DISCOUNT"]);
+    assert_eq!(extended.migration.backfill, ["DISCOUNT"]);
+    assert!(!extended.migration.transitions);
+    new.contract = "new discount rule".into();
+    let projected = apply(&new, &old.contract);
+    assert_eq!(projected.action, Action::Ingest);
+    assert!(!projected.migration.transitions);
+    assert_eq!(
+        apply(&new, "changed existing rules").action,
+        Action::MigrationRequired
+    );
+    new.slots.last_mut().unwrap().nullable = false;
+    assert_eq!(apply(&new, &old.contract).action, Action::MigrationRequired);
+}
+
+#[test]
+fn repeated_property_copies_prior_observations_instead_of_assuming_null() {
+    let old = with_discount(facts());
+    let mut new = old.clone();
+    let mut alias = old.slots.last().unwrap().clone();
+    alias.name = "ANOTHER".into();
+    new.slots.push(alias);
+    new.fact
+        .as_mut()
+        .unwrap()
+        .properties
+        .insert("ANOTHER".into(), "deal.discount".into());
+    for state in [applied(&old), next_delivery(&old, BatchKind::Delta)] {
+        let extension = plan(&new, &state);
+        assert_eq!(extension.action, Action::Ingest);
+        assert_eq!(extension.migration.copies["ANOTHER"], "DISCOUNT");
+    }
+
+    // A changed condition or a different physical carrier cannot justify
+    // reusing an old observation just from the property's name.
+    let mut changed = new.clone();
+    changed.slots.last_mut().unwrap().formula = "different condition".into();
+    assert_eq!(
+        plan(&changed, &applied(&old)).action,
+        Action::MigrationRequired
+    );
+    new.slots.last_mut().unwrap().nullable = false;
+    assert_eq!(plan(&new, &applied(&old)).action, Action::MigrationRequired);
+}
+
+#[test]
+fn recheck_both_directions_of_a_condition_even_without_a_delivery() {
+    let mut old = with_discount(facts());
+    for next in ["discount when version >= 2", "discount when version >= 4"] {
+        let mut new = old.clone();
+        new.slots.last_mut().unwrap().formula = next.into();
+        let pending = plan(&new, &applied(&old));
+        assert_eq!(pending.action, Action::Ingest);
+        assert_eq!(pending.migration.backfill, ["DISCOUNT"]);
+        assert!(pending.migration.added.is_empty());
+        assert!(!pending.migration.transitions);
+        assert_eq!(
+            plan(&new, &next_delivery(&old, BatchKind::Delta)).action,
+            Action::MigrationRequired
+        );
+        let replacement = plan(&new, &next_delivery(&old, BatchKind::Snapshot));
+        assert_eq!(replacement.action, Action::Ingest);
+        assert!(replacement
+            .diagnostics
+            .iter()
+            .any(|s| s.contains("replacement snapshot")));
+        assert_eq!(plan(&new, &applied(&new)).action, Action::Verify);
+        old = new;
+    }
+}
+
+#[test]
+fn a_new_format_preserves_identity_but_a_new_declaration_does_not() {
+    let old = with_discount(facts());
+    let state = next_delivery(&old, BatchKind::Delta);
+    let new_format = plan(&old, &state);
+    assert_eq!(new_format.action, Action::Ingest);
+    assert_eq!(new_format.migration, Migration::default());
+    for change in 0..5 {
+        let mut edited = old.clone();
+        let fact = edited.fact.as_mut().unwrap();
+        match change {
+            0 => fact.identity = "order.id".into(),
+            1 => {
+                fact.properties
+                    .insert("DISCOUNT".into(), "other.discount".into());
+                edited.slots.last_mut().unwrap().formula = "other discount".into();
+            }
+            2 => fact.ingested_at = "SEEN".into(),
+            3 => edited.slots.last_mut().unwrap().ty = "text".into(),
+            _ => edited.fact = None,
+        }
+        let decision = plan(&edited, &state);
+        assert_eq!(decision.action, Action::MigrationRequired);
+        assert!(!decision.migration.incompatible.is_empty());
+    }
+    assert_eq!(
+        plan(&old, &applied(&source())).action,
+        Action::MigrationRequired
+    );
+}
+
+#[test]
+fn a_reset_preserves_first_ingestion_only_on_matching_typed_keys() {
+    let old = facts();
+    let mut state = applied(&old);
+    let raw = &mut state.intervals[0];
+    raw.from = None;
+    raw.to = position("RAW_V2", 1);
+    raw.batches.push(Batch {
+        schema_version: Some(1),
+        format: Some("snapshot".into()),
+        ..batch(1, BatchKind::Snapshot)
+    });
+    let mut new = old.clone();
+    new.input = Some(address("RAW_V2"));
+    assert_eq!(plan(&new, &state).action, Action::MigrationRequired);
+    let reset = |d: &Definition| decide(d, Some(&state), false, true, &[]).unwrap();
+    let carry = reset(&new);
+    assert_eq!(carry.action, Action::Reset);
+    assert!(carry
+        .diagnostics
+        .iter()
+        .any(|s| s.contains("including absent facts")));
+    new.fact.as_mut().unwrap().identity = "new key".into();
+    let boundary = reset(&new);
+    assert_eq!(boundary.action, Action::Reset);
+    assert!(boundary
+        .diagnostics
+        .iter()
+        .any(|s| s.contains("new history boundary")));
+}
+
+#[test]
+fn only_consumers_of_new_or_redefined_properties_need_their_stored_result_rechecked() {
+    let mut report = target();
+    let mut state = applied(&report);
+    state.intervals[0].to.version += 1;
+    state.intervals[0].definition = Some(with_discount(facts()));
+    let column = |name: &str, used| ReadEquation {
+        address: address("DEALS"),
+        columns: vec![name.into()],
+        formula: name.into(),
+        fingerprint: name.into(),
+        used,
+    };
+    let old = vec![column("AMOUNT", true), column("VERSION", false)];
+    state.previous.as_mut().unwrap().read_equations = old.clone();
+    let mut reads = old;
+    reads.push(column("DISCOUNT", false));
+    let independent = decide(&report, Some(&state), false, false, &reads).unwrap();
+    assert_eq!(independent.action, Action::Incremental);
+    assert_eq!(independent.migration, Migration::default());
+    report.slots[1].formula = "sum_discounts".into();
+    reads[1].used = true;
+    reads[2].used = true;
+    let revised = decide(&report, Some(&state), false, false, &reads).unwrap();
+    assert_eq!(revised.action, Action::Incremental);
+    assert!(revised.migration.membership);
+    assert_eq!(revised.migration.backfill, ["TOTAL", "DEALS"]);
 }
 
 #[test]

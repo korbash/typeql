@@ -28,7 +28,7 @@ use crate::invertibility::{
 use crate::semantic_plan::{
     domains::Domain,
     identity::{BaseIdentity, BuiltinKind},
-    subject::{cells, member_inputs, term, OtherKind, Term},
+    subject::{cells, member_inputs, push_conjuncts, term, OtherKind, Term},
     values::Value,
     Type,
 };
@@ -76,6 +76,52 @@ fn missing_property_does_not_expand_shared_terms_into_a_tree() {
             assert!(message.contains('…'));
         }
     }
+}
+
+#[test]
+fn only_a_narrowed_null_can_replace_a_missing_column() -> Result<()> {
+    let store = crate::storage::Store::memory()?;
+    let mut fetch = store.fetch();
+    let field = Term::Leaf(CellId::fixture("D.field"));
+    let columns = [StoredColumn {
+        name: "F".into(),
+        physical: "F".into(),
+        term: field.clone(),
+    }];
+    let mut names = |id: &CellId| Ok(format!("D.{id}"));
+    let mut deriver = Deriver {
+        columns: &columns,
+        fetch: &mut fetch,
+        names: &mut names,
+    };
+    let stored = deriver.unfold()?;
+    let absent = DeterminedValues(vec![]);
+    let null = null();
+    let number = Type::builtin(BuiltinKind::Number);
+    let nullable = number.union(&null)?;
+    for declared in [&null, &nullable] {
+        let recipes = deriver.derive_on_part("D.field", &field, declared, &null, &stored)??;
+        assert!(matches!(recipes.as_slice(), [(Recipe::Column { column }, _)] if column == "F"));
+    }
+    assert!(deriver.derive_all("D.field", &field, &null, &absent)?.is_err());
+    let recipes = deriver.derive_on_part("D.field", &field, &nullable, &null, &absent)??;
+    assert!(matches!(recipes.as_slice(), [(Recipe::Constant { dtype }, _)] if dtype == &null));
+
+    // Both parts have the same resulting product. Only narrowing the
+    // second role can account for its missing column.
+    let pair = Term::Tuple(vec![
+        ("1".into(), Arc::new(field)),
+        ("2".into(), Arc::new(Term::Leaf(CellId::fixture("D.other")))),
+    ]);
+    let part = number.product(&null);
+    for (declared, complete) in [
+        (number.product(&nullable), true),
+        (nullable.product(&null), false),
+    ] {
+        let recipes = deriver.derive_on_part("D.pair", &pair, &declared, &part, &stored)?;
+        assert_eq!(recipes.is_ok(), complete, "{recipes:?}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -678,7 +724,7 @@ pub(crate) fn implementation(
         }
         Recipe::Constant { dtype } => {
             // A literal lifted onto the read population with its original carrier.
-            let Some(crate::sets::Node::Literal { value, .. }) = dtype.logical_node() else {
+            let Some(value) = recovery_literal(dtype) else {
                 return Err("constant recipe requires a singleton type".into());
             };
             let declared = build.complete(CellFormula {
@@ -971,11 +1017,76 @@ enum ReferenceKey {
 
 pub(crate) struct DeterminedValues(Vec<Unfolded>);
 
+impl DeterminedValues {
+    /// Restrict substitution *after* unfolding. An independently recovered
+    /// operand is evidence for a predicate, a stored result of it is not.
+    pub(crate) fn retain_fields(&mut self, fields: &std::collections::BTreeSet<CellId>) {
+        self.0.retain(|value| {
+            matches!(&value.term, Term::Leaf(field) if fields.contains(field))
+        });
+    }
+
+    /// A stored predicate and every recipe derived from its slot cannot
+    /// independently establish that same predicate. Keep proper operands,
+    /// including stored subexpressions, available to the ordinary rewrite.
+    pub(crate) fn exclude_filter_results(
+        &mut self,
+        conditions: &[CellId],
+        fetch: &mut Fetch,
+    ) -> Result<bool> {
+        let mut excluded = std::collections::HashSet::new();
+        for condition in conditions {
+            crate::interrupt::check()?;
+            let predicate = term(condition, fetch)?;
+            if predicate.direct_slot().is_some() {
+                continue;
+            }
+            let bucket = predicate.bucket();
+            for value in &self.0 {
+                if value.term.bucket() == bucket && value.term == predicate {
+                    excluded.insert(value.root);
+                }
+            }
+        }
+        if excluded.is_empty() {
+            return Ok(false);
+        }
+        self.0.retain(|value| !excluded.contains(&value.root));
+        Ok(true)
+    }
+
+    /// The raw operands of a population filter may be tuple roles.
+    /// Matching the complete term during rewrite still distinguishes roles.
+    pub(crate) fn retain_filter_fields(
+        &mut self,
+        fields: &std::collections::BTreeSet<CellId>,
+    ) -> bool {
+        let before = self.0.len();
+        self.0.retain(|value| {
+            value
+                .term
+                .direct_slot()
+                .is_some_and(|(field, _)| fields.contains(&field))
+        });
+        self.0.len() != before
+    }
+}
+
 /// The bound on values unfolded from the stored columns of one table.
 const UNFOLD_LIMIT: usize = 256;
 
 fn null() -> Type {
     Type::builtin(BuiltinKind::Null)
+}
+
+/// Rule 7 uses exact singletons only. Null is itself a built-in type,
+/// unlike the singleton of a non-null literal.
+fn recovery_literal(dtype: &Type) -> Option<&Datum> {
+    match dtype.logical_node() {
+        Some(crate::sets::Node::Literal { value, .. }) => Some(value),
+        _ if *dtype == null() => Some(&Datum::Null),
+        _ => None,
+    }
 }
 
 /// Declared nominal bases of a reference type, without Null.
@@ -1263,13 +1374,25 @@ impl Deriver<'_, '_> {
         dtype: &Type,
         values: &DeterminedValues,
     ) -> Result<Derivations> {
-        self.derive_at(subject, target, dtype, &values.0, 0)
+        self.derive_on_part(subject, target, dtype, dtype, values)
+    }
+
+    pub(crate) fn derive_on_part(
+        &mut self,
+        subject: &str,
+        target: &Term,
+        declared: &Type,
+        dtype: &Type,
+        values: &DeterminedValues,
+    ) -> Result<Derivations> {
+        self.derive_at(subject, target, declared, dtype, &values.0, 0)
     }
 
     fn derive_at(
         &mut self,
         subject: &str,
         target: &Term,
+        declared: &Type,
         dtype: &Type,
         values: &[Unfolded],
         depth: usize,
@@ -1279,16 +1402,19 @@ impl Deriver<'_, '_> {
                 "{subject}: вывод слишком глубок; задайте :with_inverse"
             )));
         }
-        // Rule 7: a singleton type fixes the value, including a role of a
-        // product narrowed by the part's filter.
-        if matches!(dtype.logical_node(), Some(crate::sets::Node::Literal { .. })) {
-            return Ok(Ok(vec![(Recipe::Constant { dtype: dtype.clone() }, vec![])]));
-        }
         // Rule 1 fixes the local read. It does not exclude other keys
         // for the same receiver, each with its own remote prerequisites.
         let direct = values.iter().find(|value| value.term == *target);
+        // Rule 7: a narrowed Null can supply a missing column. A property
+        // declared as Null has no such proof, and a stored Null still has
+        // its own equation and physical dependencies.
+        if recovery_literal(dtype).is_some_and(|literal| {
+            !literal.is_null() || (declared != dtype && direct.is_none())
+        }) {
+            return Ok(Ok(vec![(Recipe::Constant { dtype: dtype.clone() }, vec![])]));
+        }
         if direct.is_none() {
-            if let Some(derivation) = self.tuple(subject, target, dtype, values, depth)? {
+            if let Some(derivation) = self.tuple(subject, target, declared, dtype, values, depth)? {
                 return Ok(derivation.map(|solution| vec![solution]));
             }
         }
@@ -1359,7 +1485,46 @@ impl Deriver<'_, '_> {
         build: &mut dyn Build,
         values: &DeterminedValues,
     ) -> Result<Option<CellId>> {
-        self.rewrite_at(condition, &values.0, build, 0)
+        // A cell denotes one expression on this read only. Another read,
+        // set of allowed equations or reference policy needs a fresh map.
+        self.rewrite_at(condition, &values.0, build, &mut HashMap::new(), 0)
+    }
+
+    /// Necessary tests of a stored population. Prefer each complete filter,
+    /// including any direct representation. Only an unrepresented AND lets
+    /// us require its operands separately. A failed rewrite can already
+    /// have built most of its inputs, so reuse the same memo for all of them.
+    pub(crate) fn filter_tests(
+        &mut self,
+        conditions: &[CellId],
+        build: &mut dyn Build,
+        values: &DeterminedValues,
+    ) -> Result<std::collections::BTreeSet<CellId>> {
+        let mut memo = HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut tests = std::collections::BTreeSet::new();
+        let mut pending = conditions.to_vec();
+        while let Some(cell) = pending.pop() {
+            if !seen.insert(cell) {
+                continue;
+            }
+            if let Some(test) = self.rewrite_at(&cell, &values.0, build, &mut memo, 0)? {
+                tests.insert(test);
+                continue;
+            }
+            // Follow only the same unguarded body as rewrite_node.
+            if let Term::Other { cell: body, .. } = term(&cell, self.fetch)? {
+                if body != cell {
+                    pending.push(body);
+                    continue;
+                }
+            }
+            let node = self.fetch.cell(&cell)?;
+            if push_conjuncts(&node.formula, &mut pending) == Some(false) {
+                tests.insert(build.literal(&Datum::Boolean(false))?);
+            }
+        }
+        Ok(tests)
     }
 
     fn rewrite_at(
@@ -1367,11 +1532,32 @@ impl Deriver<'_, '_> {
         cell: &CellId,
         values: &[Unfolded],
         build: &mut dyn Build,
+        memo: &mut HashMap<CellId, Option<CellId>>,
         depth: usize,
     ) -> Result<Option<CellId>> {
         if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
             return Ok(None);
         }
+        if let Some(result) = memo.get(cell) {
+            return Ok(*result);
+        }
+        crate::interrupt::check()?;
+        // A back edge cannot supply its own implementation. Failure to
+        // rewrite any input aborts its parent; errors abort the entire map.
+        memo.insert(*cell, None);
+        let result = self.rewrite_node(cell, values, build, memo, depth)?;
+        memo.insert(*cell, result);
+        Ok(result)
+    }
+
+    fn rewrite_node(
+        &mut self,
+        cell: &CellId,
+        values: &[Unfolded],
+        build: &mut dyn Build,
+        memo: &mut HashMap<CellId, Option<CellId>>,
+        depth: usize,
+    ) -> Result<Option<CellId>> {
         let (formula, value) = self.fetch.read(cell)?;
         if !matches!(value.value, Value::Metric(_)) {
             // Literals and tested sets stay as they are.
@@ -1389,7 +1575,7 @@ impl Deriver<'_, '_> {
         // Restricted declarations retain their membership guard.
         if let Term::Other { cell: body, .. } = &wanted {
             if body != cell {
-                return self.rewrite_at(body, values, build, depth + 1);
+                return self.rewrite_at(body, values, build, memo, depth + 1);
             }
         }
         let rebuilt = match &formula.operation {
@@ -1407,7 +1593,7 @@ impl Deriver<'_, '_> {
         for input in &formula.inputs {
             inputs.push(match input {
                 CellInput::Cell(input) => {
-                    match self.rewrite_at(input, values, build, depth + 1)? {
+                    match self.rewrite_at(input, values, build, memo, depth + 1)? {
                         Some(rewritten) => CellInput::Cell(rewritten),
                         None => return Ok(None),
                     }
@@ -1496,6 +1682,7 @@ impl Deriver<'_, '_> {
         &mut self,
         subject: &str,
         target: &Term,
+        declared: &Type,
         dtype: &Type,
         values: &[Unfolded],
         depth: usize,
@@ -1550,7 +1737,16 @@ impl Deriver<'_, '_> {
         let mut premises = Vec::new();
         for (field, component) in fields.iter().zip(&components) {
             let role_subject = format!("{subject}.{}", field.name);
-            let mut options = match self.derive_at(&role_subject, component, &field.dtype, values, depth + 1)? {
+            // Narrowing a sibling is not evidence that this role narrowed.
+            let original = if declared == dtype {
+                None
+            } else {
+                declared.role_projection(&field.name, &null)?
+            };
+            let wide = original.as_ref().map_or(&field.dtype, |role| &role.dtype);
+            let mut options = match self.derive_at(
+                &role_subject, component, wide, &field.dtype, values, depth + 1,
+            )? {
                 Ok(options) => options,
                 Err(error) => return Ok(Some(Err(error))),
             };
@@ -1664,7 +1860,7 @@ impl Deriver<'_, '_> {
                         self.fetch.read(selected)?.1.r#type
                     else { continue };
                     if let Some(Ok((recipe, premises))) =
-                        self.tuple(subject, parent, &key_type.result, values, depth + 1)?
+                        self.tuple(subject, parent, &key_type.result, &key_type.result, values, depth + 1)?
                     {
                         candidates.push((
                             Unfolded {

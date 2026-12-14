@@ -411,12 +411,16 @@ impl Evaluator {
                 }
                 result = match constraints {
                     Some(constraints) => self.apply_filter_constraints(
+                        *selected_id,
                         &crate::semantic_plan::subject::term(selected_id, fetch)?,
                         result,
                         constraints,
+                        fetch,
                     )?,
                     None => self.filtered_value_type(receiver_id, selected_id, result, fetch)?,
                 };
+            } else if plan.properties.nullable {
+                result = self.unfiltered_field_type(*selected_id, result, fetch)?;
             }
         }
         // Aggregates already account for empty observations in their result.

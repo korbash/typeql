@@ -22,6 +22,8 @@ mod target_acceptance;
 mod warm_cold;
 mod workspace_owner;
 
+#[path = "support/cli_output.rs"]
+mod cli_output;
 #[path = "support/diagnostic_messages.rs"]
 mod diagnostic_messages;
 #[path = "support/executions.rs"]

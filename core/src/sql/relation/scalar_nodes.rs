@@ -99,6 +99,8 @@ pub(in crate::sql) enum Call {
     Trim,
     Typeof,
     Upper,
+    /// Strict test on a number. Membership maps its NULL result to false.
+    IsInteger,
 }
 
 impl Call {
@@ -113,7 +115,7 @@ impl Call {
             | Self::Year
             | Self::Length => P::Int,
             Self::Avg | Self::Mod => P::Decimal,
-            Self::Contains | Self::IsArray | Self::RegexpLike => P::Bool,
+            Self::Contains | Self::IsArray | Self::IsInteger | Self::RegexpLike => P::Bool,
             Self::ConvertTimezone | Self::DateAdd | Self::DateTrunc => P::Timestamp,
             Self::Get => P::Variant,
             Self::Lower
@@ -156,6 +158,7 @@ impl Call {
             "contains" => Self::Contains,
             "floor" => Self::Floor,
             "hour" => Self::Hour,
+            "is_integer" => Self::IsInteger,
             "year_number" => Self::Year,
             "lower" => Self::Lower,
             "mod" => Self::Mod,
@@ -288,6 +291,7 @@ impl NativeOp {
                 | Call::Hour
                 | Call::Year
                 | Call::IsArray
+                | Call::IsInteger
                 | Call::Length
                 | Call::Lower
                 | Call::Max

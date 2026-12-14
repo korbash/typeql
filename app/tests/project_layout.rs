@@ -10,10 +10,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Temporary(PathBuf);
+struct Temporary {
+    dir: PathBuf,
+    binary: PathBuf,
+}
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // The owner persists across the CLI, LSP and web clients. Stop it
+        // while the project still exists and its socket is reachable.
+        let cli = command(
+            &self.binary,
+            &self.dir.join("consumer"),
+            &self.dir.join("tools"),
+        );
+        let stop = crate::cli_output::run([cli], &["owner", "stop"], Duration::from_secs(60));
+        if !matches!(&stop, Ok([output]) if output.status.success()) {
+            let dir = self.dir.display();
+            if std::thread::panicking() {
+                eprintln!("Owner stop failed, logs retained at {dir}: {stop:?}");
+                return;
+            }
+            panic!("Owner stop failed, logs retained at {dir}: {stop:?}");
+        }
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 struct Process(Child);
@@ -48,11 +67,12 @@ fn separate_project_runtime() {
     let selected_sdk = std::env::var_os("TYPEQL_TEST_PACKAGE").map(PathBuf::from);
     let sdk = selected_sdk.as_deref().unwrap_or(source_sdk);
     let binary = sdk.join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX));
-    let temporary = Temporary(
-        std::env::temp_dir().join(format!("typeql layout 'quotes' {}", uuid::Uuid::new_v4())),
-    );
-    let project = temporary.0.join("consumer");
-    let path = temporary.0.join("tools");
+    let temporary = Temporary {
+        dir: std::env::temp_dir().join(format!("typeql layout 'quotes' {}", uuid::Uuid::new_v4())),
+        binary: binary.clone(),
+    };
+    let project = temporary.dir.join("consumer");
+    let path = temporary.dir.join("tools");
     fs::create_dir_all(project.join("lua/acme")).unwrap();
     fs::create_dir_all(&path).unwrap();
     // No external language runtimes are available to the tested entry points.
@@ -69,9 +89,9 @@ inventory.Item=tq.dimension()
 local Item=inventory.Item:with_namespace(inventory)
 Item:declare('id',tq.String,{inverse=true})
 Item:declare('label',tq.String)
-local items=Item:materialized_as{database='inventory',table='items'}
-items.id=items.id
-items.label=items.label
+local items=inventory.Item:materialized_as{database='inventory',table='items'}
+items.id=Item.id
+items.label=Item.label
 local tables=tq.namespace('inventory_tables')
 tables.ITEMS=items
 
@@ -82,35 +102,24 @@ return Item
     let source =
         "\nlocal inventory = tq.use('inventory')\nlocal value = inventory.Item.label\nreturn tq.Unit\n";
     fs::write(project.join("consumer.lua"), source).unwrap();
-    let mut cli = Process(
-        command(&binary, &project, &path)
-            .arg("sql")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
+    let [cli] = crate::cli_output::run(
+        [command(&binary, &project, &path)],
+        &["sql", "lua/acme/model.lua"],
+        Duration::from_secs(60),
+    )
+    .expect("CLI timeout");
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
     );
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(status) = cli.0.try_wait().unwrap() {
-            assert!(status.success());
-            let mut sql = String::new();
-            cli.0
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut sql)
-                .unwrap();
-            assert!(
-                crate::declarations_api::sql_execution::profile(&sql)
-                    .occurrences(r#"table:"inventory"."items""#)
-                    > 0,
-                "{sql}"
-            );
-            break;
-        }
-        assert!(Instant::now() < deadline, "CLI timeout");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let sql = String::from_utf8(cli.stdout).unwrap();
+    assert!(
+        crate::declarations_api::sql_execution::profile(&sql)
+            .occurrences(r#"table:"inventory"."items""#)
+            > 0,
+        "{sql}"
+    );
     let mut lsp = Process(
         command(&binary, &project, &path)
             .arg("--stdio")
@@ -185,7 +194,7 @@ return Item
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let log_path = temporary.0.join("http.log");
+    let log_path = temporary.dir.join("http.log");
     let log = fs::File::create(&log_path).unwrap();
     let mut server = Process(
         command(&binary, &project, &path)

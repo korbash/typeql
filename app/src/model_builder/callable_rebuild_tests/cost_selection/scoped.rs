@@ -1,9 +1,12 @@
 //! Exercise the actual counterexample and summary SQL generated for two
 //! pinned snapshots. Protocol acceptance and chain eligibility are separate.
 use super::*;
+use crate::sql_execution::{fixture_database, prepare_data_test};
 use rusqlite::types::Value as Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_core::statistics::Evidence;
+
+mod fact_contracts;
 
 const SOURCE: &str = r#"
 local n = tq.namespace("shop")
@@ -53,7 +56,7 @@ fn fixture() -> (Project, Model, Connection) {
     let mut project = Project::new();
     project.write("model.lua", Some(SOURCE));
     let model = Model::new(&mut project);
-    let db = Connection::open_in_memory().unwrap();
+    let db = fixture_database();
     db.execute_batch(
         "ATTACH ':memory:' AS dwh;
          ATTACH ':memory:' AS earlier;
@@ -99,7 +102,7 @@ fn plan(model: &Model, sources: &[&str]) -> (StatisticsManifest, BTreeSet<String
 }
 
 fn rows(db: &Connection, sql: &str) -> Vec<Vec<Cell>> {
-    let mut statement = db.prepare(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    let mut statement = prepare_data_test(db, sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
     let width = statement.column_count();
     let mut result = statement
         .query_map([], |row| {
@@ -316,6 +319,8 @@ tq.set_default_namespace(shop)
 shop.Deal = tq.dimension()
 local Deal = shop.Deal
 Deal:declare("id", tq.Number, {inverse = true})
+Deal:declare("version", tq.Integer)
+Deal:declare("ingested_at", tq.Time)
 Deal:declare("status", tq.String)
 local d = Deal:materialized_as{
     database = "dwh", table = "DEALS",
@@ -325,15 +330,30 @@ local d = Deal:materialized_as{
     },
 }
 d.ID = Deal.id
+d.V = Deal.version
+d.RECEIVED = Deal.ingested_at
 d.STATUS = Deal.status
 dwh.DEALS = d
 "#;
 
-fn graph_model(source: &str) -> (Project, Model) {
+fn table_model(source: &str) -> (Project, Model) {
     let mut project = Project::new();
     project.write("model.lua", Some(source));
     let model = Model::new(&mut project);
     (project, model)
+}
+
+fn managed_database() -> Connection {
+    let db = fixture_database();
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         ATTACH ':memory:' AS earlier;
+         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT, V INTEGER DEFAULT 1,
+            RECEIVED TEXT DEFAULT '2026-01-01T00:00:00.000000000Z');
+         INSERT INTO dwh.DEALS(ID, STATUS) VALUES (1,'paid'), (2,'paid'), (3,'pending'), (4,'can''t');
+         CREATE TABLE earlier.DEALS AS SELECT * FROM dwh.DEALS;",
+    ).unwrap();
+    db
 }
 
 fn vertex_check(manifest: &StatisticsManifest) -> &Check {
@@ -346,22 +366,14 @@ fn vertex_check(manifest: &StatisticsManifest) -> &Check {
 
 #[test]
 fn graph_state_checks_observe_external_writes_without_claiming_edges() {
-    let (_project, model) = graph_model(GRAPH);
+    let (_project, model) = table_model(GRAPH);
     let (partial, scoped) = plan(&model, &["DEALS"]);
     let check = vertex_check(&partial);
     assert!(evidence(check).unwrap().contains("earlier"));
     assert!(partial.jobs.iter().any(|job| scoped.contains(&job.id)
         && job.columns.iter().any(|c| matches!(&c.source,
             CounterSource::Violations { checks } if checks.contains(&check.id)))));
-    let db = Connection::open_in_memory().unwrap();
-    db.execute_batch(
-        "ATTACH ':memory:' AS dwh;
-         ATTACH ':memory:' AS earlier;
-         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT);
-         INSERT INTO dwh.DEALS VALUES (1,'paid'), (2,'paid'), (3,'pending'), (4,'can''t');
-         CREATE TABLE earlier.DEALS AS SELECT * FROM dwh.DEALS;",
-    )
-    .unwrap();
+    let db = managed_database();
     assert!(verify(&model, &db, &partial).values().all(|&n| n == 0));
     // No journal is involved. Both endpoints of paid -> pending are
     // vertices, even though the edge would be forbidden during ingest.
@@ -369,7 +381,7 @@ fn graph_state_checks_observe_external_writes_without_claiming_edges() {
         "UPDATE dwh.DEALS SET STATUS='pending' WHERE ID=1;
          UPDATE dwh.DEALS SET STATUS='bogus' WHERE ID=2;
          UPDATE dwh.DEALS SET STATUS=NULL WHERE ID=3;
-         INSERT INTO dwh.DEALS VALUES (5,'PAID');",
+         INSERT INTO dwh.DEALS(ID, STATUS) VALUES (5,'PAID');",
     )
     .unwrap();
     let counts = verify(&model, &db, &partial);
@@ -389,7 +401,7 @@ fn graph_state_checks_observe_external_writes_without_claiming_edges() {
     // silently equate vertex names differing in case.
     db.execute_batch(
         "ALTER TABLE dwh.DEALS RENAME TO OLD;
-         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT COLLATE NOCASE);
+         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT COLLATE NOCASE, V INTEGER, RECEIVED TEXT);
          INSERT INTO dwh.DEALS SELECT * FROM dwh.OLD;",
     )
     .unwrap();
@@ -401,7 +413,7 @@ fn graph_state_checks_observe_external_writes_without_claiming_edges() {
 #[test]
 fn vertex_list_binds_the_check_and_its_physical_input() {
     let fingerprints = |source: &str| {
-        let (_project, model) = graph_model(source);
+        let (_project, model) = table_model(source);
         let check = vertex_check(&model.manifest);
         let input = model
             .manifest

@@ -5,6 +5,7 @@
 //! checks without their promise; membership in a type is the cell of
 //! `x:is(T)`. This module adds only the shape of the relation over those
 //! rows: a filter, or a grouping read by an outer filter on its count.
+use super::fact_predicate::FactCheck;
 use super::planner::{compile_test, Untrusted, Wrap};
 use super::relation::{Call, Clause, From, Query, RelationRef, Select, Unary};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
@@ -134,6 +135,36 @@ impl TestRows<'_, '_> {
         equations: impl Iterator<Item = &'a crate::storage::bindings::equations::Equation>,
         targets: &[CellId],
     ) -> Result<Vec<Option<CellId>>> {
+        self.rewrite_with_fields(equations, targets, None)
+    }
+
+    fn rewrite_with_fields<'a>(
+        &mut self,
+        equations: impl Iterator<Item = &'a crate::storage::bindings::equations::Equation>,
+        targets: &[CellId],
+        fields: Option<&std::collections::BTreeSet<CellId>>,
+    ) -> Result<Vec<Option<CellId>>> {
+        self.with_deriver(equations, targets, |deriver, rows, mut values| {
+            if let Some(fields) = fields {
+                values.retain_fields(fields);
+            }
+            targets
+                .iter()
+                .map(|target| deriver.rewrite(target, rows, &values))
+                .collect()
+        })
+    }
+
+    fn with_deriver<'a, T>(
+        &mut self,
+        equations: impl Iterator<Item = &'a crate::storage::bindings::equations::Equation>,
+        targets: &[CellId],
+        derive: impl FnOnce(
+            &mut crate::recoverability::Deriver<'_, '_>,
+            &mut Self,
+            crate::recoverability::DeterminedValues,
+        ) -> Result<T>,
+    ) -> Result<T> {
         let store = self.cells.store;
         let selection = equations
             .map(|slot| (slot.label.clone(), slot.target))
@@ -162,10 +193,7 @@ impl TestRows<'_, '_> {
             names: &mut names,
         };
         let values = deriver.unfold()?;
-        targets
-            .iter()
-            .map(|target| deriver.rewrite(target, self, &values))
-            .collect()
+        derive(&mut deriver, self, values)
     }
 
     fn population(&mut self, relation: &TestRelation<'_>) -> Result<CellId> {
@@ -324,15 +352,30 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
 pub(crate) mod crosschecks;
 pub(crate) mod derived;
 mod equations;
+pub(crate) mod fact_predicate;
 pub(in crate::sql) mod integrity;
 pub(crate) mod scope;
 
 use crate::data_tests::batch::{inputs, Batch};
 use crate::statistics::{Check, Counter, CounterSource, Evidence, Job, ObservationKey, Origin};
 
+#[derive(Clone, Copy)]
+enum RowSource {
+    Independent,
+    Incoming,
+}
+
 fn test_rows<'c, 's>(
     cells: &'c mut Cells<'s>,
     relation: &TestRelation<'_>,
+) -> Result<(TestRows<'c, 's>, Untrusted)> {
+    rows_with_carriers(cells, relation, RowSource::Independent)
+}
+
+fn rows_with_carriers<'c, 's>(
+    cells: &'c mut Cells<'s>,
+    relation: &TestRelation<'_>,
+    source: RowSource,
 ) -> Result<(TestRows<'c, 's>, Untrusted)> {
     let store = cells.store;
     let representation = relation.representation;
@@ -360,9 +403,17 @@ fn test_rows<'c, 's>(
             .columns
             .get(column)
             .ok_or_else(|| format!("column {column} is not a physical column of the table"))?;
-        untrusted
-            .columns
-            .insert(column.clone(), untrusted_type(declared)?.0);
+        // Ingestion checks the physical class separately for every raw value.
+        // Keep its integer carrier, but no narrower promise. Independent
+        // tests must still admit fractional inputs.
+        let carrier = if matches!(source, RowSource::Incoming)
+            && PhysicalType::logical(declared)? == PhysicalType::Int
+        {
+            store.sdk_types().require("Integer")?.union(&Type::builtin(BuiltinKind::Null))?
+        } else {
+            untrusted_type(declared)?.0
+        };
+        untrusted.columns.insert(column.clone(), carrier);
     }
     // Type the checked inputs as nullable carriers before building *any*
     // expression over them, including the table's row predicate. Testing a
@@ -457,6 +508,7 @@ fn compile_query(
     }
     // The columns the rows are shown with: the key, then the checked one.
     let (checked, check) = match query {
+        TestQuery::Fact(check) => (check.checked_columns().cloned().collect(), None),
         TestQuery::Repeated { columns, .. } => (columns.clone(), None),
         TestQuery::NotOne => (vec![], None),
         TestQuery::NullKey { column }
@@ -503,7 +555,7 @@ fn compile_query(
         &columns,
         &untrusted,
         |wrap, facts, shown| {
-            let (query, output) = shape(wrap, facts, shown, query, &key)?;
+            let (query, output) = shape(store, wrap, facts, shown, query, &key)?;
             if !count {
                 return Ok((query, output));
             }
@@ -547,6 +599,7 @@ fn physical(kind: ResultColumnType) -> PhysicalType {
 
 /// The relation of a test over the CTE of its facts.
 fn shape(
+    store: &Store,
     wrap: &mut Wrap<'_, '_>,
     facts: Query,
     shown: &[ResultColumn],
@@ -649,6 +702,23 @@ fn shape(
                 vec![counted],
             )
         }
+        TestQuery::Fact(check) => {
+            // Show exactly what was stored, including inputs of the
+            // predicate and the unmasked left side of the equation.
+            let mut projection = Vec::new();
+            let mut result = Vec::new();
+            for column in shown {
+                let (value, described) = read("f", &column.name)?;
+                projection.push(value.aliased(&column.name));
+                result.push(described);
+            }
+            if projection.is_empty() {
+                projection.push(Sql::int(1).aliased("VIOLATION"));
+                result.push(counter_column("VIOLATION"));
+            }
+            let bad = check.violation(store, |name| displayed(shown, name))?;
+            (select(projection, facts, "f", vec![bad]).query(), result)
+        }
         TestQuery::NullKey { column }
         | TestQuery::Null { column }
         | TestQuery::OutsideType { column, .. }
@@ -666,7 +736,7 @@ fn shape(
                 }
                 _ => Predicate::Null(column.clone()),
             };
-            let condition = predicate.conditions(shown, None)?;
+            let condition = predicate.conditions(store, shown, None)?;
             // The key of the row, then the checked value.
             let mut output = match query {
                 TestQuery::NullKey { .. } => vec![],
@@ -856,13 +926,19 @@ enum Predicate {
     Null(String),
     Outside(String, String),
     OutsideGraph(String, Vec<String>),
+    Fact(Arc<FactCheck>, BTreeMap<String, String>),
     Flag(String),
     Facts,
     All,
 }
 
 impl Predicate {
-    fn conditions(&self, shown: &[ResultColumn], key: Option<&str>) -> Result<Vec<Sql>> {
+    fn conditions(
+        &self,
+        store: &Store,
+        shown: &[ResultColumn],
+        key: Option<&str>,
+    ) -> Result<Vec<Sql>> {
         let mut conditions = vec![];
         if !matches!(self, Self::NullKey(_) | Self::All) {
             if let Some(key) = key {
@@ -888,6 +964,14 @@ impl Predicate {
                     let known = Sql::in_list(exact, vertices.iter().map(Sql::text), true);
                     conditions.push(Sql::unary(Unary::Not, known, false));
                 }
+            }
+            Self::Fact(check, aliases) => {
+                conditions.push(check.violation(store, |name| {
+                    let alias = aliases.get(name).ok_or_else(|| {
+                        crate::CoreError::Internal(format!("missing fact input {name}"))
+                    })?;
+                    displayed(shown, alias)
+                })?);
             }
             Self::Flag(name) => conditions.push(displayed(shown, name)?),
             Self::Facts | Self::All => {}
@@ -956,6 +1040,16 @@ pub(crate) fn summaries(
         sources.push(CounterSource::Violations { checks: vec![id] });
     };
     for (id, query) in scalar {
+        if let TestQuery::Fact(check) = query {
+            let mut aliases = BTreeMap::new();
+            for column in check.checked_columns() {
+                let raw = rows.column_value(column)?;
+                let alias = values.add(rows.cells, population, column, raw)?;
+                aliases.insert(column.clone(), alias);
+            }
+            violation(id, Predicate::Fact(check, aliases));
+            continue;
+        }
         let column = match &query {
             TestQuery::NullKey { column }
             | TestQuery::Null { column }
@@ -1000,7 +1094,7 @@ pub(crate) fn summaries(
         return Ok(());
     }
     untrusted.null_keys = true;
-    let key = if let [column] = relation.key.as_slice() {
+    let key = if let Some(column) = relation.scalar_key() {
         let value = rows.column_value(column)?;
         Some(values.add(rows.cells, population, column, value)?)
     } else {
@@ -1064,7 +1158,8 @@ pub(crate) fn summaries(
                     continue;
                 }
                 let name = format!("C{i}");
-                projection.push(count_if(p.conditions(shown, key.as_deref())?).aliased(&name));
+                projection
+                    .push(count_if(p.conditions(store, shown, key.as_deref())?).aliased(&name));
                 columns.push(counter_column(&name));
             }
             let mut select = Select::new(projection);

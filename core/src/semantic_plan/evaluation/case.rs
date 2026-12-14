@@ -6,7 +6,10 @@ use crate::semantic_plan::domains::Decision;
 use super::premises::SubjectBounds;
 use std::sync::{Arc, OnceLock};
 use crate::formula::{Branch, ExpressionKind, Metadata};
-use crate::semantic_plan::subject::{term, Term};
+use crate::semantic_plan::subject::{push_conjuncts, term, Term};
+
+mod conditional_fields;
+pub(super) use conditional_fields::property_at_read;
 
 pub(super) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 const CONDITION: &str =
@@ -158,8 +161,15 @@ pub(crate) struct PredicateEvidence {
     parent_terms: Vec<Term>,
     pub(super) filter: Arc<FilterBound>,
     total: bool,
-    range: Option<(CellId, Term, [Interval; 2])>,
+    range: Option<OrderedTest>,
     decisions: [OnceLock<Option<PredicateBound>>; 2],
+}
+
+struct OrderedTest {
+    subject: CellId,
+    term: Term,
+    entire: Type,
+    intervals: [Interval; 2],
 }
 
 /// The same restriction indexed by logical term for readers and by cell
@@ -202,10 +212,10 @@ pub(super) enum Implication<'a> {
 impl PredicateEvidence {
     pub(super) fn implication(&self, outcome: Outcome) -> Result<Option<Implication<'_>>> {
         let accepted = outcome == Outcome::True;
-        if let Some((id, subject, ranges)) = &self.range {
+        if let Some(test) = &self.range {
             crate::interrupt::check()?;
             return Ok((self.total || outcome != Outcome::NotTrue)
-                .then(|| Implication::Range(*id, subject, &ranges[usize::from(accepted)])));
+                .then(|| Implication::Range(test.subject, &test.term, &test.intervals[usize::from(accepted)])));
         }
         let Some(bound) = self.decision(accepted)? else { return Ok(None) };
         let (subject, entire, parents) = self.subject().expect("decision subject");
@@ -824,7 +834,7 @@ impl Evaluator {
     ) -> Result<Vec<Option<Type>>> {
         self.types_assuming_bounds(
             inputs, assumption.part.clone(), !assumption.facts.is_empty(), fetch,
-            |subject, null| assumption.bound(subject, null),
+            |subject, null| assumption.bound(subject, null), None,
         )
     }
 
@@ -836,7 +846,7 @@ impl Evaluator {
         part: Option<PartPopulation>,
         fetch: &mut Fetch<'_>,
     ) -> Result<Vec<Option<Type>>> {
-        self.types_assuming_bounds(inputs, part, true, fetch, |subject, null| facts.bound(subject, null))
+        self.types_assuming_bounds(inputs, part, true, fetch, |subject, null| facts.bound(subject, null), Some(facts))
     }
 
     fn types_assuming_bounds(
@@ -846,6 +856,7 @@ impl Evaluator {
         has_facts: bool,
         fetch: &mut Fetch<'_>,
         bound: impl Fn(&Term, &Type) -> Result<Option<Type>>,
+        filters: Option<&FilterAssumptions>,
     ) -> Result<Vec<Option<Type>>> {
         let Some(receiver) = inputs.first() else {
             return Ok(Vec::new());
@@ -867,6 +878,18 @@ impl Evaluator {
                 }
             }
             let (formula, value) = fetch.read(&id)?;
+            // Only a conditional property needs the assumptions on the
+            // subjects of its declaration. Leave other fields untouched.
+            if has_facts && formula.source_when().is_some() {
+                let known = |subject: &Term| {
+                    Ok((bound(subject, &null)?, filters.and_then(|facts| facts.range(subject))))
+                };
+                if let Some(dtype) = self.conditional_bound(&formula, known, fetch)? {
+                    types.insert(id, dtype);
+                    fixed.insert(id);
+                    continue;
+                }
+            }
             if let Value::Metric(plan) = &value.value {
                 plan.expression.visit_inputs(&mut |input| {
                     if current_fact_input(&formula, input) {
@@ -1276,6 +1299,22 @@ impl Evaluator {
         // An application on the current fact has the type of the metric's
         // formula on that fact.
         let mut same_fact = None;
+        if let Some(predicate) = formula.source_when() {
+            let truth = self.builtins.require("Bool")?.literal(&true.into())?;
+            if Decision::selected(bounds.types.get(&predicate), &truth)? == Decision::Disproved {
+                // A failed nullable test (or a failed conjunction) rejects
+                // this exact when without constraining its operands.
+                same_fact = Some(self.builtins.require("Null")?.clone());
+            } else {
+                let mut facts = if bounds.populations.is_empty() {
+                    FilterConstraints::default()
+                } else {
+                    self.set_premises(bounds.receiver, fetch)?
+                };
+                bounds.add_field_premises(self, Arc::make_mut(&mut facts), fetch)?;
+                same_fact = self.conditional_bound(&formula, |subject| facts.known(subject), fetch)?;
+            }
+        }
         if let Some(metric) = same_fact_metric(&formula, fetch)? {
             // The metric is valid on its own domain; a formula that these
             // assumptions make ill-typed narrows nothing.
@@ -1607,17 +1646,19 @@ impl Evaluator {
     }
 
     /// One walk over conjuncts of a true predicate. Failure of an AND
-    /// says nothing about either operand individually.
+    /// says nothing about either operand individually. The return value
+    /// accounts for conjuncts without a test, including constant operands.
     pub(super) fn for_each_test(
         &mut self,
         condition: CellId,
         matched: bool,
         fetch: &mut Fetch<'_>,
         mut visit: impl FnMut(&PredicateEvidence) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Decision> {
         let mut pending = Vec::new();
         let mut next = Some(condition);
         let mut seen = std::collections::HashSet::new();
+        let mut residual = Decision::Proved;
         while let Some(cell) = next.take().or_else(|| pending.pop()) {
             crate::interrupt::check()?;
             if cell != condition && !seen.insert(cell) {
@@ -1626,22 +1667,27 @@ impl Evaluator {
             crate::interrupt::count_work(crate::interrupt::WorkKind::MatchingTests);
             let vertex = fetch.cell(&cell)?;
             if matched {
-                if let (Operation::Call { method: Method::And, .. }, [CellInput::Cell(left), CellInput::Cell(right)]) =
-                    (&vertex.formula.operation, vertex.formula.inputs.as_slice())
-                {
-                    pending.extend([*right, *left]);
+                if let Some(possible) = push_conjuncts(&vertex.formula, &mut pending) {
+                    if !possible {
+                        residual = Decision::Disproved;
+                    }
                     continue;
                 }
             }
-            if matches!(vertex.formula.operation, Operation::Call {
+            if matches!(vertex.formula.operation, Operation::Member(_) | Operation::SourceField { .. } | Operation::Call {
                 method: Method::Is | Method::IsNot | Method::Eq | Method::Ne | Method::Or
                     | Method::Gt | Method::Gte | Method::Lt | Method::Lte, ..
             }) {
                 let proof = self.proof_for_vertex(cell, &vertex, fetch)?;
                 visit(&proof)?;
+            } else if matched {
+                let truth = self.builtins.require("Bool")?.literal(&true.into())?;
+                let literal = self.exact_literal(cell, fetch)?;
+                let dtype = literal.as_ref().unwrap_or(value_type(&vertex.result)?);
+                residual = residual.and(Decision::selected(Some(dtype), &truth)?);
             }
         }
-        Ok(())
+        Ok(residual)
     }
 
     /// A saved value with the assumptions at one use site. The runtime
@@ -1691,7 +1737,7 @@ impl Evaluator {
         // A guard can narrow a computed value (including an incomplete case)
         // without testing that value directly. Use the same branch evaluator
         // before a parent operation coerces its literals.
-        if bounds.reachable && !bounds.types.is_empty() {
+        if bounds.reachable && (!bounds.types.is_empty() || !bounds.ranges.is_empty()) {
             let key = bounds.key()?;
             self.branch_cell(&value.cell, &bounds, &key, fetch)?;
             if let Some(dtype) = self.narrowed_type(&key, &value.cell)? {
@@ -1820,10 +1866,17 @@ impl Evaluator {
         if let Some(proof) = vertex.static_test.get() {
             return Ok(proof.clone());
         }
-        let membership = self.case_membership(
-            &Input { cell, formula: vertex.formula.clone(), value: vertex.result.clone() },
-            fetch,
-        )?;
+        // A strict comparison with a Null operand selects no rows. In
+        // particular x:ne(x:literal(nil)) does not test x:is_not(nil).
+        let null = value_type(&vertex.result)? == self.builtins.require("Null")?;
+        let membership = if null {
+            None
+        } else {
+            self.case_membership(
+                &Input { cell, formula: vertex.formula.clone(), value: vertex.result.clone() },
+                fetch,
+            )?
+        };
         let value = self.compute_static_test(vertex, membership.as_ref(), fetch)?;
         let typed_value = value
             .as_ref()
@@ -1838,6 +1891,7 @@ impl Evaluator {
             .map(|(truth, term)| (Proposition::Presence(term), truth));
         let boolean = self.builtins.require("Bool")?.clone();
         let proposition = match (presence, &membership, &typed_value) {
+            _ if null => None,
             (Some(presence), _, _) => Some(presence),
             (None, Some(test), Some((subject, _))) if test.comparison => Some((
                 Proposition::Comparison(
@@ -1873,12 +1927,36 @@ impl Evaluator {
                 }
             });
             Some((*id, subject.clone(), ranges))
-        });
+        }).map(|(subject, term, intervals)| -> Result<_> {
+            let entire = value_type(&fetch.cell(&subject)?.result)?.clone();
+            Ok(OrderedTest { subject, term, entire, intervals })
+        }).transpose()?;
+        // A bare Bool and a comparison with no static operand restriction
+        // can still establish the truth of this very expression. They do
+        // not constrain either operand of a field-to-field comparison.
+        let value = if value.is_none() && membership.is_none() && range.is_none()
+            && matches!(vertex.formula.operation,
+                Operation::Member(_) | Operation::SourceField { .. } | Operation::Call {
+                    method: Method::Eq | Method::Ne | Method::Lt | Method::Lte | Method::Gt | Method::Gte, ..
+                })
+        {
+            let entire = value_type(&vertex.result)?.clone();
+            Some(StaticTest {
+                subject: cell,
+                bound: entire.restrict(&boolean.literal(&true.into())?)?,
+                entire,
+                ancestors: Vec::new(),
+                presence: None,
+            })
+        } else {
+            value
+        };
         // Normalize terms in the same graph view as the test. A later
         // reader can reuse either polarity without consulting its own view.
         let subject_term = match (&filter.value, &membership) {
             (Some((subject, _)), _) => Some(subject.clone()),
             (_, Some(test)) => Some(term(&test.subject, fetch)?),
+            _ if value.is_some() => Some(term(&cell, fetch)?),
             _ => None,
         };
         let parents = value.as_ref().map(|test| &test.ancestors)
@@ -2065,9 +2143,9 @@ impl Evaluator {
     ) -> Result<Type> {
         let constraints = self.filter_constraints(domain, fetch)?;
         if constraints.is_empty() {
-            return Ok(dtype);
+            return self.unfiltered_field_type(*value, dtype, fetch);
         }
-        self.apply_filter_constraints(&term(value, fetch)?, dtype, &constraints)
+        self.apply_filter_constraints(*value, &term(value, fetch)?, dtype, &constraints, fetch)
     }
 
     pub(crate) fn filter_constraints(
@@ -2079,12 +2157,29 @@ impl Evaluator {
     }
 
     pub(crate) fn apply_filter_constraints(
-        &self,
+        &mut self,
+        value: CellId,
         wanted: &Term,
         dtype: Type,
         constraints: &FilterConstraints,
+        fetch: &mut Fetch<'_>,
     ) -> Result<Type> {
-        constraints.narrow(wanted, dtype, |_| false)
+        let dtype = constraints.narrow(wanted, dtype, |_| false)?;
+        if dtype.disjoint(self.builtins.require("Null")?)? {
+            return Ok(dtype);
+        }
+        if matches!(wanted, Term::Leaf(_)) {
+            return self.conditional_read(value, dtype, constraints, fetch);
+        }
+        // A formula published on a filter may read properties through the
+        // unfiltered base, e.g. Modern.net = Deal.amount - Deal.discount.
+        // Retype its same-fact inputs without crossing lookups or stages.
+        if !constraints.is_empty() && super::super::values::reads_conditional(&value, fetch)? {
+            if let Some(inferred) = self.types_on_filter(&[value], constraints, None, fetch)?.pop().flatten() {
+                return dtype.restrict(&inferred);
+            }
+        }
+        Ok(dtype)
     }
 
     fn case_value(
@@ -2363,6 +2458,15 @@ impl Evaluator {
                 }
                 Ok(())
             })?;
+            if remaining.reachable && applicable && (compound || !key.disjoint(&null)? && matches!(
+                condition.formula.operation, Operation::Call {
+                    method: Method::Gt | Method::Gte | Method::Lt | Method::Lte, ..
+                }))
+            {
+                // The continuation may still include NULL. Its exact test
+                // was not TRUE, even if neither input can be narrowed.
+                remaining.types.insert(condition.cell, key.restrict(&truth.negate())?);
+            }
             remaining_key = remaining.key()?;
             if !branch.reachable {
                 if ambient.is_none() {

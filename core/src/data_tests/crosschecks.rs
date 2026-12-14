@@ -13,7 +13,9 @@ use crate::storage::bindings::{
     equations::{Equation, KeySubjects},
 };
 
+mod optional;
 mod references;
+pub(super) use optional::optional_conditions;
 
 struct Table<'a> {
     rows: TestRelation<'a>,

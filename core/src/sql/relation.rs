@@ -2052,6 +2052,11 @@ fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {
         let Some(input) = inputs.get(name.as_str()) else {
             break;
         };
+        // A filter belongs to its own rows. We can reuse its projected
+        // columns as keys without moving the filter past a projection.
+        if !input.clauses.is_empty() {
+            break;
+        }
         let Some(From {
             relation: RelationRef::Cte(_),
             alias: Some(input_alias),
@@ -2137,6 +2142,35 @@ impl GroupingPopulation {
         Some(Self { relation, joins: input.joins.clone(), restrictions })
     }
 
+    /// A positive Boolean column in the conjunction of WHERE terms is
+    /// TRUE on every surviving row. Grouping by it, unlike grouping by (),
+    /// still yields no detail group on an empty population.
+    fn presence_key(&self, inputs: &HashMap<&str, &Select>) -> Option<Sql> {
+        let direct = |term: &Sql, from: &From| {
+            term.as_column().is_some_and(|column| {
+                column.physical == PhysicalType::Bool
+                    && from.alias.as_deref() == Some(column.relation.as_str())
+            })
+        };
+        if let Some(key) = self.restrictions.iter().find(|term| direct(term, &self.relation)) {
+            return Some(key.clone());
+        }
+        // A physical scan can filter before either level reads it. Only
+        // the FROM input is guaranteed to be present through a left join.
+        let From { relation: RelationRef::Cte(name), alias: Some(alias) } = &self.relation else {
+            return None;
+        };
+        let input = inputs.get(name.as_str())?;
+        let from = input.from.as_ref()?;
+        let terms = input.clauses.iter().flat_map(Clause::expressions);
+        for term in terms.filter(|term| direct(term, from)) {
+            if let Some(field) = input.projection.iter().find(|field| field.unaliased() == term) {
+                return Some(Sql::column_like(alias, field.output_name()?, term));
+            }
+        }
+        None
+    }
+
     fn select(self) -> Select {
         let mut select = Select::new(Vec::new());
         select.from = Some(self.relation);
@@ -2215,7 +2249,7 @@ fn combine_grouping_sets(
                 return None;
             };
             (!select.distinct
-                && select.clauses.is_empty()
+                && select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
                 && select
                     .projection
                     .iter()
@@ -2262,12 +2296,18 @@ fn combine_grouping_sets(
         }
         let aggregates = select.projection.iter().any(Sql::contains_group_aggregate);
         let keys = select.clauses.iter().find_map(|clause| match clause {
-            Clause::Group(keys) => Some(keys),
+            Clause::Group(keys) => Some(keys.as_slice()),
             _ => None,
         });
-        // Keep a grouping over constants separate, since it produces no row
-        // for empty input, unlike the implicit global group.
+        let population = GroupingPopulation::of(select).expect("a grouping has an input");
+        // A tuple with only literal components uses GROUP BY TRUE. Reuse
+        // an equivalent column for GROUPING when the population proves one.
+        // Otherwise keep a constant level separate from the grand total.
         let mut keys = match keys {
+            Some([key]) if key.constant_bool() == Some(true) => {
+                let Some(column) = population.presence_key(&inputs) else { continue };
+                vec![column]
+            }
             Some(keys) if keys.iter().all(Sql::static_term) => continue,
             Some(keys) => keys
                 .iter()
@@ -2279,7 +2319,6 @@ fn combine_grouping_sets(
         };
         keys.sort();
         keys.dedup();
-        let population = GroupingPopulation::of(select).expect("a grouping has an input");
         candidates
             .entry(population)
             .or_default()

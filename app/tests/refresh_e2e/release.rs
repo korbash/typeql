@@ -140,6 +140,8 @@ Deal:declare("also_amount", {ty})
 local alias = Deal:materialized_as{{database = "DWH", table = "deals"}}
 alias.id = Deal.id
 alias.amount = Deal.also_amount
+alias.version = Deal.version
+alias.ingested_at = Deal.ingested_at
 dwh.READ = alias
 "#
         )

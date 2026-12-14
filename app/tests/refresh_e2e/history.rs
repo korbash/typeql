@@ -16,11 +16,15 @@ tq.set_default_namespace(shop)
 shop.User = tq.dimension()
 local User = shop.User
 User:declare("id", tq.Integer, {inverse = true})
+User:declare("version", tq.Integer)
+User:declare("ingested_at", tq.Time)
 local users = User:materialized_as {
     database = "dwh", table = "USERS",
     changes = {input = {database = "raw", table = "USERS"}, allow_delete = true},
 }
 users.ID = User.id
+users.VERSION = User.version
+users.INGESTED_AT = User.ingested_at
 dwh.USERS = users
 "#;
 
@@ -57,7 +61,7 @@ fn interval(before: &Value, entries: &[&Value]) -> Value {
         "inputs": {"dwh.USERS":{
             "previous":{"database":"prior", "table":"USERS"},
             "single_writer":true, "independent":true,
-            "comparison":{"previous":"sqlite-integer-v1", "current":"sqlite-integer-v1", "exact":true},
+            "comparison":{"previous":"sqlite-integer-utc-v1", "current":"sqlite-integer-utc-v1", "exact":true},
             "publications":{
                 "from":before["publication"], "to":after["publication"],
                 "same_visibility":true, "entries":entries
@@ -102,6 +106,32 @@ fn check_count(report: &Value, rows: u64) {
             && o["rejection"].is_null()),
         "{report}"
     );
+}
+
+#[test]
+fn the_batch_wire_accepts_version_and_conditional_row_checks() {
+    let model = MODEL
+        .replace(
+            "local users =",
+            r#"User:declare("level", tq.Integer, {when = User.version:gte(2)})
+local users ="#,
+        )
+        .replace(
+            "dwh.USERS = users",
+            "users.LEVEL = User.level\ndwh.USERS = users",
+        );
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let checks = packet["checks"].as_array().unwrap();
+    for kind in ["fact_version", "when"] {
+        let mut matches = checks.iter().filter(|check| check["kind"] == kind);
+        let check = matches.next().unwrap();
+        assert_eq!(check["unit"], "rows");
+        assert_eq!(check["evidence"]["kind"], "sql");
+        assert!(matches.next().is_none());
+    }
 }
 
 #[test]

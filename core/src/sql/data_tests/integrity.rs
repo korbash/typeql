@@ -11,7 +11,7 @@ pub(in crate::sql) fn values(
     checked: &[String],
 ) -> Result<(crosschecks::Ctes, Query)> {
     let mut cells = cells_for(store)?;
-    let (mut rows, pin) = test_rows(&mut cells, table)?;
+    let (mut rows, pin) = rows_with_carriers(&mut cells, table, RowSource::Incoming)?;
     let mut columns = Vec::new();
     let mut predicates = Vec::new();
     let mut shown = table.key.clone();

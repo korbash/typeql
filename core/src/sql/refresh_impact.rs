@@ -11,7 +11,8 @@ use super::{PhysicalType, Result};
 use crate::formula::ExpressionKind;
 use crate::refresh::transitions::Analysis;
 use crate::semantic_plan::{
-    source,
+    evaluation::when_fields,
+    source, subject,
     values::{self, Source, StaticType, Value},
     Expr,
 };
@@ -40,6 +41,7 @@ struct Request<'a> {
     sides: [&'a RefreshReads; 2],
     changed: &'a Changes,
     tables: Tables,
+    when: BTreeMap<CellId, BTreeSet<CellId>>,
     reasons: BTreeSet<String>,
     ctes: &'a mut Ctes,
 }
@@ -108,9 +110,108 @@ impl Request<'_> {
     fn pair(&mut self, root: CellId, identity: &Key, columns: &[Column]) -> Result<Pair> {
         let mut fields = identity.0.clone();
         fields.extend_from_slice(columns);
-        let scope = self.scope(root, identity, &fields)?;
-        let sides = self.project_both(root, &fields, scope.as_ref())?;
-        Ok(Pair::marked(self.ctes, sides, &fields))
+        let inputs = match self.when_columns(columns) {
+            Ok(inputs) if inputs.is_empty() => {
+                return self.aligned(root, identity, &fields, inputs)
+            }
+            other => other,
+        };
+        let start = self.ctes.len();
+        let base = fields.len();
+        let previous = std::mem::take(&mut self.reasons);
+        let attempt = inputs.and_then(|conditions| {
+            fields.extend_from_slice(&conditions);
+            self.aligned(root, identity, &fields, conditions)
+        });
+        let reasons = std::mem::replace(&mut self.reasons, previous);
+        match attempt {
+            Ok(pair) => {
+                self.reasons.extend(reasons);
+                self.reasons
+                    .insert("compare when inputs and values on both sides, including NULL".into());
+                Ok(pair)
+            }
+            Err(crate::CoreError::UnavailableReference(reason)) => {
+                // A stored intermediate may publish only the value. NULL -> NULL
+                // can then change applicability without any entry in its journal.
+                // §5 requires both complete populations for this slot alone.
+                self.ctes.truncate(start);
+                self.reasons.insert(format!(
+                    "include all old and new keys of this expression because when inputs are unavailable: {reason}"
+                ));
+                Ok(Pair::Complete(self.project_both(
+                    root,
+                    &fields[..base],
+                    None,
+                )?))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn aligned(
+        &mut self,
+        root: CellId,
+        identity: &Key,
+        fields: &[Column],
+        conditions: Vec<Column>,
+    ) -> Result<Pair> {
+        let scope = self.scope(root, identity, fields)?;
+        let sides = self.project_both(root, fields, scope.as_ref())?;
+        Ok(Pair::marked(self.ctes, sides, fields, conditions))
+    }
+
+    fn when_columns(&mut self, columns: &[Column]) -> Result<Vec<Column>> {
+        let mut inputs = BTreeSet::new();
+        for (_, id, _) in columns {
+            inputs.extend(self.when_inputs(*id)?);
+        }
+        let mut conditions = Vec::new();
+        for input in inputs {
+            let kind = self.scalar(input)?.ok_or_else(|| {
+                crate::CoreError::UnavailableReference("no scalar type for when input".into())
+            })?;
+            conditions.push((format!("__when_{}", conditions.len()), input, kind));
+        }
+        Ok(conditions)
+    }
+
+    /// Applicability is local to the fact declaring the property. Follow
+    /// the selected member path to evaluate each argument on that fact.
+    /// Beyond a scalar operation we can compare its actual result instead.
+    fn when_inputs(&mut self, id: CellId) -> Result<BTreeSet<CellId>> {
+        crate::interrupt::check()?;
+        let id = self.body(id)?;
+        if let Some(known) = self.when.get(&id) {
+            return Ok(known.clone());
+        }
+        let cell = self.fetch().cell(&id)?;
+        let mut inputs = BTreeSet::new();
+        if let Some(predicate) = cell.formula.source_when() {
+            inputs = when_fields(predicate, &mut self.fetch())?;
+            if !inputs.is_empty() {
+                inputs.insert(predicate);
+            }
+        } else if matches!(&cell.formula.operation, Operation::Member(member) if !member.projection)
+        {
+            if let Some((receiver, function)) =
+                subject::member_inputs(&cell.formula, &mut self.fetch())?
+            {
+                if matches!(self.fetch().cell(&receiver)?.result.value, Value::Metric(_)) {
+                    inputs.extend(self.when_inputs(receiver)?);
+                }
+                for input in self.when_inputs(function)? {
+                    let applied = self.apply(receiver, input)?.ok_or_else(|| {
+                        crate::CoreError::UnavailableReference(
+                            "cannot apply related when input".into(),
+                        )
+                    })?;
+                    inputs.insert(applied);
+                }
+            }
+        }
+        self.when.insert(id, inputs.clone());
+        Ok(inputs)
     }
 
     /// Follow only aliases and applications on the current set. A guarded
@@ -417,6 +518,7 @@ pub(super) fn plan(
         sides: [old, new],
         changed,
         tables,
+        when: BTreeMap::new(),
         reasons,
         ctes,
     };

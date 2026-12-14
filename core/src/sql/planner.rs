@@ -18,7 +18,7 @@ mod conditions;
 mod context;
 use context::{Attempt, Request};
 mod data_tests;
-pub(super) use data_tests::{compile_test, Untrusted, Wrap};
+pub(super) use data_tests::{compile_test, row_scalars, Untrusted, Wrap};
 mod display;
 mod guard;
 mod lookups;

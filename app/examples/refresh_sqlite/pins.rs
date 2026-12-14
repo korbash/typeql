@@ -7,9 +7,9 @@ pub(super) fn discover(
     plan: &RefreshPlan,
     settings: &Settings,
     time: u64,
-) -> Result<Discovery> {
+) -> Result<(Discovery, Option<discovery::FirstSchema>)> {
     let d = &plan.definition;
-    let previous = storage::head(db, &d.address, &settings.scope)?;
+    let (applied, previous) = storage::checked_head(db, &d.address, &settings.scope)?.unzip();
     let bound = plan.request.discovery.as_ref();
     if bound.is_some_and(|p| p.previous != previous) {
         return Err("stale: publication predecessor changed, replan".into());
@@ -47,6 +47,8 @@ pub(super) fn discover(
     }
     let mut intervals = Vec::new();
     let mut available_through = None;
+    let mut schemas = None;
+    let mut first_schema = None;
     let mut checks = Vec::new();
     let mut active_checks = 0_usize;
     let mut aliases = BTreeSet::new();
@@ -57,9 +59,14 @@ pub(super) fn discover(
             .and_then(|r| r.positions.iter().find(|p| &p.address == a))
             .cloned();
         if d.input.as_ref() == Some(a) {
-            let (interval, available) = raw(db, plan, settings, a, from, time)?;
-            intervals.push(interval);
-            available_through = available;
+            let raw = raw(db, plan, settings, a, from, time)?;
+            if let Some(prior) = applied.as_ref().filter(|_| !plan.request.reset) {
+                storage::check_raw_position(db, prior, &raw.interval, raw.registry.as_ref())?;
+            }
+            intervals.push(raw.interval);
+            available_through = raw.available_through;
+            schemas = raw.registry;
+            first_schema = Some(raw.first_schema);
             continue;
         }
         let name = a.table.to_ascii_lowercase();
@@ -165,14 +172,16 @@ pub(super) fn discover(
     let pin = match (previous.as_ref(), d.input.as_ref(), intervals.as_slice()) {
         (Some(old), Some(source), [raw])
             if old.definition.input == d.input
-                && old.definition.contract != d.contract
+                && (old.definition.contract != d.contract
+                    || old.definition.fact != d.fact
+                    || (d.fact.is_some() && old.definition.slots != d.slots))
                 && raw.from.as_ref() == Some(&raw.to) =>
         {
             transition_pin(db, settings, source, &raw.to, pin)?
         }
         _ => pin,
     };
-    Ok(Discovery {
+    let mut discovery = Discovery {
         version: VERSION,
         plan_id: plan.plan_id.clone(),
         scope: settings.scope.clone(),
@@ -187,7 +196,13 @@ pub(super) fn discover(
         previous,
         intervals,
         available_through,
-    })
+        schemas,
+    };
+    schema_approvals::bind(settings, plan, &mut discovery)?;
+    if let Some(schema) = &first_schema {
+        discovery.pin = fingerprint(&(&discovery.pin, &discovery.schemas, schema));
+    }
+    Ok((discovery, first_schema))
 }
 
 // A read transaction on the supplier's rollback-journal file blocks commit.
@@ -217,6 +232,13 @@ fn transition_pin(
     }
 }
 
+struct Raw {
+    interval: Interval,
+    available_through: Option<u64>,
+    registry: Option<SchemaRegistry>,
+    first_schema: discovery::FirstSchema,
+}
+
 fn raw(
     db: &Connection,
     plan: &RefreshPlan,
@@ -224,10 +246,10 @@ fn raw(
     address: &Address,
     from: Option<Position>,
     time: u64,
-) -> Result<(Interval, Option<u64>)> {
+) -> Result<Raw> {
     let generation = fingerprint(address);
-    // The supplier's numbering and immutability belong to the physical
-    // stream. Only the consumed lower bound belongs to a particular target.
+    // The logical stream owns numbering and immutability across physical
+    // formats. Only the consumed lower bound belongs to a particular target.
     let lower = from.as_ref().map_or(0, |p| p.version);
     if from.as_ref().is_some_and(|p| p.generation != generation) {
         return Err("refresh: accepted batch history unavailable".into());
@@ -258,8 +280,8 @@ fn raw(
         generation,
         version: prefix.through,
     };
-    Ok((
-        Interval {
+    Ok(Raw {
+        interval: Interval {
             from,
             to,
             volume: None,
@@ -268,11 +290,17 @@ fn raw(
             ancestors: vec![],
             history: true,
             breaking: prefix.batches.iter().any(|b| b.breaking),
-            lag: time.checked_sub(prefix.published_at),
+            // The pinned discovery time has second precision. A fractional
+            // publication in that second may still be in the future.
+            lag: time
+                .checked_sub(prefix.published_at)
+                .filter(|seconds| *seconds != 0 || prefix.published_at_nanos == 0),
             batches: prefix.batches,
         },
         available_through,
-    ))
+        registry: prefix.schemas,
+        first_schema: prefix.first_schema,
+    })
 }
 
 // A downstream target can lag several versions behind its ancestors. Read

@@ -77,12 +77,14 @@ pub(super) fn check_record(
             row_key: RowKey {
                 rule: RowKeyRule::SingleRow,
                 parts: vec![],
+                fixed: None,
                 premises: vec![],
             },
             equations: vec![],
             conditions: vec![],
             columns: BTreeMap::new(),
             key: vec![],
+            fact_checks: vec![],
         };
         let mut batch = Batch::default();
         let result = record(&store, rows, &mut batch, error);

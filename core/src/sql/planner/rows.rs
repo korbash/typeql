@@ -1465,22 +1465,18 @@ impl Planner<'_> {
             .collect::<BTreeMap<_, _>>();
         let mut members = BTreeMap::new();
         for (name, cell) in physical_columns {
-            let (_, value) = self.fetch().read(&cell)?;
-            let (Plan::Metric(plan), StaticType::Metric(dtype)) = (value.value, value.r#type)
-            else {
-                return defect("physical column is not a metric");
-            };
             // The test's temporary row carries the same widened physical
             // types. No predicate may rely on the promise it checks.
-            let (mut dtype, mut nullable) = (dtype, plan.properties.nullable);
-            if let Some(result) = self.untrusted.and_then(|test| test.column(binding, &name)) {
-                (dtype.result, nullable) = (result, true);
-            }
-            let physical = PhysicalType::logical(&dtype.result)?;
+            let (result, nullable) =
+                match self.untrusted.and_then(|test| test.column(binding, &name)) {
+                    Some(result) => (result, true),
+                    None => crate::storage::bindings::physical_result(cell, self.fetch())?,
+                };
+            let physical = PhysicalType::logical(&result)?;
             // A column of values of different physical types is read with
             // the kind of each value (`TYPEOF`) in the read.
             let stored_key = match physical {
-                PhysicalType::Variant => super::stored::stored_key(&dtype.result, &|reference| {
+                PhysicalType::Variant => super::stored::stored_key(&result, &|reference| {
                     self.reference_identity(reference)
                 })?,
                 _ => None,
@@ -1489,7 +1485,7 @@ impl Planner<'_> {
                 name.clone(),
                 Column {
                     name: name.clone(),
-                    kind: dtype.result.storage_kind()?,
+                    kind: result.storage_kind()?,
                     nullable,
                     physical_type: Some(physical),
                     physical: Some(name),
@@ -1503,35 +1499,33 @@ impl Planner<'_> {
             .table()
             .filter(|_| store.query_cost.is_some())
             .map(|(database, table)| (database.to_owned(), table.to_owned()));
-        let (storage, key) = match source.storage {
+        let (storage, key, scalar_key) = match source.storage {
             Storage::Table {
                 database, table, ..
             } => {
-                let key = store
-                    .row_key(binding)?
-                    .ok_or_else(|| {
-                        crate::CoreError::Internal(
-                            "implementation read is not a representation".into(),
-                        )
-                    })?
-                    .parts
-                    .into_iter()
-                    .map(|part| part.name)
-                    .collect();
+                let row_key = store.row_key(binding)?.ok_or_else(|| {
+                    crate::CoreError::Internal("implementation read is not a representation".into())
+                })?;
                 // The fact_key counterexample is precisely a missing key.
-                let key = if self.untrusted.is_some_and(|test| test.null_keys(binding)) {
-                    Vec::new()
-                } else {
-                    key
-                };
+                let (key, scalar_key) =
+                    if self.untrusted.is_some_and(|test| test.null_keys(binding)) {
+                        (Vec::new(), false)
+                    } else {
+                        let scalar = row_key.is_scalar();
+                        (
+                            row_key.parts.into_iter().map(|part| part.name).collect(),
+                            scalar,
+                        )
+                    };
                 (
                     ReadStorage::Table(crate::storage::bindings::constraints::scan(
                         &database, &table,
                     )),
                     key,
+                    scalar_key,
                 )
             }
-            Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new()),
+            Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new(), false),
         };
         if let ReadStorage::Rows(rows) = &storage {
             // A catalog read is its rows and decoded columns. The nominal
@@ -1555,6 +1549,7 @@ impl Planner<'_> {
                     .get_mut(&owner)
                     .expect("registered table read");
                 let compatible = read.key == key
+                    && read.scalar_key == scalar_key
                     && members.iter().all(|(name, column)| {
                         read.members.get(name).is_none_or(|known| {
                             crate::storage::canonical_key(known).ok()
@@ -1581,6 +1576,7 @@ impl Planner<'_> {
                 scan,
                 storage,
                 key,
+                scalar_key,
                 members,
                 demanded: Default::default(),
                 raw: Default::default(),
@@ -1727,6 +1723,8 @@ struct Read {
     storage: ReadStorage,
     /// Physical names of the row key.
     key: Vec<String>,
+    /// Only a whole scalar key supplies an implicit presence predicate.
+    scalar_key: bool,
     members: BTreeMap<String, Column>,
     demanded: std::collections::BTreeSet<String>,
     /// Mixed columns also read as stored (`__typeql_stored_<name>`).
@@ -1920,6 +1918,7 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
                 storage: ReadStorage::Table(table.into()),
                 scan: None,
                 key: vec!["id".into()],
+                scalar_key: true,
                 members,
                 demanded: ["id".into(), "amount".into()].into(),
                 raw: Default::default(),
@@ -2018,18 +2017,22 @@ impl Read {
                     // Decoding the mandatory key is part of reading the
                     // table. A nullable physical key needs a real filter.
                     let key_only = predicates.is_empty()
-                        && matches!(self.key.as_slice(), [name] if self.members.get(name).is_some_and(|column| !column.nullable));
+                        && self.scalar_key
+                        && self
+                            .members
+                            .get(&self.key[0])
+                            .is_some_and(|column| !column.nullable);
                     select.cost_origin =
                         crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
                 }
                 // A row whose whole scalar key is null is not a fact.
                 let mut conditions = predicates.to_vec();
-                if let [key] = self.key.as_slice() {
-                    let key_name = key;
-                    if let Some(column) = self.members.get(key) {
+                if self.scalar_key {
+                    let key_name = &self.key[0];
+                    if let Some(column) = self.members.get(key_name) {
                         let key = Sql::column(
                             &alias,
-                            key,
+                            key_name,
                             column.physical_type.unwrap_or(PhysicalType::Variant),
                             column.nullable,
                         );

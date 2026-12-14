@@ -704,7 +704,11 @@ impl Planner<'_> {
             remaining = self.branch_premise(remaining, &branch.when, false)?;
         }
         let mut otherwise = if self.rows(remaining).impossible {
-            Value::null()
+            // Rejecting the last arm left no rows. Its value is the default
+            // after the preceding tests, unless the test itself can fail or
+            // guards a fallible value (including the probe of a lookup).
+            arms.pop_if(|(when, value)| !when.may_raise() && !value.sql.may_raise())
+                .map_or_else(Value::null, |(_, value)| value)
         } else {
             self.expr_as(formula, default, remaining, kind, None)?
         };

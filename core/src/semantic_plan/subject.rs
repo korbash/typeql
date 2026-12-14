@@ -70,6 +70,19 @@ pub(crate) enum Term {
 pub(crate) type TermBucket = (std::mem::Discriminant<Term>, Option<CellId>);
 
 impl Term {
+    /// Identify direct observations of one fact, including reads of the
+    /// same declaration on a filter. A projected value retains its role.
+    pub(crate) fn direct_slot(&self) -> Option<(CellId, Option<String>)> {
+        match self {
+            Self::Leaf(field) => Some((*field, None)),
+            Self::Project { parent, role } => match parent.as_ref() {
+                Self::Leaf(field) => Some((*field, Some(role.clone()))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A candidate index only. The same metric can have different receivers.
     /// Always compare the full terms within the bucket.
     pub(crate) fn bucket(&self) -> TermBucket {
@@ -236,6 +249,31 @@ pub(crate) enum OtherKind {
     },
     Call(String),
     Opaque,
+}
+
+/// A true AND requires each operand to be true. Queue the cells in
+/// evaluation order and return whether any inline literal permits a
+/// match. Other predicates, including OR, remain indivisible.
+pub(crate) fn push_conjuncts(formula: &CellFormula, pending: &mut Vec<CellId>) -> Option<bool> {
+    let Operation::Call {
+        method: Method::And,
+        arguments,
+    } = &formula.operation
+    else {
+        return None;
+    };
+    match formula.inputs.as_slice() {
+        [CellInput::Cell(left), CellInput::Cell(right)] => {
+            pending.extend([*right, *left]);
+            Some(true)
+        }
+        [CellInput::Cell(left)] => {
+            let value = arguments.first()?.scalar()?;
+            pending.push(*left);
+            Some(value.as_bool() == Some(true))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {

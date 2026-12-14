@@ -111,7 +111,10 @@ impl Representation {
 /// A row key may be explicit and refer to raw, unbound columns. Such a key
 /// distinguishes local rows but carries no proof of shared fact identity.
 #[derive(PartialEq)]
-pub(crate) struct KeySubjects(Vec<(Vec<String>, Term)>);
+pub(crate) struct KeySubjects {
+    parts: Vec<(Vec<String>, Term)>,
+    fixed: Option<super::row_key::FixedRole>,
+}
 
 impl RowKey {
     pub(crate) fn subjects(
@@ -130,13 +133,16 @@ impl RowKey {
             }
             parts.push((part.role.clone(), key));
         }
-        Ok(Some(KeySubjects(parts)))
+        Ok(Some(KeySubjects {
+            parts,
+            fixed: self.fixed.clone(),
+        }))
     }
 }
 
 impl KeySubjects {
     pub(crate) fn contains(&self, term: &Term) -> bool {
-        self.0.iter().any(|(_, subject)| subject == term)
+        self.parts.iter().any(|(_, subject)| subject == term)
     }
 }
 /// Follow the *left* expression only. Its domain or the declared type of

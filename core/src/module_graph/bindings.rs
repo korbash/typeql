@@ -321,6 +321,31 @@ impl Graph {
                 operation: Operation::ImplementationWriter(key.clone()),
                 inputs: vec![CellInput::Cell(root), CellInput::Cell(domain), CellInput::Cell(writer)],
             })?;
+            // Only a checked physical writer can claim an arrival history.
+            // Recompute the root after a name substitution, just as for
+            // the exact domain of a metric declaration.
+            if matches!(fill, Fill::Changes(_)) {
+                let mut fetch = crate::storage::CURRENT_CELLS;
+                let fact = fact::owner_key(root, &mut fetch)?;
+                let candidate = CellNameKey::Project(ProjectName::ArrivalCandidate {
+                    root: fact,
+                    publication: format!("{namespace}.{name}"),
+                });
+                crate::context::current().store.cell_put_name(&candidate, &CellName {
+                    source: None,
+                    cell: root,
+                    metadata: NameMetadata::new(origin.clone(), NameProvenance::ImplementationInput),
+                })?;
+                let claim = CellFormula {
+                    operation: Operation::ImplementationWriter(key.clone()),
+                    inputs: vec![
+                        CellInput::Cell(root),
+                        CellInput::Cell(domain),
+                        CellInput::Name(CellNameKey::Project(ProjectName::ArrivalOwner(fact))),
+                    ],
+                };
+                root = complete(cell_evaluator()?.select_declaration(&claim)?.formula)?;
+            }
         }
         // A failed table is still published, so warm and cold builds agree and
         // a repair upstream reaches it. Its own error is reported at the

@@ -11,9 +11,39 @@ use crate::semantic_plan::source::{cell_source, ResolvedSource};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::Expr;
 use crate::sql::relation::Lookup;
+use crate::sql::scalar::PhysicalType;
 use crate::sql::Sql;
 use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
+
+/// The read supplying a value, with evidence of a match for a filtered
+/// part. A decoded key (even a constant) identifies the row but need not
+/// become NULL when the left join misses it.
+struct FieldRows {
+    rows: RowsId,
+    witness: Option<Sql>,
+}
+
+impl FieldRows {
+    fn direct(rows: RowsId) -> Self {
+        Self { rows, witness: None }
+    }
+
+    fn decode(&self, planner: &mut Planner<'_>, cell: &CellId) -> Result<Value> {
+        let value = planner.decode(cell, self.rows)?;
+        Ok(self.guard(planner, value))
+    }
+
+    fn guard(&self, planner: &mut Planner<'_>, value: Value) -> Value {
+        let Some(witness) = &self.witness else { return value };
+        if value.sql.nulls_with(witness) {
+            return value;
+        }
+        let present = witness.clone().is_null(true);
+        let value = super::guard::guarded(value, &present);
+        planner.choice(vec![(present, value)], Value::null())
+    }
+}
 
 /// The planner's records as `materializations::declared_on_subset` asks
 /// them.
@@ -212,7 +242,8 @@ impl Planner<'_> {
             if let Some((record, held)) = recovered {
                 if let Some(index) = self.population_read(&record, held, key)? {
                     let joined = self.joined(held, &record, index, rows)?;
-                    return self.cell(function, joined);
+                    let value = self.cell(function, joined.rows)?;
+                    return Ok(joined.guard(self, value));
                 }
             }
             // On the rows of groups, the metric of the grouped facts that is
@@ -748,8 +779,8 @@ impl Planner<'_> {
                 ValueRead::Compute => return Ok(None),
                 ValueRead::Read { index, implementation } => {
                     let Some(held) = held else { return defect("stored read without a row") };
-                    let on = if index == held { rows } else { self.joined(held, &record, index, rows)? };
-                    return Ok(Some(self.decode(&implementation, on)?));
+                    let on = self.field_rows(held, &record, index, rows)?;
+                    return Ok(Some(on.decode(self, &implementation)?));
                 }
             }
         }
@@ -775,8 +806,8 @@ impl Planner<'_> {
         let ValueRead::Read { index, implementation } = self.value_read(rows, &record, Some(held), want)? else {
             return defect("a served measure without its recipe");
         };
-        let on = if index == held { rows } else { self.joined(held, &record, index, rows)? };
-        self.decode(&implementation, on)
+        let on = self.field_rows(held, &record, index, rows)?;
+        on.decode(self, &implementation)
     }
 
     /// A measure of a stage served by the record whose facts `rows` hold
@@ -841,12 +872,12 @@ impl Planner<'_> {
         bound: &RecoveredBinding,
         name: &str,
         rows: RowsId,
-    ) -> Result<Option<(CellId, RowsId)>> {
+    ) -> Result<Option<(CellId, FieldRows)>> {
         use super::materializations::{ValueRead, Want};
         let record = &bound.record;
         let held = match bound.read {
             HeldRead::Joined(index) => {
-                return Ok(self.fixed_field(record, index, name)?.map(|cell| (cell, rows)));
+                return Ok(self.fixed_field(record, index, name)?.map(|cell| (cell, FieldRows::direct(rows))));
             }
             HeldRead::Enumerating(held) => held,
         };
@@ -855,7 +886,7 @@ impl Planner<'_> {
         else {
             return Ok(None);
         };
-        let on = if index == held { rows } else { self.joined(held, record, index, rows)? };
+        let on = self.field_rows(held, record, index, rows)?;
         Ok(Some((implementation, on)))
     }
 
@@ -905,17 +936,30 @@ impl Planner<'_> {
             .and_then(|source| source.terminal_read().map(|(_, key)| key.to_owned())))
     }
 
-    /// The rows of read `index` of the record of `rows`, joined by
-    /// identity: inner when it is a table of the whole set, left otherwise.
-    /// The table is read with its row condition (`read_rows`): rows of it
-    /// that are not facts never join.
-    pub(super) fn joined(
+    fn field_rows(
         &mut self,
         held: usize,
         record: &Arc<super::materializations::Record>,
         index: usize,
         rows: RowsId,
-    ) -> Result<RowsId> {
+    ) -> Result<FieldRows> {
+        if index == held {
+            return Ok(FieldRows::direct(rows));
+        }
+        self.joined(held, record, index, rows)
+    }
+
+    /// The rows of read `index` of the record of `rows`, joined by
+    /// identity: inner when it is a table of the whole set, left otherwise.
+    /// The table is read with its row condition (`read_rows`): rows of it
+    /// that are not facts never join.
+    fn joined(
+        &mut self,
+        held: usize,
+        record: &Arc<super::materializations::Record>,
+        index: usize,
+        rows: RowsId,
+    ) -> Result<FieldRows> {
         let recovery = &record.recovery;
         let current = self.rows(rows).clone();
         let joined = &recovery.reads[index];
@@ -929,6 +973,14 @@ impl Planner<'_> {
         // that may be missing (a lookup) keep a left join: an inner join
         // would drop the facts that hold them.
         let inner = joined.kind == crate::storage::bindings::ReadKind::Whole && !current.optional;
+        // A part is absent outside its population. An optional table
+        // instead evaluates its equations over a row of NULL columns.
+        let found = |planner: &mut Self, target, lookup: Arc<Lookup>, name: &str, carrier| {
+            let witness = (joined.kind == crate::storage::bindings::ReadKind::Part)
+                .then(|| Sql::found(&lookup, name, carrier));
+            let rows = planner.found_optional(target, lookup, !inner);
+            FieldRows { rows, witness }
+        };
         // A fact that is the value of its key (an image) is found by the
         // columns of its projections.
         if current.identity.is_none() {
@@ -949,7 +1001,7 @@ impl Planner<'_> {
                 let lookup = Lookup::equal(
                     self.rows(target).relation.clone(), Sql::bool(true), &marker, inner, "q",
                 );
-                return Ok(self.found_optional(target, lookup, !inner));
+                return Ok(found(self, target, lookup, &marker, PhysicalType::Bool));
             }
             let Some(own) = current.recovered_key() else {
                 return defect("a join of rows without an identity");
@@ -970,11 +1022,11 @@ impl Planner<'_> {
             }
             // A non-null-safe equality cannot match a null key component: a
             // tuple without a nonnullable component matches a row marker.
-            let (target_rows, present) = match witness {
-                Some(_) => (target_rows, None),
+            let (target_rows, (column, carrier), present) = match witness {
+                Some(key) => (target_rows, key, None),
                 None => {
                     let (target_rows, marker) = self.present_rows(target_rows)?;
-                    (target_rows, Some(marker))
+                    (target_rows, (marker.clone(), PhysicalType::Bool), Some(marker))
                 }
             };
             let lookup = Lookup::keys(self.rows(target_rows).relation.clone(), keys, "q");
@@ -982,7 +1034,7 @@ impl Planner<'_> {
                 Some(marker) => lookup.with_present(marker),
                 None => lookup,
             };
-            return Ok(self.found_optional(target_rows, lookup, !inner));
+            return Ok(found(self, target_rows, lookup, &column, carrier));
         }
         let Some(identity) = current.identity.clone() else {
             return defect("a join of rows without an identity");
@@ -1010,6 +1062,7 @@ impl Planner<'_> {
         };
         let target_identity = self.decode(&theirs, prototype)?;
         let probe = self.lookup_key(&probe, &target_identity)?;
+        let carrier = self.write_key(&target_identity)?.physical();
         let lookup = Lookup::equal(
             self.rows(prototype).relation.clone(),
             probe,
@@ -1017,7 +1070,7 @@ impl Planner<'_> {
             inner,
             "q",
         );
-        Ok(self.found_optional(prototype, lookup, !inner))
+        Ok(found(self, prototype, lookup, "__typeql_identity", carrier))
     }
 
     /// The rows of a joined read of a record: its table with its row
@@ -1089,7 +1142,7 @@ impl Planner<'_> {
                         continue;
                     };
                     if let Some((decoded, on)) = self.recorded_field(bound, column, rows)? {
-                        let value = self.decode(&decoded, on)?;
+                        let value = on.decode(self, &decoded)?;
                         return self.within_promised(formula, value);
                     }
                 }
@@ -1101,10 +1154,10 @@ impl Planner<'_> {
     /// A recovered property read on `rows`: a reference into a filtered
     /// subset checks the subset on the found fact (rule 4), from whichever
     /// read of the record the property comes.
-    fn promised_field(&mut self, formula: &CellFormula, decoded: &CellId, rows: RowsId) -> Result<Value> {
+    fn promised_field(&mut self, formula: &CellFormula, decoded: &CellId, on: FieldRows) -> Result<Value> {
         let population = self.cell_population(decoded)?;
-        let value = self.decode(decoded, rows)?;
-        if population.is_none_or(|population| self.rows(rows).binding(&population).is_some()) {
+        let value = on.decode(self, decoded)?;
+        if population.is_none_or(|population| self.rows(on.rows).binding(&population).is_some()) {
             return self.within_promised(formula, value);
         }
         Ok(value)

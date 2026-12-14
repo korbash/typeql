@@ -253,9 +253,22 @@ impl Evaluator {
         let nil_equality = matches!(method, Some(Method::Eq | Method::Ne))
             && arguments.iter().any(Syntax::is_null);
         if strict && !nil_equality {
-            if let Some(result) =
-                self.strict_null(&inputs, arguments.iter().any(Syntax::is_null), fetch)?
-            {
+            let mut literal_null = arguments.iter().any(Syntax::is_null);
+            // A typed :literal(nil, T) carries T | Null for presentation,
+            // but still denotes exactly Null on either side of a comparison.
+            if matches!(operation, kernel::Operation::Compare(_)) {
+                for input in &inputs {
+                    if matches!(input.formula.operation,
+                        Operation::Call { method: Method::Literal, .. } | Operation::LiftLiteral
+                        | Operation::Literal(_) | Operation::TypedLiteral { .. })
+                        && self.exact_literal(input.cell, fetch)?.as_ref() == Some(self.builtins.require("Null")?)
+                    {
+                        literal_null = true;
+                        break;
+                    }
+                }
+            }
+            if let Some(result) = self.strict_null(&inputs, literal_null, fetch)? {
                 return Ok(result);
             }
         }

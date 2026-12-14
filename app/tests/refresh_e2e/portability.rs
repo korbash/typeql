@@ -2,7 +2,7 @@
 //! The Snowflake side uses the repository's verified subset emulator;
 //! this test does not connect to a live Snowflake account.
 use super::{
-    fixture::{rows, Case, Deal},
+    fixture::{deliveries, rows, Case, Deal, DEAL_COLUMNS, USER_COLUMNS},
     initial,
 };
 use crate::declarations_api::sql_execution;
@@ -10,7 +10,36 @@ use rusqlite::{types::Value, Connection};
 use serde_json::json;
 use std::path::Path;
 use typeql_core::{Engine, PublishedModel};
-use typeql_protocol::refresh::{Action, Address, Definition, JobRole, RefreshPlan, Stage};
+use typeql_protocol::refresh::{
+    Action, Address, Definition, Discovery, JobRole, RefreshPlan, SchemaProfile, Stage,
+};
+
+// The rows and their order are identical. The direct physical layout and its
+// fingerprint belong to the receiving dialect, including the previous batch.
+fn snowflake_input(d: &Definition, cut: &mut Discovery) {
+    let source = d.input.as_ref().unwrap();
+    let registry = cut.schemas.as_mut().unwrap();
+    assert!(registry.direct);
+    for schema in registry.formats.values_mut() {
+        for (name, column) in &mut schema.columns {
+            let carrier = match name.as_str() {
+                "_batch_id" | "_seq" | "_updated_at" => "int",
+                "_op" => "text",
+                _ => &d.slots.iter().find(|s| s.name == *name).unwrap().ty,
+            };
+            column.ty = SchemaProfile::snowflake_type(carrier).unwrap().to_owned();
+        }
+    }
+    let raw = cut
+        .intervals
+        .iter_mut()
+        .find(|i| &i.to.address == source)
+        .unwrap();
+    for batch in registry.previous.iter_mut().chain(&mut raw.batches) {
+        let version = batch.schema_version.unwrap();
+        batch.format = Some(registry.formats[&version].fingerprint(source, version));
+    }
+}
 
 fn plan(
     model: &PublishedModel,
@@ -26,26 +55,10 @@ fn plan(
     // replay reuses the same immutable fixture positions for each variant.
     let preview = model.refresh_plan(&request).unwrap();
     assert_eq!(preview.reads, source.reads);
-    // Replay the fixture as a native publication of each engine. Only
-    // SQLite sources have a numeric storage class migration boundary.
-    let adapt = |d: &mut Definition| {
-        if dialect == "snowflake" && d.input.is_some() {
-            d.refresh_semantics = None;
-        }
-    };
-    let mut expected = source.definition.clone();
-    adapt(&mut expected);
-    assert_eq!(preview.definition, expected);
-    if let Some(receipt) = &mut cut.previous {
-        adapt(&mut receipt.definition);
-    }
-    for input in &mut cut.intervals {
-        if let Some(d) = &mut input.definition {
-            adapt(d);
-        }
-        for applied in &mut input.publications {
-            adapt(&mut applied.definition);
-        }
+    // Both dialects use the same semantics for these versioned sources.
+    assert_eq!(preview.definition, source.definition);
+    if dialect == "snowflake" && action == Action::Ingest {
+        snowflake_input(&preview.definition, &mut cut);
     }
     cut.plan_id = preview.plan_id;
     request.discovery = Some(cut);
@@ -79,14 +92,18 @@ fn inputs(c: &Case, plan: &RefreshPlan) -> Connection {
     let buyers = Stage::Before(&users).name();
     let changed_buyers = Stage::Changed(&users).name();
     let old = Stage::Old.name();
+    let delivery = Stage::Delivery(2).name();
+    let published = deliveries("raw", "DEALS");
     // The documented cut consists of one snapshot and one operation
     // per changed ID. Recreate the prior input directly from that snapshot.
     db.execute_batch(&format!(
-        "CREATE TEMP VIEW {buyers} AS SELECT ID FROM dwh.USERS;
+        "CREATE TEMP VIEW {buyers} AS SELECT {USER_COLUMNS} FROM dwh.USERS;
          CREATE TEMP TABLE {changed_buyers} (ID INTEGER);
          CREATE TEMP TABLE {before} AS
-             SELECT ID,BUYER_ID,AMOUNT,STATUS FROM raw.DEALS WHERE _batch_id=1;
-         CREATE TEMP TABLE {changed} AS SELECT ID FROM raw.DEALS WHERE _batch_id=2;"
+             SELECT {DEAL_COLUMNS} FROM ({published}) WHERE _batch_id=1;
+         CREATE TEMP TABLE {delivery} AS
+             SELECT _batch_id,_seq,_op,{DEAL_COLUMNS} FROM ({published}) WHERE _batch_id=2;
+         CREATE TEMP TABLE {changed} AS SELECT ID FROM {delivery};"
     ))
     .unwrap();
     let previous = if plan.action == Action::Ingest {
@@ -201,14 +218,16 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
                     // state, including references from newly inserted facts.
                     db.execute_batch(&format!(
                         "DELETE FROM {old} WHERE ID IN (SELECT old_ID FROM patch WHERE was_present);
-                         INSERT INTO {old}(ID,BUYER_ID,AMOUNT,STATUS)
-                         SELECT new_ID,new_BUYER_ID,new_AMOUNT,new_STATUS FROM patch WHERE is_present;"
-                    )).unwrap();
+                         INSERT INTO {old}({DEAL_COLUMNS})
+                         SELECT new_ID,new_BUYER_ID,new_AMOUNT,new_STATUS,new_VERSION,new_INGESTED_AT
+                         FROM patch WHERE is_present;"
+                    ))
+                    .unwrap();
                     assert_eq!(
                         rows(&db, &format!("SELECT * FROM {old} ORDER BY ID")),
                         rows(
                             &db,
-                            "SELECT ID,BUYER_ID,AMOUNT,STATUS FROM dwh.DEALS ORDER BY ID"
+                            &format!("SELECT {DEAL_COLUMNS} FROM dwh.DEALS ORDER BY ID")
                         )
                     );
                 } else {

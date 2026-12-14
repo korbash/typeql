@@ -269,10 +269,6 @@ pub(super) fn render_variant(value: &Sql) -> Sql {
     checked_function(CastFlavor::Variant, PhysicalType::Variant, [value.clone()])
 }
 
-fn datetime_function(args: impl IntoIterator<Item = Sql>) -> Sql {
-    checked_function(CastFlavor::Timestamp, PhysicalType::Timestamp, args)
-}
-
 pub(super) fn widen(value: &Sql, source: PhysicalType, target: PhysicalType) -> Result<Sql> {
     convert(value, source, target, CastPolicy::Exact)
 }
@@ -370,7 +366,11 @@ pub(super) fn product_cast(target: PhysicalType) -> Cast {
 }
 
 pub(super) fn timestamp_literal(utc: &str) -> Sql {
-    datetime_function([Sql::text(utc)])
+    checked_function(
+        CastFlavor::Timestamp,
+        PhysicalType::Timestamp,
+        [Sql::text(utc)],
+    )
 }
 
 pub(super) fn timestamp_text(value: &Sql, format: Option<&Sql>, mode: CastMode) -> Sql {
@@ -416,15 +416,6 @@ pub(super) fn timestamp_text(value: &Sql, format: Option<&Sql>, mode: CastMode) 
 
 pub(super) fn in_utc(value: &Sql) -> Sql {
     Sql::call(Call::ConvertTimezone, [Sql::text("UTC"), value.clone()])
-}
-
-pub(super) fn utc_date(value: &Sql) -> Sql {
-    let date = Sql::call(Call::ToCharFixed(FormatMask::Date), [value.clone()]);
-    datetime_function([binary(
-        Operator::Concat,
-        date,
-        Sql::text(" 00:00:00 +00:00"),
-    )])
 }
 
 pub(super) fn utc_week(value: &Sql) -> Result<Sql> {

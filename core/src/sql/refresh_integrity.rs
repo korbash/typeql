@@ -17,7 +17,7 @@ use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
 
 mod incoming;
 
-pub(crate) use incoming::incoming_values;
+pub(super) use incoming::incoming_values;
 
 fn address(rep: &Representation) -> Result<Address> {
     let (database, table) = rep.storage.table().ok_or("expected physical source")?;

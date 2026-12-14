@@ -7,10 +7,10 @@ use crate::{
     storage::Store,
     CoreError, PublishedModel,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Action, Address, Definition, Discovery, Job, ReadEquation, ReadStrategy, RefreshPlan,
-    RefreshRequest, Slot, VERSION,
+    Action, Address, BatchKind, Definition, Discovery, Job, ReadEquation, ReadStrategy,
+    RefreshPlan, RefreshRequest, Slot, VERSION,
 };
 
 mod availability;
@@ -20,6 +20,7 @@ mod release;
 #[cfg(test)]
 mod tests;
 mod windows;
+pub(super) use definition::copied_key_read;
 use definition::{Table, Tables, Target};
 
 type Result<T> = std::result::Result<T, CoreError>;
@@ -87,6 +88,68 @@ struct Inputs {
 }
 
 impl Planner<'_> {
+    fn source_baseline(
+        &self,
+        changes: &super::Changes,
+        prior: &Definition,
+    ) -> Result<migration::SourceBaseline> {
+        use super::migration::PropertyBaseline;
+        use crate::storage::bindings::fact;
+
+        let mut baseline = migration::SourceBaseline {
+            transitions: definition::transitions(changes, Some(prior))?,
+            additions: BTreeMap::new(),
+        };
+        let retained: BTreeSet<_> = prior.slots.iter().map(|s| &s.name).collect();
+        let mut added = self
+            .target
+            .expressions
+            .iter()
+            .filter(|(name, _, _)| !retained.contains(name))
+            .peekable();
+        if added.peek().is_none() {
+            return Ok(baseline);
+        }
+        let mut fetch = self.store.fetch();
+        // Prefer a concrete witness column. Membership of the stored
+        // population can itself constrain a property omitted from the row.
+        let observed = fact::observed_fields(
+            self.target
+                .expressions
+                .iter()
+                .filter(|(name, _, _)| retained.contains(name))
+                .map(|(name, metric, _)| (Some(name.as_str()), *metric))
+                .chain([(None, self.target.root)]),
+            &mut fetch,
+        )?;
+        for (name, metric, _) in added {
+            // Ask whether the property itself was observed. A new discount
+            // can depend on an already observed version in its predicate.
+            let field = match fact::direct_field(*metric, &mut fetch)? {
+                Some(field) => Some(field),
+                None => fact::conditional_field(*metric, &mut fetch)?,
+            };
+            let witness = if let Some(field) = field {
+                observed.get(&field)
+            } else {
+                // A computed slot needs an actual value even if its result
+                // type includes NULL. Identify the old input in diagnostics.
+                let inputs = fact::observed_fields([(name.as_str(), *metric)], &mut fetch)?;
+                let Some(witness) = inputs.keys().find_map(|field| observed.get(field)) else {
+                    continue;
+                };
+                Some(witness)
+            };
+            let proof = match witness {
+                Some(Some(column)) => PropertyBaseline::SharedWith((*column).into()),
+                Some(None) => PropertyBaseline::Membership,
+                None => PropertyBaseline::Independent,
+            };
+            baseline.additions.insert(name.clone(), proof);
+        }
+        Ok(baseline)
+    }
+
     fn build(mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
         let mut proposed = request.clone();
         proposed.discovery = None;
@@ -157,13 +220,31 @@ impl Planner<'_> {
         equations: &[ReadEquation],
     ) -> Result<RefreshPlan> {
         let definition = self.target.definition.clone();
-        let d = migration::decide(
+        let previous = request.discovery.as_ref().and_then(|d| d.previous.as_ref());
+        let baseline = match (&self.table.representation.fill, previous) {
+            (Fill::Changes(changes), Some(prior)) if definition.fact.is_some() => {
+                Some(self.source_baseline(changes, &prior.definition)?)
+            }
+            _ => None,
+        };
+        let mut d = migration::decide_with_baseline(
             &definition,
             request.discovery.as_ref(),
             request.full,
             request.reset,
             equations,
+            baseline.as_ref(),
         )?;
+        let schema_changes = match &request.discovery {
+            Some(state) => definition.schema_changes(state, &request.dialect)?,
+            None => Vec::new(),
+        };
+        for change in &schema_changes {
+            if change.decision.blocking() && d.action.executable() {
+                d.action = Action::MigrationRequired;
+            }
+            d.diagnostics.push(change.to_string());
+        }
         Ok(RefreshPlan {
             version: VERSION,
             compiler: crate::ENGINE_HASH.into(),
@@ -179,6 +260,7 @@ impl Planner<'_> {
             order_independent: false,
             mode: d.mode,
             action: d.action,
+            schema_changes,
             jobs: vec![],
             diagnostics: d.diagnostics,
             estimates: Default::default(),
@@ -313,7 +395,7 @@ impl Planner<'_> {
     }
 
     fn jobs(&self, plan: &mut RefreshPlan, inputs: &Inputs, state: &Discovery) -> Result<()> {
-        let Fill::Changes(contract) = &self.table.representation.fill else {
+        let Fill::Changes(_) = &self.table.representation.fill else {
             return self.derived(plan, state, inputs);
         };
         if plan.action == Action::Verify {
@@ -322,13 +404,26 @@ impl Planner<'_> {
         let [raw] = state.intervals.as_slice() else {
             return Err("ingestion requires one pinned raw interval".into());
         };
-        let dialect = &plan.request.dialect;
-        let key = &plan.definition.key;
-        let columns = &self.target.columns;
-        if plan.migration.transitions && plan.action != Action::Reset {
-            plan.jobs.extend(refresh_input::validate_state(
-                contract, columns, key, dialect,
-            )?);
+        let schema = refresh_input::Schema::for_source(
+            self.store,
+            &self.table.binding,
+            &self.table.representation,
+            &plan.definition,
+            &self.target.columns,
+            &plan.request.dialect,
+        )?;
+        // A replacement snapshot supplies the entire new state, including
+        // any values needed to satisfy a tightened applicability condition.
+        // A delta leaves untouched rows in place, so validate those first.
+        if plan.action == Action::Ingest
+            && raw.from.is_some()
+            && (plan.migration.transitions || !plan.migration.backfill.is_empty())
+            && !raw
+                .batches
+                .first()
+                .is_some_and(|b| b.kind == BatchKind::Snapshot)
+        {
+            plan.jobs.extend(refresh_input::validate_state(&schema)?);
         }
         if raw.batches.is_empty() {
             plan.jobs.extend(inputs.integrity.iter().cloned());
@@ -342,15 +437,21 @@ impl Planner<'_> {
         for (index, batch) in raw.batches.iter().enumerate() {
             crate::interrupt::check()?;
             let first = plan.jobs.len();
-            plan.jobs.extend(refresh_integrity::incoming_values(
-                self.store,
-                &self.table.representation,
-                dialect,
-                batch.batch_id,
-            )?);
-            plan.jobs.extend(refresh_input::ingest(
-                contract, columns, key, batch, dialect,
-            )?);
+            // The first reset snapshot can share facts with the previous
+            // generation. Subsequent batches see the last applied patch.
+            let reset_from = if plan.action == Action::Reset && index == 0 {
+                Some(
+                    &state
+                        .previous
+                        .as_ref()
+                        .ok_or("reset requires a predecessor")?
+                        .definition,
+                )
+            } else {
+                None
+            };
+            plan.jobs
+                .extend(refresh_input::ingest(&schema, batch, reset_from)?);
             // The executor applies each patch to the staged state only.
             // Check that state before attempting the next delivery.
             for mut check in inputs.integrity.clone() {

@@ -83,6 +83,12 @@ pub enum ProjectName {
         address: String,
         publication: String,
     },
+    /// One changes input owns first arrivals across all filters of a root.
+    ArrivalOwner(CellId),
+    ArrivalCandidate {
+        root: CellId,
+        publication: String,
+    },
     BindingInput {
         binding: String,
         slot: String,
@@ -255,6 +261,9 @@ impl NameKey {
                 Some(Self::Project(ProjectName::Writer(address.clone()))),
                 None,
             ),
+            Self::Project(ProjectName::ArrivalCandidate { root, .. }) => {
+                (Some(Self::Project(ProjectName::ArrivalOwner(*root))), None)
+            }
             _ => (None, None),
         };
         members.into_iter().chain(family)
@@ -300,6 +309,12 @@ impl NameKey {
         key
     }
 
+    pub(super) fn arrival_prefix(root: &CellId) -> Vec<u8> {
+        let mut key = vec![10];
+        key.extend(root.0);
+        key
+    }
+
     pub(super) fn recovery_prefix(source: &str) -> Vec<u8> {
         let mut key = vec![7];
         push_segment(&mut key, source);
@@ -334,6 +349,7 @@ impl NameKey {
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
             Self::Project(ProjectName::WriterCandidate { address, .. }) => Self::writer_prefix(address),
+            Self::Project(ProjectName::ArrivalCandidate { root, .. }) => Self::arrival_prefix(root),
             Self::FileScope(_) => vec![0],
             _ => vec![4],
         }
@@ -394,6 +410,10 @@ impl std::fmt::Display for NameKey {
                 ProjectName::Writer(address) => write!(f, "writer for {address}"),
                 ProjectName::WriterCandidate { address, publication } => {
                     write!(f, "{publication} writing {address}")
+                }
+                ProjectName::ArrivalOwner(root) => write!(f, "ingested_at owner for {root}"),
+                ProjectName::ArrivalCandidate { root, publication } => {
+                    write!(f, "{publication} providing ingested_at for {root}")
                 }
                 ProjectName::DefaultNamespace(path) => write!(f, "default namespace of {path}"),
                 ProjectName::BindingInput { binding, slot } => {

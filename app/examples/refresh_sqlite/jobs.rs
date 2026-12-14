@@ -9,10 +9,11 @@ pub(super) fn run(
     settings: &Settings,
 ) -> Result<Vec<JobResult>> {
     let d = &plan.definition;
+    history::prepare(db, plan, bound, settings)?;
     let old = bound
         .previous
         .as_ref()
-        .filter(|_| plan.action != Action::Reset)
+        .filter(|_| plan.action != Action::Reset && d.fact.is_none())
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
     for job in &plan.jobs {
@@ -82,7 +83,7 @@ fn materialize(db: &Connection, name: &str, sql: &str) -> Result<u64> {
     )
 }
 
-fn check(db: &Connection, id: &str, sql: &str, keys: &[String]) -> Result<()> {
+pub(super) fn check(db: &Connection, id: &str, sql: &str, keys: &[String]) -> Result<()> {
     use rusqlite::types::ValueRef;
     let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
     let mut rows = query.query([])?;

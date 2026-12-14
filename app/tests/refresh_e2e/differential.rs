@@ -11,6 +11,8 @@ tq.set_default_namespace(shop)
 shop.User = tq.dimension()
 local User = shop.User
 User:declare("id", tq.Integer, {inverse = true})
+User:declare("version", tq.Integer)
+User:declare("ingested_at", tq.Time)
 User:declare("mentor", User)
 User:declare("sponsor", User)
 User:declare("score", tq.Integer | nil)
@@ -23,6 +25,8 @@ local users = User:materialized_as {
     },
 }
 users.ID = User.id
+users.VERSION = User.version
+users.INGESTED_AT = User.ingested_at
 users.MENTOR_ID = User.mentor.id
 users.SPONSOR_ID = User.sponsor.id
 users.SCORE = User.score

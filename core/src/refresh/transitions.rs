@@ -7,13 +7,14 @@ use crate::{
     formula::{Expression, ExpressionKind as Kind},
     semantic_plan::{
         domains::Domain,
+        evaluation::when_fields,
         source::{self, ResolvedSource},
         subject::{self, Term},
         values::{Source, Value},
         Expr,
     },
     storage::{
-        bindings::{constraints::scan, infer_row_key, Representation, Storage},
+        bindings::{constraints::scan, fact, infer_row_key, Representation, Storage},
         canonical_key, CellId, CellOverlay, LocalCells, ReadCells, Store,
     },
 };
@@ -205,7 +206,8 @@ impl<'a> Analysis<'a> {
             })
             .collect::<BTreeSet<_>>();
         for &(rep, _) in &inputs {
-            let Fill::Changes(contract) = &rep.fill else {
+            let fill = rep.fill.read_contract();
+            let Fill::Changes(contract) = fill.as_ref() else {
                 continue;
             };
             let breaking = invalid.contains(&address(&contract.input));
@@ -277,7 +279,7 @@ impl<'a> Analysis<'a> {
                 };
                 columns.push(Column {
                     term: slot.term,
-                    sole_key: key && row.parts.len() == 1,
+                    sole_key: key && row.is_scalar(),
                     changed,
                     states,
                     reason,
@@ -408,7 +410,8 @@ impl<'a> Analysis<'a> {
                         "applicability outside the declaration may change",
                     ));
                     scalar
-                } else if let Some(value) = self.stored(id, domain)? {
+                } else if let Some(mut value) = self.stored(id, domain)? {
+                    self.applicability(id, domain, &mut value)?;
                     value
                 } else {
                     self.expression(&plan.expression, domain)?
@@ -423,6 +426,45 @@ impl<'a> Analysis<'a> {
         }
         self.values.insert(key, result.clone());
         Ok(result)
+    }
+
+    // A stored value can stay NULL while entering or leaving the set of
+    // applicable facts. Include the individual arguments even when the
+    // predicate result does not change, e.g. version 2 -> 3 for >= 2.
+    fn applicability(
+        &mut self,
+        id: CellId,
+        domain: &ResolvedSource,
+        value: &mut Scalar,
+    ) -> Result<()> {
+        let related;
+        let (field, population) = if let Some(field) = fact::conditional_field(id, &mut self.cells)?
+        {
+            // Both a direct scalar and the encoded key of a conditional
+            // relation depend on the condition on this fact.
+            (field, domain)
+        } else if let Term::Apply { selected, .. } = subject::term(&id, &mut self.cells)? {
+            let Some(field) = fact::conditional_field(selected, &mut self.cells)? else {
+                return Ok(());
+            };
+            related = source::for_cell(&selected, &mut self.cells)?;
+            (field, &related)
+        } else {
+            return Ok(());
+        };
+        let Some(condition) = self.cells.cell(&field)?.formula.source_when() else {
+            return Ok(());
+        };
+        value.known = None;
+        value.reasons.insert(Reason::Rule(
+            "applicability depends on the condition arguments",
+        ));
+        for argument in when_fields(condition, &mut self.cells)? {
+            let dependency = self.value(argument, population)?;
+            value.changed |= dependency.changed;
+            value.reasons.extend(dependency.reasons);
+        }
+        Ok(())
     }
 
     fn stored(&mut self, id: CellId, domain: &ResolvedSource) -> Result<Option<Scalar>> {

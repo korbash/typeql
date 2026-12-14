@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::fmt;
 use typeql_protocol::protocol::MAX_MESSAGE_BYTES;
 
+#[path = "printer/sqlite_time.rs"]
+mod sqlite_time;
+
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
@@ -399,10 +402,33 @@ impl Render for Literal {
 
 impl NativeOp {
     fn print(self, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if d == Dialect::Sqlite {
+            if let Some(time) = sqlite_time::operation(self, args) {
+                return time.print(out);
+            }
+        }
         let first = || d.show(&args[0]);
         match self {
             Self::Call(Call::Contains) if d == Dialect::Sqlite => {
                 write!(out, "(INSTR({}, {}) > 0)", first(), d.show(&args[1]))
+            }
+            Self::Call(Call::IsInteger) => {
+                let value = first();
+                if d == Dialect::Snowflake {
+                    return write!(out, "({value} = FLOOR({value}))");
+                }
+                // SQLite's optional math extension is unnecessary. INTEGER
+                // already represents every i64 exactly. Outside that range
+                // every finite binary64 is integral, but a cast would clamp
+                // it. Infinity minus itself gives SQL NULL.
+                write!(
+                    out,
+                    "CASE TYPEOF({value}) WHEN 'integer' THEN 1 WHEN 'real' THEN \
+                     CASE WHEN ({value}) BETWEEN {} AND {} THEN ({value}) = CAST({value} AS INTEGER) \
+                     ELSE (({value}) - ({value})) IS 0 END WHEN 'null' THEN NULL ELSE 0 END",
+                    i64::MIN,
+                    i64::MAX,
+                )
             }
             Self::OrderedAggregate(function) => {
                 write!(out, "{}({}", function_name(function), first())?;
@@ -791,8 +817,18 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
             nodes: 1,
             minimum_bytes,
         };
+        let uses = match value.0.as_ref() {
+            Expression::Native(NativeOp::Call(Call::IsInteger), _) => match walk.dialect {
+                Dialect::Sqlite => 6,
+                Dialect::Snowflake => 2,
+            },
+            _ => 1,
+        };
         for input in share::inputs(value) {
-            size = size.add(expanded(input, walk)?);
+            let child = expanded(input, walk)?;
+            for _ in 0..uses {
+                size = size.add(child);
+            }
         }
         size.check()?;
         walk.nodes.insert(value.1, size);
@@ -870,6 +906,7 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
         {
             Err(unsupported(format_args!("parameter name {name:?}")))
         }
+        Expression::Native(op, parts) if sqlite_time::operation(*op, parts).is_some() => Ok(()),
         // Do not admit a function solely by spelling. SQLite folds case
         // only for ASCII, stops LENGTH and SUBSTR at NUL, and treats a
         // negative ROUND scale as zero. Each can change a grouping key.
@@ -880,7 +917,10 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
                 "ordered aggregate without a numeric reduction and order key",
             ))
         }
-        Expression::Native(NativeOp::Call(call), _) => match call {
+        Expression::Native(NativeOp::Call(call), args) => match call {
+            Call::IsInteger if matches!(args.as_slice(), [value] if matches!(value.physical(), P::Int | P::Decimal | P::Double)) => {
+                Ok(())
+            }
             Call::Abs
             | Call::Avg
             | Call::Contains
@@ -967,6 +1007,7 @@ fn function_name(function: Call) -> &'static str {
         Call::Hour => "HOUR",
         Call::Year => "YEAR",
         Call::IsArray => "IS_ARRAY",
+        Call::IsInteger => "IS_INTEGER",
         Call::Length => "LENGTH",
         Call::Lower => "LOWER",
         Call::Max => "MAX",
@@ -1360,8 +1401,59 @@ mod dialect_tests {
     }
 
     #[test]
+    fn sqlite_integer_membership_checks_the_number_without_rounding() {
+        use rusqlite::types::Value::{Blob, Integer, Null, Real, Text};
+
+        let value = Sql::parameter("v", PhysicalType::Decimal, true);
+        let check = Sql::call(Call::IsInteger, [value]);
+        assert_eq!(check.physical(), PhysicalType::Bool);
+        assert!(check.nullable());
+        let membership = Sql::value(ValueOp::Coalesce, [check.clone(), Sql::bool(false)]);
+        let query =
+            Select::new(vec![check.aliased("strict"), membership.aliased("member")]).query();
+        let snowflake = print_for(&[], &query, Dialect::Snowflake).unwrap();
+        assert!(snowflake.contains("FLOOR("), "{snowflake}");
+        let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
+        assert!(!sql.contains("FLOOR("), "{sql}");
+        let db = sqlite();
+        let mut stmt = db.prepare(&sql).unwrap();
+        for (v, expected) in [
+            (Null, None),
+            (Text("1".into()), Some(false)),
+            (Blob(vec![1]), Some(false)),
+            (Integer(i64::MIN), Some(true)),
+            (Integer(i64::MAX), Some(true)),
+            (Integer(9_007_199_254_740_993), Some(true)),
+            (Real(0.0), Some(true)),
+            (Real(-1.0), Some(true)),
+            (Real(-0.25), Some(false)),
+            (Real(f64::from_bits(1)), Some(false)),
+            (Real(4_503_599_627_370_495.5), Some(false)),
+            (Real(i64::MIN as f64), Some(true)),
+            (Real(9_223_372_036_854_775_808.0), Some(true)),
+            (Real(-1e100), Some(true)),
+            (Real(f64::MAX), Some(true)),
+            (Real(f64::INFINITY), Some(false)),
+            (Real(f64::NEG_INFINITY), Some(false)),
+        ] {
+            let actual = stmt
+                .query_row([&v], |row| {
+                    Ok((row.get::<_, Option<bool>>(0)?, row.get::<_, bool>(1)?))
+                })
+                .unwrap();
+            assert_eq!(
+                actual,
+                (expected, expected.unwrap_or(false)),
+                "{v:?}: {sql}"
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_sqlite_operations_fail_before_execution() {
         for (expr, name) in [
+            (Sql::call(Call::Floor, [Sql::decimal(1.25)]), "FLOOR"),
+            (Sql::call(Call::IsInteger, [Sql::text("1")]), "IS_INTEGER"),
             (
                 Sql::call(Call::RegexpLike, [Sql::text("a"), Sql::text("a")]),
                 "REGEXP_LIKE",

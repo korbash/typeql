@@ -41,8 +41,12 @@ fn publication() -> Publication {
     let definition = wire::Definition {
         target: INPUT.into(),
         refresh_semantics: None,
+        fact: None,
         address: position("fixture", 1).address,
         key: vec!["ID".into()],
+        fixed_key_role: None,
+        key_proof: None,
+        on_schema_change: Default::default(),
         single_row: None,
         domain: "deal".into(),
         slots: vec![wire::Slot {
@@ -93,6 +97,9 @@ fn publication() -> Publication {
             breaking,
             rows,
             published_at: 11,
+            published_at_nanos: 0,
+            schema_version: None,
+            format: None,
             fingerprint: format!("batch-{batch_id}"),
         });
         for role in [
@@ -110,6 +117,7 @@ fn publication() -> Publication {
     }
     let discovery = wire::Discovery {
         version: wire::VERSION,
+        schemas: None,
         available_through: None,
         plan_id: "static".into(),
         pin: "cut".into(),
@@ -137,6 +145,7 @@ fn publication() -> Publication {
     };
     let mut plan = RefreshPlan {
         version: wire::VERSION,
+        schema_changes: vec![],
         plan_id: String::new(),
         request: wire::RefreshRequest {
             target: INPUT.into(),

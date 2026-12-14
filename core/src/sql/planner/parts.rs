@@ -6,7 +6,7 @@ use super::{scope::RowsId, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::domains::Decision;
 use crate::semantic_plan::evaluation::Refinement;
-use crate::semantic_plan::values::{Source, Value as Plan};
+use crate::semantic_plan::values::{reads_conditional, Source, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::storage::{CellFormula, CellId};
 
@@ -158,9 +158,8 @@ impl Planner<'_> {
         Ok(narrowed)
     }
 
-    /// A branch restriction changes the type only of its subject or a
-    /// projection of that subject. Shared base assumptions need no proof
-    /// just to establish that they agree with themselves.
+    /// Alongside the tested subject and projections, the test can decide
+    /// the applicability of another property read on the same fact.
     fn branch_can_change_type(
         &mut self,
         cell: CellId,
@@ -176,7 +175,13 @@ impl Planner<'_> {
         {
             return Ok(true);
         }
-        if !branch.branch_types.has_type_bounds() {
+        if branch.branch_types.is_empty() {
+            return Ok(false);
+        }
+        if reads_conditional(&cell, &mut self.fetch)? {
+            return Ok(true);
+        }
+        if !self.rows(rows).branch_types.has_type_bounds() {
             return Ok(false);
         }
         let term = crate::semantic_plan::subject::term(&cell, &mut self.fetch)?;
@@ -262,7 +267,11 @@ impl Planner<'_> {
         let (part, optional) = (context.part.clone(), context.optional);
         let premises = context.premises.clone();
         let branch_types = context.branch_types.clone();
-        let (base, filtered) = if let Some(start) = shared {
+        let (base, filtered) = if !branch_types.is_empty() && reads_conditional(cell, &mut self.fetch)? {
+            // A branch and its base can each prove only part of a when.
+            // The base result type alone would discard those premises.
+            (declared, Some((premises.facts(), part.as_ref().map(|p| p.assumption()))))
+        } else if let Some(start) = shared {
             (self.type_on_rows(cell, declared, start)?, None)
         } else if !premises.is_empty() {
             (declared, Some((premises.facts(), part.as_ref().map(|p| p.assumption()))))

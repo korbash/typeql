@@ -6,17 +6,22 @@ mod catalog_fk;
 mod differential;
 #[path = "../examples/support/refresh.rs"]
 mod example;
+mod fact_contracts;
+mod fact_impact;
+mod fact_migrations;
 mod fallback;
 mod fixture;
 mod fk_rules;
 mod generated;
 mod history;
+mod migration_equations;
 mod migrations;
 mod nested;
 mod numeric;
 mod portability;
 mod recovery;
 mod release;
+mod schema_policy;
 mod singleton;
 
 use fixture::{rows, Case, Deal};

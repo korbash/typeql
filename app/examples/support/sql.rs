@@ -841,10 +841,31 @@ pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
     assert_eq!(placeholders(&statements), declared, "parameter contract");
     let bound = typeql_lsp::web::bind_sql(&json!({"sql":sql,"parameters":parameters}), bindings)
         .unwrap_or_else(|e| panic!("fixture bindings: {e}"));
-    let mut statements = parse_sql(&bound).unwrap();
+    sqlite_query(parse_sql(&bound).unwrap())
+}
+
+fn sqlite_query(mut statements: Vec<Statement>) -> String {
     let _ = VisitMut::visit(&mut statements, &mut Translate);
     statements[0].to_string()
 }
+
+/// Counterexample and summary SQL uses the same Snowflake dialect as reads.
+/// A data-test job with unbound parameters is ineligible for local execution.
+#[allow(dead_code)]
+pub(crate) fn prepare_data_test<'db>(
+    db: &'db Connection,
+    sql: &str,
+) -> rusqlite::Result<rusqlite::Statement<'db>> {
+    let statements = parse_sql(sql).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if !matches!(statements.as_slice(), [Statement::Query(_)])
+        || !placeholders(&statements).is_empty()
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    validate_statements(&statements);
+    db.prepare(&sqlite_query(statements))
+}
+
 fn json_cell(v: ValueRef<'_>) -> Json {
     match v {
         ValueRef::Null => Json::Null,
@@ -1022,6 +1043,8 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         }
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
+        // An integrality check must preserve exact IDs above 2^53.
+        "FLOOR" if a[0].is_i64() => a[0].clone(),
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
@@ -2600,9 +2623,14 @@ fn strict_connection() -> Connection {
     db
 }
 
-fn seeded(tables: &Json) -> Connection {
+pub(crate) fn fixture_database() -> Connection {
     let db = strict_connection();
     register(&db);
+    db
+}
+
+fn seeded(tables: &Json) -> Connection {
+    let db = fixture_database();
     let mut schemas = BTreeSet::new();
     for t in list(tables) {
         let schema = t["database"].as_str().unwrap();
@@ -3317,8 +3345,7 @@ mod tests {
     }
 
     fn run(sql: &str) -> Result<Vec<Json>, String> {
-        let db = strict_connection();
-        register(&db);
+        let db = fixture_database();
         let sql = translate(sql, &json!([]), &json!({}));
         let mut statement = db.prepare(&sql).map_err(|e| e.to_string())?;
         let width = statement.column_count();

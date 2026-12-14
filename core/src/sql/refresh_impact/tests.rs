@@ -53,6 +53,45 @@ fn ints(db: &Connection, ctes: &Ctes, relation: &Candidates) -> Vec<i64> {
 }
 
 #[test]
+fn unchanged_nullable_values_still_need_visible_or_unavailable_when_inputs() {
+    with_interning(|| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE before(id, buyer, discount, version);
+             CREATE TABLE after(id, buyer, discount, version);
+             INSERT INTO before VALUES (1,7,NULL,1),(2,8,NULL,2),(3,9,NULL,1),(4,NULL,NULL,1);
+             INSERT INTO after VALUES (1,7,NULL,2),(2,8,NULL,3),(3,9,NULL,1),(4,NULL,NULL,2);",
+        )
+        .unwrap();
+        let mut ctes = Vec::new();
+        let id = Key(vec![field("id")]);
+        let buyer = Key(vec![field("buyer")]);
+        let measure = field("discount");
+        let version = field("version");
+        let group = Some((&buyer, true));
+        let fields = [
+            field("id"),
+            field("buyer"),
+            measure.clone(),
+            version.clone(),
+        ];
+        let visible = Pair::marked(&mut ctes, sides(), &fields, vec![version]);
+        let hidden = Pair::Complete(sides());
+        let unrelated = Pair::marked(&mut ctes, sides(), &fields, Vec::new());
+        for (pair, facts, groups) in [
+            (visible, vec![1, 2, 4], vec![7, 8]),
+            (hidden, vec![1, 2, 3, 4], vec![7, 8, 9]),
+            (unrelated, vec![], vec![]),
+        ] {
+            let rows = pair.delta(&mut ctes, &id, &id, None, Some(&measure));
+            let sums = pair.delta(&mut ctes, &id, &buyer, group, Some(&measure));
+            assert_eq!(ints(&db, &ctes, &rows), facts);
+            assert_eq!(ints(&db, &ctes, &sums), groups);
+        }
+    })
+}
+
+#[test]
 fn a_numeric_class_change_affects_the_measure_but_not_the_population() {
     with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
@@ -70,6 +109,7 @@ fn a_numeric_class_change_affects_the_measure_but_not_the_population() {
             &mut ctes,
             sides(),
             &[field("id"), field("buyer"), amount.clone()],
+            Vec::new(),
         );
         let id = Key(vec![field("id")]);
         let buyer = Key(vec![field("buyer")]);
@@ -103,6 +143,7 @@ fn old_and_new_contributions_are_independent_of_observation_cancellation() {
             &mut ctes,
             sides(),
             &[field("id"), field("buyer"), field("amount")],
+            Vec::new(),
         );
         let id = Key(vec![field("id")]);
         let buyer = Key(vec![field("buyer")]);
@@ -149,7 +190,12 @@ fn tuple_with_a_null_role_is_a_key_but_a_missing_scalar_is_not() {
         )
         .unwrap();
         let mut ctes = Vec::new();
-        let pair = Pair::marked(&mut ctes, sides(), &[field("id"), field("x"), field("y")]);
+        let pair = Pair::marked(
+            &mut ctes,
+            sides(),
+            &[field("id"), field("x"), field("y")],
+            Vec::new(),
+        );
         let id = Key(vec![field("id")]);
         let scalar = Key(vec![field("x")]);
         let tuple = Key(vec![field("x"), field("y")]);

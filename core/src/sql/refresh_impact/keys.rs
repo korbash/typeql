@@ -12,7 +12,13 @@ pub(super) type Columns = Vec<Column>;
 pub(super) struct Key(pub Columns);
 
 /// Old and new contributions, aligned on an injective input identity.
-pub(super) struct Pair(pub [RelationRef; 2]);
+pub(super) enum Pair {
+    Comparable {
+        sides: [RelationRef; 2],
+        conditions: Columns,
+    },
+    Complete([RelationRef; 2]),
+}
 
 fn column(alias: &str, (name, _, kind): &Column) -> Sql {
     Sql::column(alias, name, *kind, true)
@@ -121,8 +127,13 @@ impl Key {
 }
 
 impl Pair {
-    pub fn marked(ctes: &mut Ctes, sides: [RelationRef; 2], fields: &[Column]) -> Self {
-        Self(sides.map(|side| {
+    pub fn marked(
+        ctes: &mut Ctes,
+        sides: [RelationRef; 2],
+        fields: &[Column],
+        conditions: Columns,
+    ) -> Self {
+        let sides = sides.map(|side| {
             let mut select = Select::new(
                 fields
                     .iter()
@@ -132,7 +143,8 @@ impl Pair {
             );
             select.from = Some(From::aliased(side, "x"));
             save(ctes, "members", select.query())
-        }))
+        });
+        Self::Comparable { sides, conditions }
     }
 
     /// Each direction emits the key of its *own* side. The outer join
@@ -148,34 +160,48 @@ impl Pair {
         value: Option<&Column>,
     ) -> Candidates {
         let output = group.map_or(identity, |(key, _)| key);
-        let mut changed =
-            vec![Sql::column("b", "__exists", PhysicalType::Int, true).is_null(false)];
-        if let Some((key, _)) = group {
-            changed.extend(key.0.iter().map(different));
-        } else if value.is_none() {
-            // Matching numeric keys identify one common fact. Re-evaluate
-            // its stored key values if a formula can distinguish them.
-            changed.extend(
-                identity
-                    .0
-                    .iter()
-                    .filter(|c| c.2.has_numeric_classes())
-                    .map(different),
-            );
-        }
-        changed.extend(value.map(different));
-        let mut predicates = vec![Sql::predicates(false, true, changed)];
+        let mut predicates = Vec::new();
         if matches!(group, Some((_, true))) {
             predicates.push(column("a", &output.0[0]).is_null(true));
         }
+        let (sides, conditions) = match self {
+            Self::Comparable { sides, conditions } => (sides, Some(conditions)),
+            Self::Complete(sides) => (sides, None),
+        };
+        if let Some(conditions) = conditions {
+            let mut changed =
+                vec![Sql::column("b", "__exists", PhysicalType::Int, true).is_null(false)];
+            if let Some((key, _)) = group {
+                changed.extend(key.0.iter().map(different));
+            } else if value.is_none() {
+                // Matching numeric keys identify one common fact. Re-evaluate
+                // its stored key values if a formula can distinguish them.
+                changed.extend(
+                    identity
+                        .0
+                        .iter()
+                        .filter(|c| c.2.has_numeric_classes())
+                        .map(different),
+                );
+            }
+            changed.extend(value.map(different));
+            // Candidate scope includes applicability even for NULL -> NULL.
+            // These columns never become target slots or journal values.
+            changed.extend(conditions.iter().map(different));
+            predicates.push(Sql::predicates(false, true, changed));
+        }
         let sides = [0, 1].map(|i| {
-            let mut select = output.select(&self.0[i], "a", &target.names());
-            let other = Candidates {
-                relation: self.0[1 - i].clone(),
-                keys: identity.names(),
-            };
-            select.joins.push(identity.join(&other, false));
-            select.clauses.push(Clause::Where(predicates.clone()));
+            let mut select = output.select(&sides[i], "a", &target.names());
+            if conditions.is_some() {
+                let other = Candidates {
+                    relation: sides[1 - i].clone(),
+                    keys: identity.names(),
+                };
+                select.joins.push(identity.join(&other, false));
+            }
+            if !predicates.is_empty() {
+                select.clauses.push(Clause::Where(predicates.clone()));
+            }
             select.query()
         });
         target.union(ctes, sides.into())

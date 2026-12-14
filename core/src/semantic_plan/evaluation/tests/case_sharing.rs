@@ -10,6 +10,69 @@ const FETCH_LIMIT: usize = 200_000;
 /// Inputs one level of the chain may read.
 const READS_PER_LEVEL: usize = 64;
 
+#[test]
+fn conditional_fields_do_not_retype_a_shared_unconditional_formula_for_each_filter() -> Result<()> {
+    use crate::semantic_plan::subject::term;
+    use crate::storage::{GraphCell, ReadCells};
+    use std::sync::Arc;
+    struct Reader {
+        graph: BTreeMap<CellId, Arc<GraphCell>>,
+        reads: usize,
+    }
+    impl ReadCells for Reader {
+        fn cell(&mut self, id: &CellId) -> Result<Arc<GraphCell>> {
+            self.reads += 1;
+            Ok(self.graph[id].clone())
+        }
+    }
+
+    let (types, item) = temporal_types();
+    let mut evaluator = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let nullable = types["Number"].union(&types["Null"])?;
+    let field = super::application::field(&mut cells, &rows, &item, &nullable, "value", false, true);
+    let other = super::application::field(&mut cells, &rows, &item, &types["Integer"], "v", false, false);
+    let mut root = field;
+    const DEPTH: usize = 32;
+    for _ in 0..DEPTH {
+        let formula = add(&root, &field);
+        let value = evaluate(&mut evaluator, &formula, &cells);
+        root = insert(&mut cells, formula, value);
+    }
+    let mut reader = Reader {
+        graph: cells.into_iter().map(|(id, (formula, value))| {
+            (id, GraphCell::new(formula, value))
+        }).collect(),
+        reads: 0,
+    };
+    let subject = term(&root, &mut reader)?;
+    let other = term(&other, &mut reader)?;
+    let mut full = 0;
+    let mut filtered = 0;
+    for version in 1..=16_i64 {
+        let mut facts = FilterAssumptions::default();
+        facts.insert(other.clone(), types["Number"].literal(&Datum::Integer(version))?)?;
+        let facts = Arc::new(facts);
+        reader.reads = 0;
+        evaluator.types_on_filter(&[root], &facts, None, &mut reader)?;
+        full += reader.reads;
+        reader.reads = 0;
+        let result = evaluator.apply_filter_constraints(
+            root, &subject, nullable.clone(), &facts, &mut reader,
+        )?;
+        assert_eq!(result, nullable);
+        filtered += reader.reads;
+        if version > 1 {
+            assert!(reader.reads <= 2, "repeated a shared walk of {} cells", reader.reads);
+        }
+    }
+    eprintln!("shared nullable formula on 16 filters, cell reads: {full} full, {filtered} with conditional checks");
+    assert!(full >= 16 * DEPTH);
+    assert!(filtered <= 2 * DEPTH + 32);
+    Ok(())
+}
+
 fn counted(
     evaluator: &mut Evaluator,
     formula: &CellFormula,

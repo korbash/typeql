@@ -98,11 +98,11 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             let field = super::product::project_role(raw.clone(), input, role, &null)?;
             build(check, &field, populations)?
         }
-        Check::Integer => equal(raw.clone(), Expr::call("floor", vec![raw.clone()])),
+        Check::Integer => total(Expr::call("is_integer", vec![raw.clone()])),
         Check::Parse(parser) => match parser {
             crate::sets::TextParser::Integer => {
                 let parsed = Expr::call("to_number", vec![raw.clone()]);
-                equal(parsed.clone(), Expr::call("floor", vec![parsed]))
+                total(Expr::call("is_integer", vec![parsed]))
             }
             _ => {
                 let call = match parser {

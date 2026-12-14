@@ -9,6 +9,7 @@ use crate::{
     data_tests::{batch::Batch, equations::AllowedInputs},
     recoverability::{self, Build, Recipe},
     semantic_plan::domains::Domain,
+    sql::fact_predicate::{FactCheck, FactCheckKind},
     statistics::{CheckKind, CounterSource, Evidence, ObservationKey, Origin, Subset},
     storage::bindings::equations::Equation,
     storage::ReadCells,
@@ -153,7 +154,7 @@ fn dependencies(rows: &TestRows<'_, '_>, roots: &[CellId]) -> (BTreeSet<CellId>,
     (seen, columns)
 }
 
-fn inputs(rows: &TestRows<'_, '_>, roots: &[CellId]) -> BTreeSet<String> {
+pub(super) fn inputs(rows: &TestRows<'_, '_>, roots: &[CellId]) -> BTreeSet<String> {
     dependencies(rows, roots).1
 }
 
@@ -194,16 +195,39 @@ fn prerequisites(
     batch: &Batch,
     name: &str,
     key: &[String],
+    scalar_key: bool,
+    facts: &[std::sync::Arc<FactCheck>],
     columns: BTreeSet<String>,
     equation: Option<String>,
 ) -> Option<Vec<String>> {
     let mut required = BTreeSet::from([batch.ids.get(&format!("row_key:{name}"))?.clone()]);
     required.extend(equation);
-    if key.len() == 1 {
+    if scalar_key {
         required.insert(batch.ids.get(&format!("fact_key:{name}"))?.clone());
     }
-    for column in columns.iter().chain(key) {
-        for kind in ["not_null", "value_type"] {
+    // A population depending on a conditional value also depends on the
+    // applicability check and its operands. Conversely, testing an operand
+    // alone does not require checking every property it can guard.
+    let mut operands = BTreeSet::new();
+    for fact in facts {
+        if fact.kind == FactCheckKind::When
+            && (fact.source.is_empty()
+                || fact
+                    .source
+                    .iter()
+                    .any(|c| columns.contains(c) || key.contains(c)))
+        {
+            required.insert(
+                batch
+                    .ids
+                    .get(&format!("when:{name}:{}", fact.column))?
+                    .clone(),
+            );
+            operands.extend(fact.inputs.iter());
+        }
+    }
+    for column in columns.iter().chain(key).chain(operands) {
+        for kind in ["not_null", "value_type", "fact_version"] {
             if let Some(id) = batch.ids.get(&format!("{kind}:{name}:{column}")) {
                 required.insert(id.clone());
             }
@@ -240,7 +264,15 @@ pub(super) fn population_prerequisites(
         return Ok(None);
     }
     let (needed, columns) = dependencies(rows, &[scope]);
-    let Some(mut required) = prerequisites(batch, &table.name, &relation.key, columns, None) else {
+    let Some(mut required) = prerequisites(
+        batch,
+        &table.name,
+        &relation.key,
+        relation.row_key.is_scalar(),
+        &relation.fact_checks,
+        columns,
+        None,
+    ) else {
         return Ok(None);
     };
     include_result_checks(summary, &needed, &mut required);
@@ -277,6 +309,8 @@ fn observation(
         batch,
         &relation.representation.name,
         &relation.key,
+        relation.row_key.is_scalar(),
+        &relation.fact_checks,
         columns,
         Some(id),
     ) else {
@@ -527,20 +561,37 @@ mod tests {
         }
         let columns = BTreeSet::from(["STATUS".into(), "FLAG".into()]);
         let key = ["ID".to_owned()];
-        let required =
-            prerequisites(&batch, "d", &key, columns.clone(), Some("equation".into())).unwrap();
+        let required = prerequisites(
+            &batch,
+            "d",
+            &key,
+            true,
+            &[],
+            columns.clone(),
+            Some("equation".into()),
+        )
+        .unwrap();
         assert_eq!(
             required,
             ["distinct", "equation", "present", "receipt", "status", "valid_id"]
         );
         let scope = BTreeSet::from(["STATUS".into()]);
         assert_eq!(
-            prerequisites(&batch, "d", &key, scope.clone(), None).unwrap(),
+            prerequisites(&batch, "d", &key, true, &[], scope.clone(), None).unwrap(),
             ["distinct", "present", "status", "valid_id"]
         );
         batch.ids.remove("fact_key:d");
-        assert!(prerequisites(&batch, "d", &key, scope, None).is_none());
-        assert!(prerequisites(&batch, "d", &key, columns, Some("equation".into())).is_none());
+        assert!(prerequisites(&batch, "d", &key, true, &[], scope, None).is_none());
+        assert!(prerequisites(
+            &batch,
+            "d",
+            &key,
+            true,
+            &[],
+            columns,
+            Some("equation".into())
+        )
+        .is_none());
     }
     #[test]
     fn nullable_role_is_not_a_missing_scalar_key() {
@@ -548,14 +599,27 @@ mod tests {
         batch.ids.insert("row_key:d".into(), "distinct".into());
         batch.ids.insert("not_null:d:DAY".into(), "day".into());
         let key = ["DAY".into(), "REGION".into()];
-        let required =
-            prerequisites(&batch, "d", &key, BTreeSet::new(), Some("equation".into())).unwrap();
+        let required = prerequisites(
+            &batch,
+            "d",
+            &key,
+            false,
+            &[],
+            BTreeSet::new(),
+            Some("equation".into()),
+        )
+        .unwrap();
         assert_eq!(required, ["day", "distinct", "equation"]);
         assert_eq!(
-            prerequisites(&batch, "d", &key, BTreeSet::new(), None).unwrap(),
+            prerequisites(&batch, "d", &key, false, &[], BTreeSet::new(), None).unwrap(),
             ["day", "distinct"]
         );
+        // With DAY fixed by a literal filter only REGION is stored.
+        assert_eq!(
+            prerequisites(&batch, "d", &key[1..], false, &[], BTreeSet::new(), None).unwrap(),
+            ["distinct"]
+        );
         batch.ids.remove("row_key:d");
-        assert!(prerequisites(&batch, "d", &key, BTreeSet::new(), None).is_none());
+        assert!(prerequisites(&batch, "d", &key, false, &[], BTreeSet::new(), None).is_none());
     }
 }

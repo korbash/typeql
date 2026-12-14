@@ -57,13 +57,13 @@ impl Case {
         }
     }
 
-    fn batch(self, db: &mut Connection, version: i64) -> Result<()> {
+    fn batch(self, db: &mut Connection, batch_id: i64) -> Result<()> {
         let tx = db.transaction()?;
-        let snapshot = version == 1 || self == Self::Snapshot;
+        let snapshot = batch_id == 1 || self == Self::Snapshot;
         let kind = if snapshot { "snapshot" } else { "delta" };
         let rows = if snapshot { DEALS } else { self.changed() };
-        if version == 1 {
-            let mut user = tx.prepare("INSERT INTO USERS VALUES(1, ?, 'update', NULL, ?)")?;
+        if batch_id == 1 {
+            let mut user = tx.prepare("INSERT INTO USERS VALUES(1, ?, 'update', NULL, ?, 1)")?;
             for id in 1..=GROUPS {
                 user.execute([id, id])?;
             }
@@ -74,15 +74,15 @@ impl Case {
         }
         {
             let mut deal =
-                tx.prepare("INSERT INTO DEALS VALUES(?, ?, 'update', NULL, ?, ?, ?, 'paid')")?;
+                tx.prepare("INSERT INTO DEALS VALUES(?, ?, 'update', NULL, ?, ?, ?, 'paid', 1)")?;
             for id in 1..=rows {
-                let amount = id % 101 + i64::from(version == 2 && id <= self.changed());
-                deal.execute([version, id, id, self.buyer(id), amount])?;
+                let amount = id % 101 + i64::from(batch_id == 2 && id <= self.changed());
+                deal.execute([batch_id, id, id, self.buyer(id), amount])?;
             }
         }
         tx.execute(
             "INSERT INTO BATCHES VALUES('raw.DEALS', ?, ?, 0, ?, 1700000000 + ?)",
-            params![version, kind, rows, version],
+            params![batch_id, kind, rows, batch_id],
         )?;
         tx.commit()?;
         Ok(())
@@ -214,6 +214,14 @@ fn summary(db: &Connection, table: &str, before: (i64, i64), output: &Value) -> 
 
 // Verify the published result and the independent replay outside the timed run.
 fn verify(db: &Connection, case: Case, full: bool, result: &mut Value) -> Result<()> {
+    // Only amounts can change in batch 2, including in the full snapshot.
+    let unchanged: i64 = db.query_row(
+        "SELECT COUNT(*) FROM DEALS
+         WHERE VERSION = 1 AND INGESTED_AT = '2023-11-14T22:13:21.000000000Z'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(unchanged, DEALS, "{case:?} full={full}");
     let mismatches: i64 = db.query_row(
         "WITH expected AS (
             SELECT BUYER_ID, SUM(AMOUNT) AS TOTAL, COUNT(*) AS DEALS
@@ -332,7 +340,7 @@ fn raw_inputs_preserve_group_sizes_and_snapshot_matches_small_delta() -> Result<
         let (rows, changed, changed_id): (i64, i64, Option<i64>) = db.query_row(
             "SELECT COUNT(*), COUNT(*) FILTER(WHERE a.AMOUNT <> b.AMOUNT),
              MIN(a.ID) FILTER(WHERE a.AMOUNT <> b.AMOUNT)
-             FROM DEALS a JOIN DEALS b USING (_seq, ID, BUYER_ID)
+             FROM DEALS a JOIN DEALS b USING (_seq, ID, BUYER_ID, VERSION)
              WHERE a._batch_id = 1 AND b._batch_id = 2",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

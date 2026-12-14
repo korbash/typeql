@@ -1,5 +1,7 @@
 use super::*;
 
+mod approvals;
+
 // Exercise the real two-process boundary (a new SQLite connection per call).
 // SQL here is a small independent fixture for the transport of typed patches.
 struct Fixture(Settings);
@@ -33,6 +35,7 @@ impl Fixture {
         let s = Settings {
             max_batches: MAX_BATCHES,
             paused_at: None,
+            approvals: None,
             path: base.join(format!("typeql-{id}.db")),
             raw: Some(base.join(format!("typeql-{id}-raw.db"))),
             registry: address("raw", "BATCHES"),
@@ -76,9 +79,13 @@ impl Fixture {
             },
             definition: Definition {
                 target,
+                on_schema_change: SchemaPolicy::Compatible,
                 refresh_semantics: None,
+                fact: None,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
+                fixed_key_role: None,
+                key_proof: None,
                 single_row: None,
                 domain: "test".into(),
                 slots: vec![slot("ID"), slot("V")],
@@ -93,6 +100,7 @@ impl Fixture {
             action: Action::Ingest,
             read_strategy: ReadStrategy::Automatic,
             input_issue: None,
+            schema_changes: vec![],
             reads: vec![input],
             check_reads: vec![],
             check_definitions: vec![],
@@ -115,20 +123,28 @@ impl Fixture {
         Ok(d)
     }
     fn bound(&self) -> Result<RefreshPlan> {
-        let mut p = self.plan();
+        self.bound_for(self.plan())
+    }
+    fn bound_for(&self, mut p: RefreshPlan) -> Result<RefreshPlan> {
         let d = self.discover(p.clone())?;
+        p.schema_changes = p.definition.schema_changes(&d, &p.request.dialect)?;
         for batch in &d.intervals[0].batches {
             let b = batch.batch_id;
+            let source = if batch.schema_version.is_some() {
+                format!("temp.{}", quote(&Stage::Delivery(b).name()))
+            } else {
+                "raw.EVENTS".to_owned()
+            };
             p.jobs.push(Job {
                 id: format!("check{b}"),
                 role: JobRole::Check,
-                sql: format!("SELECT _batch_id,ID,V FROM raw.EVENTS WHERE _batch_id={b} AND V<0"),
+                sql: format!("SELECT _batch_id,ID,V FROM {source} WHERE _batch_id={b} AND V<0"),
             });
             p.jobs.push(Job{id:format!("patch{b}"),role:JobRole::Patch{batch:Some(b)},sql:format!(
                 "SELECT t.ID IS NOT NULL AS was_present,1 AS is_present,
                    t.ID AS old_ID,e.ID AS new_ID,t.ID IS NULL AS changed_ID,1 AS write_ID,
                    t.V AS old_V,e.V AS new_V,t.ID IS NULL OR t.V IS NOT e.V AS changed_V,1 AS write_V
-                 FROM raw.EVENTS e LEFT JOIN temp._tq_old t ON t.ID=e.ID
+                 FROM {source} e LEFT JOIN temp._tq_old t ON t.ID=e.ID
                  WHERE e._batch_id={b} AND (t.ID IS NULL OR t.V IS NOT e.V)")});
         }
         if p.jobs.is_empty() {
@@ -396,7 +412,7 @@ fn history_lookup_uses_the_physical_key_within_one_large_version() -> Result<()>
     d.key.push("V".into());
     let db = Connection::open_in_memory()?;
     db.execute("ATTACH ':memory:' AS dwh", [])?;
-    storage::prepare(&db, &d, None, Action::Initial)?;
+    storage::prepare(&db, &d, None, Action::Initial, &BTreeMap::new())?;
     db.execute_batch(
         "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<512)
          INSERT INTO dwh.T_CHANGES(version,was_present,is_present,key_ID,key_V)
@@ -503,6 +519,40 @@ fn derived(f: &Fixture, action: Action, added: bool) -> Result<RefreshPlan> {
 }
 
 #[test]
+fn copied_bindings_preserve_values_timestamps_and_journal() -> Result<()> {
+    let f = Fixture::new()?;
+    f.execute(f.bound()?)?;
+    f.append(2, Some(5))?;
+    let previous = f.execute(f.bound()?)?;
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+    let evidence = || {
+        db.query_row(
+            "SELECT updated_at,(SELECT count(*) FROM dwh.T_CHANGES) FROM dwh.T WHERE ID=1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+    };
+    let before = evidence()?;
+    let mut d = previous.definition.clone();
+    d.slots.push(Slot {
+        name: "ANOTHER".into(),
+        ..slot("V")
+    });
+    storage::prepare(
+        &db,
+        &d,
+        Some(&previous),
+        Action::Ingest,
+        &[("ANOTHER".into(), "V".into())].into(),
+    )?;
+    let copy: i64 = db.query_row("SELECT ANOTHER FROM dwh.T WHERE ID=1", [], |r| r.get(0))?;
+    assert_eq!(copy, 5);
+    assert_eq!(before, evidence()?);
+    Ok(())
+}
+
+#[test]
 fn migration_rolls_back_backfills_and_archives_the_old_generation() -> Result<()> {
     let f = Fixture::new()?;
     f.execute(f.bound()?)?;
@@ -581,7 +631,7 @@ fn nullable_key_components_are_unique_and_quoted() -> Result<()> {
     d.key.push("V".into());
     let db = Connection::open_in_memory()?;
     db.execute("ATTACH ':memory:' AS dwh", [])?;
-    storage::prepare(&db, &d, None, Action::Initial)?;
+    storage::prepare(&db, &d, None, Action::Initial, &BTreeMap::new())?;
     let insert = format!(
         "INSERT INTO {} (ID,V,updated_at) VALUES (1,?,0)",
         table(&d.address)
@@ -744,6 +794,46 @@ fn raw_fingerprints_are_shared_but_consumption_positions_are_not() -> Result<()>
         err.contains("previously accepted history is missing"),
         "{err}"
     );
+    Ok(())
+}
+
+#[test]
+fn reset_cannot_restart_a_previously_accepted_stream_for_the_same_target() -> Result<()> {
+    let f = Fixture::new()?;
+    let initial = f.bound()?;
+    let first = f.execute(initial.clone())?;
+    f.source()?.execute_batch(
+        "CREATE TABLE REPLACEMENT AS SELECT * FROM EVENTS;
+         INSERT INTO BATCHES VALUES('raw.REPLACEMENT',1,'snapshot',0,1,2);",
+    )?;
+    let reset = |name| {
+        let mut plan = f.plan();
+        plan.action = Action::Reset;
+        plan.request.reset = true;
+        plan.definition.input = Some(address("raw", name));
+        plan.reads = vec![address("raw", name)];
+        plan
+    };
+    let mut next = reset("REPLACEMENT");
+    next.request.discovery = Some(f.discover(next.clone())?);
+    next.jobs = initial.jobs.clone();
+    for job in &mut next.jobs {
+        job.sql = job.sql.replace("raw.EVENTS", "raw.REPLACEMENT");
+    }
+    next.seal();
+    let second = f.execute(next.clone())?;
+    let error = f.discover(reset("EVENTS")).unwrap_err().to_string();
+    assert!(error.contains("not yet used by this target"), "{error}");
+
+    // Exact receipt lookup remains valid across generations. Independent
+    // consumers can still start from the original immutable snapshot.
+    assert_eq!(f.execute(initial)?, first);
+    assert_eq!(f.execute(next)?, second);
+    let mut other = f.plan();
+    other.request.target = "shop.Other".into();
+    other.definition.target = other.request.target.clone();
+    other.definition.address.table = "Other".into();
+    assert_eq!(f.discover(other)?.intervals[0].batches.len(), 1);
     Ok(())
 }
 

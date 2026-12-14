@@ -1,11 +1,36 @@
 //! Validate refinements before folding events. In particular a bad
 //! intermediate value cannot be repaired by a later update in this batch.
 use super::*;
+use typeql_protocol::refresh::FactContract;
 
-fn refinements(store: &Store, rows: &TestRelation<'_>, sql: Dialect) -> Result<Vec<String>> {
+fn refinements(
+    store: &Store,
+    rows: &TestRelation<'_>,
+    fact: Option<&FactContract>,
+    sql: Dialect,
+) -> Result<Vec<String>> {
     let null = Type::builtin(BuiltinKind::Null);
     let mut checked = Vec::new();
     for (name, declared) in &rows.columns {
+        // The executor supplies the canonical timestamp from arrival history.
+        if fact.is_some_and(|f| name == &f.ingested_at) {
+            continue;
+        }
+        if fact.is_some_and(|f| name == &f.version) {
+            // The version check covers the source declaration. A filtered
+            // application can make the physical slot strictly narrower.
+            let slot = rows
+                .equations
+                .iter()
+                .find(|eq| eq.column.as_ref() == Some(name))
+                .ok_or("missing version binding")?;
+            let field =
+                crate::storage::bindings::fact::direct_field(slot.target, &mut store.fetch())?
+                    .ok_or("missing version declaration")?;
+            if crate::storage::bindings::declared_type(store, &field)?.subtype(declared)? {
+                continue;
+            }
+        }
         let clean = declared.without_null(&null)?;
         let (carrier, read) = untrusted_type(declared)?;
         let kind = P::logical(declared)?;
@@ -35,7 +60,7 @@ fn refinements(store: &Store, rows: &TestRelation<'_>, sql: Dialect) -> Result<V
 fn batch(
     rows: &TestRelation<'_>,
     checked: &[String],
-    input: &crate::refresh::Address,
+    input: String,
     batch_id: u64,
 ) -> Result<Query> {
     let update = Sql::binary(
@@ -60,10 +85,7 @@ fn batch(
         }
     }
     let mut select = Select::new(columns);
-    select.from = Some(From::aliased(
-        RelationRef::Table(format!("{}.{}", input.database, input.table)),
-        "e",
-    ));
+    select.from = Some(From::aliased(RelationRef::Table(input), "e"));
     select.clauses.push(Clause::Where(vec![Sql::binary(
         Operator::Equal,
         Sql::column("e", "_batch_id", P::Int, false),
@@ -73,46 +95,33 @@ fn batch(
     Ok(select.query())
 }
 
-pub(crate) fn incoming_values(
+pub(in crate::sql) fn incoming_values(
     store: &Store,
-    source: &Representation,
-    dialect_name: &str,
-    batch_id: u64,
+    rows: &TestRelation<'_>,
+    fact: Option<&FactContract>,
+    sql: Dialect,
+    delivery: Option<(String, u64)>,
 ) -> Result<Option<Job>> {
-    let Fill::Changes(changes) = &source.fill else {
-        return Err("expected ingest source".into());
-    };
-    let sql = Dialect::try_from(dialect_name)?;
-    let publications = store.published_bindings(BindingKind::Table)?;
-    let binding = publications
-        .iter()
-        .find(|(_, record)| {
-            matches!(
-                &record.contract, Contract::Representation(rep) if rep.name == source.name
-            )
-        })
-        .ok_or("missing published ingest source")?;
-    let rows = TestRelation::new(store, &binding.0, source)?;
-    let checked = refinements(store, &rows, sql)?;
+    let checked = refinements(store, rows, fact, sql)?;
     if checked.is_empty() {
         return Ok(None);
     }
-    relation::with_interning(|| {
-        let (mut ctes, mut violations) = integrity::values(store, &rows, &checked)?;
-        let name = "incoming";
-        redirect(
-            &mut ctes,
-            &mut violations,
-            &physical(&address(source)?),
-            RelationRef::Cte(name.into()),
-        )?;
-        ctes.insert(
-            0,
-            (
-                name.into(),
-                batch(&rows, &checked, &changes.input, batch_id)?,
-            ),
-        );
-        check(format!("batch_{batch_id}_promises"), &ctes, violations, sql).map(Some)
-    })
+    let (mut ctes, mut violations) = integrity::values(store, rows, &checked)?;
+    let (id, scan) = if let Some((table, batch_id)) = delivery {
+        let query = batch(rows, &checked, table, batch_id)?;
+        ctes.insert(0, ("incoming".into(), query));
+        (
+            format!("batch_{batch_id}_promises"),
+            RelationRef::Cte("incoming".into()),
+        )
+    } else {
+        ("state_promises".into(), stage(sql))
+    };
+    redirect(
+        &mut ctes,
+        &mut violations,
+        &physical(&address(rows.representation)?),
+        scan,
+    )?;
+    check(id, &ctes, violations, sql).map(Some)
 }

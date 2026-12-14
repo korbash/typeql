@@ -1,5 +1,9 @@
 //! Exercise rollback and generation changes through both production entry points.
-use super::{example, fixture::Run, initial, rows, Action, Case, Deal};
+use super::{
+    example,
+    fixture::{deliveries, Run, DEAL_COLUMNS},
+    initial, rows, Action, Case, Deal,
+};
 use rusqlite::types::Value;
 use std::process::Output;
 use typeql_protocol::refresh::RefreshReceipt;
@@ -14,22 +18,19 @@ fn state(c: &Case) -> Vec<(String, Vec<Vec<Value>>)> {
             "SELECT type,name,sql FROM sqlite_schema ORDER BY type,name",
         ),
     )];
-    for table in [
-        "USERS",
-        "USERS_CHANGES",
-        "DEALS",
-        "DEALS_CHANGES",
-        "BUYER_TOTALS",
-        "BUYER_TOTALS_CHANGES",
-        "_tq_heads",
-        "_tq_publications",
-        "_tq_runs",
-        "_tq_batches",
-    ] {
-        snapshot.push((
-            table.into(),
-            rows(&c.dwh, &format!("SELECT * FROM {table} ORDER BY rowid")),
-        ));
+    // Include per-source first-seen tables and archived generations as well
+    // as the current targets, journals and publication metadata.
+    let mut tables = c
+        .dwh
+        .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+        .unwrap();
+    for table in tables.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+        let table = table.unwrap();
+        let sql = format!(
+            "SELECT * FROM \"{}\" ORDER BY rowid",
+            table.replace('"', "\"\"")
+        );
+        snapshot.push((table, rows(&c.dwh, &sql)));
     }
     snapshot
 }
@@ -218,14 +219,21 @@ fn source_reset_requires_a_new_snapshot_and_explicit_dependent_rebuild() {
     c.raw
         .execute_batch(
             "CREATE TABLE DEALS_V2 AS SELECT * FROM DEALS WHERE 0;
-         INSERT INTO DEALS_V2(_batch_id,_seq,_op,ID,BUYER_ID,AMOUNT,STATUS)
-         VALUES (1,1,'update',17,12,70,'paid'), (1,2,'update',30,8,NULL,'paid');",
+         INSERT INTO DEALS_V2(_batch_id,_seq,_op,ID,BUYER_ID,AMOUNT,STATUS,VERSION)
+         VALUES (1,1,'update',17,12,70,'paid',1), (1,2,'update',30,8,NULL,'paid',1);",
         )
         .unwrap();
     let unconfirmed = c.invoke("DEALS", &["--reset"], None);
     assert!(!unconfirmed.status.success() && unconfirmed.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unconfirmed.stderr).contains("snapshot"));
-    c.publish("DEALS_V2", 1, "snapshot", false);
+    // Changing the buyer of 17 and removing old deals requires a breaking snapshot.
+    // The new address starts at batch 1 again, but its snapshot arrived later.
+    c.raw
+        .execute_batch(
+            "INSERT INTO BATCHES(source,batch_id,kind,breaking,rows,published_at)
+             VALUES ('raw.DEALS_V2',1,'snapshot',1,2,1700000042)",
+        )
+        .unwrap();
     let implicit = c.invoke("DEALS", &[], None);
     assert!(!implicit.status.success() && implicit.stdout.is_empty());
     assert!(String::from_utf8_lossy(&implicit.stderr).contains("explicit reset"));
@@ -244,9 +252,14 @@ fn source_reset_requires_a_new_snapshot_and_explicit_dependent_rebuild() {
     assert_eq!(source.position("DEALS_V2"), 1);
     c.compare(
         "DEALS",
-        "ID,BUYER_ID,AMOUNT,STATUS",
+        DEAL_COLUMNS,
         1,
-        "SELECT ID,BUYER_ID,AMOUNT,STATUS FROM DEALS_V2",
+        &format!(
+            "SELECT d.ID,d.BUYER_ID,d.AMOUNT,d.STATUS,d.VERSION,
+                    coalesce(old.INGESTED_AT,d.INGESTED_AT)
+             FROM ({}) d LEFT JOIN live_deals old ON old.ID=d.ID",
+            deliveries("main", "DEALS_V2")
+        ),
     );
 
     // Both versions are numbered one. The changed generation still blocks

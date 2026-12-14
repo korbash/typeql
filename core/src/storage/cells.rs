@@ -116,6 +116,23 @@ pub struct Formula {
     pub(crate) inputs: Vec<Input>,
 }
 impl Formula {
+    /// The type promised on the applicable facts, before extending with Null.
+    pub(crate) fn source_declared_type(&self) -> Option<CellId> {
+        match (&self.operation, self.inputs.get(1)) {
+            (operation::Operation::SourceField { .. }, Some(Input::Cell(id))) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// A source property's optional applicability predicate. Its domain input
+    /// stays the declared base even when the predicate restricts its values.
+    pub(crate) fn source_when(&self) -> Option<CellId> {
+        match (&self.operation, self.inputs.get(2)) {
+            (operation::Operation::SourceField { .. }, Some(Input::Cell(id))) => Some(*id),
+            _ => None,
+        }
+    }
+
     /// An already selected metric applied to the receiver. The lookup
     /// that selected it keeps its own scope and name subscriptions.
     pub(crate) fn application(receiver: CellId, metric: CellId) -> Self {
@@ -151,6 +168,7 @@ pub(crate) struct Cell {
     pub population_identity: OnceLock<CellId>,
     pub stored_key: OnceLock<Option<Arc<CellId>>>,
     pub metric_behind: OnceLock<Option<Arc<CellId>>>,
+    pub conditional_read: OnceLock<crate::semantic_plan::values::ConditionalRead>,
     pub stage_depth: OnceLock<crate::semantic_plan::values::StageDepth>,
     pub scalar_access: OnceLock<crate::semantic_plan::values::ScalarAccess>,
 }
@@ -173,6 +191,7 @@ impl Cell {
             population_identity: OnceLock::new(),
             stored_key: OnceLock::new(),
             metric_behind: OnceLock::new(),
+            conditional_read: OnceLock::new(),
             stage_depth: OnceLock::new(),
             scalar_access: OnceLock::new(),
         })

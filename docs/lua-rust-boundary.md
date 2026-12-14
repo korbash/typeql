@@ -14,9 +14,16 @@ TypeQL case/choose. Symbolic objects in Lua conditions, logical operators and lo
 controls are forbidden by contract; automatic diagnosis is deferred. Ordinary Lua
 code and input changes can require re-execution; semantic cell changes cannot.
 
-Bindings trust user-declared data constraints as facts. Static formula checks use
-these declarations without validating physical data. Generated tests against real
-data are a separate future step ([semantics §5.5](semantics.md)).
+Lua passes the predicate in `D:declare("f", T, {when = P})` as a symbolic
+input. Rust validates the predicate and infers the property's type on each
+receiver according to [semantics §2.4](semantics.md#24-условное-базовое-свойство).
+The declaration keeps its original domain and name.
+
+Static formula checks trust the declared data constraints. The consumer's
+executor checks each [incoming update](fact-contracts.md#хранение-и-проверки)
+before combining operations on a key. Independently, [`data-tests`](data-validation.md)
+generates checks against published data. Neither process supplies values
+to Lua or changes the compiler's type assumptions.
 
 ## Lua adapter modules
 

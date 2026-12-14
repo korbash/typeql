@@ -141,6 +141,7 @@ impl ReleaseRequest {
             proofs.len() == available.len(),
             "unrelated release publication",
         )?;
+        validate_fact_owners(proofs.values().map(|p| &p.definition))?;
         for p in proofs.keys() {
             require(
                 latest.get(&p.address.sqlite_key()).is_some_and(|head| {

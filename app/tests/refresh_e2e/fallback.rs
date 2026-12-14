@@ -11,12 +11,16 @@ tq.set_default_namespace(shop)
 shop.Event = tq.dimension()
 local Event = shop.Event
 Event:declare("id", tq.Integer, {inverse = true})
+Event:declare("version", tq.Integer)
+Event:declare("ingested_at", tq.Time)
 Event:declare("g", tq.Integer)
 Event:declare("amount", tq.Number)
 local u = Event:materialized_as{
     database="dwh", table="U",
     changes={input={database="raw", table="U"}, mutable={AMOUNT=true}}}
 u.ID = Event.id
+u.VERSION = Event.version
+u.INGESTED_AT = Event.ingested_at
 u.G = Event.g
 u.AMOUNT = Event.amount
 dwh.U = u
@@ -38,10 +42,14 @@ dwh.T = t
 #[test]
 fn cyclic_or_inconsistent_intermediate_requires_a_new_base_cut() {
     let c = Case::new(MODEL);
-    c.raw.execute_batch(
-        "CREATE TABLE U(_batch_id INTEGER, _seq INTEGER, _op TEXT, ID INTEGER, G INTEGER, AMOUNT REAL);
-         INSERT INTO U VALUES(1,1,'update',1,77,1);"
-    ).unwrap();
+    c.raw
+        .execute_batch(
+            "CREATE TABLE U(
+                 _batch_id INTEGER, _seq INTEGER, _op TEXT,
+                 ID INTEGER, G INTEGER, AMOUNT REAL, VERSION INTEGER);
+             INSERT INTO U VALUES(1,1,'update',1,77,1,1);",
+        )
+        .unwrap();
     c.publish("U", 1, "snapshot", false);
     c.run("U", &[]);
     let initial = c.run("BUYER_TOTALS", &[]);
@@ -54,7 +62,7 @@ fn cyclic_or_inconsistent_intermediate_requires_a_new_base_cut() {
     assert_ne!(verify.plan.plan_id, text.plan.plan_id);
     assert_eq!(verify.receipt.publication, text.receipt.publication);
     c.raw
-        .execute_batch("INSERT INTO U VALUES(2,1,'update',1,77,0.5),(2,2,'update',2,77,2.5);")
+        .execute_batch("INSERT INTO U VALUES(2,1,'update',1,77,0.5,1),(2,2,'update',2,77,2.5,1);")
         .unwrap();
     c.publish("U", 2, "delta", false);
     let update = c.run("U", &[]);

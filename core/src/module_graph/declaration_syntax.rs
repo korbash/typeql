@@ -1,7 +1,9 @@
 //! Validate Lua packet contents before lowering logical or physical declarations.
 use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
-use crate::refresh::{Address, Changes, Fill, Mutation, Refresh, RefreshMode, TransitionGraph};
+use crate::refresh::{
+    Address, Changes, Fill, Mutation, Refresh, RefreshMode, SchemaPolicy, TransitionGraph,
+};
 use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
@@ -149,7 +151,11 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
         }
         (Some(changes), None) => {
             let changes = options(changes, "changes expects a table")?;
-            option_names(changes, &["input", "allow_delete", "mutable"], "changes")?;
+            option_names(
+                changes,
+                &["input", "on_schema_change", "allow_delete", "mutable"],
+                "changes",
+            )?;
             let input = option(changes, "input")
                 .and_then(LuaArgument::entries)
                 .ok_or("changes.input requires a table address")?;
@@ -165,6 +171,21 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
                 database: field("database")?,
                 table: field("table")?,
             };
+            let on_schema_change =
+                match option(changes, "on_schema_change") {
+                    None => SchemaPolicy::default(),
+                    Some(value) => match value
+                        .string()
+                        .filter(|_| value.scalar().is_some_and(|s| !s.requires_cell()))
+                    {
+                        Some("compatible") => SchemaPolicy::Compatible,
+                        Some("stop") => SchemaPolicy::Stop,
+                        _ => return Err(
+                            "changes.on_schema_change expects the string 'compatible' or 'stop'"
+                                .into(),
+                        ),
+                    },
+                };
             let allow_delete =
                 match option(changes, "allow_delete").map(|v| v.scalar().map(|s| &s.value)) {
                     None => false,
@@ -180,6 +201,7 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
             }
             Ok(Fill::Changes(Changes {
                 input,
+                on_schema_change,
                 allow_delete,
                 mutable,
             }))

@@ -812,6 +812,185 @@ fn a_property_of_a_part_must_follow_from_its_filter_outside_the_part() {
     );
 }
 
+const CONDITIONAL_PARTS: &str = r#"
+local s=tq.namespace('s')
+tq.use(s)
+tq.set_default_namespace(s)
+s.D=tq.dimension()
+local D=s.D
+D:declare('id',tq.Integer,{inverse=true})
+D:declare('v',tq.Integer)
+local p=D.v:gte(2)
+D:declare('f',tq.Number|nil,{when=p})
+local dwh=tq.namespace('dwh')
+local a=D:materialized_as{database='db',table='A'}
+a.ID=a.id
+a.V=a.v
+dwh.A=a
+local b=D:filter(p):materialized_as{database='db',table='B'}
+b.ID=b.id
+b.F=b.f
+dwh.B=b
+local view=D:with_namespace(s:only{'id','v','f'})
+view:require_storage{from={dwh.A,dwh.B}}
+return view
+"#;
+
+#[test]
+fn conditional_recovery_joins_the_part_covering_when_even_for_a_nullable_property() {
+    let model = Model::new(&[("demo/model.lua", CONDITIONAL_PARTS)]);
+    assert_errors(&model.rebuild(), &[]);
+    let fixture = json!({"tables":[
+        {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"},
+            {"name":"V","kind":"integer"}],
+            "rows":[{"ID":1,"V":1},{"ID":2,"V":2},{"ID":3,"V":3}]},
+        {"database":"db","name":"B","fields":[{"name":"ID","kind":"integer"},
+            {"name":"F","kind":"number"}],"rows":[{"ID":2,"F":0},{"ID":3,"F":null}]}],
+        "queries":[{"name":"left join","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"v":1,"f":null},{"id":2,"v":2,"f":0},{"id":3,"v":3,"f":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+    // Implication on ordered tests, including NULL on the rejected side.
+    let wider = CONDITIONAL_PARTS
+        .replace("'v',tq.Integer", "'v',tq.Integer|nil")
+        .replace("D:filter(p)", "D:filter(D.v:gte(1))");
+    assert_errors(&Model::new(&[("demo/model.lua", &wider)]).rebuild(), &[]);
+}
+
+fn singleton_part() -> String {
+    CONDITIONAL_PARTS
+        .replace("tq.Number|nil", "tq.Number & tq.value(tq.Number,7)")
+        .replace("b.F=b.f", "")
+}
+
+#[test]
+fn conditional_recovery_lifts_a_singleton_only_on_present_rows_of_a_left_join() {
+    let source = singleton_part();
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let fixture = json!({"tables":[
+        {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"},
+            {"name":"V","kind":"integer"}],"rows":[{"ID":1,"V":1},{"ID":2,"V":2}]},
+        {"database":"db","name":"B","fields":[{"name":"ID","kind":"integer"}],
+            "rows":[{"ID":2}]}],
+        "queries":[{"name":"constant on part","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"v":1,"f":null},{"id":2,"v":2,"f":7}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn conditional_recovery_matches_the_joined_row_when_the_filter_fixes_its_identity() {
+    let source = singleton_part()
+        .replace("D.v:gte(2)", "D.id:is(1)")
+        .replace("table='B'", "table='B',key={'V'}")
+        .replace("b.ID=b.id", "b.V=b.v");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let fixture = json!({"tables":[
+        {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"},
+            {"name":"V","kind":"integer"}],"rows":[{"ID":1,"V":10},{"ID":2,"V":20}]},
+        {"database":"db","name":"B","fields":[{"name":"V","kind":"integer"}],
+            "rows":[{"V":10}]}],
+        "queries":[{"name":"constant identity","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"v":10,"f":7},{"id":2,"v":20,"f":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn conditional_recovery_requires_a_matching_row_even_for_a_singleton_key_type() {
+    let source = singleton_part().replace(
+        "'id',tq.Integer",
+        "'id',tq.Integer & tq.value(tq.Integer,1)",
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let fixture = json!({"tables":[
+        {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"},
+            {"name":"V","kind":"integer"}],"rows":[{"ID":1,"V":1}]},
+        {"database":"db","name":"B","fields":[{"name":"ID","kind":"integer"}],"rows":[]}],
+        "queries":[{"name":"empty part","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"v":1,"f":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn conditional_recovery_guards_the_part_but_evaluates_missing_optional_rows() {
+    let part = CONDITIONAL_PARTS
+        .replace(
+            "b.ID=b.id",
+            "local row=b:row{ID=tq.Integer,F=tq.Number|nil}\nb.ID=b.id",
+        )
+        .replace("b.F=b.f", "b[row.F:coalesce(0)]=b.f");
+    let optional = part
+        .replace(",{when=p}", "")
+        .replace("D:filter(p)", "D")
+        .replace("table='B'", "table='B',optional=true");
+    for (source, missing) in [(&part, Value::Null), (&optional, json!(0))] {
+        let model = Model::new(&[("demo/model.lua", source)]);
+        assert_errors(&model.rebuild(), &[]);
+        let fixture = json!({"tables":[
+            {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"},
+                {"name":"V","kind":"integer"}],"rows":[{"ID":1,"V":1},{"ID":2,"V":2}]},
+            {"database":"db","name":"B","fields":[{"name":"ID","kind":"integer"},
+                {"name":"F","kind":"number"}],"rows":[{"ID":2,"F":null}]}],
+            "queries":[{"name":"coalesce","sql":compile(&model),"parameters":[],
+                "expected":[{"id":1,"v":1,"f":missing},{"id":2,"v":2,"f":0}]}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    }
+}
+
+#[test]
+fn conditional_recovery_requires_coverage_on_the_same_fact() {
+    for filter in [
+        "D.v:gte(3)",
+        "D.parent.v:gte(2)",
+        "D:filter(D.id:gt(99)).v:gte(2)",
+    ] {
+        let source = CONDITIONAL_PARTS
+            .replace("local p=", "D:declare('parent',D|nil)\nlocal p=")
+            .replace("D:filter(p)", &format!("D:filter({filter})"));
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        assert!(
+            messages(&report["errors"]).any(|message| message.starts_with("D.f:")
+                && message.contains("для остальных фактов значение не следует из фильтра")),
+            "{filter}: {report}"
+        );
+    }
+}
+
+#[test]
+fn conditional_recovery_uses_exact_null_without_a_column_in_a_partition() {
+    let source = CONDITIONAL_PARTS
+        .replace("D.v:gte(2)", "D.v:is_not(1)")
+        .replace("a=D:materialized", "a=D:filter(D.v:is(1)):materialized")
+        .replace("a.V=a.v", "")
+        .replace("b.F=b.f", "b.V=b.v\nb.F=b.f");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let fixture = json!({"tables":[
+        {"database":"db","name":"A","fields":[{"name":"ID","kind":"integer"}],
+            "rows":[{"ID":1}]},
+        {"database":"db","name":"B","fields":[{"name":"ID","kind":"integer"},
+            {"name":"V","kind":"integer"},{"name":"F","kind":"number"}],
+            "rows":[{"ID":2,"V":2,"F":12},{"ID":3,"V":3,"F":null}]}],
+        "queries":[{"name":"parts","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"v":1,"f":null},{"id":2,"v":2,"f":12},{"id":3,"v":3,"f":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+
+    // The first part must store f if it can apply on v=1.
+    let missing = source.replace("when=p", "when=D.v:is_not(2)");
+    assert_errors(
+        &Model::new(&[("demo/model.lua", &missing)]).rebuild(),
+        &["D.f: ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой"],
+    );
+    // Reading v on a strict subset drops some v=1 facts.
+    let partial = source.replace("D.v:is(1)", "D:filter(D.id:gt(99)).v:is(1)");
+    let report = Model::new(&[("demo/model.lua", &partial)]).rebuild();
+    assert!(
+        messages(&report["errors"]).any(|message| message.starts_with("D: не доказано, что части")),
+        "{report}"
+    );
+}
+
 /// Review 8, step 1.1: a chain of filters of the stored set, and a chain of
 /// `rows:filter` in `t:with_inverse`, are the conjunction of all filters.
 #[test]

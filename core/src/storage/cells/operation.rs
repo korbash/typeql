@@ -93,8 +93,8 @@ pub(crate) enum Operation {
     PreparedFields(Vec<String>),
     Witness,
     ImplementationRead(String),
-    /// A managed publication checks its own representation, its domain
-    /// and the selected writer of this physical address.
+    /// Check the writer for a physical address. For changes, an outer
+    /// claim checks that writer against the arrival owner of the fact root.
     ImplementationWriter(String),
     /// A published table (reverse-sources.md «Таблица»): the object of its
     /// `(namespace, name)` key. Its inputs are the composition of the column

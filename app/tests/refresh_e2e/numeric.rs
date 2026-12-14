@@ -8,7 +8,7 @@ use rusqlite::{
 };
 use typeql_protocol::refresh::{Action, JobRole, RefreshSemantics};
 
-const SOURCE: &str = r#"
+const USER: &str = r#"
 local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.use(shop)
@@ -19,14 +19,34 @@ local User = shop.User
 User:declare("id", tq.Integer, {inverse = true})
 User:declare("buyer", tq.Integer)
 User:declare("amount", tq.Number)
-local u = User:materialized_as{
-    database="dwh", table="U",
-    changes={input={database="raw",table="U"},mutable={AMOUNT=true}}}
+"#;
+
+const COLUMNS: &str = r#"
 u.ID = User.id
 u.G = User.buyer
 u.AMOUNT = User.amount
 dwh.U = u
 "#;
+
+fn managed_source() -> String {
+    USER.to_owned()
+        + r#"
+User:declare("version", tq.Integer)
+User:declare("ingested_at", tq.Time)
+local u = User:materialized_as{
+    database="dwh", table="U",
+    changes={input={database="raw",table="U"},mutable={AMOUNT=true}}}
+u.VERSION = User.version
+u.INGESTED_AT = User.ingested_at
+"# + COLUMNS
+}
+
+fn unmanaged_source() -> String {
+    USER.to_owned()
+        + r#"
+local u = User:materialized_as{database="dwh", table="U"}
+"# + COLUMNS
+}
 
 const COPY: &str = r#"
 local t = User:materialized_as{
@@ -39,15 +59,25 @@ dwh.T = t
 
 fn fixture(model: &str) -> Case {
     let c = Case::new(model);
-    c.raw.execute_batch(
-        "CREATE TABLE U(_batch_id INTEGER, _seq INTEGER, _op TEXT, ID ANY, G INTEGER, AMOUNT ANY) STRICT;"
-    ).unwrap();
+    c.raw
+        .execute_batch(
+            "CREATE TABLE U(
+                 _batch_id INTEGER, _seq INTEGER, _op TEXT,
+                 ID ANY, G INTEGER, AMOUNT ANY, VERSION INTEGER DEFAULT 1) STRICT;",
+        )
+        .unwrap();
     c
 }
 
 fn publish(c: &Case, batch: u64, values: &str) {
+    publish_columns(c, batch, "ID,G,AMOUNT", values);
+}
+
+fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
     c.raw
-        .execute_batch(&format!("INSERT INTO U VALUES {values}"))
+        .execute_batch(&format!(
+            "INSERT INTO U(_batch_id,_seq,_op,{columns}) VALUES {values}"
+        ))
         .unwrap();
     c.publish(
         "U",
@@ -130,7 +160,7 @@ fn legacy(
 }
 
 fn legacy_delta() -> Case {
-    let c = fixture(&format!("{SOURCE}{COPY}"));
+    let c = fixture(&(managed_source() + COPY));
     publish(&c, 1, "(1,1,'update',1,77,1)");
     legacy(&c, c.run("U", &[]));
     publish(&c, 2, "(2,1,'update',1,77,1.0)");
@@ -159,7 +189,9 @@ fn legacy_numeric_delta_blocks_reads_until_the_next_confirmed_snapshot() {
     assert!(!c.invoke("T", &["--full"], None).status.success());
 
     c.raw
-        .execute_batch("INSERT INTO U VALUES(3,1,'update',1,77,1.0)")
+        .execute_batch(
+            "INSERT INTO U(_batch_id,_seq,_op,ID,G,AMOUNT) VALUES(3,1,'update',1,77,1.0)",
+        )
         .unwrap();
     assert_eq!(c.preview("U").action, Action::MigrationRequired);
     c.publish("U", 3, "snapshot", false);
@@ -181,7 +213,9 @@ fn legacy_delta_cannot_be_skipped_to_reach_a_later_snapshot() {
     let c = legacy_delta();
     publish(&c, 3, "(3,1,'update',1,77,2)");
     c.raw
-        .execute_batch("INSERT INTO U VALUES(4,1,'update',1,77,3.0)")
+        .execute_batch(
+            "INSERT INTO U(_batch_id,_seq,_op,ID,G,AMOUNT) VALUES(4,1,'update',1,77,3.0)",
+        )
         .unwrap();
     c.publish("U", 4, "snapshot", false);
     assert_eq!(c.preview("U").action, Action::MigrationRequired);
@@ -190,14 +224,18 @@ fn legacy_delta_cannot_be_skipped_to_reach_a_later_snapshot() {
         rows(&c.dwh, "SELECT max(batch_id) FROM _tq_batches"),
         [vec![Integer(2)]]
     );
-    c.revise(&format!("{SOURCE}{COPY}").replace(
+    c.revise(&(managed_source() + COPY).replace(
         r#"database="raw",table="U""#,
         r#"database="raw",table="U2""#,
     ));
-    c.raw.execute_batch(
-        "CREATE TABLE U2(_batch_id INTEGER, _seq INTEGER, _op TEXT, ID ANY, G INTEGER, AMOUNT ANY) STRICT;
-         INSERT INTO U2 VALUES(1,1,'update',1,77,3.0);",
-    ).unwrap();
+    c.raw
+        .execute_batch(
+            "CREATE TABLE U2(
+                 _batch_id INTEGER, _seq INTEGER, _op TEXT,
+                 ID ANY, G INTEGER, AMOUNT ANY, VERSION INTEGER DEFAULT 1) STRICT;
+             INSERT INTO U2(_batch_id,_seq,_op,ID,G,AMOUNT) VALUES(1,1,'update',1,77,3.0);",
+        )
+        .unwrap();
     c.publish("U2", 1, "snapshot", false);
     let reset = c.run("U", &["--reset"]);
     assert_eq!(reset.plan.action, Action::Reset);
@@ -207,7 +245,7 @@ fn legacy_delta_cannot_be_skipped_to_reach_a_later_snapshot() {
 
 #[test]
 fn a_single_legacy_snapshot_only_needs_metadata_but_a_derived_result_needs_full() {
-    let c = fixture(&format!("{SOURCE}{COPY}"));
+    let c = fixture(&(managed_source() + COPY));
     publish(&c, 1, "(1,1,'update',1,77,1.0)");
     legacy(&c, c.run("U", &[]));
     let upgraded = c.run("U", &[]);
@@ -224,17 +262,30 @@ fn a_single_legacy_snapshot_only_needs_metadata_but_a_derived_result_needs_full(
 
 #[test]
 fn sqlite_integer_sources_do_not_require_a_numeric_migration() {
-    let c = fixture(&SOURCE.replace("tq.Number", "tq.Integer"));
+    let c = fixture(&managed_source().replace("tq.Number", "tq.Integer"));
     publish(&c, 1, "(1,1,'update',1,77,1)");
-    assert_eq!(c.run("U", &[]).receipt.definition.refresh_semantics, None);
+    let initial = c.run("U", &[]);
+    // Versioned sources establish the numeric semantics at the first
+    // snapshot even when all their numeric columns are integers.
+    assert_eq!(
+        initial.receipt.definition.refresh_semantics,
+        Some(RefreshSemantics::V2)
+    );
     publish(&c, 2, "(2,1,'update',1,77,2)");
-    assert_eq!(c.run("U", &[]).receipt.definition.refresh_semantics, None);
+    let delta = c.run("U", &[]);
+    assert_eq!(
+        delta.receipt.definition.refresh_semantics,
+        Some(RefreshSemantics::V2)
+    );
+    assert_eq!(delta.plan.action, Action::Ingest);
+    assert_eq!(delta.position("U"), 2);
+    assert_eq!(delta.receipt.counters.updated, 1);
     assert_eq!(c.run("U", &[]).plan.action, Action::Verify);
 }
 
 #[test]
 fn skipped_versions_and_pending_batches_cancel_only_observationally_equal_endpoints() {
-    let c = fixture(&format!("{SOURCE}{COPY}"));
+    let c = fixture(&(managed_source() + COPY));
     publish(
         &c,
         1,
@@ -296,7 +347,7 @@ fn skipped_versions_and_pending_batches_cancel_only_observationally_equal_endpoi
 
 #[test]
 fn filtered_constant_group_appears_and_disappears() {
-    let model = SOURCE.replace("AMOUNT=true", "G=true")
+    let model = managed_source().replace("AMOUNT=true", "G=true")
         + r#"
 local F = User:filter(User.buyer:eq(77))
 shop.F = F
@@ -337,7 +388,7 @@ dwh.T = t
 
 #[test]
 fn full_and_incremental_sum_publish_the_numeric_observation_to_a_dependent_filter() {
-    let model = SOURCE.to_owned()
+    let model = managed_source()
         + r#"
 local key = User.buyer
 local Buyers = key:image{"buyer_id"}
@@ -404,12 +455,15 @@ dwh.T = t
 
 #[test]
 fn numeric_key_observation_changes_without_replacing_the_fact() {
-    let model = format!("{SOURCE}{COPY}")
+    let model = (managed_source() + COPY)
         .replace("tq.Integer, {inverse", "tq.Number, {inverse")
         .replace("User.amount:to_string()", "User.id:to_string()");
     let c = fixture(&model);
     publish(&c, 1, "(1,1,'update',1,77,5)");
     c.run("U", &[]);
+    let fact = || rows(&c.dwh, "SELECT VERSION,INGESTED_AT FROM U");
+    let original = fact();
+    assert!(matches!(original[0].as_slice(), [Integer(1), Text(_)]));
     c.run("T", &[]);
     publish(&c, 2, "(2,1,'update',1.0,77,5)");
     for table in ["U", "T"] {
@@ -425,6 +479,7 @@ fn numeric_key_observation_changes_without_replacing_the_fact() {
             [vec![Integer(1), Integer(1), Real(1.0), Integer(1)]]
         );
     }
+    assert_eq!(fact(), original);
     assert_eq!(
         rows(&c.dwh, "SELECT ID,TXT FROM T"),
         [vec![Real(1.0), Text("1.0".into())]]
@@ -434,7 +489,7 @@ fn numeric_key_observation_changes_without_replacing_the_fact() {
 
 #[test]
 fn reordered_equal_image_keys_keep_one_fact_and_refresh_its_observable_value() {
-    let model = SOURCE.replace("AMOUNT=true", "G=true")
+    let model = managed_source().replace("AMOUNT=true", "G=true")
         + r#"
 local key = User.amount
 local Groups = key:image{"value"}
@@ -501,7 +556,7 @@ dwh.T = t
 
 #[test]
 fn reordered_equal_extrema_only_expand_their_consumers() {
-    let model = SOURCE
+    let model = managed_source()
         .replace("local u =", "User:declare(\"note\", tq.Integer)\nlocal u =")
         .replace("AMOUNT=true", "NOTE=true")
         .replace("u.ID =", "u.NOTE = User.note\nu.ID =")
@@ -525,9 +580,10 @@ dwh.T = t
     c.raw
         .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER")
         .unwrap();
-    publish(
+    publish_columns(
         &c,
         1,
+        "ID,G,AMOUNT,NOTE",
         "(1,1,'update',1,77,1,1),(1,2,'update',2,77,1.0,1),(1,3,'update',3,20,3,1)",
     );
     c.run("U", &[]);
@@ -539,7 +595,7 @@ dwh.T = t
 
     // NOTE is absent from every formula. The two observations remain
     // equal as numbers, but SQLite now reads the real observation first.
-    publish(&c, 2, "(2,1,'update',1,77,1,2)");
+    publish_columns(&c, 2, "ID,G,AMOUNT,NOTE", "(2,1,'update',1,77,1,2)");
     c.run("U", &[]);
     let run = c.run("T", &[]);
     assert_eq!(run.plan.action, Action::Incremental);
@@ -564,7 +620,7 @@ dwh.T = t
 
 #[test]
 fn sum_and_avg_use_fact_order_only_within_their_candidate_groups() {
-    let model = SOURCE
+    let model = managed_source()
         .replace("local u =", "User:declare(\"note\", tq.Integer)\nlocal u =")
         .replace("AMOUNT=true", "AMOUNT=true,NOTE=true")
         .replace("u.ID =", "u.NOTE = User.note\nu.ID =")
@@ -587,9 +643,10 @@ dwh.T = t
     c.raw
         .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER")
         .unwrap();
-    publish(
+    publish_columns(
         &c,
         1,
+        "ID,G,AMOUNT,NOTE",
         "(1,1,'update',1,77,1e34,1),(1,2,'update',2,77,1e17,1),
          (1,3,'update',3,77,1.0,1),(1,4,'update',4,77,-1e17,1),
          (1,5,'update',5,77,-1e34,1),(1,6,'update',6,20,8.0,1)",
@@ -610,7 +667,7 @@ dwh.T = t
 
     // The adapter rewrites the row at the end. Native accumulation in
     // this new scan order would lose a different low-order contribution.
-    publish(&c, 2, "(2,1,'update',3,77,1.0,2)");
+    publish_columns(&c, 2, "ID,G,AMOUNT,NOTE", "(2,1,'update',3,77,1.0,2)");
     c.run("U", &[]);
     assert_eq!(
         rows(
@@ -630,11 +687,12 @@ dwh.T = t
 
     // Two skipped publications cancel on group 77. Only the other
     // group's contribution changes between the consumer's two cuts.
-    publish(&c, 3, "(3,1,'update',1,77,2.0,1)");
+    publish_columns(&c, 3, "ID,G,AMOUNT,NOTE", "(3,1,'update',1,77,2.0,1)");
     c.run("U", &[]);
-    publish(
+    publish_columns(
         &c,
         4,
+        "ID,G,AMOUNT,NOTE",
         "(4,1,'update',1,77,1e34,1),(4,2,'update',6,20,12.0,1)",
     );
     c.run("U", &[]);
@@ -651,12 +709,9 @@ dwh.T = t
 
 #[test]
 fn sum_does_not_require_a_computed_key_that_sqlite_cannot_read() {
-    let model = SOURCE
+    let model = unmanaged_source()
         .replace("tq.Integer, {inverse", "tq.String, {inverse")
-        .replace(
-            r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
-            r#"key={"ID"}"#,
-        )
+        .replace(r#"table="U""#, r#"table="U",key={"ID"}"#)
         .replace(
             "u.ID = User.id",
             "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id",
@@ -690,7 +745,7 @@ dwh.T = t
 
 #[test]
 fn changing_only_a_filtered_facts_alternative_key_keeps_sums_in_sync() {
-    let model = SOURCE
+    let model = managed_source()
         .replace(
             "local u =",
             "User:declare(\"alt\", tq.Integer, {inverse=true})\nlocal u =",
@@ -732,9 +787,10 @@ dwh.T = t
         c.raw
             .execute_batch("ALTER TABLE U ADD COLUMN ALT INTEGER")
             .unwrap();
-        publish(
+        publish_columns(
             &c,
             1,
+            "ID,G,AMOUNT,ALT",
             "(1,1,'update',1,77,1e34,1),(1,2,'update',2,77,1e17,2),
              (1,3,'update',3,77,1.0,3),(1,4,'update',4,77,-1e17,4),
              (1,5,'update',5,77,-1e34,5),(1,6,'update',6,20,8.0,6)",
@@ -742,7 +798,7 @@ dwh.T = t
         for table in ["U", "F", "T"] {
             c.run(table, &[]);
         }
-        publish(&c, 2, "(2,1,'update',3,77,1.0,8)");
+        publish_columns(&c, 2, "ID,G,AMOUNT,ALT", "(2,1,'update',3,77,1.0,8)");
         c.run("U", &[]);
         c.run("F", &[]);
         let run = c.run("T", &[]);
@@ -755,10 +811,8 @@ dwh.T = t
 
 #[test]
 fn verify_checks_unmanaged_numeric_representatives_before_recording_success() {
-    let model = SOURCE.replace(
-        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
-        "",
-    ) + r#"
+    let model = unmanaged_source()
+        + r#"
 local key = User.buyer
 local Groups = key:image{"buyer_id"}
 Groups.low = User.amount:min{by=key}
@@ -824,10 +878,8 @@ dwh.T = t
 
 #[test]
 fn independent_observations_of_one_unmanaged_minimum_need_one_input_cut() {
-    let model = SOURCE.replace(
-        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
-        "",
-    ) + r#"
+    let model = unmanaged_source()
+        + r#"
 local key = User.buyer
 local Groups = key:image{"buyer_id"}
 local txt = User.amount:min{by=key}:to_string()
@@ -884,10 +936,7 @@ dwh.T = t
 
 #[test]
 fn order_evidence_belongs_to_the_writing_run() {
-    let model = SOURCE.replace(
-        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
-        "",
-    ) + COPY;
+    let model = unmanaged_source() + COPY;
     let c = Case::new(&model);
     c.dwh
         .execute_batch(
@@ -922,20 +971,19 @@ fn order_evidence_belongs_to_the_writing_run() {
 
 #[test]
 fn a_case_alias_cannot_circumvent_an_uninitialized_sqlite_writer() {
-    let model = format!(
-        r#"{SOURCE}
+    let model = managed_source()
+        + r#"
 User:declare("label", tq.String)
-local alias = User:materialized_as{{database="dwh", table="u"}}
+local alias = User:materialized_as{database="dwh", table="u"}
 alias.ID = User.id
 alias.LABEL = User.label
 dwh.A = alias
-local t = User:materialized_as{{
-    database="dwh",table="T",refresh={{mode="incremental"}}}}
+local t = User:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
 t.ID = User.id
 t.LABEL = User.label
 dwh.T = t
-"#
-    );
+"#;
     let c = Case::new(&model);
     c.dwh
         .execute_batch(

@@ -295,6 +295,41 @@ pub(crate) struct SourceDemand {
     pub catalogs: BTreeSet<String>,
 }
 
+/// Impact compares the arguments of a conditional property even when
+/// reading its stored value needs just the one column. Seal those equations
+/// on the same scan, without adding dependencies on unselected inputs.
+pub(crate) fn include_when_arguments(
+    store: &Store,
+    table: &Representation,
+    demand: &mut BTreeSet<String>,
+) -> Result<()> {
+    use crate::semantic_plan::evaluation::when_fields;
+    use crate::storage::bindings::{columns, fact};
+    if table.fill.unmanaged() {
+        return Ok(());
+    }
+    let slots = columns(store, &table.selection.cell(store)?)?;
+    let mut fetch = store.fetch();
+    let mut arguments = BTreeSet::new();
+    for (name, id) in &slots {
+        if demand.contains(name) {
+            if let Some(field) = fact::conditional_field(*id, &mut fetch)? {
+                if let Some(predicate) = fetch.cell(&field)?.formula.source_when() {
+                    arguments.extend(when_fields(predicate, &mut fetch)?);
+                }
+            }
+        }
+    }
+    if !arguments.is_empty() {
+        for (name, id) in slots {
+            if fact::direct_field(id, &mut fetch)?.is_some_and(|field| arguments.contains(&field)) {
+                demand.insert(name);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Exact column demand after pruning and before substituting the pinned
 /// relations. A wildcard or a scan without a local alias conservatively
 /// requires every equation of that scan.

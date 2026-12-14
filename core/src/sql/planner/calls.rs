@@ -114,7 +114,10 @@ impl Planner<'_> {
             ScalarOp::ConvertTimezone => {
                 Sql::call(Call::ConvertTimezone, [arg(1)?.clone(), arg(0)?.clone()])
             }
-            ScalarOp::UtcDate => scalar::utc_date(arg(0)?),
+            ScalarOp::UtcDate => {
+                let day = arg(0)?;
+                scalar::widen(day, day.physical(), PhysicalType::Timestamp)?
+            }
             ScalarOp::UtcWeek => scalar::utc_week(arg(0)?)?,
             ScalarOp::AddSeconds => {
                 scalar::add_seconds(arg(0)?, arg(1)?, arg(0)?.physical() == PhysicalType::Date)?

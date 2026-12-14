@@ -60,6 +60,24 @@ pub(crate) struct RowKeyPart {
     pub dtype: Type,
 }
 
+/// A tuple component omitted from storage because the population proves
+/// its exact value. Recovering a fact across populations needs this part
+/// of the key as well as the columns in the physical row.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(crate) struct FixedRole {
+    pub metric: CellId,
+    pub role: String,
+    literal: crate::semantic_plan::TypeId,
+    // The fingerprint above already identifies the typed literal and
+    // role. Keep the witness needed to reconstruct an omitted component.
+    #[serde(skip)]
+    pub index: usize,
+    #[serde(skip)]
+    pub value: crate::datum::Datum,
+    #[serde(skip)]
+    pub dtype: Type,
+}
+
 /// The row key of a stored representation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowKey {
@@ -67,11 +85,18 @@ pub(crate) struct RowKey {
     /// Key columns. Empty for a single-row representation and for a catalog,
     /// whose key is the record number.
     pub parts: Vec<RowKeyPart>,
+    pub fixed: Option<FixedRole>,
     /// Declared metrics (`inverse = true`) an injective-metric key relies on.
     pub premises: Vec<CellId>,
 }
 
 impl RowKey {
+    /// One physical column may be the remaining role of a tuple. Only a
+    /// missing scalar key makes the whole fact absent.
+    pub(crate) fn is_scalar(&self) -> bool {
+        self.parts.len() == 1 && self.fixed.is_none()
+    }
+
     pub(crate) fn validate_managed(&self) -> Result<()> {
         if self.parts.is_empty() && self.rule != RowKeyRule::SingleRow {
             return Err("only a single-row refresh target can have an empty row key".into());
@@ -141,7 +166,9 @@ pub(crate) fn projection(
     let (selected, formula) = underlying(*metric, fetch)?;
     let (path, case) = match formula.operation {
         Operation::PreparedProjection(path) => (path, false),
-        Operation::Member(Member { projection: true, .. }) => {
+        Operation::Member(Member {
+            projection: true, ..
+        }) => {
             let Some((_, path)) = crate::invertibility::fact_projection(selected, fetch)? else {
                 return Ok(None);
             };
@@ -258,6 +285,7 @@ pub(crate) fn infer_row_key(
         return Ok(RowKey {
             rule: RowKeyRule::Ordinal,
             parts: vec![],
+            fixed: None,
             premises: vec![],
         });
     };
@@ -294,6 +322,7 @@ pub(crate) fn infer_row_key(
         return Ok(RowKey {
             rule: RowKeyRule::SingleRow,
             parts: vec![],
+            fixed: None,
             premises: vec![],
         });
     }
@@ -311,6 +340,7 @@ pub(crate) fn infer_row_key(
         return Ok(RowKey {
             rule: RowKeyRule::Explicit,
             parts,
+            fixed: None,
             premises: vec![],
         });
     }
@@ -326,7 +356,10 @@ pub(crate) fn infer_row_key(
             return Ok(RowKey {
                 rule: RowKeyRule::InjectiveMetric,
                 parts: vec![part(index, vec![], None, fetch)?],
-                premises: proof.map(|proof| proof.premises.into_iter().collect()).unwrap_or_default(),
+                fixed: None,
+                premises: proof
+                    .map(|proof| proof.premises.into_iter().collect())
+                    .unwrap_or_default(),
             });
         }
     }
@@ -358,6 +391,7 @@ pub(crate) fn infer_row_key(
         return Ok(RowKey {
             rule: RowKeyRule::Projections,
             parts,
+            fixed: None,
             premises: vec![],
         });
     }
@@ -391,30 +425,28 @@ fn tuple_key(
     part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
     fetch: &mut Fetch,
 ) -> Result<Option<RowKey>> {
-    use crate::semantic_plan::subject::{term, Term};
+    use crate::semantic_plan::subject::term;
     let mut groups: BTreeMap<CellId, BTreeMap<String, usize>> = BTreeMap::new();
     for (index, (_, metric)) in members.iter().enumerate() {
-        if let Term::Project { parent, role } = term(metric, fetch)? {
-            if let Term::Leaf(parent) = *parent {
-                groups
-                    .entry(parent)
-                    .or_default()
-                    .entry(role)
-                    .or_insert(index);
-            }
+        if let Some((parent, Some(role))) = term(metric, fetch)?.direct_slot() {
+            groups
+                .entry(parent)
+                .or_default()
+                .entry(role)
+                .or_insert(index);
         }
     }
-    let fixed = match crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)? {
-        Some((_, test)) if matches!(test.bound.logical_node(), Some(Node::Literal { .. })) => {
-            match crate::semantic_plan::subject::term(&test.subject, fetch)? {
-                Term::Project { parent, role } => match *parent {
-                    Term::Leaf(parent) => Some((parent, role)),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-        _ => None,
+    let test = crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)?;
+    let fixed = match test.as_ref().and_then(|(_, test)| {
+        let Node::Literal { value, .. } = test.bound.logical_node()? else {
+            return None;
+        };
+        Some((test, value))
+    }) {
+        Some((test, value)) => term(&test.subject, fetch)?
+            .direct_slot()
+            .and_then(|(metric, role)| Some((metric, role?, test.bound.identity(), value))),
+        None => None,
     };
     let null = Type::builtin(BuiltinKind::Null);
     for (parent, roles) in groups {
@@ -428,11 +460,23 @@ fn tuple_key(
         if fields.is_empty() {
             continue;
         }
+        let fixed = fixed.as_ref().and_then(|(metric, role, literal, value)| {
+            if *metric != parent || roles.contains_key(role) {
+                return None;
+            }
+            let index = fields.iter().position(|field| field.name == *role)?;
+            Some(FixedRole {
+                metric: *metric,
+                role: role.clone(),
+                literal: *literal,
+                index,
+                value: (*value).clone(),
+                dtype: fields[index].dtype.clone(),
+            })
+        });
         let covered = fields.iter().all(|field| {
             roles.contains_key(&field.name)
-                || fixed
-                    .as_ref()
-                    .is_some_and(|(cell, role)| *cell == parent && *role == field.name)
+                || fixed.as_ref().is_some_and(|part| part.role == field.name)
         });
         if !covered {
             continue;
@@ -446,6 +490,7 @@ fn tuple_key(
         return Ok(Some(RowKey {
             rule: RowKeyRule::InjectiveMetric,
             parts,
+            fixed,
             premises: proof.premises.into_iter().collect(),
         }));
     }
@@ -534,6 +579,7 @@ fn branch_key(
     Ok(Some(RowKey {
         rule: RowKeyRule::BranchDiscriminator,
         parts,
+        fixed: None,
         premises,
     }))
 }
@@ -611,7 +657,10 @@ impl Store {
             &columns(self, &source.selection.cell(self)?)?,
             &super::row_columns(self, &source)?,
             &super::row_slots(self, &source)?,
-            &mut |cell| self.formula(cell)?.ok_or_else(|| "a slot expression has no formula".into()),
+            &mut |cell| {
+                self.formula(cell)?
+                    .ok_or_else(|| "a slot expression has no formula".into())
+            },
         )?;
         let domain_cell = source.domain.cell(self)?;
         let domain = self.require_result(&domain_cell)?;

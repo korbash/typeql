@@ -47,9 +47,14 @@ impl Schema<'_> {
         read("delivery", "d", projection).query()
     }
 
-    pub(super) fn pairs(&self, kind: BatchKind, purpose: Purpose) -> Vec<(String, Query)> {
+    pub(super) fn pairs(
+        &self,
+        kind: BatchKind,
+        purpose: Purpose,
+        layout: Option<&Previous<'_>>,
+    ) -> Vec<(String, Query)> {
         let delta = kind == BatchKind::Delta;
-        let mut ctes = vec![("baseline".into(), self.baseline())];
+        let mut ctes = vec![("baseline".into(), self.baseline(layout))];
         let events = if delta {
             ctes.push(("ordered".into(), self.ordered(purpose)));
             "ordered"
@@ -72,7 +77,7 @@ impl Schema<'_> {
             was.aliased("was"),
             equal(col("e", "op", P::Text), Sql::text("update")).aliased("present"),
         ];
-        for field in &self.fields {
+        for field in self.paired(layout) {
             let previous = match &prior {
                 Some(op) => choose(
                     missing(op.clone()),
@@ -85,7 +90,7 @@ impl Schema<'_> {
             projection.push(field.read("e").aliased(&field.slot));
         }
         let mut pairs = read(events, "e", projection);
-        pairs.joins.push(self.lookup("e", "baseline", "s"));
+        pairs.joins.push(self.lookup("e", "baseline", "s", layout));
         let query = if delta {
             if purpose == Purpose::Endpoints {
                 pairs
@@ -101,12 +106,14 @@ impl Schema<'_> {
                 Sql::bool(true).aliased("was"),
                 Sql::bool(false).aliased("present"),
             ];
-            for field in &self.fields {
+            for field in self.paired(layout) {
                 absent.push(field.read("s").aliased(&field.previous()));
                 absent.push(typed_null(field.carrier).aliased(&field.slot));
             }
             let mut removed = read("baseline", "s", absent);
-            removed.joins.push(self.lookup("s", "delivery", "e"));
+            removed
+                .joins
+                .push(self.lookup("s", "delivery", "e", layout));
             removed
                 .clauses
                 .push(Clause::Where(vec![missing(col("e", "witness", P::Int))]));

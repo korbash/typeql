@@ -1745,6 +1745,71 @@ return J
 }
 
 #[test]
+fn filtered_cube_constant_axis_reuses_the_inline_input_predicate() {
+    let sql = sql_of(
+        r#"
+local report=tq.use('probe_cube').build
+local function axes(rows) return {kind=rows.isu:is_not():choose('all','none')} end
+return report(Deal:filter(deal.isu),s,axes,{'kind'},{{},{'kind'}},{
+  total=function(rows,key) return rows.amt:sum{by=key} end,
+})
+"#,
+    );
+    assert_eq!(sql.matches("GROUP BY GROUPING SETS").count(), 1, "{sql}");
+    assert_eq!(sql.matches("SUM(").count(), 1, "{sql}");
+    assert_sql_rows(
+        &sql,
+        json!([
+            {"kind":"all","level":"","total":100},
+            {"kind":"all","level":"kind","total":100}
+        ]),
+    );
+}
+
+#[test]
+fn nested_case_uses_the_proven_last_arm_after_earlier_tests() {
+    let sql = sql_of(
+        r#"
+local test=deal.isu:eq(deal.id:gt(2))
+local inner=Deal:case{{test,deal.amt},default=0}
+local out=Deal:with_namespace(O)
+out.v=Deal:case{{test,inner},default=deal.amt}
+return out
+"#,
+    );
+    assert!(!sql.contains("CASE ") && !sql.contains("\"ISU\""), "{sql}");
+    assert_sql_rows(
+        &sql,
+        json!([
+            {"v":10},{"v":20},{"v":30},{"v":40},{"v":50},{"v":60},{"v":70}
+        ]),
+    );
+
+    // The test before the known TRUE still wins. A false or missing flag
+    // takes the outer default, including on rows with an invalid cast.
+    rows(
+        r#"
+local D,d=base('Guarded',tq.Integer,{b=tq.Bool|nil,raw=tq.String},{
+ {ID=1,B=true,RAW='bad'},{ID=2,B=true,RAW='42'},
+ {ID=3,B=false,RAW='bad'},{ID=4,RAW='bad'}})
+local U,u=base('Account',tq.Number,{name=tq.String},{{ID=42,NAME='u'}})
+local first=d.id:eq(1)
+local inner=D:case{{first,7},{d.b,11},default=13}
+local key=D:case{{first,0},{d.b,d.raw:to_number()},default=17}
+local out=D:with_namespace(O)
+out.id=d.id
+out.v=D:case{{d.b,inner},default=5}
+out.user=D:case{{d.b,u.id:inverse(key).name},default='none'}
+return out
+"#,
+        json!([
+            {"id":1,"v":7,"user":null},{"id":2,"v":11,"user":"u"},
+            {"id":3,"v":5,"user":"none"},{"id":4,"v":5,"user":"none"}
+        ]),
+    );
+}
+
+#[test]
 fn a_nested_case_keeps_its_values_when_another_column_reads_its_input() {
     let common = r#"
 local inner=A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}

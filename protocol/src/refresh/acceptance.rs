@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod release;
 
-fn require(valid: bool, message: &'static str) -> Result<(), String> {
+pub(super) fn require(valid: bool, message: &'static str) -> Result<(), String> {
     valid.then_some(()).ok_or_else(|| message.into())
 }
 
@@ -12,8 +12,26 @@ mod lineage;
 pub use lineage::SqliteLineage;
 
 impl Address {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         !self.database.trim().is_empty() && !self.table.trim().is_empty()
+    }
+}
+
+impl FixedFactRole {
+    fn valid(&self, stored: usize) -> bool {
+        if self.index > stored {
+            return false;
+        }
+        match (&self.value, self.ty.as_str()) {
+            (KeyLiteral::Null, "bool" | "int" | "decimal" | "double" | "text") => self.nullable,
+            (KeyLiteral::Bool(_), "bool")
+            | (KeyLiteral::Text(_), "text")
+            | (KeyLiteral::Integer(_), "int" | "decimal" | "double") => true,
+            (KeyLiteral::Number(s), "decimal" | "double") => s
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v.fract() != 0. && v.to_string() == *s),
+            _ => false,
+        }
     }
 }
 
@@ -26,6 +44,7 @@ impl Definition {
                 && !self.domain.is_empty()
                 && self.every != Some(0)
                 && self.input.is_some() == (self.mode == Mode::Ingest)
+                && (self.input.is_some() || self.on_schema_change.is_compatible())
                 && self.input.as_ref().is_none_or(Address::valid)
                 && self.input.as_ref() != Some(&self.address)
                 && self.slots.len() == names.len()
@@ -33,12 +52,177 @@ impl Definition {
                 && !self.slots.is_empty()
                 && self.key.iter().collect::<BTreeSet<_>>().len() == self.key.len()
                 && self.key.iter().all(|key| names.contains(key))
+                && self.fixed_key_role.as_ref().is_none_or(|role| {
+                    !self.key.is_empty() && self.single_row.is_none() && !role.trim().is_empty()
+                })
                 && self
                     .slots
                     .iter()
                     .all(|s| !s.name.is_empty() && !s.ty.is_empty() && !s.formula.is_empty()),
             "invalid refresh definition, key or slots",
-        )
+        )?;
+        require(
+            self.key_proof.is_none()
+                || self
+                    .slots
+                    .iter()
+                    .any(|slot| self.key_identity(slot).is_some()),
+            "invalid scalar key proof or mismatched key slot",
+        )?;
+        if let Some(fact) = &self.fact {
+            let required = |name: &String, ty: &str| {
+                !self.key.contains(name)
+                    && !fact.key.contains(name)
+                    && fact.properties.contains_key(name)
+                    && self
+                        .slots
+                        .iter()
+                        .any(|s| s.name == *name && s.ty == ty && !s.nullable)
+            };
+            require(
+                self.mode == Mode::Ingest
+                    && !self.key.is_empty()
+                    // A reduced tuple key contains projections, never the
+                    // directly bound scalar property of the same name.
+                    && (self.fixed_key_role.is_none()
+                        || self.key.iter().all(|k| !fact.properties.contains_key(k)))
+                    && (!self.is_scalar_key()
+                        || self
+                            .slots
+                            .iter()
+                            .any(|s| s.name == self.key[0] && !s.nullable))
+                    && !fact.key.is_empty()
+                    && fact.key.iter().collect::<BTreeSet<_>>().len() == fact.key.len()
+                    && fact.key.iter().all(|key| names.contains(key))
+                    && fact.fixed.as_ref().is_none_or(|r| r.valid(fact.key.len()))
+                    && !fact.identity.trim().is_empty()
+                    && required(&fact.version, "int")
+                    && required(&fact.ingested_at, "timestamp")
+                    && fact.properties.iter().all(|(column, property)| {
+                        names.contains(column) && !property.trim().is_empty()
+                    })
+                    && fact.declarations.iter().all(|(column, declaration)| {
+                        names.contains(column)
+                            && !declaration.identity.trim().is_empty()
+                            && match &declaration.reference {
+                                Some(key) => !key.trim().is_empty(),
+                                None => fact.properties.contains_key(column),
+                            }
+                    }),
+                "invalid fact identity, property, version or ingested_at binding",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A reset may rename physical columns. The identity proof and the
+    /// ordered representation of every archived component must still agree.
+    pub fn can_transfer_fact_history(&self, applied: &Self) -> bool {
+        let (Some(new), Some(old)) = (&self.fact, &applied.fact) else {
+            return false;
+        };
+        if new.identity != old.identity || new.key.is_empty() || old.key.is_empty() {
+            return false;
+        }
+        fn layout<'a>(d: &'a Definition, fact: &'a FactContract) -> Option<Vec<(&'a str, bool)>> {
+            if fact
+                .fixed
+                .as_ref()
+                .is_some_and(|r| !r.valid(fact.key.len()))
+            {
+                return None;
+            }
+            let slots = d
+                .slots
+                .iter()
+                .map(|s| (s.name.as_str(), (s.ty.as_str(), s.nullable)))
+                .collect::<BTreeMap<_, _>>();
+            fact.key_roles()
+                .map(|role| match role {
+                    FactKeyRole::Column(name) => slots.get(name).copied(),
+                    FactKeyRole::Constant(r) => Some((r.ty.as_str(), r.nullable)),
+                })
+                .collect()
+        }
+        layout(self, new).is_some_and(|current| layout(applied, old) == Some(current))
+    }
+
+    /// A physical key fingerprints its role. A logical key can read the
+    /// same declaration directly or via the filtered population. Only a
+    /// retained, unchanged equation can supply such a copy across versions.
+    pub fn same_fact_value(&self, x: &Slot, y: &Slot) -> bool {
+        x.ty == y.ty
+            && x.nullable == y.nullable
+            && (x.formula == y.formula
+                || self.fact.as_ref().is_some_and(|fact| {
+                    let key = |slot: &Slot| {
+                        self.key.contains(&slot.name) || fact.key.contains(&slot.name)
+                    };
+                    (key(x) || key(y))
+                        && fact
+                            .properties
+                            .get(&x.name)
+                            .is_some_and(|p| fact.properties.get(&y.name) == Some(p))
+                }))
+    }
+
+    /// Find a retained source for a new column. Prefer the corresponding
+    /// prior logical role when a new alias sorts before its original column.
+    /// The retained equation itself must be unchanged, including its predicate.
+    pub fn copy_source<'a>(&self, old: &'a Self, slot: &Slot) -> Result<Option<&'a Slot>, String> {
+        let (Some(new), Some(previous)) = (&self.fact, &old.fact) else {
+            return Ok(None);
+        };
+        let property = new.properties.get(&slot.name);
+        let role = new
+            .key
+            .iter()
+            .position(|k| k == &slot.name)
+            .and_then(|i| previous.key.get(i));
+        let mut matched = false;
+        let source = old
+            .slots
+            .iter()
+            .filter(|s| {
+                let same_formula = s.formula == slot.formula;
+                let same_property =
+                    property.is_some_and(|p| previous.properties.get(&s.name) == Some(p));
+                if !same_formula && !same_property {
+                    return false;
+                }
+                matched = true;
+                self.same_fact_value(s, slot) && self.slots.contains(s)
+            })
+            .min_by_key(|s| (role != Some(&s.name), &s.name));
+        if matched && source.is_none() {
+            return Err(format!(
+                "{}: copying a changed property or carrier requires a separate migration",
+                slot.name
+            ));
+        }
+        Ok(source)
+    }
+
+    /// Within a generation a key slot may only move to an added exact copy.
+    /// The bound plan must also carry this choice in Migration::copies.
+    pub fn keeps_fact_key(&self, old: &Self) -> bool {
+        let (Some(new), Some(previous)) = (&self.fact, &old.fact) else {
+            return self.fact.is_none() && old.fact.is_none();
+        };
+        self.can_transfer_fact_history(old)
+            && new.fixed == previous.fixed
+            && new.key.iter().zip(&previous.key).all(|(name, prior)| {
+                if name == prior {
+                    return true;
+                }
+                if old.slots.iter().any(|s| &s.name == name) {
+                    return false;
+                }
+                let Some(added) = self.slots.iter().find(|s| &s.name == name) else {
+                    return false;
+                };
+                matches!(self.copy_source(old, added), Ok(Some(s)) if &s.name == prior)
+            })
     }
 
     pub fn valid_size(&self, rows: u64) -> bool {
@@ -61,6 +245,32 @@ impl Definition {
         )
     }
 }
+
+/// Within one cut, every occurrence of a fact must refer to the same
+/// source and writer, including historical proofs shared by lagging heads.
+fn validate_fact_owners<'a>(
+    definitions: impl Iterator<Item = &'a Definition>,
+) -> Result<(), String> {
+    let mut owners = BTreeMap::new();
+    let mut identities = BTreeMap::new();
+    for d in definitions {
+        if let Some(fact) = &d.fact {
+            require(
+                owners.insert(&fact.identity, d).is_none_or(|prior| {
+                    d.target == prior.target
+                        && d.address == prior.address
+                        && d.input == prior.input
+                        && d.can_transfer_fact_history(prior)
+                }) && identities
+                    .insert(&d.address, &fact.identity)
+                    .is_none_or(|prior| prior == &fact.identity),
+                "inconsistent ownership of fact ingested_at",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl RefreshPlan {
     pub fn validate(&self) -> Result<(), String> {
         let mut copy = self.clone();
@@ -170,6 +380,11 @@ impl RefreshPlan {
             if self.action.executable() {
                 self.validate_execution(discovery)?;
             }
+        } else {
+            require(
+                self.schema_changes.is_empty(),
+                "schema decisions require pinned deliveries",
+            )?;
         }
         Ok(())
     }
@@ -230,6 +445,14 @@ impl RefreshPlan {
             previous.definition.validate_counts(&previous.counters)?;
             unique_positions(&previous.positions, target)?;
             unique_positions(&previous.ancestors, target)?;
+            if previous.definition.fact.is_some() {
+                require(
+                    matches!(previous.positions.as_slice(), [raw]
+                        if raw.version > 0 && Some(&raw.address) == previous.definition.input.as_ref())
+                        && previous.ancestors.is_empty(),
+                    "invalid prior fact source position",
+                )?;
+            }
             require(
                 !previous
                     .positions
@@ -316,7 +539,17 @@ impl RefreshPlan {
                 "expected a nonempty raw prefix before the available boundary",
             )?;
         }
-        require(reads.is_empty(), "missing refresh input position")
+        require(reads.is_empty(), "missing refresh input position")?;
+        require(
+            self.definition.fact.is_none() || discovery.intervals.len() == 1,
+            "expected one registry for a fact source",
+        )?;
+        validate_fact_owners(
+            std::iter::once(&self.definition)
+                .chain(&self.check_definitions)
+                .chain(proofs.values().map(|p| &p.definition)),
+        )?;
+        self.validate_schema_changes(discovery)
     }
 
     // The compiler proves which projections depend on each missing input.
@@ -366,11 +599,14 @@ impl RefreshPlan {
             && gaps.is_empty()
     }
 
-    // Keyed incremental plans stage membership and every non-key slot
-    // separately. Full comparisons and the singleton have no such stages.
+    // Both incremental targets and fact sources carry forward old columns.
+    // Only keyed incremental plans stage candidates for each non-key slot.
     fn candidate_roles(&self, discovery: &Discovery) -> Result<BTreeSet<Option<&str>>, String> {
         let mut roles = BTreeSet::new();
-        if self.action != Action::Incremental {
+        let source = self.action == Action::Ingest
+            && self.definition.fact.is_some()
+            && discovery.previous.is_some();
+        if self.action != Action::Incremental && !source {
             return Ok(roles);
         }
         let old = &discovery
@@ -380,6 +616,20 @@ impl RefreshPlan {
             .definition;
         let new = &self.definition;
         let migration = &self.migration;
+        if source && !migration.backfill.is_empty() {
+            require(
+                self.jobs.iter().any(|j| j.role == JobRole::Check),
+                "missing validation of migrated fact properties",
+            )?;
+        }
+        // A delta cannot establish the validity of retained values under
+        // changed predicates. A later snapshot does not cover that delta.
+        let starts_with_delta = source
+            && discovery.intervals.iter().any(|i| {
+                i.batches
+                    .first()
+                    .is_some_and(|b| b.kind == BatchKind::Delta)
+            });
         let mut prior = old
             .slots
             .iter()
@@ -388,26 +638,44 @@ impl RefreshPlan {
         let mut added = migration.added.iter().collect::<BTreeSet<_>>();
         let mut backfill = migration.backfill.iter().collect::<BTreeSet<_>>();
         require(
-            old.key == new.key
+            old.same_row_key(new)
                 && (old.domain == new.domain || migration.membership)
                 && added.len() == migration.added.len()
+                && migration.copies.keys().all(|name| added.contains(name))
                 && backfill.len() == migration.backfill.len(),
             "invalid incremental key, membership or backfill",
         )?;
         for slot in &new.slots {
             let name = &slot.name;
-            let key = new.key.contains(name);
+            let key =
+                new.key.contains(name) || old.fact.as_ref().is_some_and(|f| f.key.contains(name));
             let recompute = !key && backfill.remove(name);
             let valid = match prior.remove(name) {
                 Some(applied) => {
+                    require(
+                        !starts_with_delta || applied.formula == slot.formula,
+                        "changed fact properties require an empty queue or a leading snapshot",
+                    )?;
                     applied.ty == slot.ty
                         && applied.nullable == slot.nullable
-                        && (applied.formula == slot.formula || recompute)
+                        && (new.same_key_formula(old, slot, applied)
+                            || (recompute
+                                && old
+                                    .fact
+                                    .as_ref()
+                                    .is_none_or(|f| f.properties.contains_key(name))))
                 }
-                None => added.remove(name) && recompute,
+                None => {
+                    let copy = new.copy_source(old, slot)?;
+                    require(
+                        migration.copies.get(name) == copy.map(|s| &s.name),
+                        "missing or inconsistent fact column copy",
+                    )?;
+                    added.remove(name) && recompute && (!source || slot.nullable || copy.is_some())
+                }
             };
             require(valid, "inconsistent incremental slot migration")?;
-            if !new.key.is_empty() && !key {
+            if !source && !new.key.is_empty() && !key {
                 roles.insert(Some(name.as_str()));
             }
         }
@@ -415,7 +683,7 @@ impl RefreshPlan {
             prior.is_empty() && added.is_empty() && backfill.is_empty(),
             "inconsistent added, removed or backfilled slots",
         )?;
-        if !new.key.is_empty() {
+        if !source && !new.key.is_empty() {
             roles.insert(None);
         }
         Ok(roles)
@@ -429,6 +697,26 @@ impl RefreshPlan {
         )?;
         let source = self.definition.input.is_some();
         let previous = discovery.previous.as_ref();
+        require(
+            self.migration.copies.is_empty()
+                || (self.action == Action::Ingest
+                    && self.definition.fact.is_some()
+                    && previous.is_some()),
+            "only a fact source migration can copy retained columns",
+        )?;
+        if self.action == Action::Reset {
+            if let (Some(current), Some(old)) =
+                (&self.definition.fact, previous.map(|p| &p.definition))
+            {
+                require(
+                    old.fact
+                        .as_ref()
+                        .is_none_or(|f| f.identity != current.identity)
+                        || self.definition.can_transfer_fact_history(old),
+                    "incompatible key layout for first arrival history",
+                )?;
+            }
+        }
         let changed = discovery
             .intervals
             .iter()
@@ -440,7 +728,13 @@ impl RefreshPlan {
                     && !self.request.reset
                     && previous.is_none_or(|r| {
                         self.definition.input == r.definition.input
-                            && (!changed || self.definition.contract == r.definition.contract)
+                            && (!changed
+                                || self.definition.contract == r.definition.contract
+                                // The planner checked the existing transitions
+                                // separately from rules for newly added slots.
+                                || (self.definition.fact.is_some()
+                                    && !self.migration.transitions
+                                    && !self.migration.added.is_empty()))
                             && matches!(discovery.intervals.as_slice(), [input]
                                 if self.definition.accepts_source_baseline(&r.definition, input))
                     })
@@ -841,6 +1135,8 @@ fn validate_publications<'a>(
                 .input
                 .as_ref()
                 .is_none_or(|raw| direct.len() == 1 && direct.contains(raw))
+                && (applied.definition.fact.is_none()
+                    || applied.positions.iter().all(|p| p.version > 0))
                 && applied.read_equations.iter().all(|e| {
                     direct.contains(&e.address)
                         && !e.formula.is_empty()
@@ -938,12 +1234,31 @@ pub fn validate_batches(mut version: u64, batches: &[Batch]) -> Result<(), Strin
         version != 0 || !batches.is_empty(),
         "initial snapshot is missing",
     )?;
+    let mut formats = BTreeMap::new();
     for batch in batches {
         require(
             version.checked_add(1) == Some(batch.batch_id)
                 && (version > 0 || batch.kind == BatchKind::Snapshot)
                 && !batch.fingerprint.trim().is_empty(),
             "refresh requires a contiguous registry starting with a snapshot",
+        )?;
+        require(
+            batch.published_at_nanos < 1_000_000_000,
+            "invalid fractional published_at",
+        )?;
+        require(
+            match (batch.schema_version, batch.format.as_deref()) {
+                (None, None) => true,
+                (Some(schema), Some(format)) => {
+                    schema > 0
+                        && !format.trim().is_empty()
+                        && formats
+                            .insert(schema, format)
+                            .is_none_or(|old| old == format)
+                }
+                _ => false,
+            },
+            "missing or inconsistent delivery format for schema_version",
         )?;
         version = batch.batch_id;
     }

@@ -23,8 +23,17 @@ and [release check](docs/materialization-refresh-guide.md#проверка-и-о
 See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
-The [fact contract proposal](docs/fact-contracts.md) describes per-fact versions,
-first ingestion time and conditional base properties.
+
+**Upgrading an external fact source with `changes`** requires a stable key and
+direct bindings for `version` and `ingested_at`. Each update supplies a
+positive integer version. The executor records the first accepted batch's
+publication time for each key, including keys later deleted and restored.
+See the [migration rules](docs/fact-contracts.md#миграция) before switching
+an existing database. Set [`changes.on_schema_change`](docs/fact-contracts.md#политика-смены-входной-схемы)
+to `"stop"` to review each change of input format. The default `"compatible"`
+automatically accepts a format change once compatibility is established.
+Use `typeql refresh` with `--plan`, `--run` and `--scope` to preview the
+decision without publishing data.
 
 ## Structure
 
@@ -100,6 +109,12 @@ Imports only/hide/rename/prefix/suffix affect metric names, not namespace object
 use returns the namespace, so dimensions are accessed explicitly as core.User.
 File namespaces accept an optional name: tq.file_namespace("storage").
 A precise declaration key may be published once, including when the value is identical.
+
+The [fact contract example](docs/fact-contracts.md#как-объявить-свойства) uses
+`Deal:declare("discount", tq.Number, {when = Deal.version:gte(2)})`.
+Every deal of version 2 or later must have a discount, which may be zero.
+Earlier deals keep their rows and have a null discount. Conditional properties
+also work on bases without managed storage.
 
 Returning a dimension selects rows; visible applicable metrics select columns.
 There is no separate result or select-column entity in the target API.

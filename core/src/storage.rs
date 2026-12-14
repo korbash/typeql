@@ -109,9 +109,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 78; // Persist managed table contracts and physical writer names.
+const SCHEMA_VERSION: u32 = 79; // Index the owner of first-ingestion history for each fact root.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 58; // Physical table fill contracts and writer names.
+pub(crate) const SEMANTICS_VERSION: u32 = 59; // Infer conditional source properties under predicates.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

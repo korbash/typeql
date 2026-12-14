@@ -96,6 +96,86 @@ return report(Deal:filter(Deal.id:lt(14)),schema,axes,{'half'},{{},{'half'}},{
 }
 
 #[test]
+fn filtered_cube_constant_axis_shares_grouping_but_only_the_total_survives_empty_input() {
+    let query = r#"
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+local schema=tq.use('observation_fixture').schema()
+tq.use(schema)
+local O=schema.Observation:with_namespace(schema)
+local report=tq.use('probe_cube').build
+local function axes(rows) return {bucket=rows.flag:is_not():choose('all','none')} end
+return report(O:filter(O.flag),schema,axes,{'bucket'},{{},{'bucket'}},{
+  n=function(rows,key) return rows:count{by=key} end,
+  sm=function(rows,key) return rows.amount:sum{by=key} end,
+})
+"#;
+    let model = Model::new(&[
+        ("demo/observations.lua", AGGREGATE_SOURCE),
+        ("demo/model.lua", query),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    let compiled = aggregate_sql(&model, "demo/model.lua");
+    let sql = compiled["sql"].as_str().unwrap();
+    assert_eq!(sql.matches("GROUP BY GROUPING SETS").count(), 1, "{sql}");
+    assert_eq!(
+        sql.matches("FROM \"main\".\"observations\"").count(),
+        1,
+        "{sql}"
+    );
+    assert_eq!(sql.matches("COUNT(").count(), 1, "{sql}");
+    assert_eq!(sql.matches("SUM(").count(), 1, "{sql}");
+
+    let check = |sql: &Value, rows: Value, expected: Value| {
+        assert_eq!(
+            sql_execution::check(
+                &json!({"tables":[{"database":"main","name":"observations","fields":[
+                    {"name":"id","kind":"number"},{"name":"amount","kind":"number"},
+                    {"name":"flag","kind":"boolean"}
+                ],"rows":rows}],"queries":[{
+                    "name":"constant filtered cube","sql":sql["sql"],
+                    "parameters":sql["parameters"],"expected":expected
+                }]}),
+                false
+            ),
+            1
+        );
+    };
+    let rows = json!([
+        {"id":1,"flag":true,"amount":7},{"id":2,"flag":true,"amount":11},
+        {"id":3,"flag":false,"amount":30},{"id":4,"flag":null,"amount":40}
+    ]);
+    check(
+        &compiled,
+        rows.clone(),
+        json!([
+            {"bucket":"all","level":"","n":2,"sm":18},
+            {"bucket":"all","level":"bucket","n":2,"sm":18}
+        ]),
+    );
+    for empty in [json!([rows[2], rows[3]]), json!([])] {
+        check(
+            &compiled,
+            empty,
+            json!([{"bucket":"all","level":"","n":null,"sm":null}]),
+        );
+    }
+
+    // IS NOT NULL admits both truth values. Grouping by the flag itself
+    // would split a single detail level into two groups.
+    let changed = query.replace("filter(O.flag)", "filter(O.flag:is_not())");
+    assert_eq!(model.save("demo/model.lua", &changed)["errors"], json!([]));
+    let compiled = aggregate_sql(&model, "demo/model.lua");
+    check(
+        &compiled,
+        rows,
+        json!([
+            {"bucket":"all","level":"","n":3,"sm":48},
+            {"bucket":"all","level":"bucket","n":3,"sm":48}
+        ]),
+    );
+}
+
+#[test]
 fn saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles() {
     let query = r#"
 

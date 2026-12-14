@@ -2,6 +2,9 @@
 use super::*;
 use typeql_core::Engine;
 
+#[path = "conditional_fields.rs"]
+mod conditional_fields;
+
 fn shape(dtype: &Value) -> String {
     if let Some(base) = dtype["Base"]["Builtin"].as_str() {
         return base.into();
@@ -282,8 +285,8 @@ fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
 local ns=tq.namespace('input')
 ns.Row=tq.dimension()
 local Row=ns.Row:with_namespace(ns)
-for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,text=tq.String|nil,
-  null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
+for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,other_flag=tq.Bool|nil,
+  text=tq.String|nil,null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
 local out=Row:with_namespace(tq.namespace('observed'))
 local positive=Row.value:gt(0)
 out.narrowed=positive:choose(Row.value*2,0)
@@ -294,6 +297,8 @@ out.unproven=Row.flag:choose(Row.other,Row.value)
 out.original=Row.value
 out.optional=Row.flag:choose(Row.value,nil)
 out.maybe_false=Row.flag:choose(false,Row.flag)
+out.maybe_true=Row.flag:choose(Row.flag,true)
+out.independent_flag=Row.flag:choose(false,Row.other_flag)
 out.maybe_text=Row.flag:choose('',Row.text)
 out.coalesced=Row.value:coalesce(nil,0,nil)
 out.ordered=Row.value:coalesce(0,1)
@@ -336,7 +341,11 @@ return out
             ("unproven", "Null|Number"),
             ("original", "Null|Number"),
             ("optional", "Null|Number"),
-            ("maybe_false", "Bool|Null"),
+            // true selects false, false reads the same flag (false), and
+            // null selects neither arm. A different flag stays unrestricted.
+            ("maybe_false", "False|Null"),
+            ("maybe_true", "Null|True"),
+            ("independent_flag", "Bool|Null"),
             ("maybe_text", "Null|String"),
             ("coalesced", "Number"),
             ("ordered", "Number"),
@@ -369,6 +378,77 @@ return out
             ("completed", r#"String<"cv">|String<"lite">"#),
             ("open_text", "String"),
         ],
+    );
+}
+
+#[test]
+fn boolean_operands_narrowed_to_null_in_a_case_keep_three_valued_sql() {
+    let source = r#"
+local ns=tq.namespace('input')
+ns.Row=tq.dimension()
+local R=ns.Row:with_namespace(ns)
+R:declare('id',tq.Integer,{inverse=true})
+R:declare('b',tq.Bool|nil)
+R:declare('c',tq.Bool|nil)
+local t=tq.catalog{schema=ns.Row,rows={
+    {id=1,b=true}, {id=2,b=false,c=true}, {id=3,b=false,c=false},
+    {id=4,c=true}, {id=5,c=false}, {id=6}
+}}
+t.id=R.id
+t.b=R.b
+t.c=R.c
+ns.ROWS=t
+local out=R:with_namespace(tq.namespace('report'))
+out.id=R.id
+local guarded=R:case{{R.b,R.c}}
+-- In every default guarded is exactly null. The other operand may decide.
+out.by_and=R:case{{R.b,false},default=guarded:and_(R.c)}
+out.by_or=R:case{{R.b,true},default=R.c:or_(guarded)}
+out.negated=R:case{{R.b,true},default=guarded:and_(true):not_()}
+out.literal_and=R.c:and_(nil)
+out.literal_or=R.b:literal(nil):or_(R.c)
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let actual = ["by_and", "by_or", "negated", "literal_and", "literal_or"].map(|name| {
+        let id = metric(&report, "report", name);
+        let result = model.rpc("typeql/inspect", json!({"cell":id}));
+        shape(&result["result"]["type"]["Metric"]["result"])
+    });
+    assert_eq!(
+        actual,
+        [
+            "False|Null",
+            "Null|True",
+            "Null|True",
+            "False|Null",
+            "Null|True"
+        ]
+    );
+    let query = model.command(&["sql", "demo/model.lua"]);
+    assert!(
+        query.status.success(),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    let sql = String::from_utf8(query.stdout).unwrap();
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[],"queries":[{
+                "name":"boolean operands narrowed to null","sql":sql,"parameters":[],"expected":[
+                    {"id":1,"by_and":false,"by_or":true,"negated":true,"literal_and":null,"literal_or":null},
+                    {"id":2,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
+                    {"id":3,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
+                    {"id":4,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
+                    {"id":5,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
+                    {"id":6,"by_and":null,"by_or":null,"negated":null,"literal_and":null,"literal_or":null}
+                ]
+            }]}),
+            false
+        ),
+        1
     );
 }
 

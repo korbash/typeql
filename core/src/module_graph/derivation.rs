@@ -146,6 +146,7 @@ struct Part {
 /// premise it misses.
 struct PromisedProperty {
     name: String,
+    cell: CellId,
     term: crate::semantic_plan::subject::Term,
     domain: Option<crate::semantic_plan::Type>,
     result: crate::semantic_plan::Type,
@@ -602,6 +603,7 @@ impl Graph {
                 };
                 Ok(PromisedProperty {
                     name: name.clone(),
+                    cell: *cell,
                     term: term_on(cell, &target_domain, &mut read_fetch)?,
                     domain,
                     result,
@@ -632,22 +634,12 @@ impl Graph {
             return Ok(choices);
         }
         // Rule 7 only proves a partition from filters of the target itself.
+        let mut evaluator = cell_evaluator()?;
         let mut tests = Vec::new();
         for part in &parts {
             let mut proof = None;
-            if let Some((receiver, test)) =
-                crate::semantic_plan::evaluation::Evaluator::filter_test(
-                    part.domain,
-                    &mut read_fetch,
-                )?
-            {
-                if receiver == *target
-                    || store
-                        .cell_dimension_domain(&receiver)?
-                        .map(|receiver| target_domain.equivalent(&receiver))
-                        .transpose()?
-                        .unwrap_or(false)
-                {
+            if let Some(predicate) = target_filter(&target_domain, part)? {
+                if let Some(test) = evaluator.static_test(predicate, &mut read_fetch)? {
                     proof = Some((
                         term(&test.subject, &mut read_fetch)?,
                         test.subject,
@@ -816,7 +808,7 @@ impl Graph {
         };
         let derived = parts
             .iter()
-            .map(|part| self.derive_part(target_name, promised, part, None))
+            .map(|part| self.derive_part(target_name, promised, part))
             .collect::<Result<Vec<_>>>()?;
         // A field of a partition must be recoverable in every branch.
         // Narrowing may make a different recipe applicable in each one.
@@ -974,7 +966,6 @@ impl Graph {
             row: None,
             slots: BTreeMap::new(),
             substituted: BTreeMap::new(),
-            present: None,
         }
         .null()?;
         inputs.push(CellInput::Cell(null));
@@ -1008,17 +999,11 @@ impl Graph {
             .chain(optional.into_iter().map(|part| (ReadKind::Optional, part)))
             .collect::<Vec<_>>();
         tables.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
-        // A part table (D:filter) has no row outside its subset: its slots
-        // are read where its row is present, which its stored identity
-        // witnesses. An optional table has a row of NULL columns where it is
-        // absent: its equations hold on it, no guard.
-        let mut derived = Vec::new();
-        for (kind, table) in &tables {
-            derived.push(match kind {
-                ReadKind::Part => None,
-                _ => Some(self.derive_part(target_name, promised, table, None)?),
-            });
-        }
+        // A recipe is local to the row it describes. At a left join the
+        // planner guards the entire recipe by the actual match of that row.
+        let derived = tables.iter()
+            .map(|(_, table)| self.derive_part(target_name, promised, table))
+            .collect::<Result<Vec<_>>>()?;
         let stores = |derived: &PartDerived, name: &str| {
             target_fields
                 .iter()
@@ -1033,7 +1018,7 @@ impl Graph {
             let compatible = |part: &PartDerived| identity.iter().all(|name| stores(part, name));
             if !explicit
                 && !tables.iter().zip(&derived).any(|((kind, _), part)| {
-                    *kind == ReadKind::Whole && part.as_ref().is_some_and(&compatible)
+                    *kind == ReadKind::Whole && compatible(part)
                 })
             {
                 // Keep the solver's precise reason for a missing identity
@@ -1043,7 +1028,7 @@ impl Graph {
                         .iter()
                         .zip(&derived)
                         .filter(|((kind, _), _)| *kind == ReadKind::Whole)
-                        .filter_map(|(_, part)| part.as_ref())
+                        .map(|(_, part)| part)
                         .flat_map(|part| target_fields.iter().zip(&part.fields))
                         .filter(|((name, _), _)| identity.contains(name))
                         .filter_map(|(_, field)| field.as_ref().err().cloned())
@@ -1056,13 +1041,8 @@ impl Graph {
             }
             let mut group = Vec::new();
             for ((kind, table), part) in tables.iter().zip(&derived) {
-                let part = match part {
-                    Some(part) if explicit || compatible(part) => part.clone(),
-                    Some(_) => continue,
-                    None => self.derive_part(target_name, promised, table, Some(&identity))?,
-                };
-                if explicit || compatible(&part) {
-                    group.push(((*kind, table), part));
+                if explicit || compatible(part) {
+                    group.push(((*kind, table), part.clone()));
                 }
             }
             if group.is_empty() {
@@ -1202,8 +1182,8 @@ impl Graph {
         })
     }
 
-    /// Whether the filter of a part gives its property `null` outside it:
-    /// the part is `target:filter(property:is_not(nil))`.
+    /// Outside a part, a property is null if the filter covers its
+    /// defined facts or even its entire applicability (including nulls).
     fn null_outside(
         &self,
         target_domain: &crate::semantic_plan::domains::Domain,
@@ -1212,20 +1192,24 @@ impl Graph {
     ) -> Result<bool> {
         let store = &crate::context::current().store;
         let mut read_fetch = store.fetch();
-        let Some((receiver, predicate)) = filter_of(store, &part.domain)? else {
+        let Some(predicate) = target_filter(target_domain, part)? else {
             return Ok(false);
         };
-        let Some(receiver) = store.cell_dimension_domain(&receiver)? else {
-            return Ok(false);
-        };
-        if !target_domain.equivalent(&receiver)? {
-            return Ok(false);
-        }
         let wanted = term(property, &mut read_fetch)?;
-        Ok(matches!(
+        if matches!(
             term(&predicate, &mut read_fetch)?,
             crate::semantic_plan::subject::Term::Presence { value, absent: false } if *value == wanted
-        ))
+        ) {
+            return Ok(true);
+        }
+        // Never follow a relation to another fact or strip a membership guard.
+        let crate::semantic_plan::subject::Term::Leaf(field) = wanted else {
+            return Ok(false);
+        };
+        let Some(when) = store.cell(&field).and_then(|cell| cell.formula.source_when()) else {
+            return Ok(false);
+        };
+        cell_evaluator()?.condition_covers(predicate, when, &mut read_fetch)
     }
 
     /// The filter of a part, rendered over its fact.
@@ -1257,7 +1241,6 @@ impl Graph {
         target_name: &str,
         promised: &[PromisedProperty],
         part: &Part,
-        joined_left: Option<&[String]>,
     ) -> Result<PartDerived> {
         let store = &crate::context::current().store;
         let subject = |field: &str| format!("{target_name}.{field}");
@@ -1287,7 +1270,6 @@ impl Graph {
             row,
             slots,
             substituted: BTreeMap::new(),
-            present: None,
         };
         // Rule 7: the condition on rows, explicit or derived from the filters
         // of the stored set over its stored columns; a chain of filters is
@@ -1326,47 +1308,6 @@ impl Graph {
                 None => {}
             }
         }
-        // A part joined on the left may have no row for a fact: there a
-        // slot whose expression computes a value without its columns
-        // (`coalesce`) would still give one. Every other field of the part is
-        // read where the recovered identity of the part is present, the
-        // value the join itself matches; the identity's own slots are not.
-        let mut guards = Vec::new();
-        if let Some(identity) = joined_left {
-            let mut exempt = BTreeSet::new();
-            for property in promised.iter().filter(|property| identity.contains(&property.name)) {
-                let mut deriver = Deriver { columns: &stored, fetch: &mut read_fetch, names: &mut names };
-                let Ok(recipes) = deriver.derive_all(&subject(&property.name), &property.term, &property.result, &determined)? else {
-                    continue;
-                };
-                // The first identity component witnesses presence as before.
-                // Preserve every way to read it, since a witness can itself
-                // depend on a reference whose key is not available.
-                let witness = guards.is_empty();
-                for (recipe, _) in recipes {
-                    let mut used = Vec::new();
-                    recipe.columns(&mut used);
-                    exempt.extend(used);
-                    if witness {
-                        guards.push(crate::recoverability::implementation(
-                            &recipe, &mut build, &mut read_fetch,
-                        )?);
-                    }
-                }
-            }
-            if !guards.is_empty() {
-                use crate::storage::cell_operation::{Argument, Method};
-                let value = crate::recoverability::implementation_choice(guards, complete)?;
-                let present = complete(CellFormula {
-                    operation: Operation::Call {
-                        method: Method::IsNot,
-                        arguments: vec![Argument::Scalar(Datum::Null)],
-                    },
-                    inputs: vec![CellInput::Cell(value)],
-                })?;
-                build.present = Some((present, exempt));
-            }
-        }
         let mut fields = Vec::new();
         let mut evaluator = cell_evaluator()?;
         let constraints = evaluator.filter_constraints(&part.domain, &mut read_fetch)?;
@@ -1375,13 +1316,15 @@ impl Graph {
         for property in promised {
             let PromisedProperty {
                 name,
+                cell,
                 term: requested,
                 domain,
                 result,
                 projection,
             } = property;
-            let result =
-                evaluator.apply_filter_constraints(requested, result.clone(), &constraints)?;
+            let result = evaluator.apply_filter_constraints(
+                *cell, requested, result.clone(), &constraints, &mut read_fetch,
+            )?;
             let mut role = None;
             if let (Some(path), Some(domain)) = (projection, domain) {
                 for (column, member) in &members {
@@ -1405,7 +1348,9 @@ impl Graph {
             };
             let derivations = match role {
                 Some(column) => Ok(vec![(crate::recoverability::Recipe::Column { column }, vec![])]),
-                None => deriver.derive_all(&subject(name), requested, &result, &determined)?,
+                None => deriver.derive_on_part(
+                    &subject(name), requested, &property.result, &result, &determined,
+                )?,
             };
             let recipes = match derivations {
                 Ok(recipes) => recipes,
@@ -1413,6 +1358,27 @@ impl Graph {
                     fields.push(Err(error));
                     continue;
                 }
+            };
+            // A direct equation already stores the logical value, including
+            // NULL outside the condition. For computed recoveries apply the
+            // guard on these same rows.
+            // A proved non-null result on the part already implies when.
+            let condition = match requested {
+                crate::semantic_plan::subject::Term::Leaf(id)
+                    if recipes.iter().any(|(recipe, _)| {
+                        !matches!(recipe, crate::recoverability::Recipe::Column { .. })
+                    }) && result != null && !result.disjoint(&null)? =>
+                {
+                    store.cell(id).and_then(|cell| cell.formula.source_when())
+                }
+                _ => None,
+            };
+            // If P lives on another table, the proven inverse still recovers
+            // the entire logical value (including NULL) from its equation.
+            // Applying P locally must not require another physical read.
+            let guard = match condition {
+                Some(predicate) => deriver.rewrite(&predicate, &mut build, &determined)?,
+                None => None,
             };
             let mut variants = Vec::new();
             let mut seen = BTreeSet::new();
@@ -1424,7 +1390,7 @@ impl Graph {
                 if let Some(premise) = &row_premise {
                     premises.push(premise.clone());
                 }
-                let field = FieldDerivation {
+                let mut field = FieldDerivation {
                     field: name.clone(),
                     subject: subject(name),
                     rule: recipe.rule().into(),
@@ -1437,6 +1403,12 @@ impl Graph {
                 let implementation = crate::recoverability::implementation(
                     &recipe, &mut build, &mut read_fetch,
                 )?;
+                let implementation = match guard {
+                    Some(condition) if !matches!(recipe, crate::recoverability::Recipe::Column { .. }) => {
+                        build.conditional(condition, implementation, &mut field.columns)?
+                    }
+                    _ => implementation,
+                };
                 if seen.insert(implementation) {
                     variants.push((field, implementation));
                 }
@@ -1484,7 +1456,6 @@ impl Graph {
             row,
             slots,
             substituted: BTreeMap::new(),
-            present: None,
         };
         let base_property = |term: &crate::semantic_plan::subject::Term| -> Result<bool> {
             Ok(match term {
@@ -1607,12 +1578,37 @@ struct RecipeBuild<'g> {
     slots: BTreeMap<String, CellId>,
     /// Cells of those expressions over the read, by expression cell.
     substituted: BTreeMap<CellId, CellId>,
-    /// For a part joined on the left: the condition that its row is present
-    /// and the slots it does not guard (those of the identity).
-    present: Option<(CellId, BTreeSet<String>)>,
 }
 
 impl RecipeBuild<'_> {
+    /// Preserve the field's population. A failed or unknown condition gives
+    /// a missing value, never a row filter. Record the guard's inputs in
+    /// explanations as well as in the actual implementation graph.
+    fn conditional(&mut self, predicate: CellId, value: CellId, columns: &mut Vec<String>) -> Result<CellId> {
+        let store = &crate::context::current().store;
+        let mut pending = vec![predicate];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let cell = store.require_cell(&id)?;
+            match &cell.formula.operation {
+                Operation::ImplementationColumn(name) | Operation::ImplementationSlot(name) => {
+                    if !columns.contains(name) {
+                        columns.push(name.clone());
+                    }
+                }
+                _ => pending.extend(crate::storage::bindings::recipe_inputs(&cell).1),
+            }
+        }
+        let null = self.null()?;
+        complete(CellFormula {
+            operation: Operation::Case,
+            inputs: [self.read, predicate, value, null].into_iter().map(CellInput::Cell).collect(),
+        })
+    }
+
     fn null(&mut self) -> Result<CellId> {
         crate::recoverability::Build::literal(self, &Datum::Null)
     }
@@ -1765,7 +1761,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
 
     fn column(&mut self, column: &str) -> Result<CellId> {
         // One path for every slot (semantics §5.3): its expression over the
-        // read, guarded where the row may be absent, typed by its formula.
+        // read, typed by its formula.
         let Some(expression) = self.slots.get(column).copied() else {
             return self.graph.read_column(self.read, self.selection, self.row, column);
         };
@@ -1780,15 +1776,6 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
             value = complete(CellFormula {
                 operation: Operation::ImplementationSlot(column.into()),
                 inputs: [self.read, self.selection, value].into_iter().map(CellInput::Cell).collect(),
-            })?;
-        }
-        // The formula's promise is of facts of the part: outside its present
-        // row the guard gives NULL whatever the promise says.
-        if let Some((present, _)) = self.present.clone().filter(|(_, exempt)| !exempt.contains(column)) {
-            let null = self.null()?;
-            value = complete(CellFormula {
-                operation: Operation::Case,
-                inputs: [self.read, present, value, null].into_iter().map(CellInput::Cell).collect(),
             })?;
         }
         Ok(value)
@@ -1829,6 +1816,31 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
             inputs: vec![CellInput::Cell(receiver), CellInput::Cell(key)],
         })
     }
+}
+
+/// A filter over the target with a predicate defined on the target.
+/// A read of `M.v` on a subset M can name the same logical property as
+/// `D.v`, but a filter using it may lose facts of D outside M.
+fn target_filter(
+    target: &crate::semantic_plan::domains::Domain,
+    part: &Part,
+) -> Result<Option<CellId>> {
+    let store = &crate::context::current().store;
+    let Some((receiver, predicate)) = filter_of(store, &part.domain)? else {
+        return Ok(None);
+    };
+    let Some(receiver) = store.cell_dimension_domain(&receiver)? else {
+        return Ok(None);
+    };
+    if !target.equivalent(&receiver)? {
+        return Ok(None);
+    }
+    let Some(domain) = crate::semantic_plan::domains::Domain::metric_cell(
+        &predicate, &mut store.fetch(),
+    )? else {
+        return Ok(None);
+    };
+    Ok(domain.covers(target)?.then_some(predicate))
 }
 
 /// The parent and predicate used to assemble recovery operations.

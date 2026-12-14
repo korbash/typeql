@@ -530,7 +530,7 @@ impl MetricOrigin {
 /// their answers. No slot is locked while reading another cell.
 pub(crate) trait ValueProperty: Clone {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self>;
-    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self>;
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self>;
     fn combine(&mut self, input: Self);
     fn finish(self, value: &Completed) -> Result<Self>;
     fn complete(&self) -> bool { false }
@@ -561,7 +561,7 @@ pub(crate) trait ValueProperty: Clone {
                     return Err(crate::CoreError::Internal("cycle in immutable value inputs".into()));
                 }
                 let base = pending.len();
-                let partial = Self::inputs(&cell.result.value, &mut pending)?;
+                let partial = Self::inputs(&cell, &mut pending)?;
                 path.push(Frame { id, cell, base, partial });
             }
             // Finish all frames whose direct inputs have now been consumed.
@@ -585,6 +585,51 @@ pub(crate) trait ValueProperty: Clone {
     }
 }
 
+/// Whether retyping this scalar under extra premises can encounter a
+/// conditional property. An application may also apply to a related fact:
+/// the narrowing evaluator checks that it is the current fact before
+/// transferring any bounds. The property is independent of those bounds.
+#[derive(Clone, Copy)]
+pub(crate) struct ConditionalRead(bool);
+
+pub(crate) fn reads_conditional(cell: &CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    Ok(ConditionalRead::derive(cell, fetch)?.0)
+}
+
+impl ValueProperty for ConditionalRead {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
+        &cell.conditional_read
+    }
+
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
+        if cell.formula.source_when().is_some() {
+            return Ok(Self(true));
+        }
+        if let Value::Metric(plan) = &cell.result.value {
+            let member = matches!(cell.formula.operation, crate::storage::cell_operation::Operation::Member(_));
+            plan.expression.visit_inputs(&mut |input| {
+                if member || super::evaluation::current_fact_input(&cell.formula, input) {
+                    pending.push(*input);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(Self(false))
+    }
+
+    fn combine(&mut self, input: Self) {
+        self.0 |= input.0;
+    }
+
+    fn complete(&self) -> bool {
+        self.0
+    }
+
+    fn finish(self, _: &Completed) -> Result<Self> {
+        Ok(self)
+    }
+}
+
 /// Maximum number of aggregate/window operations on an input path.
 /// Follow the completed value's actual dependencies, not all formula edges
 /// (which include name resolution). Physical stage placement remains local.
@@ -596,8 +641,8 @@ impl ValueProperty for StageDepth {
         &cell.stage_depth
     }
 
-    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self> {
-        value.visit_inputs(&mut |input| {
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
+        cell.result.value.visit_inputs(&mut |input| {
             pending.push(*input);
             Ok(())
         })?;
@@ -676,8 +721,8 @@ impl ValueProperty for ScalarAccess {
         &cell.scalar_access
     }
 
-    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self> {
-        let expression = match value {
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
+        let expression = match &cell.result.value {
             Value::Metric(plan) if !matches!(plan.source, Source::Group { .. }) => &plan.expression,
             Value::Literal { expression } => expression,
             _ => return Ok(Self::Context),

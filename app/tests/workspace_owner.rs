@@ -40,23 +40,14 @@ impl Fixture {
             .env_remove("TYPEQL_STORE_INPUTS");
         command
     }
+    fn capture(&self, args: &[&str]) -> std::io::Result<Output> {
+        let [output] = crate::cli_output::run([self.command()], args, Duration::from_secs(25))?;
+        Ok(output)
+    }
     fn run(&self, args: &[&str]) -> Output {
-        let mut child = self
-            .command()
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(25);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                panic!("Owner command timed out: {args:?}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let mut result = child.wait_with_output().unwrap();
+        let mut result = self
+            .capture(args)
+            .unwrap_or_else(|e| panic!("Owner command {args:?}: {e}"));
         if args == ["--web-start"] && result.status.success() {
             let mut data: Value = serde_json::from_slice(&result.stdout).unwrap();
             data["url"] = data["origin"].clone();
@@ -80,7 +71,15 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.run(&["owner", "stop"]);
+        if let Err(error) = self.capture(&["owner", "stop"]) {
+            if !std::thread::panicking() {
+                panic!(
+                    "Owner stop failed ({error}), logs retained at {}",
+                    self.0.display()
+                );
+            }
+            eprintln!("Owner stop failed during cleanup: {error}");
+        }
         if std::thread::panicking() {
             eprintln!("owner failure logs retained at {}", self.0.display());
         } else {

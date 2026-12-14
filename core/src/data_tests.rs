@@ -3,6 +3,7 @@
 //! its storage records, and for each statement with a query the SQL that
 //! returns its violators. Building ordinary queries does not depend on it.
 use crate::semantic_plan::{identity::BuiltinKind, values::StaticType, Type};
+use crate::sql::fact_predicate::{self, FactCheck, FactCheckKind};
 use crate::storage::bindings::{
     declared_type, physical_columns,
     row_key::{requires_unit, unit_domain, RowKey, RowKeyRule},
@@ -12,6 +13,7 @@ use crate::storage::{cell_operation::Operation, CellId, Store};
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub(crate) mod batch;
 mod crosschecks;
@@ -25,7 +27,7 @@ mod scoped;
 type Result<T> = std::result::Result<T, CoreError>;
 
 /// One trusted statement about one table and how it is tested.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct DataTest {
     /// The address: the kind, the published name of the table and the column.
     pub id: String,
@@ -81,6 +83,9 @@ pub(crate) struct TestRelation<'a> {
     pub columns: BTreeMap<String, Type>,
     /// Physical names of the row key.
     pub key: Vec<String>,
+    /// State assertions on this publication, including those for which no
+    /// independent evidence is available. Populated only for table tests.
+    pub fact_checks: Vec<Arc<FactCheck>>,
 }
 
 /// The relation a test returns over the facts of its table.
@@ -101,6 +106,21 @@ pub(crate) enum TestQuery {
         column: String,
         vertices: Vec<String>,
     },
+    /// State of a version or conditional field, before any masking.
+    Fact(Arc<FactCheck>),
+}
+
+impl FactCheck {
+    /// Include the independent operands in both the semantic fingerprint
+    /// and the diagnostic. A change to a condition changes the field cell
+    /// even if the physical schema and the broad result type stay the same.
+    pub(crate) fn checked_columns(&self) -> impl Iterator<Item = &String> {
+        self.inputs.iter().chain(
+            self.source
+                .iter()
+                .filter(move |name| !self.inputs.contains(name)),
+        )
+    }
 }
 
 /// Only the admitted physical states belong to a snapshot's contract.
@@ -332,6 +352,10 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
 }
 
 impl<'a> TestRelation<'a> {
+    pub(crate) fn scalar_key(&self) -> Option<&String> {
+        self.row_key.is_scalar().then(|| &self.key[0])
+    }
+
     pub(crate) fn new(
         store: &Store,
         binding: &'a str,
@@ -369,6 +393,7 @@ impl<'a> TestRelation<'a> {
             conditions,
             columns,
             key,
+            fact_checks: Vec::new(),
         })
     }
 }
@@ -403,7 +428,12 @@ fn table_tests(
         columns.insert(column.clone(), declared_type(store, cell)?);
     }
     let domain = representation.domain.cell(store)?;
-    let relation = TestRelation::from_columns(store, binding, representation, columns, &row_key)?;
+    let mut relation =
+        TestRelation::from_columns(store, binding, representation, columns, &row_key)?;
+    relation.fact_checks = fact_predicate::checks(store, &relation)?
+        .into_iter()
+        .map(Arc::new)
+        .collect();
     let mut stored = BTreeMap::new();
     for equation in &relation.equations {
         if let Some(column) = &equation.column {
@@ -466,6 +496,12 @@ fn table_tests(
         &relation.conditions,
         condition_slots,
     ))?;
+    // Older checks on a reduced key could omit a legitimate NULL role.
+    // Supersede only those observations, keeping other proofs reusable.
+    let scope = match &row_key.fixed {
+        Some(fixed) => fingerprint(&(&scope, fixed))?,
+        None => scope,
+    };
     let origin = origin(store, binding)?;
     let (domain_name, single_row) = match store.require_result(&domain)?.r#type {
         StaticType::Set(dtype) => (Some(dtype.presentation()?), unit_domain(&dtype)?),
@@ -473,6 +509,7 @@ fn table_tests(
     };
     // A statement with a query, or with the reason it has no evidence.
     let mut queries = Vec::new();
+    let mut missing = Vec::new();
     let mut push = |check: &str,
                     column: Option<&str>,
                     columns: Vec<String>,
@@ -492,6 +529,22 @@ fn table_tests(
             .collect::<Vec<_>>();
         let mut test = DataTest {
             fingerprint: match &query {
+                _ if matches!(check, "fact_version" | "when") => {
+                    // A full binding has its own expression and can share
+                    // columns with other slots. Bind every participating
+                    // equation, including a constant with no physical inputs.
+                    let equations = relation
+                        .equations
+                        .iter()
+                        .filter(|eq| {
+                            Some(eq.label.as_str()) == column
+                                || eq.columns.is_empty()
+                                || columns.iter().any(|name| eq.columns.contains(name))
+                        })
+                        .map(|eq| (&eq.label, (eq.target, eq.expression)))
+                        .collect::<BTreeMap<_, _>>();
+                    fingerprint(&(check, column, &scope, cells, equations))?
+                }
                 Ok(TestQuery::Repeated { columns, .. }) if columns.is_empty() => {
                     fingerprint(&(check, &scope, cells, "at_most_one"))?
                 }
@@ -544,6 +597,21 @@ fn table_tests(
                 }
                 Err(error) => test.error = Some(error.data_test_reason()?),
             },
+        }
+        if check == "when" && representation.optional {
+            // Retain the identity and key layout for a separate, two-input
+            // check. A passing physical scan says nothing about absent rows.
+            let mut template = test.clone();
+            template.sql = None;
+            template.result_columns.truncate(key.len());
+            let field = relation
+                .fact_checks
+                .iter()
+                .find(|f| f.kind == FactCheckKind::When && Some(f.column.as_str()) == column)
+                .ok_or_else(|| CoreError::Internal("missing optional field check".into()))?;
+            missing.push((field.clone(), template));
+            test.description
+                .push_str(" Проверяются существующие строки optional.");
         }
         if let Some(batch) = batch.as_deref_mut() {
             batch.test(test, parameters)?;
@@ -604,7 +672,7 @@ fn table_tests(
         )?;
     }
     // A row whose whole scalar key is NULL gives no fact.
-    if let [column] = key.as_slice() {
+    if let Some(column) = relation.scalar_key() {
         push(
             "fact_key",
             None,
@@ -615,13 +683,60 @@ fn table_tests(
             Ok(TestQuery::NullKey { column: column.clone() }),
         )?;
     }
+    for check in &relation.fact_checks {
+        let column = check.column.clone();
+        let equation = relation
+            .equations
+            .iter()
+            .find(|eq| eq.label == column)
+            .ok_or_else(|| CoreError::Internal(format!("missing fact contract slot {column}")))?;
+        let location = match &equation.column {
+            Some(column) => format!("колонка {column}"),
+            None => format!("привязка [{}]", check.source.join(", ")),
+        };
+        let (kind, description) = match check.kind {
+            FactCheckKind::Version => (
+                "fact_version",
+                format!("Колонка {column} должна содержать положительную целую версию факта из объявленного типа."),
+            ),
+            FactCheckKind::When if check.reason.is_some() => (
+                "when",
+                format!("Условие when определяет допустимость значения. Проверяемая привязка — {location}."),
+            ),
+            FactCheckKind::When => {
+                let inside = if check.required {
+                    "обязательна"
+                } else {
+                    "может быть NULL"
+                };
+                (
+                    "when",
+                    format!("При истинном условии when {location} {inside}, а непустое значение должно принадлежать объявленному типу. При false или NULL в условии допускается только NULL."),
+                )
+            }
+        };
+        let columns = check.checked_columns().cloned().collect();
+        let query = match &check.reason {
+            Some(reason) => Err(reason.clone()),
+            None => Ok(TestQuery::Fact(check.clone())),
+        };
+        push(
+            kind,
+            Some(&column),
+            columns,
+            Some(crate::module_graph::metric_name(store, &equation.target)?),
+            vec![],
+            description,
+            query,
+        )?;
+    }
     let vertices = graph_vertices(representation);
     for (column, declared) in &relation.columns {
         if representation.unused.contains(column) {
             continue;
         }
         // A row with a NULL single key is no fact: `fact_key` sees it.
-        if declared.disjoint(&null)? && key.as_slice() != [column.clone()] {
+        if declared.disjoint(&null)? && relation.scalar_key() != Some(column) {
             push(
                 "not_null",
                 Some(column),
@@ -707,6 +822,9 @@ fn table_tests(
             ),
             Ok(TestQuery::Repeated { columns: vec![column.clone()], nonnull: true }),
         )?;
+    }
+    if !missing.is_empty() {
+        crosschecks::optional_conditions(store, &relation, missing, tests, batch.as_deref_mut())?;
     }
     if let Some(batch) = batch {
         crate::sql::data_tests::summaries(store, &relation, queries, batch)?;

@@ -5,6 +5,8 @@ use std::fmt::Write;
 #[derive(Clone, Copy, Debug)]
 pub enum Stage<'a> {
     Old,
+    /// Normalized operations for a single fact delivery, including ingested_at.
+    Delivery(u64),
     Candidates(Option<&'a str>),
     Before(&'a Address),
     Changed(&'a Address),
@@ -36,6 +38,7 @@ impl Stage<'_> {
     pub fn name(self) -> String {
         match self {
             Self::Old => "_tq_old".into(),
+            Self::Delivery(batch) => format!("_tq_delivery_{batch}"),
             Self::Candidates(None) => "_tq_candidates".into(),
             Self::Candidates(Some(slot)) => format!("_tq_candidates_{}", component(slot)),
             Self::Before(a) => format!("_tq_before_{}", a.stage_suffix()),

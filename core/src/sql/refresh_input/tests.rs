@@ -22,8 +22,26 @@ fn batch(kind: BatchKind, rows: u64) -> Batch {
         rows,
         breaking: false,
         published_at: 1700000000,
+        published_at_nanos: 0,
+        schema_version: None,
+        format: None,
         fingerprint: "a".repeat(64),
     }
+}
+
+// Exercise the operation protocol independently of declaration resolution.
+fn ingest(
+    contract: &Changes,
+    columns: &[Column],
+    key: &[String],
+    batch: &Batch,
+    dialect: &str,
+) -> Result<Vec<Job>> {
+    super::ingest(
+        &Schema::new(contract, columns, key, key.len() == 1, dialect)?,
+        batch,
+        None,
+    )
 }
 
 fn contract() -> Changes {
@@ -42,6 +60,7 @@ fn contract() -> Changes {
             table: "stream".into(),
         },
         allow_delete: false,
+        on_schema_change: Default::default(),
         mutable: BTreeMap::from([
             ("AMOUNT".into(), Mutation::Any),
             ("STATUS".into(), Mutation::Graph(graph)),
@@ -75,6 +94,26 @@ fn fixture(baseline: &str, input: &str) -> Connection {
             .unwrap();
     }
     db
+}
+
+#[test]
+fn versioned_delivery_uses_the_mapped_stage_even_without_fact_metadata() -> Result<()> {
+    let columns = fields();
+    let rules = contract();
+    let delivery = batch(BatchKind::Snapshot, 1);
+    for dialect in ["sqlite", "snowflake"] {
+        let schema = Schema::new(&rules, &columns, &["ID".into()], true, dialect)?;
+        assert_eq!(schema.delivery(&delivery), "raw.stream");
+        let mapped = Batch {
+            schema_version: Some(2),
+            format: Some("mapped".into()),
+            ..delivery.clone()
+        };
+        let jobs = super::ingest(&schema, &mapped, None)?;
+        assert!(jobs.iter().all(|job| job.sql.contains("_tq_delivery_2")));
+        assert!(!jobs.iter().any(|job| job.sql.contains("raw.stream")));
+    }
+    Ok(())
 }
 
 fn scalar(db: &Connection, sql: &str) -> i64 {
@@ -211,6 +250,16 @@ fn untrusted_rows_are_checked_before_grouping_even_for_breaking() {
         ),
         (
             "(2,1,'update',1,2,'abc','paid')",
+            1,
+            "invalid type for AMOUNT",
+        ),
+        (
+            "(2,1,'update',1,2,1e999,'paid'),(2,2,'update',1,2,1,'paid')",
+            2,
+            "invalid type for AMOUNT",
+        ),
+        (
+            "(2,1,'update',1,2,-1e999,'paid')",
             1,
             "invalid type for AMOUNT",
         ),
@@ -437,8 +486,41 @@ fn nullable_composite_keys_use_all_roles_and_an_independent_presence_witness() {
 }
 
 #[test]
+fn a_single_nullable_tuple_role_matches_null_and_still_rejects_duplicate_rows() {
+    let rules = contract();
+    let mut columns = fields();
+    columns[0].nullable = true;
+    let key = ["ID".to_string()];
+    let db = fixture("(NULL,7,5,'paid')", "(2,1,'update',NULL,7,8,'paid')");
+    let packet = batch(BatchKind::Delta, 1);
+    let scalar_jobs = ingest(&rules, &columns, &key, &packet, "sqlite").unwrap();
+    assert_eq!(query(&db, &scalar_jobs).unwrap_err(), "missing ID");
+    let schema = Schema::new(&rules, &columns, &key, false, "sqlite").unwrap();
+    for kind in [BatchKind::Delta, BatchKind::Snapshot] {
+        let jobs = super::ingest(&schema, &batch(kind, 1), None).unwrap();
+        query(&db, &jobs).unwrap();
+        assert_eq!(scalar(&db, "SELECT COUNT(*) FROM patch"), 1);
+        assert_eq!(
+            scalar(
+                &db,
+                "SELECT was_present AND is_present AND old_ID IS NULL
+            AND new_ID IS NULL AND old_AMOUNT=5 AND new_AMOUNT=8 FROM patch"
+            ),
+            1
+        );
+    }
+    db.execute_batch("INSERT INTO raw.stream VALUES(2,2,'update',NULL,7,9,'paid')")
+        .unwrap();
+    let duplicate = super::ingest(&schema, &batch(BatchKind::Snapshot, 2), None).unwrap();
+    assert_eq!(query(&db, &duplicate).unwrap_err(), "duplicate key");
+}
+
+#[test]
 fn tightening_checks_the_current_vertices_and_keys_without_new_operations() {
-    let jobs = validate_state(&contract(), &fields(), &["ID".into()], "sqlite").unwrap();
+    let jobs = validate_state(
+        &Schema::new(&contract(), &fields(), &["ID".into()], true, "sqlite").unwrap(),
+    )
+    .unwrap();
     let db = fixture(INITIAL, "");
     query(&db, &jobs).unwrap();
     db.execute_batch("UPDATE _tq_old SET STATUS='other'")

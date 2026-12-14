@@ -20,6 +20,8 @@ dwh.USERS = users
 shop.Deal = tq.dimension()
 local Deal = shop.Deal
 Deal:declare("id", tq.Integer, {inverse = true})
+Deal:declare("version", tq.Integer)
+Deal:declare("ingested_at", tq.Time)
 Deal:declare("buyer", User)
 Deal:declare("amount", tq.Number | nil)
 Deal:declare("status", tq.String)
@@ -28,6 +30,8 @@ local deals = Deal:materialized_as{
     changes = {input = {database = "raw", table = "DEALS"}},
 }
 deals.ID = Deal.id
+deals.VERSION = Deal.version
+deals.INGESTED_AT = Deal.ingested_at
 deals.BUYER_ID = Deal.buyer.id
 deals.AMOUNT = Deal.amount
 deals.STATUS = Deal.status
