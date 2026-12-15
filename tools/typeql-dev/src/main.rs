@@ -43,10 +43,11 @@ fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
 // Cargo target and installed name. Build, stage and verify the same set.
-const RELEASE_BINARIES: [(&str, &str); 3] = [
+const RELEASE_BINARIES: [(&str, &str); 4] = [
     ("typeql-lsp", "typeql"),
     ("typeql-check", "typeql-check"),
     ("typeql-refresh-snowflake", "typeql-refresh-snowflake"),
+    ("typeql-server", "typeql-server"),
 ];
 
 fn build(sdk: &Path, release: bool) -> Result<()> {

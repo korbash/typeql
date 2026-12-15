@@ -1,4 +1,4 @@
-//! Only the CLI launches the consumer. Each process receives a single request.
+//! The CLI and server launch the consumer outside the project owner. Each process receives a single request.
 //! Only a lost reply to Execute can trigger one read-only recovery.
 use crate::{protocol::MAX_MESSAGE_BYTES, tool_bridge::Result};
 use std::{
@@ -25,11 +25,54 @@ impl From<Failure> for String {
     }
 }
 
-fn exchange(
-    executable: &Path,
+/// Service overrides are scoped to one child process. In particular two
+/// generations can be inspected concurrently without changing process env.
+#[derive(Clone, Copy)]
+pub(crate) struct Adapter<'a> {
+    pub executable: &'a Path,
+    pub sqlite: Option<&'a Path>,
+    pub server: Option<&'a crate::server::Config>,
+    pub ticket: Option<&'a str>,
+    pub scope: Option<&'a typeql_protocol::refresh::AccessScope>,
+}
+
+impl<'a> From<&'a Path> for Adapter<'a> {
+    fn from(executable: &'a Path) -> Self {
+        Self {
+            executable,
+            sqlite: None,
+            server: None,
+            ticket: None,
+            scope: None,
+        }
+    }
+}
+
+fn exchange<'a>(
+    adapter: impl Into<Adapter<'a>>,
     request: &AdapterRequest,
 ) -> std::result::Result<AdapterResponse, Failure> {
-    let mut child = Command::new(executable)
+    let adapter = adapter.into();
+    let mut command = Command::new(adapter.executable);
+    command
+        .env_remove("TYPEQL_SERVER_JOURNAL")
+        .env_remove("TYPEQL_SERVER_TICKET");
+    if let Some(config) = adapter.server {
+        config.configure_adapter(&mut command);
+        command.env("TYPEQL_SERVER_JOURNAL", &config.journal);
+    }
+    if let Some(ticket) = adapter.ticket {
+        command.env("TYPEQL_SERVER_TICKET", ticket);
+    }
+    if let Some(sqlite) = adapter.sqlite {
+        command.env("TYPEQL_REFRESH_SQLITE", sqlite);
+    }
+    if let Some(scope) = adapter.scope {
+        let json = serde_json::to_string(scope)
+            .map_err(|_| Failure::Rejected("invalid refresh scope".into()))?;
+        command.env("TYPEQL_REFRESH_SCOPE", json);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -99,7 +142,10 @@ fn public_error(message: String) -> String {
 
 /// None means the adapter explicitly declined this managed cut. Never
 /// interpret an Error message as permission to try a different proposal.
-pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Option<Discovery>> {
+pub(crate) fn discover<'a>(
+    executable: impl Into<Adapter<'a>>,
+    plan: &RefreshPlan,
+) -> Result<Option<Discovery>> {
     let response = exchange(executable, &AdapterRequest::Discover(plan.clone()))?;
     match response {
         AdapterResponse::Discovered(discovery) => {
@@ -118,7 +164,11 @@ pub(crate) fn discover(executable: &Path, plan: &RefreshPlan) -> Result<Option<D
     }
 }
 
-pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshReceipt> {
+pub(crate) fn execute<'a>(
+    executable: impl Into<Adapter<'a>>,
+    plan: &RefreshPlan,
+) -> Result<RefreshReceipt> {
+    let executable = executable.into();
     if plan.request.discovery.is_none() || !plan.action.executable() {
         return Err("refresh execution requires a bound, executable plan".into());
     }
@@ -148,8 +198,8 @@ pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshRe
     Ok(receipt)
 }
 
-pub(crate) fn recover(
-    executable: &Path,
+pub(crate) fn recover<'a>(
+    executable: impl Into<Adapter<'a>>,
     request: &RefreshRequest,
     plan_id: &str,
 ) -> Result<(RefreshPlan, RefreshReceipt)> {
@@ -169,8 +219,8 @@ pub(crate) fn recover(
     Ok((*plan, receipt))
 }
 
-pub(crate) fn inspect_release(
-    executable: &Path,
+pub(crate) fn inspect_release<'a>(
+    executable: impl Into<Adapter<'a>>,
     request: &typeql_protocol::refresh::ReleaseRequest,
 ) -> Result<typeql_protocol::refresh::ReleaseSnapshot> {
     let response = exchange(executable, &AdapterRequest::InspectRelease(request.clone()))?;

@@ -190,7 +190,10 @@ impl Settings {
         let mut db = connection()?;
         // All writes, including the receipt and journal, go to ONE durable
         // file. The in-memory main database only hosts the connection.
-        let destination = if !execute && !self.path.try_exists()? {
+        let control = env::var_os("TYPEQL_SERVER_JOURNAL").map(PathBuf::from);
+        let destination = if execute && control.is_some() {
+            sqlite_uri(&self.path, "rw")?
+        } else if !execute && !self.path.try_exists()? {
             ":memory:".to_owned()
         } else if execute {
             std::path::absolute(&self.path)?
@@ -260,6 +263,12 @@ impl Settings {
         // Another process either replays the saved receipt or must replan.
         let start = Instant::now();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        typeql_lsp::server::check_writer(
+            &tx,
+            &plan,
+            control.as_deref(),
+            env::var("TYPEQL_SERVER_TICKET").ok().as_deref(),
+        )?;
         storage::initialize(&tx, d)?;
         if let Some(saved) = storage::replay(&tx, d, &plan.plan_id)? {
             plan.accept(&saved)?;
@@ -406,6 +415,10 @@ fn now() -> Result<Duration> {
 
 // URI mode=ro prevents an absent input from becoming an empty SQLite file.
 fn read_only(path: &Path) -> Result<String> {
+    sqlite_uri(path, "ro")
+}
+
+fn sqlite_uri(path: &Path, mode: &str) -> Result<String> {
     let absolute = path.canonicalize()?;
     let file = absolute
         .to_str()
@@ -413,7 +426,7 @@ fn read_only(path: &Path) -> Result<String> {
         .replace('%', "%25")
         .replace('?', "%3f")
         .replace('#', "%23");
-    Ok(format!("file:{file}?mode=ro"))
+    Ok(format!("file:{file}?mode={mode}"))
 }
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))

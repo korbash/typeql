@@ -10,6 +10,7 @@ mod native_lsp;
 mod refresh_runner;
 pub mod requests;
 mod saved;
+pub mod server;
 pub mod syntax;
 pub mod tool_bridge;
 pub mod web;

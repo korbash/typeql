@@ -69,6 +69,10 @@ path = "src/lib.rs"
 name = "integration"
 path = "tests/integration.rs"
 
+[[test]]
+name = "server"
+path = "src/server/e2e.rs"
+
 [build-dependencies]
 sha2 = "0.10"
 
@@ -80,8 +84,12 @@ path = "src/main.rs"
 name = "typeql-refresh-snowflake"
 path = "src/bin/typeql-refresh-snowflake.rs"
 
+[[bin]]
+name = "typeql-server"
+path = "src/bin/typeql-server.rs"
+
 [features]
-sql-check = ["dep:rusqlite", "dep:sqlparser"]
+sql-check = ["dep:sqlparser"]
 
 
 [[bin]]
@@ -92,8 +100,7 @@ required-features = ["sql-check"]
 [dependencies.rusqlite]
 version = "0.40.2"
 default-features = false
-features = ["bundled", "functions", "hooks"]
-optional = true
+features = ["bundled", "functions", "hooks", "fallible_uint"]
 
 [dependencies.sqlparser]
 version = "0.63.0"
@@ -102,7 +109,6 @@ features = ["std", "visitor"]
 optional = true
 
 [dev-dependencies]
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "functions", "fallible_uint"] }
 sqlparser = { version = "0.63.0", default-features = false, features = ["std", "visitor"] }
 
 [target.'cfg(windows)'.dependencies]
