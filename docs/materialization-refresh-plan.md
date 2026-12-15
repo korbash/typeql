@@ -4,6 +4,10 @@
 [Сквозной пример](materialization-refresh-example.md) ·
 [Версии и условные свойства](fact-contracts.md)
 
+[План реализации для Snowflake](materialization-refresh-snowflake.md) продолжает
+этапы R5–R9. Он охватывает выбор диалекта, исполнителя потребителя и сквозную
+проверку на настоящем Snowflake.
+
 [Сквозной запуск](materialization-refresh-guide.md) принимает поставку
 `raw.DEALS`, вычисляет операции над `dwh.BUYER_TOTALS` и показывает основания
 выбора ключей. На синтетических данных проверяем каждую публикацию сравнением

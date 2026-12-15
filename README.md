@@ -26,6 +26,12 @@ See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
 
+**Snowflake refresh status.** The CLI currently requests SQLite plans even
+when Explorer connects to Snowflake. The SDK can generate Snowflake refresh
+SQL, but its refresh executor and end-to-end tests currently use SQLite.
+See the [Snowflake refresh plan](docs/materialization-refresh-snowflake.md)
+for the connector boundary and the tests required before rollout.
+
 **Upgrading an external fact source with `changes`** requires a stable key and
 direct bindings for `version` and `ingested_at`. Each update supplies a
 positive integer version. The executor records the first accepted batch's
@@ -57,8 +63,9 @@ decision without publishing data.
 - `docs/` contains the SDK reference, implementation plans and historical results.
 - `.tangled/` holds CI configuration and `.agents/` holds contributor workflows.
 
-Snowflake is the only production SQL dialect and warehouse backend. SQLite
-translation in the development checks is a test oracle, not an SDK backend.
+Snowflake is the production backend for analytical queries. Development
+checks use SQLite to evaluate translated SQL. The SQLite refresh example
+executes native SQLite jobs through the consumer protocol.
 Installed SDKs serve prebuilt Angular assets; startup reports missing or stale
 assets and requires an explicit `make web-build` in the source SDK.
 Use a Snowflake role with read access to the selected analytical data for Explorer
