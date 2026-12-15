@@ -4,7 +4,7 @@ A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
 Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
-[Быстрый запуск в Zed](STARTUP.md) — сборка и подключение LSP.
+[Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
 [Language semantics](docs/semantics.md) defines the public contract.
 [Architecture](docs/architecture.md) describes the target engine.
@@ -32,12 +32,25 @@ SQL, but its refresh executor and end-to-end tests currently use SQLite.
 See the [Snowflake refresh plan](docs/materialization-refresh-snowflake.md)
 for the connector boundary and the tests required before rollout.
 
-**Target source contract.** [Fact versions and revisions](docs/fact-contracts.md)
-define one key and one revision order across physical versions, including
-`Deleted`. Each batch part names its version. The current state is the highest
-revision per key across all parts. A numeric revision needs no row timestamp.
-The [new input format](docs/materialization-refresh.md#2-приём-данных)
-and [migration](docs/fact-contracts.md#миграция) are specified for implementation.
+### Primary facts and their history
+
+**Target design.** Declare the payload once on each live variant of the
+[primary history](docs/fact-contracts.md). Each batch part names its variant.
+Use the same object name in three namespaces by convention. The compiler
+uses the expressions and their types. The namespace names are freely chosen.
+
+| Example | One row per | Use |
+|---|---|---|
+| `history.User` | Typed key and revision | Analyze all accepted states, including `Deleted` |
+| `identity.User = history.User.key:image()` | Known user key | Refer to a user even after deletion |
+| `shop.User = history.User:current()` | Live user key | Read the inferred fields of the latest state |
+
+Choose the greatest revision per key across **all** variants before excluding
+`Deleted`. A numeric revision needs no row timestamp. Ordinary derived dimensions
+need no history. The [Lua example](docs/fact-contracts.md#как-объявить-свойства),
+[new input format](docs/materialization-refresh.md#2-приём-данных)
+and [migration](docs/fact-contracts.md#миграция) are specifications for
+implementation. `tq.history` and `:current()` are planned API.
 
 **Current SDK.** The [executable examples](docs/fact-contracts.md#примеры-прежнего-протокола)
 still use the operations protocol. An external fact source requires a stable key and
@@ -53,7 +66,7 @@ decision without publishing data.
 
 ## Structure
 
-- `core/`: Rust semantics and Snowflake SQL compilation.
+- `core/`: Rust semantics, planning and SQL generation for SQLite and Snowflake.
 - `protocol/`: shared worker framing, input snapshots, file ownership and the
   Explorer wire schema.
 - `lua/typeql/`: public Lua API and adapters ([boundary](docs/lua-rust-boundary.md)).
@@ -91,12 +104,11 @@ even when the visible ID is omitted. Equal displayed values of
 different facts remain separate. Independent nominal dimensions retain their
 distinct identities when their raw IDs happen to match.
 
-A declared identity is used as the key. A dimension without a declared scalar
-identity uses a synthetic key from its complete record; a view retains the
-original key. Products use the identities of their components, and groups use
-their keys and cube grouping flags. New independent declarations retain their
-own dimension identity. The compiler carries these exact keys internally;
-they are not exposed as extra query fields or replaced with lossy hashes.
+A physical implementation must recover the logical identity from its
+bindings, for example through a total injective property. The compiler
+cannot invent an identity from row order or all visible values. Products
+use component identities. Images use typed keys. Cubes preserve grouping
+levels. See [storage and recovery](docs/semantics.md#54-ключ-строки-и-восстановление).
 
 Repeated occurrences must agree on requested metrics. Conflicting values for
 one fact raise a query error; no arbitrary first row is selected. This includes
@@ -104,14 +116,15 @@ an absent metric on an overlapping branch conflicting with a present value.
 
 ### Declarations, namespaces and display
 
-The approved target separates named base properties from computed expressions:
+A standalone declared base can have properties and formulas. This example
+has no external ingestion contract.
 
 ```lua
-local core = tq.use("core")
-local User = core.User
 local finance = tq.namespace("finance")
 tq.set_default_namespace(finance)
 tq.use(finance)
+finance.User = tq.dimension()
+local User = finance.User
 
 User:declare("salary", tq.Number)
 User:declare("bonus", tq.Number)
@@ -119,23 +132,25 @@ User.income = User.salary + User.bonus
 return User
 ```
 
-Base declarations are named immediately; computed expressions may remain anonymous.
-Object keys and receiver-scoped metric keys are separate. Compatible disjoint/nested
-domains may use the same metric name; overlapping incomparable domains are rejected.
+Name base declarations immediately. Computed expressions can remain
+anonymous. A metric key includes the exact declaration domain. The same
+name can apply to provably disjoint or nested domains. Incomparable
+overlapping domains are rejected.
 
-Imports only/hide/rename/prefix/suffix affect metric names, not namespace objects.
-use returns the namespace, so dimensions are accessed explicitly as core.User.
-File namespaces accept an optional name: tq.file_namespace("storage").
-A precise declaration key may be published once, including when the value is identical.
+`tq.use` returns the namespace for explicit access to objects such as
+`finance.User`. Its `only`, `hide`, `rename`, `prefix` and `suffix` options
+affect metrics. `tq.file_namespace("storage")` creates a named file namespace.
+A precise publication key can be used once, even for the same object.
 
-The [fact contract example](docs/fact-contracts.md#как-объявить-свойства) uses
-`Deal:declare("discount", tq.Number, {when = Deal.version:gte(2)})`.
-Every deal of version 2 or later must have a discount, which may be zero.
-Earlier deals keep their rows and have a null discount. Conditional properties
-also work on bases without managed storage.
+In the [primary source example](docs/fact-contracts.md#как-объявить-свойства),
+`V2:declare("discount", tq.Number)` and the matching declaration on V3
+require a discount, which may be zero. V1 has no such field. On `shop.Deal`
+its type includes null until the version is narrowed. The compiler infers
+the current fields without another declaration. Use
+[`when`](docs/fact-contracts.md#как-работает-when) for conditions within
+a variant or on an ordinary base.
 
-Returning a dimension selects rows; visible applicable metrics select columns.
-There is no separate result or select-column entity in the target API.
+Returning a dimension selects rows. Visible applicable metrics select columns.
 
 ### Storage and freshness
 
@@ -247,12 +262,15 @@ Node/npm are only needed to build and test Angular. LuaRocks and third-party Lua
 modules are unsupported. Scripts run by `typeql --run` can load pure Lua
 helpers from the SDK or the project's `.typeql/lua` directory.
 
-From this repository root, on every supported source platform:
+Install `cargo-nextest` for `gate` and `check`. Both checks and packaging
+build the Zed extension, which requires the `wasm32-wasip2` Rust target.
+From the repository root run
 
 ```sh
-cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
+rustup target add wasm32-wasip2
 npm --prefix web ci
 npm --prefix web run build
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
 cargo run --manifest-path tools/typeql-dev/Cargo.toml -- check
 ```
 
@@ -269,9 +287,10 @@ apply the manual 15 GiB debug/full-debug budget across app, core and protocol;
 it keeps release artifacts and installed binaries and defers while Cargo holds
 its profile locks. No command automatically prunes this build cache.
 
-`make gate` prepares stale Angular assets, matching binaries and the Zed
-extension, then runs nextest (one retry), parallel Lua syntax checks and the
-Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
+`make gate` checks Angular assets and runs nextest for the protocol, core
+and build tools first. It prepares matching binaries and the Zed extension
+before the app tests and Lua/SQL suites. Only app integration tests have
+one retry. The summary includes step durations, failures and flaky tests.
 `make check` also runs doctests, cold-start and ignored release scaling
 checks. See [verification and temporary artifact retention](docs/merge-gate.md).
 
@@ -322,7 +341,7 @@ the engine. Samples can fluctuate, so `owner_peak_rss_kib` reports the maximum
 observed for that size through the current phase. Both include the test
 harness and exclude the Lua worker and Cargo. Missing data is null.
 
-Run Snowflake conformance after building the SDK with
+The optional Snowflake query suite needs `curl` on PATH. After building the SDK, run
 `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION`.
 Use the full commit ID of the SDK under test. See the
 [Snowflake conformance journal instructions](spec/snowflake_conformance/README.md).
@@ -331,7 +350,7 @@ The command uses the Explorer compile and execute endpoints with finite catalogs
 Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_DATABASE`, and
 `SNOWFLAKE_PRIVATE_KEY` in the environment. The merge gate runs without this suite.
 
-For Zed also install Rust target wasm32-wasip2 and run:
+To build the Zed extension separately, run
 
 ```sh
 cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed
@@ -436,24 +455,28 @@ content type and body size. The CLI compiles SQL but does not execute it.
 
 ## Commands
 
+With the SDK's `bin` on PATH, try these in the [example project](examples/).
+
 ```sh
 typeql sql
 typeql sql dimensions/main.lua --json
 typeql sql dimensions/main.lua --explain
 typeql data-tests
 typeql data-tests --sql row_key
-typeql refresh dwh.BUYER_TOTALS --plan
 typeql inspect project.lua
-typeql inspect core.Item --json
-typeql preview core.Item --inspect
+typeql inspect example.Item --json
+typeql preview example.Item --inspect
 typeql schema
-typeql test
-typeql-check spec.sql_suite
 typeql --web
 ```
 
+Use `typeql test` in a project with a `spec/` suite. In this SDK run
+`make test` or `typeql-check spec.sql_suite` from the repository root
+with the development binaries available. The [SQLite walkthrough](docs/materialization-refresh-guide.md)
+creates a separate project for `typeql refresh dwh.BUYER_TOTALS --plan`.
+
 Inspection addresses a saved file's returned dimension or a namespace-qualified
-Name. Use a returned filtered dimension to inspect a subset. The legacy
+name. Use a returned filtered dimension to inspect a subset. The legacy
 `--filter` flag and Explorer benchmark were removed.
 
 `typeql --run` resolves the script and its relative file operations from the calling
@@ -474,20 +497,16 @@ parameter names to values (including arrays for set parameters); each fixture ow
 its inputs and expected rows. The SQL adapter is a development
 binary and is not linked into the normal CLI/LSP/HTTP binary.
 
-Benchmark output contains wall time, Lua CPU/memory, and native allocation,
-transport, operation and cache counters; it does not monkeypatch Lua functions.
-Non-Linux native CPU counters are currently unavailable (zero); wall time is portable.
-
 ## Distribution
 
 The complete SDK is a relocatable directory containing the typeql executable with
 embedded Lua, Lua SDK sources, prebuilt Angular and editor artifacts. The Rust
 workspace owner manages the database and delegates model execution to a Lua
 worker. Saved-model requests from CLI, LSP and HTTP wait for pending changes
-to be built, then read the published model without executing Lua. Set TYPEQL_SOURCE_REVISION to
-the exact source commit, then run
-cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package.
-Output: dist/typeql-OS-ARCH, with version metadata and SHA-256 checksums.
+to be built, then read the published model without executing Lua. Set
+`TYPEQL_SOURCE_REVISION` to the exact source commit and run
+`cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package`.
+The resulting `dist/typeql-OS-ARCH` includes version metadata and SHA-256 checksums.
 Users of a built package need the binary's platform libraries, but no Lua, Cargo,
 Node or Python. Build and verify each package on its target host. External Lua
 interpreters, LuaRocks and third-party Lua C modules are unsupported.
@@ -511,8 +530,10 @@ TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
 ### Local SDK store
 
-On a machine whose merge queue runs `typeql-dev gate`, every gated `main`
-revision is already packaged; consumers install it instead of building it.
+A successful `typeql-dev gate` can stage the package for a queued revision.
+After promotion, consumers install that exact revision. Documentation-only
+changes skip the gate and have no staged package. The store's `main` link
+can therefore lag behind the source bookmark.
 The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 `~/.local/share/typeql/sdk`:
 
@@ -528,8 +549,10 @@ The queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
 commit being gated; with the jj MCP queue, its `gates.json` entry is:
 
 ```json
-"command": "TYPEQL_SDK_STAGE_REVISION=\"$JJ_MCP_GATE_COMMIT\" cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate",
-"publish_command": "cargo run --manifest-path tools/typeql-dev/Cargo.toml -- sdk promote \"$JJ_MCP_MERGED_COMMIT\""
+{
+  "command": "TYPEQL_SDK_STAGE_REVISION=\"$JJ_MCP_GATE_COMMIT\" cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate",
+  "publish_command": "cargo run --manifest-path tools/typeql-dev/Cargo.toml -- sdk promote \"$JJ_MCP_MERGED_COMMIT\""
+}
 ```
 
 An empty or unset value stages nothing. After all gate steps pass, the gate packages the artifacts it
@@ -562,17 +585,15 @@ a revision that is not in the store is an error listing the revisions that are.
 
 ### Install a pinned source revision
 
-Elsewhere, build the package from source. Read the consumer's `typeql.lock`. Clone its `source` into a new SDK directory
-using your version-control client, and check out its exact `revision` (a full
-commit ID). With Jujutsu, for example:
+On a machine without that store, obtain the source from the consumer's
+`typeql.lock` using your version-control client. Select the exact full
+`revision` in a fresh SDK directory. In that directory run
 
 ```sh
-jj git clone https://tangled.org/korbash.tngl.sh/typeql SDK_DIRECTORY
-cd SDK_DIRECTORY
-jj new EXACT_COMMIT_ID
-cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
+rustup target add wasm32-wasip2
 npm --prefix web ci
 npm --prefix web run build
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
 ```
 
 Set `TYPEQL_SOURCE_REVISION=EXACT_COMMIT_ID` in your shell (PowerShell uses
@@ -597,6 +618,6 @@ Use [`--max-lag`](#storage-and-freshness) to limit the lag of selected tables.
 Use `--explain` to append SQL comments describing table choices. Each explanation
 shows the requested values, selected tables and rejected alternatives.
 
-Lua API: [values, constants and source dimensions](docs/lua-values.md).
-
-В целевом API конечные inline источники задаются `tq.catalog {schema = Dimension, rows = {{ID="worker", TITLE="Worker"}}}`. Конструктор возвращает локальную таблицу: колонки задаются формулами (`c.ID = c.id`), таблица публикуется присваиванием в namespace, ключ строки — порядковый номер записи. См. [описание таблиц](docs/reverse-sources.md#конечный-каталог).
+See the Lua guide to [values, constants and source dimensions](docs/lua-values.md).
+For a finite set of inline rows, use [`tq.catalog`](docs/reverse-sources.md#конечный-каталог),
+bind columns to formulas and publish the resulting local table in a namespace.
