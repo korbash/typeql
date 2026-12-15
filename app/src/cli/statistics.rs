@@ -10,7 +10,46 @@ use std::path::Path;
 use typeql_core::statistics::verification::{
     VerificationAnswer, VerificationHistory, VerificationRequest, VerificationStep,
 };
-use typeql_core::statistics::{AccessScope, StatisticsManifest};
+use typeql_core::statistics::{AccessScope, CompletedRun, HistoryInput, StatisticsManifest};
+use typeql_protocol::refresh::SchemaProfile;
+
+/// Metadata about the independently read source. Only typed registry
+/// entries cross the owner boundary, never the consumer's local path.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryInputs {
+    dialect: String,
+    scope: AccessScope,
+    slice: String,
+    registries: Vec<HistoryInput>,
+}
+
+impl HistoryInputs {
+    fn validate(
+        self,
+        scope: &AccessScope,
+        slice: &str,
+        run: Option<&CompletedRun>,
+    ) -> Result<Vec<HistoryInput>> {
+        if SchemaProfile::try_from(self.dialect.as_str()) != Ok(SchemaProfile::Snowflake) {
+            return Err("--history-inputs requires the snowflake data-test profile".into());
+        }
+        if &self.scope != scope || self.slice != slice {
+            return Err("--history-inputs does not match --scope and --slice".into());
+        }
+        if run.is_some_and(|run| {
+            run.dialect != self.dialect
+                || &run.scope != scope
+                || run.slice.as_deref() != Some(slice)
+        }) {
+            return Err("--history-inputs does not match the recorded run".into());
+        }
+        if self.registries.is_empty() {
+            return Err("--history-inputs requires at least one source registry".into());
+        }
+        Ok(self.registries)
+    }
+}
 
 /// An archive permits revalidation across model revisions. A raw adapter
 /// reply has no original contract and can only pass strict acceptance.
@@ -68,6 +107,7 @@ fn read_json<T: serde::de::DeserializeOwned>(file: &str) -> Result<T> {
 pub(super) struct StatisticsArgs<'a> {
     scope: Option<&'a str>,
     slice: Option<&'a str>,
+    history_inputs: Option<&'a str>,
     max_age: Option<u64>,
     pub run: Option<&'a str>,
 }
@@ -82,6 +122,9 @@ impl<'a> StatisticsArgs<'a> {
         match flag {
             "--scope" if self.scope.is_none() => self.scope = Some(value(args, flag)?),
             "--slice" if self.slice.is_none() => self.slice = Some(value(args, flag)?),
+            "--history-inputs" if self.history_inputs.is_none() => {
+                self.history_inputs = Some(value(args, flag)?);
+            }
             "--max-age" if self.max_age.is_none() => {
                 self.max_age = Some(parse_duration(flag, value(args, flag)?)?);
             }
@@ -106,7 +149,27 @@ impl<'a> StatisticsArgs<'a> {
         Ok(scope)
     }
 
+    fn input_slice(&self) -> Result<&str> {
+        self.slice
+            .ok_or_else(|| "--history-inputs requires --slice ID".into())
+    }
+
+    fn registries(
+        &self,
+        scope: &AccessScope,
+        run: Option<&CompletedRun>,
+    ) -> Result<Vec<HistoryInput>> {
+        let Some(file) = self.history_inputs else {
+            return Ok(Vec::new());
+        };
+        let slice = self.input_slice()?;
+        read_json::<HistoryInputs>(file)?.validate(scope, slice, run)
+    }
+
     pub fn validate_sql(&self) -> Result<()> {
+        if self.history_inputs.is_some() {
+            self.input_slice()?;
+        }
         if self.run.is_none()
             && (self.scope.is_some() || self.max_age.is_some() || self.slice.is_some())
         {
@@ -135,6 +198,7 @@ impl<'a> StatisticsArgs<'a> {
             StatisticsFile::Raw(run) => (*run, None),
         };
         Ok(Box::new(StatisticsInput {
+            registries: self.registries(&scope, Some(&run))?,
             scope,
             slice: self.slice.map(str::to_owned),
             max_age: self.max_age,
@@ -144,11 +208,15 @@ impl<'a> StatisticsArgs<'a> {
     }
 
     fn history_input(&self, history: Box<VerificationHistory>) -> Result<Box<StatisticsInput>> {
+        if self.history_inputs.is_some() {
+            return Err("--history-inputs cannot be combined with a verification history".into());
+        }
         let last = history
             .steps
             .last()
             .ok_or("verification history has no results")?;
         Ok(Box::new(StatisticsInput {
+            registries: Vec::new(),
             scope: self.scope()?,
             slice: self.slice.map(str::to_owned),
             max_age: None,
@@ -176,6 +244,9 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
             "--history" if history.is_none() => history = Some(value(&mut args, flag)?),
             _ => stats.parse(flag, &mut args, DATA_TESTS_USAGE)?,
         }
+    }
+    if history.is_some() && stats.history_inputs.is_some() {
+        return Err("--history-inputs cannot be combined with --history".into());
     }
     if sql_id.is_some() && !batch {
         return Err(DATA_TESTS_USAGE.into());
@@ -240,8 +311,10 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
             .map_err(|error| format!("cannot publish verification history: {error}"))?;
         return Ok(report);
     }
+    let scope = stats.scope()?;
     let request = SavedRequest::StatisticsManifest {
-        scope: stats.scope()?,
+        registries: stats.registries(&scope, None)?,
+        scope,
         slice: stats.slice.map(str::to_owned),
     };
     let SavedReply::StatisticsManifest(manifest) =
@@ -268,6 +341,54 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_inputs_are_bound_to_the_run_and_cross_the_owner_boundary() {
+        let scope = AccessScope {
+            connection: "c".into(),
+            role: "reader".into(),
+            policy: "p".into(),
+        };
+        let mut run: CompletedRun = serde_json::from_value(json!({
+            "version": 1, "compiler": "test", "model": "m", "dialect": "snowflake",
+            "scope": scope, "slice": "s1", "observed_at": 1, "results": []
+        }))
+        .unwrap();
+        let packet = json!({
+            "scope": scope, "slice": "s1", "dialect": "snowflake",
+            "registries": [{
+                "source": {"address":{"database":"raw","table":"T"}, "generation":"g", "version":1},
+                "registry": {"previous":{}, "formats":{}, "batches":[], "confirmations":[]},
+                "observed":{"1":{"0":"abc"}}
+            }]
+        });
+        let inputs = || serde_json::from_value::<HistoryInputs>(packet.clone()).unwrap();
+        let registries = inputs().validate(&scope, "s1", Some(&run)).unwrap();
+        let request = SavedRequest::StatisticsManifest {
+            scope: scope.clone(),
+            slice: Some("s1".into()),
+            registries,
+        };
+        let wire = saved::wire(request).unwrap();
+        let decoded: SavedRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(saved::wire(decoded).unwrap(), wire);
+        assert_eq!(
+            wire["request"]["registries"][0]["observed"]["1"]["0"],
+            "abc"
+        );
+        assert!(inputs().validate(&scope, "s2", None).is_err());
+        let mut other = inputs();
+        other.scope.role = "other".into();
+        assert!(other.validate(&scope, "s1", None).is_err());
+        let mut other = inputs();
+        other.dialect = "sqlite".into();
+        assert!(other.validate(&scope, "s1", None).is_err());
+        let mut missing = inputs();
+        missing.registries.clear();
+        assert!(missing.validate(&scope, "s1", None).is_err());
+        run.slice = Some("s2".into());
+        assert!(inputs().validate(&scope, "s1", Some(&run)).is_err());
+    }
 
     #[test]
     fn owner_request_keeps_current_context_separate_from_reported_context() {

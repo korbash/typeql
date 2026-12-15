@@ -37,6 +37,7 @@ pub(crate) fn is_base_declaration(
         let (formula, value) = fetch.read(&cell)?;
         match formula.operation {
             Operation::Dimension { .. } => return Ok(true),
+            Operation::HistoryBranch(Some(_)) => return Ok(!allow_builtin),
             Operation::NamedValue { .. } | Operation::PreparedFields(_) => {
                 let Some(CellInput::Cell(selected)) = formula.inputs.first() else {
                     return Ok(false);
@@ -263,6 +264,22 @@ impl Evaluator {
                 };
                 static_set(dtype, source)
             }
+            CheckFieldDestination { explicit } => {
+                let (domain, value) = input(0)?;
+                if let Some(history) = crate::history::domain(*domain, fetch)? {
+                    let Some(names) = explicit else {
+                        return Err(
+                            "metric publication requires set_default_namespace or with_fields_in"
+                                .into(),
+                        );
+                    };
+                    if let Some(name) = names.iter().find(|name| history.fields.contains_key(*name))
+                    {
+                        return Err(format!("duplicate prepared history field {name}").into());
+                    }
+                }
+                static_set(set_type(value)?, Some(Source::Input(*domain)))
+            }
             CheckDimensionParent => {
                 let mut constraints = Vec::new();
                 if let Some((parent, _)) = inputs.first() {
@@ -474,6 +491,19 @@ impl Evaluator {
             }
             SourceField { key, unique, .. } => {
                 let (domain_id, domain) = input(0)?;
+                let declared = crate::history::unwrapped(*domain_id, fetch)?;
+                if let Operation::HistoryBranch(label) = fetch.read(&declared)?.0.operation {
+                    if label.is_none() {
+                        return Err("history Deleted branch cannot declare properties".into());
+                    }
+                    if crate::history::structural_role(&key.name) {
+                        return Err(format!(
+                            "history property conflicts with structural role {}",
+                            key.name
+                        )
+                        .into());
+                    }
+                }
                 if !is_base_declaration(*domain_id, false, fetch)? {
                     return Err(invalid_base("declare requires a declared base dimension"));
                 }

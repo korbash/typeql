@@ -9,11 +9,15 @@ pub(super) fn run(
     settings: &Settings,
 ) -> Result<Vec<JobResult>> {
     let d = &plan.definition;
-    history::prepare(db, plan, bound, settings)?;
+    if let Some(contract) = &d.history {
+        states::prepare(db, d, contract, bound)?;
+    } else {
+        history::prepare(db, plan, bound, settings)?;
+    }
     let old = bound
         .previous
         .as_ref()
-        .filter(|_| plan.action != Action::Reset && d.fact.is_none())
+        .filter(|_| plan.action != Action::Reset && d.fact.is_none() && d.history.is_none())
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
     for job in &plan.jobs {
@@ -30,6 +34,9 @@ pub(super) fn run(
             }
             JobRole::Patch { batch } => {
                 let rows = materialize(db, "_tq_stage", sql)?;
+                if let Some(id) = batch.filter(|_| d.history.is_some()) {
+                    states::check_patch(db, d, id)?;
+                }
                 stage(db, d, old, batch.is_some())?;
                 rows
             }
@@ -41,7 +48,7 @@ pub(super) fn run(
             duration_us: Some(start.elapsed().as_micros().try_into()?),
         });
     }
-    if d.input.is_some() {
+    if d.input.is_some() && d.history.is_none() {
         // After composing A -> B -> A the key disappears, even when A is
         // absent or has NULL-valued slots. Every intermediate check already ran.
         let changed = d
@@ -163,6 +170,11 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         "s.is_present=0 AND s.was_present=0".into(),
     ];
     let mut written = vec![];
+    // A snapshot certifies the current frontier. It may add previously
+    // unknown states but cannot replace or remove accepted revisions.
+    if d.history.is_some() {
+        mismatch.push("s.was_present OR NOT s.is_present".into());
+    }
     for slot in &d.slots {
         let name = &slot.name;
         let (before, after, mask, write) = names(name);
@@ -227,7 +239,7 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         return Err("refresh: patch does not match previous state or presence mask".into());
     }
 
-    let conflict = if ingest {
+    let conflict = if ingest && d.history.is_none() {
         let key = keys(
             d,
             |k| {

@@ -21,9 +21,19 @@ impl Graph {
             location: Some(declaration.location.clone()),
         };
         let options = (|| -> Result<_> {
-            let result = self.syntax_cell(
+            let mut result = self.syntax_cell(
                 returns.ok_or("source metric requires a declared result dimension")?,
             )?;
+            let mut key_name = None;
+            let store = &crate::context::current().store;
+            if let Some((key, wrapper)) = Self::field_reference(result, None, &mut store.fetch())? {
+                if let Some(keys) =
+                    Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
+                {
+                    result = Self::wrap_field_type(keys, wrapper)?;
+                    key_name = Some(key);
+                }
+            }
             let mut inverse = false;
             let mut doc = None;
             let mut when = None;
@@ -52,9 +62,9 @@ impl Graph {
                     );
                 }
             }
-            Ok((result, inverse, doc, when))
+            Ok((result, inverse, doc, when, key_name))
         })();
-        let (result, inverse, doc, when) = match options {
+        let (result, inverse, doc, when, key_name) = match options {
             Ok(valid) => valid,
             Err(error) if !error.invalidates_command() => {
                 return self.constructor_error(&site, &declaration.name, error.to_string());
@@ -66,6 +76,7 @@ impl Graph {
         self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
             inputs.extend(when.map(CellInput::Cell));
+            inputs.extend(key_name.map(CellInput::Name));
             Ok(CellFormula {
                 operation: Operation::SourceField {
                     key: key.clone(),
@@ -225,7 +236,24 @@ impl Graph {
             if qualified && namespace.is_none() {
                 return Err("cannot publish through a namespace view".into());
             }
-            let domain = self.syntax_cell(domain)?;
+            let mut domain = self.syntax_cell(domain)?;
+            // Strip a *local* branch descriptor, never a named import. The
+            // latter is the dependency that follows a later alias rebind.
+            if field
+                && matches!(
+                    crate::context::with(|c| c.store.formula(&domain))?.map(|f| f.operation),
+                    Some(Operation::PreparedFields(_))
+                )
+            {
+                let store = &crate::context::current().store;
+                let owner = crate::history::unwrapped(domain, &mut store.fetch())?;
+                if matches!(
+                    store.formula(&owner)?.map(|f| f.operation),
+                    Some(Operation::HistoryBranch(_))
+                ) {
+                    domain = owner;
+                }
+            }
             let failed_domain = self.error_message(&domain)?.is_some();
             let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
             {

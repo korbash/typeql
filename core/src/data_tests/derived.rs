@@ -186,7 +186,15 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         *counts.entry(scan.to_ascii_lowercase()).or_default() += 1;
         let root = rep.domain.cell(store)?;
         let domain = source::for_cell(&root, &mut store.fetch())?;
-        let derived = if domain.is_image()
+        let history = crate::history::domain(root, &mut store.fetch())?;
+        let derived = if let Some(history) = history {
+            match history.kind {
+                crate::history::Kind::History => None,
+                crate::history::Kind::Identity => Some(CheckKind::Image),
+                crate::history::Kind::Current => Some(CheckKind::Current),
+                _ => Some(CheckKind::Subset),
+            }
+        } else if domain.is_image()
             || domain.is_group()
             || (domain.nominal_domain().is_some_and(Type::is_unit_carrier)
                 && requires_unit(store, &root)?)
@@ -250,7 +258,16 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
             }
             sql::compile(store, actual, slot, allowed.clone(), &reference, &previous)
         };
-        record(store, batch, actual, &base, None, kind, compare(None))?;
+        if !matches!(
+            crate::history::domain(
+                actual.representation.domain.cell(store)?,
+                &mut store.fetch()
+            )?
+            .map(|h| h.kind),
+            Some(crate::history::Kind::Identity | crate::history::Kind::Current)
+        ) {
+            record(store, batch, actual, &base, None, kind, compare(None))?;
+        }
         for (index, kind) in &table.measures {
             let equation = &actual.equations[*index];
             let slot = Some((equation.label.as_str(), equation.target));

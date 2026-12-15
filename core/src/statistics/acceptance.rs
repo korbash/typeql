@@ -524,7 +524,7 @@ impl Check {
             )
             && matches!(
                 self.kind,
-                CheckKind::Coverage | CheckKind::Subset | CheckKind::Image
+                CheckKind::Coverage | CheckKind::Subset | CheckKind::Image | CheckKind::Current
             )
     }
 

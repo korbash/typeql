@@ -145,9 +145,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 80; // Compact redb records and numbered fields independent of semantic IDs.
+const SCHEMA_VERSION: u32 = 81; // History recipes, prepared exports and branch field subscriptions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 60; // Resolve saved member reads and validate local dimension parents structurally.
+pub(crate) const SEMANTICS_VERSION: u32 = 61; // Infer history branches, stable key references and current facts.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

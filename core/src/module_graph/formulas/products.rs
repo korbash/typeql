@@ -280,22 +280,10 @@ impl Graph {
         if alternatives.is_empty() {
             return Err("tq.one_of expects a non-empty array of dimensions".into());
         }
-        let mut inputs = alternatives
+        let inputs = alternatives
             .into_iter()
             .map(|input| self.syntax_cell(input).map(crate::storage::CellInput::Cell))
             .collect::<Result<Vec<_>>>()?;
-        inputs.sort_by(|a, b| match (a, b) {
-            (crate::storage::CellInput::Cell(a), crate::storage::CellInput::Cell(b)) => a.cmp(b),
-            _ => std::cmp::Ordering::Equal,
-        });
-        inputs.dedup();
-        self.complete_expression(
-            site,
-            name,
-            CellFormula {
-                operation: Operation::OneOf,
-                inputs,
-            },
-        )
+        self.complete_union(site, name, inputs)
     }
 }

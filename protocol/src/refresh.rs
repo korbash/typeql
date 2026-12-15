@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const VERSION: u32 = 1;
+/// Immutable state deliveries use a separate wire version, including their
+/// schema fingerprints and unordered, typed content hashes.
+pub const HISTORY_VERSION: u32 = 2;
 
 /// Call with deterministic inputs (ordered collections, stable field order).
 pub fn fingerprint(value: &impl Serialize) -> String {
@@ -57,7 +60,8 @@ impl RecoveryRequest {
     /// Validate the original plan against the caller's ID before trusting
     /// its pins, predecessor, definition or receipt. No new discovery.
     pub fn accept(&self, plan: &RefreshPlan, receipt: &RefreshReceipt) -> Result<(), String> {
-        if self.version != VERSION
+        if !(self.version == HISTORY_VERSION
+            || (self.version == VERSION && plan.version == VERSION))
             || self.plan_id != plan.plan_id
             || self.target != plan.request.target
             || Some(&self.scope) != plan.request.scope.as_ref()
@@ -124,11 +128,15 @@ pub struct AccessScope {
 }
 
 mod address;
+mod history;
 pub use address::Address;
+pub use history::{
+    HistoryBatch, HistoryContract, HistoryEvidence, HistoryPart, HistoryRegistry, HistorySchema,
+};
 mod schema;
 pub use schema::{
     InputSchema, SchemaChange, SchemaColumn, SchemaDecision, SchemaField, SchemaPolicy,
-    SchemaProfile, SchemaRef, SchemaRegistry,
+    SchemaProfile, SchemaRef, SchemaRegistry, BATCHES_SUFFIX,
 };
 mod stage;
 pub use stage::Stage;
@@ -183,6 +191,9 @@ pub struct Definition {
     /// When present, this source owns the first arrival time for its facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact: Option<FactContract>,
+    /// State histories have immutable revisions and no operation stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryContract>,
     pub mode: Mode,
     pub every: Option<u64>,
     pub max_lag: Option<u64>,
@@ -351,6 +362,9 @@ impl Definition {
     /// state. After any transitions a legacy source may have acknowledged
     /// a numeric class change without storing it. Never skip a pending delta.
     pub fn accepts_source_baseline(&self, applied: &Self, input: &Interval) -> bool {
+        if self.history.is_some() || applied.history.is_some() {
+            return self.preserves_history(applied);
+        }
         if !self.preserves_facts(applied) {
             return false;
         }
@@ -438,6 +452,8 @@ pub struct Discovery {
     pub intervals: Vec<Interval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schemas: Option<SchemaRegistry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryRegistry>,
     /// Last registry number observed when the executor selected a strict
     /// prefix of a raw input. The tail is outside the pin and the receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -551,6 +567,10 @@ pub struct RefreshPlan {
     pub read_strategy: ReadStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_issue: Option<InputIssue>,
+    /// Static ownership checks that need the executor's current database.
+    /// These are assumptions, not reads or members of the input cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub potential_aliases: Vec<(Address, Address)>,
     pub reads: Vec<Address>,
     /// Subset of reads used only by integrity checks. Covered by the pin,
     /// excluded from value lineage. Slots describe empty managed relations.
@@ -632,6 +652,8 @@ pub struct RefreshReceipt {
     pub completed_at: u64,
     pub counters: Counters,
     pub results: Vec<JobResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryEvidence>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -717,6 +739,6 @@ impl RefreshPlan {
 
 mod acceptance;
 pub use acceptance::release::{ReleaseRequest, ReleaseSnapshot};
-pub use acceptance::{validate_batches, SqliteLineage};
+pub use acceptance::{validate_batches, Lineage};
 #[cfg(test)]
 mod tests;

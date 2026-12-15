@@ -312,6 +312,39 @@ fn namespace_import_does_not_require_a_file_and_mutual_use_is_not_a_loading_cycl
     assert_eq!(modules.len(), 4, "{modules:?}");
 }
 #[test]
+fn history_publications_recover_after_a_save_with_mutual_imports() {
+    let provider = r#"local catalog=tq.namespace('catalog')
+local raw=tq.namespace('states')
+tq.set_default_namespace(catalog)
+tq.use('reports')
+local S=tq.history{id=tq.Integer,revision=tq.Integer}
+local V1=S(1)
+V1:declare('amount',tq.Number)
+local H=tq.one_of{V1,S('deleted')}
+raw.Item=H
+raw.Alias=H
+raw.NamedAlias=raw.Item
+catalog.Item=raw.Item:current()
+"#;
+    let reader = r#"local reports=tq.namespace('reports')
+local Item=tq.use('catalog').Item
+Item:with_namespace(reports).doubled=Item.amount*2
+return Item
+"#;
+    for (first, second) in [("a.lua", "z.lua"), ("z.lua", "a.lua")] {
+        let model = Model::new(&[(first, provider), (second, reader)]);
+        let initial = model.rebuild();
+        assert_eq!(initial["errors"], json!([]), "{initial}");
+        let before = named(&initial, "reports", "doubled");
+        let invalid = model.save(first, &provider.replace("S(1)", "S(0)"));
+        assert_ne!(invalid["errors"], json!([]), "{invalid}");
+        let restored = model.save(first, provider);
+        assert_eq!(restored["errors"], json!([]), "{restored}");
+        assert_eq!(named(&restored, "reports", "doubled"), before);
+    }
+}
+
+#[test]
 fn a_helper_uses_its_definition_file_scope_including_tail_returns() {
     let helper="tq.use('foreign');local helper=tq.namespace('fixture_helper');helper.read=function(x) return x.a end;helper.loc=function() return tq.file_namespace() end";
     let source=format!("{BASE}local foreign=tq.namespace('foreign');(Item):with_namespace(foreign):declare('a',tq.String);tq.use('demo');local helper=tq.use('fixture_helper');Item:with_namespace(ns).answer=helper.read(Item);local loc=helper.loc();Item:with_namespace(loc).saved=Item:with_namespace(ns).answer;Item:with_namespace(ns).caller=Item.a");

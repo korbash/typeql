@@ -487,6 +487,10 @@ impl Walk<'_> {
                 }
                 (im::HashSet::new(), None)
             }
+            Source::Nominal { .. } if super::super::history::derived(formula) => {
+                self.history_population(formula)?;
+                (im::HashSet::new(), None)
+            }
             Source::Read { .. } | Source::Unit | Source::Nominal { .. } | Source::Group { group_key: None, .. } => {
                 (im::HashSet::new(), None)
             }
@@ -498,6 +502,23 @@ impl Walk<'_> {
         }
         self.populations.insert(walked, id);
         Ok(id)
+    }
+
+    fn history_population(&mut self, formula: &CellFormula) -> Result<()> {
+        // A report predicate is evaluated on live keys. Only the
+        // history's own filters may restrict the latest revision.
+        if let Some(current) = super::super::history::current(formula) {
+            let input =
+                self.population(formula, &Source::Input(current.input), &Above::default())?;
+            for field in [current.id, current.revision, current.version] {
+                self.visit(&field, Some(input))?;
+            }
+        } else if let Some(domain) = crate::history::domain(formula.id()?, fetch!(self))? {
+            for branch in domain.variants.into_values() {
+                self.population(formula, &Source::Input(branch), &Above::default())?;
+            }
+        }
+        Ok(())
     }
 
     /// The rows of `id` on which a filter predicate is read: its value
@@ -1049,7 +1070,24 @@ impl Walk<'_> {
         }
         if let Some(record) = self.record(&key)? {
             if let Some(column) = record.index.declared(&field) {
-                self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(column.to_owned()));
+                self.demand
+                    .entry(record.binding.clone())
+                    .or_default()
+                    .wants
+                    .insert(Want::Field(column.to_owned()));
+            } else if matches!(&formula.operation, crate::storage::cell_operation::Operation::HistoryProjection(name) if name == "batch")
+            {
+                for column in ["(history:batch.generation)", "(history:batch.id)"] {
+                    self.demand
+                        .entry(record.binding.clone())
+                        .or_default()
+                        .wants
+                        .insert(Want::Field(column.to_owned()));
+                }
+            }
+        } else {
+            for input in super::super::history::inputs(formula, fetch!(self))? {
+                self.visit(&input, None)?;
             }
         }
         self.promised_subset(formula)

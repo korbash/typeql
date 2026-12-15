@@ -115,6 +115,7 @@ pub(crate) fn metric_name(store: &crate::storage::Store, cell: &CellId) -> Resul
         StaticType::Metric(dtype) => {
             let name = match &formula.operation {
                 Operation::SourceField { key, .. } => key.name.clone(),
+                Operation::HistoryProjection(name) => name.clone(),
                 Operation::Member(member) => member.name.clone().unwrap_or_default(),
                 Operation::NamedValue { .. } | Operation::Formula { .. } => {
                     match formula.inputs.iter().rev().find_map(|input| match input {
@@ -1325,6 +1326,16 @@ impl Graph {
             let result = evaluator.apply_filter_constraints(
                 *cell, requested, result.clone(), &constraints, &mut read_fetch,
             )?;
+            // A constructed key (e.g. id and revision) carries the
+            // restrictions of its inputs even when the filter did not
+            // explicitly construct that tuple.
+            let result = if constraints.has_type_bounds()
+                && matches!(requested, crate::semantic_plan::subject::Term::Tuple(_))
+            {
+                constraints.key_range(requested, result)?
+            } else {
+                result
+            };
             let mut role = None;
             if let (Some(path), Some(domain)) = (projection, domain) {
                 for (column, member) in &members {

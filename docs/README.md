@@ -1,7 +1,7 @@
 # Документация TypeQL
 
 [Запуск и команды SDK](../README.md#commands) · [Настройка Zed](../STARTUP.md) ·
-[Текущий refresh на SQLite](materialization-refresh-guide.md)
+[История сделки в SQLite](materialization-refresh-history.md)
 
 ## Первичные факты
 
@@ -10,15 +10,17 @@
 тип выводятся автоматически. Для всех трёх представлений удобно оставить
 имя `User`. Пространства имён в примере можно свободно переименовать.
 
-| Задача | Выражение в целевой модели |
+| Задача | Выражение |
 |---|---|
 | Увидеть все принятые состояния, включая удаление | `history.User` |
 | Сохранить ссылку на пользователя после удаления | `identity.User = history.User.key:image()` |
 | Показать живых пользователей и их поля | `shop.User = history.User:current()` |
 
-**Статус.** `tq.history` и `:current()` описывают целевой API. Исполняемые
-примеры текущего SDK используют [протокол операций](materialization-refresh.md#действующий-протокол-sdk).
-Выбор Snowflake в Explorer пока не переключает `typeql refresh` на Snowflake.
+В [руководстве SQLite](materialization-refresh-history.md) после каждой
+поставки сравниваем историю, образ ключей и текущий срез с расчётом
+по исходным строкам. Для прежних поставок `_op` и `_seq` см.
+[пример с операциями](materialization-refresh-guide.md) и
+[порядок перехода на ревизии](fact-contracts.md#миграция).
 
 ## Язык и движок
 
@@ -44,6 +46,10 @@
   изменений, публикацию, восстановление и смену определений.
 - [От сделок до итогов](materialization-refresh-example.md) показывает два
   среза и содержит самостоятельный запрос SQLite.
+- [Настройка исполнителя Snowflake](materialization-refresh-snowflake-adapter.md).
+  Для `typeql refresh` выберите `--dialect snowflake`. По умолчанию используется
+  SQLite независимо от настроек Explorer. Сквозная проверка обновлений
+  на настоящем Snowflake остаётся открытой.
 - [План R1–R9](materialization-refresh-plan.md) и [задание по Snowflake](materialization-refresh-snowflake.md)
   задают порядок реализации и критерии приёмки.
 - [Оценка объёма](materialization-refresh-volume.md) и [замеры](materialization-refresh-benchmarks.md)

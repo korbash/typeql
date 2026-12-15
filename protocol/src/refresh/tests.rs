@@ -2,6 +2,8 @@ use super::*;
 
 mod candidates;
 mod facts;
+mod history;
+mod profiles;
 mod schemas;
 
 fn address(name: &str) -> Address {
@@ -26,6 +28,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         policy: "all".into(),
     };
     let definition = Definition {
+        history: None,
         target: "dwh.Deals".into(),
         refresh_semantics: None,
         fact: None,
@@ -64,6 +67,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         definition: definition.clone(),
         read_strategy: ReadStrategy::Automatic,
         input_issue: None,
+        potential_aliases: vec![],
         reads: vec![address("raw"), address("fk")],
         check_reads: vec![(address("fk"), definition.slots.clone())],
         check_definitions: vec![],
@@ -80,6 +84,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     };
     plan.seal();
     let discovery = Discovery {
+        history: None,
         version: VERSION,
         schemas: None,
         available_through: None,
@@ -133,6 +138,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     ];
     plan.seal();
     let receipt = RefreshReceipt {
+        history: None,
         version: VERSION,
         plan_id: plan.plan_id.clone(),
         scope,
@@ -616,9 +622,16 @@ fn rejects_disagreeing_common_ancestors_and_cycles() {
     });
     intervals.push(other);
     p.seal();
+    // An ordinary direct read cannot reproduce a different publication's
+    // order-sensitive SQLite observation, even at the same position.
+    assert!(p.validate().is_err());
+    p.request.discovery.as_mut().unwrap().intervals[1].publications[0].order_independent = true;
+    p.seal();
     p.validate().unwrap();
     for ancestor in [position("raw", 2), position("Deals", 1)] {
-        p.request.discovery.as_mut().unwrap().intervals[1].ancestors = vec![ancestor];
+        let other = &mut p.request.discovery.as_mut().unwrap().intervals[1];
+        other.ancestors = vec![ancestor];
+        other.publications[0].positions = other.ancestors.clone();
         p.seal();
         assert!(p.validate().is_err());
     }
@@ -951,6 +964,7 @@ fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
         derived("Slow", &old),
     ];
     let request = ReleaseRequest {
+        dialect: "sqlite".into(),
         version: VERSION,
         compiler: "engine".into(),
         build: "build".into(),
@@ -1199,11 +1213,17 @@ fn ordinary_scan_order_is_shared_only_by_one_observation() {
     let m = reader("M", false);
     let n = reader("N", false);
     let stable = reader("N", true);
-    let accepts =
-        |inputs: &[Interval]| SqliteLineage::default().compatible(&address("T"), inputs, None);
+    let accepts = |inputs: &[Interval]| {
+        Lineage::new(SchemaProfile::Sqlite).compatible(&address("T"), inputs, None)
+    };
     assert!(accepts(std::slice::from_ref(&m)));
     assert!(!accepts(&[m.clone(), ordinary.clone()]));
     assert!(accepts(&[stable.clone(), ordinary.clone()]));
+    assert!(Lineage::new(SchemaProfile::Snowflake).compatible(
+        &address("T"),
+        &[m.clone(), n.clone()],
+        None
+    ));
     assert!(!accepts(&[m.clone(), n]));
     assert!(accepts(&[m.clone(), stable.clone()]));
 
@@ -1219,7 +1239,11 @@ fn ordinary_scan_order_is_shared_only_by_one_observation() {
     let mut managed_alias = ordinary.clone();
     managed_alias.to.address = address("m");
     assert!(!accepts(&[m.clone(), managed_alias]));
-    assert!(!SqliteLineage::default().compatible(&address("RAW"), std::slice::from_ref(&m), None));
+    assert!(!Lineage::new(SchemaProfile::Sqlite).compatible(
+        &address("RAW"),
+        std::slice::from_ref(&m),
+        None
+    ));
 
     // Two distinct parents may use exactly the same observation of U.
     let via_m = |name: &str| {
@@ -1233,7 +1257,7 @@ fn ordinary_scan_order_is_shared_only_by_one_observation() {
 
     // A verification report can combine several individually valid
     // endpoints. Apply the same rule across the whole destination cut.
-    let mut counters = SqliteLineage::default();
+    let mut counters = Lineage::new(SchemaProfile::Sqlite);
     let (_, mut receipt) = ingest();
     receipt.definition = m.definition.clone().unwrap();
     receipt.publication = m.to.clone();
@@ -1259,6 +1283,7 @@ fn release_requires_evidence_for_shared_ordinary_reads() {
     t.publication = position("T", 1);
     t.positions.push(m.publication.clone());
     let request = ReleaseRequest {
+        dialect: "sqlite".into(),
         version: VERSION,
         compiler: "engine".into(),
         build: "build".into(),

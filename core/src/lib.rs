@@ -539,6 +539,7 @@ impl Engine {
 
 pub mod data_tests;
 mod dimensions;
+pub(crate) mod history;
 use typeql_protocol::inputs;
 mod invertibility;
 mod membership;

@@ -215,6 +215,7 @@ struct Chain<'a> {
     report: VerificationReport,
     receipts: BTreeMap<String, RefreshReceipt>,
     comparisons: BTreeMap<String, String>,
+    publication_profile: Option<typeql_protocol::refresh::SchemaProfile>,
 }
 
 impl<'a> Chain<'a> {
@@ -237,6 +238,7 @@ impl<'a> Chain<'a> {
             },
             receipts: BTreeMap::new(),
             comparisons: BTreeMap::new(),
+            publication_profile: None,
         })
     }
 
@@ -380,6 +382,7 @@ impl<'a> Chain<'a> {
         // A Verify changes the published receipt even when the version stays
         // fixed. Never bridge a missing receipt by matching version and size.
         self.receipts.extend(counters.receipts);
+        self.publication_profile = counters.profile.or(self.publication_profile);
         self.comparisons = plan
             .interval
             .inputs

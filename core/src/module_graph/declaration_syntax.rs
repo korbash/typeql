@@ -143,6 +143,14 @@ fn mutation(column: &str, value: &LuaArgument) -> Result<Mutation> {
     Ok(Mutation::Graph(graph))
 }
 
+pub(super) fn legacy_changes_option(storage: &LuaArgument) -> Option<String> {
+    let changes = option(storage.entries()?, "changes")?.entries()?;
+    ["allow_delete", "mutable"]
+        .into_iter()
+        .find(|key| option(changes, key).is_some())
+        .map(str::to_owned)
+}
+
 fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
     match (option(storage, "changes"), option(storage, "refresh")) {
         (None, None) => Ok(Fill::Unmanaged),

@@ -10,6 +10,7 @@ impl Evaluator {
     ) -> Result<Completed> {
         let mut dtype = Type::empty();
         let mut sources = Vec::new();
+        let mut has_branch = false;
         for input in &formula.inputs {
             let CellInput::Cell(id) = input else { continue };
             let (f, value) = fetch.read(id)?;
@@ -17,6 +18,11 @@ impl Evaluator {
             if let Value::Error(cause) = value.value {
                 return Completed::new(Value::Error(cause), StaticType::Error);
             }
+            let owner = crate::history::unwrapped(*id, fetch)?;
+            has_branch |= matches!(
+                fetch.cell(&owner)?.formula.operation,
+                Operation::HistoryBranch(_)
+            );
             let (key, source) = if let StaticType::Set(part) = &value.r#type {
                 (part.clone(), Source::Input(id.clone()))
             } else if matches!(value.r#type, StaticType::Metric(_)) {
@@ -44,6 +50,9 @@ impl Evaluator {
             };
             dtype = dtype.union(&key)?;
             sources.push(source);
+        }
+        if has_branch {
+            return Err("history one_of requires declared branches of one family".into());
         }
         if sources.is_empty() {
             return Err("one_of expects dimensions".into());

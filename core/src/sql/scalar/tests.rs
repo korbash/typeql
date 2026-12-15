@@ -16,6 +16,7 @@ fn snowflake_input_types_match_the_sql_printer() {
         ("time", Time),
         ("variant", Variant),
     ] {
+        assert_eq!(physical.slot_type(), slot);
         assert_eq!(SchemaProfile::snowflake_type(slot), Some(physical.name()));
     }
 }

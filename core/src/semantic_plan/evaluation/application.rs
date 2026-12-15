@@ -435,6 +435,9 @@ impl Evaluator {
         );
         let mut dynamic = !covered
             && (resolved.dynamic(false) || keyed_group && !plan.properties.nullable);
+        if dynamic && crate::history::total_key_image(&metric_domain, &resolved, fetch)? {
+            dynamic = false;
+        }
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
             if let (Some(domain), Some(receiver)) = (
                 Domain::metric_cell(selected_id, fetch)?,

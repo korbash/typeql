@@ -203,11 +203,16 @@ pub(crate) fn compile_test(
                 scope.constrain(&mut ctes, &mut query)?;
             }
             let roles = output_roles(&mut planner);
-            let sql = super::super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?
-                .print()?;
+            let plan = super::super::relation::normalize_for(
+                &ctes,
+                &query,
+                &roles,
+                &planner.layouts,
+                context.request.dialect,
+            )?;
             Ok(CompiledQuery {
-                dialect: "snowflake".into(),
-                sql,
+                dialect: plan.dialect().as_str().into(),
+                sql: plan.print()?,
                 parameters: std::mem::take(&mut planner.parameters),
                 result_columns,
                 materializations: Vec::new(),
@@ -226,7 +231,10 @@ fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
             scope: None,
             links: Default::default(),
             binding: "an_alias".into(),
-            scan: ReadConstraint::Pinned("dwh.entries".into()),
+            scan: ReadConstraint::Pinned(
+                "dwh.entries".into(),
+                typeql_protocol::refresh::SchemaProfile::Snowflake,
+            ),
             columns: BTreeMap::new(),
             null_keys: true,
         };

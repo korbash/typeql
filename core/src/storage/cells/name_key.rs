@@ -126,6 +126,8 @@ pub enum ProjectName {
         /// points directly at the read. A case owns paths into its arms.
         member_path: Option<MemberPath>,
     },
+    /// Range subscription to declarations on one exact branch domain.
+    BranchFields(CellId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -291,7 +293,11 @@ impl NameKey {
             }
             _ => (None, None),
         };
-        members.into_iter().chain(family)
+        let fields = self
+            .domain()
+            .copied()
+            .map(|domain| Self::Project(ProjectName::BranchFields(domain)));
+        members.into_iter().chain(family).chain(fields)
     }
 
     pub(super) fn namespace_prefix(namespace: &NameNamespace) -> Vec<u8> {
@@ -455,6 +461,7 @@ impl std::fmt::Display for NameKey {
                 ProjectName::MemberRead { path, .. } => write!(f, "member read in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
+                ProjectName::BranchFields(_) => write!(f, "history branch properties"),
                 ProjectName::Parked { module, key } => {
                     write!(f, "{key} published by module {module}")
                 }

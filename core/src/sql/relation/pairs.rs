@@ -26,7 +26,7 @@ fn on_conditions(mut select: Select) -> Select {
     let name = |from: &From| match (&from.alias, &from.relation) {
         (Some(alias), _) => Some(alias.clone()),
         (None, RelationRef::Cte(name) | RelationRef::Table(name)) => Some(name.clone()),
-        (None, RelationRef::Flatten(_)) => None,
+        (None, RelationRef::Batches(_) | RelationRef::Flatten(_)) => None,
     };
     let positions = select.from.iter().map(|from| (from, 0))
         .chain(select.joins.iter().enumerate().map(|(index, join)| (join.target(), index + 1)))

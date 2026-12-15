@@ -19,11 +19,13 @@ use std::collections::BTreeMap;
 use typeql_protocol::refresh::{Batch, BatchKind, Definition, Job, JobRole, Stage};
 
 mod checks;
+mod history;
 mod reset;
 mod steps;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use history::{history_ingest, validate_history};
 use reset::Previous;
 
 pub(crate) fn ingest(
@@ -177,6 +179,17 @@ impl<'a> Schema<'a> {
             dialect,
         )?;
         let rows = TestRelation::new(store, binding, representation)?;
+        if definition.history.is_some() {
+            // History checks compare copies by their resolved projection
+            // paths, including the complete role path of a foreign key.
+            schema.source = Some(Source {
+                store,
+                rows,
+                definition,
+                duplicates: Vec::new(),
+            });
+            return Ok(schema);
+        }
         // Compare the right sides themselves. A row key's storage
         // fingerprint also includes its role in the physical key.
         let mut fetch = store.fetch();

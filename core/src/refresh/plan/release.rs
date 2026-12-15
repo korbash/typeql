@@ -1,8 +1,10 @@
 //! Explicit preflight of a closed consumer snapshot. Use the actual applied
 //! recipes, even if a new plan would choose different intermediates today.
-use super::{address, migration, Fill, PublishedModel, Result, Tables};
+use super::{migration, Fill, PublishedModel, Result, Tables};
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{AccessScope, ReleaseRequest, ReleaseSnapshot, VERSION};
+use typeql_protocol::refresh::{
+    AccessScope, ReleaseRequest, ReleaseSnapshot, SchemaProfile, VERSION,
+};
 
 impl PublishedModel {
     /// Before inspection enumerate the managed tables. Afterwards repeat
@@ -10,24 +12,18 @@ impl PublishedModel {
     pub fn refresh_release(
         &self,
         scope: AccessScope,
+        dialect: String,
         snapshot: Option<&ReleaseSnapshot>,
     ) -> Result<ReleaseRequest> {
         self.with_reader(|store| {
-            let tables = Tables::collect(store, None)?;
+            let profile = SchemaProfile::try_from(dialect.as_str())?;
+            let tables = Tables::collect(store, None, profile)?;
             let mut targets = BTreeMap::new();
-            let mut writers = BTreeMap::new();
             let mut ordinary = BTreeSet::new();
-            let mut scans = BTreeMap::new();
             for table in tables.publications() {
                 crate::interrupt::check()?;
                 let a = &table.address;
-                if scans.insert(address(a), a).is_some_and(|other| other != a) {
-                    return Err("refresh: ambiguous physical table address".into());
-                }
                 if !matches!(table.representation.fill, Fill::Unmanaged) {
-                    if writers.insert(a.sqlite_key(), table).is_some() {
-                        return Err("refresh: ambiguous SQLite writer address".into());
-                    }
                     targets.insert(table.representation.name.clone(), a.clone());
                 }
             }
@@ -35,15 +31,16 @@ impl PublishedModel {
                 .publications()
                 .filter(|t| matches!(t.representation.fill, Fill::Unmanaged))
             {
-                if let Some(writer) = writers.get(&alias.address.sqlite_key()) {
+                if let Some(writer) = tables.physical_writer(&alias.address) {
                     // Any published column may be selected by future queries.
-                    alias.checked_read_columns(store, writer, None, "sqlite")?;
+                    alias.checked_read_columns(store, writer, None, &dialect)?;
                 } else {
                     ordinary.insert(alias.address.clone());
                 }
             }
             let request = ReleaseRequest {
                 version: VERSION,
+                dialect,
                 compiler: crate::ENGINE_HASH.into(),
                 build: store.saved_build()?,
                 scope,
@@ -63,7 +60,7 @@ impl PublishedModel {
                 for applied in publications.values() {
                     crate::interrupt::check()?;
                     if let Some((_, reason)) =
-                        tables.check_publication(store, applied, &publications, "sqlite")?
+                        tables.check_publication(store, applied, &publications, &request.dialect)?
                     {
                         return Err(reason.into());
                     }

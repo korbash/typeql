@@ -354,6 +354,7 @@ pub(crate) mod crosschecks;
 pub(crate) mod derived;
 mod equations;
 pub(crate) mod fact_predicate;
+pub(crate) mod history;
 pub(in crate::sql) mod integrity;
 pub(crate) mod scope;
 
@@ -410,7 +411,10 @@ fn rows_with_carriers<'c, 's>(
         let carrier = if matches!(source, RowSource::Incoming)
             && PhysicalType::logical(declared)? == PhysicalType::Int
         {
-            store.sdk_types().require("Integer")?.union(&Type::builtin(BuiltinKind::Null))?
+            store
+                .sdk_types()
+                .require("Integer")?
+                .union(&Type::builtin(BuiltinKind::Null))?
         } else {
             untrusted_type(declared)?.0
         };

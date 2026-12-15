@@ -168,6 +168,10 @@ pub(super) fn writer(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result
     }
     if matches!(formula.inputs.get(2), Some(CellInput::Name(_))) {
         if formula.inputs.get(3) != Some(&CellInput::Cell(candidate)) {
+            let (domain, _) = input(formula, 1, fetch)?;
+            if crate::history::domain(domain, fetch)?.is_some() {
+                return Err("changes requires a single writer for each history family, use refresh to store another copy".into());
+            }
             return Err("changes requires a single source of ingested_at for each fact root, use refresh to store another copy".into());
         }
         return Ok(checked);
@@ -198,6 +202,7 @@ pub(super) fn representation(
         unused,
         optional,
         fill,
+        legacy_option,
         ..
     } = &formula.operation
     else {
@@ -403,6 +408,13 @@ pub(super) fn representation(
         &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
             Ok(fetch.read(cell)?.0)
         })?;
+    let history_key = crate::storage::bindings::history::validate(
+        domain_cell,
+        members,
+        fill,
+        legacy_option.as_deref(),
+        fetch,
+    )?;
     // Every table representation has a row key (semantics §5.4).
     let row_key = crate::storage::bindings::infer_row_key(
         table.as_deref(),
@@ -420,6 +432,10 @@ pub(super) fn representation(
             return Err("managed table requires at least one short binding".into());
         }
         row_key.validate_managed()?;
+    }
+    if let Some(expected) = history_key {
+        crate::storage::bindings::history::validate_key(&expected, &row_key)?;
+    } else if !fill.unmanaged() {
         if let crate::refresh::Fill::Changes(changes) = fill {
             if let Some(part) = row_key
                 .parts

@@ -936,6 +936,26 @@ impl Type {
         Self::join_parts(retained)
     }
 
+    /// Non-null alternatives with all role correlations intact. In contrast
+    /// to product_layout, each rectangle is a separate membership test.
+    pub(crate) fn product_components(
+        &self,
+        null: &Self,
+    ) -> Result<Option<Vec<Vec<Component<Self>>>>> {
+        let Some(products) = self.product_alternatives(null)? else {
+            return Ok(None);
+        };
+        let mut components = Vec::new();
+        for (shape, rectangles) in products {
+            components.extend(
+                rectangles
+                    .into_iter()
+                    .map(|rectangle| rectangle.components(shape)),
+            );
+        }
+        Ok(Some(components))
+    }
+
     fn product_alternatives<'a>(&'a self, null: &Self) -> Result<Option<Vec<ProductTerm<'a>>>> {
         let mut products = Vec::new();
         let non_product = self.any_term(|positive, negative| {
@@ -1585,7 +1605,10 @@ impl Type {
             _ => {}
         }
         if matches!(self.carrier(), Self::Base(_)) && matches!(other.carrier(), Self::Base(_)) {
-            return Ok(self.carrier() != other.carrier());
+            return Ok(self.carrier() != other.carrier()
+                || self != other
+                    && crate::history::is_branch_type(self)
+                    && crate::history::is_branch_type(other));
         }
         self.intersection(other)?.is_empty()
     }
@@ -1691,12 +1714,20 @@ fn role_index(fields: &[Component<Type>], name: &str) -> Option<usize> {
 }
 
 impl Rectangle {
+    fn components(self, shape: ProductShape<'_>) -> Vec<Component<Type>> {
+        shape
+            .fields
+            .iter()
+            .zip(self.0)
+            .map(|(field, dtype)| Component {
+                name: field.name.clone(),
+                dtype,
+            })
+            .collect()
+    }
+
     fn rebuild(self, shape: ProductShape<'_>) -> Type {
-        let fields = shape.fields.iter().zip(self.0).map(|(field, dtype)| Component {
-            name: field.name.clone(),
-            dtype,
-        }).collect();
-        Type::product_from_roles(fields)
+        Type::product_from_roles(self.components(shape))
     }
 }
 
@@ -1817,8 +1848,16 @@ fn disjoint_axes(left: &[Type], right: &[&Type]) -> Result<bool> {
 
 fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
     let mut atom = None;
+    let mut branch = None;
     let mut literal: Option<(&Type, &Datum)> = None;
     for dtype in positive.iter().copied() {
+        // A state has exactly one payload, including the empty Deleted payload.
+        if crate::history::is_branch_type(dtype) {
+            if branch.is_some_and(|previous| previous != dtype) {
+                return Ok(false);
+            }
+            branch = Some(dtype);
+        }
         if dtype.refinement_parent().is_some() {
             continue;
         }

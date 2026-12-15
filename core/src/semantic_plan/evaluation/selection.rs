@@ -248,6 +248,11 @@ impl Evaluator {
             return self.select_import_options(formula, import, name, fetch);
         }
         let mut base = formula.clone();
+        if let (Operation::Current, Some(CellInput::Cell(receiver))) =
+            (&base.operation, base.inputs.first())
+        {
+            base = crate::history::current(*receiver, &mut fetch)?;
+        }
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {
                 if let Some(domain) = Domain::dimension_cell(domain, &mut fetch)? {

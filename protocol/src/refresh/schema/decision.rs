@@ -91,6 +91,13 @@ impl Definition {
         discovery: &Discovery,
         dialect: &str,
     ) -> Result<Vec<SchemaChange>, String> {
+        if self.history.is_some() {
+            return self.history_changes(discovery, SchemaProfile::try_from(dialect)?);
+        }
+        require(
+            discovery.history.is_none(),
+            "unexpected history registry on a v1 plan",
+        )?;
         let Some((profile, registry, raw)) = self.schema_registry(discovery, dialect)? else {
             return Ok(vec![]);
         };
@@ -165,6 +172,7 @@ impl Definition {
                 ),
             };
             changes.push(SchemaChange {
+                version: None,
                 id,
                 from,
                 batch_id: batch.batch_id,
@@ -186,7 +194,7 @@ fn reference(batch: &Batch) -> Result<SchemaRef, String> {
     })
 }
 
-fn differences(old: &InputSchema, new: &InputSchema) -> Vec<String> {
+pub(super) fn differences(old: &InputSchema, new: &InputSchema) -> Vec<String> {
     let mut result = Vec::new();
     if old.address != new.address {
         result.push(format!(

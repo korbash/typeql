@@ -1,4 +1,4 @@
-//! Untimed replay of the actual BUYER_TOTALS jobs. All amounts in these
+//! Untimed replay of derived jobs. All amounts in these
 //! fixtures are small exact integers, even when SQLite stores them as REAL.
 use super::{number, Result};
 use rusqlite::{
@@ -88,9 +88,58 @@ fn stage(raw: &Path, base: &Path) -> Result<Connection> {
 
 pub(super) fn observe(raw: &Path, base: &Path, plan: &Value, target: &mut Value) -> Result<()> {
     let db = stage(raw, base)?;
+    observe_jobs(&db, plan, target)
+}
+
+// Before the branch, history already contains both batches but DEALS and
+// BUYER_TOTALS still hold their initial states. All new pairs have batch 2.
+pub(super) fn observe_history(
+    base: &Path,
+    managed: &Path,
+    plan: &Value,
+    target: &mut Value,
+) -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute(
+        "ATTACH ? AS initial",
+        [base.to_str().ok_or("initial path")?],
+    )?;
+    db.execute("ATTACH ? AS dwh", [managed.to_str().ok_or("managed path")?])?;
+    let input = |table: &str| Address {
+        database: "dwh".into(),
+        table: table.into(),
+    };
+    let users = input("USER_HISTORY");
+    let states = input("DEAL_HISTORY");
+    let deals = input("DEALS");
+    let old = match plan["definition"]["address"]["table"].as_str() {
+        Some("DEALS") => "ID, VERSION, BUYER_ID, AMOUNT, STATUS FROM initial.DEALS",
+        Some("BUYER_TOTALS") => "BUYER_ID, TOTAL, DEALS FROM initial.BUYER_TOTALS",
+        _ => return Err("unexpected derived table".into()),
+    };
+    db.execute_batch(&format!(
+        "CREATE TEMP VIEW {} AS SELECT {old};
+         CREATE TEMP VIEW {} AS SELECT * FROM initial.USER_HISTORY;
+         CREATE TEMP TABLE {} (ID, REV);
+         CREATE TEMP VIEW {} AS SELECT * FROM initial.DEAL_HISTORY WHERE BATCH_ID = 1;
+         CREATE TEMP TABLE {} AS SELECT ID, REV FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;
+         CREATE TEMP VIEW {} AS SELECT * FROM initial.DEALS;
+         CREATE TEMP TABLE {} AS SELECT ID FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;",
+        Stage::Old.name(),
+        Stage::Before(&users).name(),
+        Stage::Changed(&users).name(),
+        Stage::Before(&states).name(),
+        Stage::Changed(&states).name(),
+        Stage::Before(&deals).name(),
+        Stage::Changed(&deals).name(),
+    ))?;
+    observe_jobs(&db, plan, target)
+}
+
+fn observe_jobs(db: &Connection, plan: &Value, target: &mut Value) -> Result<()> {
     let jobs: Vec<Job> = serde_json::from_value(plan["jobs"].clone())?;
     let reports = target["jobs"].as_array_mut().ok_or("missing job report")?;
-    let (sums, counts) = replay(&db, &jobs, reports)?;
+    let (sums, counts) = replay(db, &jobs, reports)?;
     target["group_members"] = json!(sums);
     target["count_steps"] = json!(counts);
     Ok(())
@@ -126,7 +175,14 @@ fn replay(db: &Connection, jobs: &[Job], reports: &mut [Value]) -> Result<(i64, 
         let candidate = matches!(job.role, JobRole::Candidates { .. });
         let sql = if let JobRole::Candidates { slot } = &job.role {
             let name = Stage::Candidates(slot.as_deref()).name();
-            db.execute(&format!("CREATE TEMP TABLE {name}(BUYER_ID)"), [])?;
+            let columns = db
+                .prepare(&job.sql)?
+                .column_names()
+                .iter()
+                .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            db.execute(&format!("CREATE TEMP TABLE {name}({columns})"), [])?;
             format!("INSERT INTO temp.{name} {}", job.sql)
         } else {
             job.sql.clone()
@@ -176,7 +232,7 @@ fn same_output_size_does_not_hide_unnecessary_aggregation() -> Result<()> {
                 role: JobRole::Candidates {
                     slot: Some("TOTAL".into()),
                 },
-                sql: "SELECT 1".into(),
+                sql: "SELECT 1 AS BUYER_ID".into(),
             },
             Job {
                 id: "patch".into(),

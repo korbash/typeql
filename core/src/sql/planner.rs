@@ -21,6 +21,7 @@ mod data_tests;
 pub(super) use data_tests::{compile_test, row_scalars, Untrusted, Wrap};
 mod display;
 mod guard;
+mod history;
 mod lookups;
 mod parts;
 mod pipeline;
@@ -413,7 +414,13 @@ fn plan(
     );
     let roles = output_roles(&mut planner);
     Ok(reuse::Plan {
-        relation: super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?,
+        relation: super::relation::normalize_for(
+            &ctes,
+            &query,
+            &roles,
+            &planner.layouts,
+            attempt.request.dialect,
+        )?,
         parameters: std::mem::take(&mut planner.parameters),
         result_columns,
         materializations: decisions.explained.clone(),

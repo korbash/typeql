@@ -324,6 +324,21 @@ pub(crate) enum SdkOperator {
         unit: String,
         value: LuaArgument,
     },
+    HistoryFamily {
+        namespace: Option<String>,
+        object: Option<String>,
+        options: LuaArgument,
+        argument_count: usize,
+    },
+    HistoryBranch {
+        family: DimensionInput,
+        label: LuaArgument,
+        argument_count: usize,
+    },
+    Current {
+        receiver: DimensionInput,
+        argument_count: usize,
+    },
     OneOf {
         alternatives: LuaArgument,
     },
@@ -405,6 +420,9 @@ impl SdkOperator {
             Self::Literal { .. } => "literal",
             Self::Value { .. } => "value",
             Self::Duration { .. } => "duration",
+            Self::HistoryFamily { .. } => "history",
+            Self::HistoryBranch { .. } => "history branch",
+            Self::Current { .. } => "current",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
             Self::PositionalProduct { .. } => "product",

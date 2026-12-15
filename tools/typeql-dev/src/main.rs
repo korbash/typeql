@@ -6,6 +6,7 @@ mod gate;
 mod metrics;
 mod sdk_store;
 mod snowflake;
+mod snowflake_refresh;
 use command::{cargo_environment, run};
 use std::{
     env, fs,
@@ -41,18 +42,20 @@ fn cargo_command(sdk: &Path, project: &str, operation: &str) -> Command {
 fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
+// Cargo target and installed name. Build, stage and verify the same set.
+const RELEASE_BINARIES: [(&str, &str); 3] = [
+    ("typeql-lsp", "typeql"),
+    ("typeql-check", "typeql-check"),
+    ("typeql-refresh-snowflake", "typeql-refresh-snowflake"),
+];
+
 fn build(sdk: &Path, release: bool) -> Result<()> {
     let mut build = cargo_command(sdk, "app", "build");
     if release {
-        build.args([
-            "--release",
-            "--features",
-            "sql-check",
-            "--bin",
-            "typeql-lsp",
-            "--bin",
-            "typeql-check",
-        ]);
+        build.args(["--release", "--features", "sql-check"]);
+        for (target, _) in RELEASE_BINARIES {
+            build.args(["--bin", target]);
+        }
         if let Some(revision) = [
             sdk_store::STAGE_REVISION,
             "TYPEQL_SOURCE_REVISION",
@@ -71,17 +74,13 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
     }
     run(&mut build)?;
     if release {
-        copy(
-            &sdk.join(server("release")),
-            &sdk.join(format!("bin/typeql{}", env::consts::EXE_SUFFIX)),
-        )?;
-        copy(
-            &sdk.join(format!(
-                "app/target/release/typeql-check{}",
-                env::consts::EXE_SUFFIX
-            )),
-            &sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX)),
-        )?;
+        let exe = env::consts::EXE_SUFFIX;
+        for (target, installed) in RELEASE_BINARIES {
+            copy(
+                &sdk.join(format!("app/target/release/{target}{exe}")),
+                &sdk.join(format!("bin/{installed}{exe}")),
+            )?;
+        }
     }
     Ok(())
 }
@@ -162,7 +161,8 @@ fn main() -> ExitCode {
             Some("cache") => cache::prune(sdk).map_err(Into::into),
             Some("sdk") => sdk_store::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
             Some("snowflake") => snowflake::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
-            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|sdk|cache|metrics|snowflake".into()),
+            Some("snowflake-refresh") => snowflake_refresh::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
+            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|sdk|cache|metrics|snowflake|snowflake-refresh".into()),
         }
     })();
     match result {
@@ -254,20 +254,7 @@ fn package_files(sdk: &Path, item: &str) -> Result<Vec<PathBuf>> {
 fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
     let package = RuntimeManifest::new(sdk, revision)?;
     let digest = package.digest();
-    for name in ["typeql", "typeql-check"] {
-        let binary = sdk.join(format!("bin/{name}{}", env::consts::EXE_SUFFIX));
-        for (flag, expected) in [("--sdk-revision", revision), ("--sdk-checksums", &digest)] {
-            let output = Command::new(&binary).arg(flag).output()?;
-            if !output.status.success()
-                || String::from_utf8_lossy(&output.stdout).trim() != expected
-            {
-                return Err(format!(
-                    "SDK {name} was not built for package revision {revision} ({flag})"
-                )
-                .into());
-            }
-        }
-    }
+    verify_binaries(sdk, revision, &digest)?;
     fs::create_dir_all(dest)?;
     for item in RUNTIME_TREES.into_iter().chain([
         "bin",
@@ -280,6 +267,24 @@ fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
     }
     fs::write(dest.join("sdk.json"), package.metadata)?;
     fs::write(dest.join("checksums.json"), package.checksums)?;
+    Ok(())
+}
+
+fn verify_binaries(sdk: &Path, revision: &str, digest: &str) -> Result<()> {
+    for (_, name) in RELEASE_BINARIES {
+        let binary = sdk.join(format!("bin/{name}{}", env::consts::EXE_SUFFIX));
+        for (flag, expected) in [("--sdk-revision", revision), ("--sdk-checksums", digest)] {
+            let output = Command::new(&binary).arg(flag).output()?;
+            if !output.status.success()
+                || String::from_utf8_lossy(&output.stdout).trim() != expected
+            {
+                return Err(format!(
+                    "SDK {name} was not built for package revision {revision} ({flag})"
+                )
+                .into());
+            }
+        }
+    }
     Ok(())
 }
 

@@ -7,6 +7,7 @@ use typeql_core::read_model::{DisplayRequest, DisplayTarget, ExplorerRequest};
 mod automatic_storage;
 mod cost_selection;
 mod handle_lifetime;
+mod history;
 mod projections;
 mod quick_evaluation;
 mod returned_views;

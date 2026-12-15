@@ -335,6 +335,7 @@ mod tests {
                 optional: false,
                 max_lag: rep.max_lag,
                 fill: rep.fill,
+                legacy_option: None,
             };
             let row = encode(&operation).unwrap();
             for key in [

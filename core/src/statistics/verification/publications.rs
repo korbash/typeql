@@ -1,7 +1,7 @@
 //! A receipt is evidence of normalized before/after presence. The size of an
 //! input batch, the number of groups and the count of modified slots are not.
 use super::*;
-use typeql_protocol::refresh::{Action, BatchKind, JobRole};
+use typeql_protocol::refresh::{Action, BatchKind, JobRole, Lineage, SchemaProfile};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TransitionReport {
@@ -21,6 +21,7 @@ pub enum TransitionCheck {
     AllSteps,
     Reachability,
     Breaking,
+    States,
 }
 
 #[derive(Default)]
@@ -28,8 +29,9 @@ pub(super) struct Counters {
     pub(super) receipts: BTreeMap<String, RefreshReceipt>,
     pub(super) transitions: Vec<TransitionReport>,
     // Compare paths through any common ancestor at the destination slice.
-    ancestors: BTreeMap<Address, Position>,
-    sqlite: typeql_protocol::refresh::SqliteLineage,
+    ancestors: BTreeMap<String, Position>,
+    lineage: Option<Lineage>,
+    pub(super) profile: Option<SchemaProfile>,
     counts: BTreeMap<ObservationKey, u64>,
     pub(super) observations: Vec<Measurement>,
     completed_at: u64,
@@ -44,6 +46,26 @@ impl Counters {
         interval: &VerificationInterval,
     ) -> Result<()> {
         let first = &publications.from;
+        let dialect = publications
+            .entries
+            .first()
+            .ok_or_else(|| missing("empty publication chain"))?
+            .plan
+            .request
+            .dialect
+            .as_str();
+        let profile = SchemaProfile::try_from(dialect)
+            .map_err(|_| missing("unknown verification profile"))?;
+        if previous
+            .publication_profile
+            .or(self.profile)
+            .is_some_and(|p| p != profile)
+        {
+            return Err(missing(
+                "publication profile changed within verification chain",
+            ));
+        }
+        self.profile = Some(profile);
         if first.generation.trim().is_empty()
             || first.version == 0
             || address(&first.address.database, &first.address.table) != name
@@ -82,7 +104,10 @@ impl Counters {
                 .discovery
                 .as_ref()
                 .ok_or_else(|| missing("unbound publication"))?;
-            last_inputs = (plan.request.dialect == "sqlite").then_some(&discovery.intervals);
+            if plan.request.dialect != dialect {
+                return Err(missing("publication uses a different verification profile"));
+            }
+            last_inputs = Some(&discovery.intervals);
             let before = discovery
                 .previous
                 .as_ref()
@@ -102,6 +127,9 @@ impl Counters {
                 return Err(missing("discontinuous or incompatible publication"));
             }
             let c = &receipt.counters;
+            if receipt.definition.history.is_some() && (c.deleted != 0 || c.updated != 0) {
+                return Err(missing("a history publication must be append-only"));
+            }
             if plan.action == Action::Verify {
                 if &receipt.publication != cursor
                     || count.is_some_and(|n| n != c.rows_before)
@@ -146,10 +174,14 @@ impl Counters {
                         batch_id: batch.batch_id,
                         kind: batch.kind,
                         operations: batch.rows,
-                        checked: match (batch.breaking, batch.kind) {
-                            (true, _) => TransitionCheck::Breaking,
-                            (false, BatchKind::Delta) => TransitionCheck::AllSteps,
-                            (false, BatchKind::Snapshot) => TransitionCheck::Reachability,
+                        checked: if receipt.definition.history.is_some() {
+                            TransitionCheck::States
+                        } else {
+                            match (batch.breaking, batch.kind) {
+                                (true, _) => TransitionCheck::Breaking,
+                                (false, BatchKind::Delta) => TransitionCheck::AllSteps,
+                                (false, BatchKind::Snapshot) => TransitionCheck::Reachability,
+                            }
                         },
                         fingerprint: batch.fingerprint.clone(),
                         publication: receipt.publication.clone(),
@@ -170,7 +202,7 @@ impl Counters {
         {
             if self
                 .ancestors
-                .entry(position.address.clone())
+                .entry(profile.key(&position.address))
                 .or_insert_with(|| position.clone())
                 != position
             {
@@ -179,10 +211,11 @@ impl Counters {
         }
         if last_inputs.is_some_and(|inputs| {
             !self
-                .sqlite
+                .lineage
+                .get_or_insert_with(|| Lineage::new(profile))
                 .compatible(&last.publication.address, inputs, Some(last))
         }) {
-            return Err(missing("inconsistent SQLite input lineage"));
+            return Err(missing("inconsistent physical input lineage"));
         }
         self.receipts.insert(name.into(), last.clone());
         if let Some(value) = count {

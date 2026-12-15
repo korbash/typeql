@@ -1,0 +1,358 @@
+//! Snowflake metadata reads. The caller checks the shared revision around
+//! each operation and conditionally advances it in the publication transaction.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod archive;
+mod state;
+use archive::Archive;
+pub(super) use archive::{prior_input, replay};
+pub(super) use state::state_hash;
+
+fn key(db: &Db, a: &Address) -> String {
+    SchemaProfile::Snowflake.resolved_key(a, &db.database)
+}
+
+pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discovery> {
+    let d = &plan.definition;
+    let bound = plan.request.discovery.as_ref();
+    let archive = Archive::read(db, &d.address, Some(&d.target))?;
+    let previous = archive.as_ref().map(|a| a.head.receipt.clone());
+    if bound.is_some_and(|p| p.previous != previous) {
+        return Err("stale: Snowflake publication predecessor changed".into());
+    }
+    if let Some(old) = &previous {
+        let prior = &old.definition.input;
+        if plan.request.reset {
+            if let (Some(ar), Some(input)) = (&archive, &d.input) {
+                let used = ar
+                    .writes
+                    .iter()
+                    .filter_map(|run| run.receipt.definition.input.as_ref());
+                fresh_generation(db, input, used)?;
+            }
+        } else if prior != &d.input {
+            return Err("refresh: changing input requires an explicit reset".into());
+        }
+    }
+    state::verify(db, d, archive.as_ref())?;
+    let mut discovery = Discovery {
+        version: plan.version,
+        plan_id: bound.map_or(&plan.plan_id, |p| &p.plan_id).clone(),
+        scope: db.scope.clone(),
+        capabilities: Capabilities {
+            transactions: true,
+            atomic_switch: false,
+            pinned_reads: true,
+            consistent_inputs: true,
+        },
+        pin: String::new(),
+        now: time,
+        previous,
+        intervals: Vec::new(),
+        schemas: None,
+        history: None,
+        available_through: None,
+    };
+    let mut missing = false;
+    let mut checks = Vec::new();
+    for a in &plan.reads {
+        if d.input.as_ref() == Some(a) {
+            let accepted = archive
+                .as_ref()
+                .map(|ar| ar.batches(a))
+                .transpose()?
+                .unwrap_or_default();
+            let prior = archive.as_ref().map(|ar| &ar.head.plan);
+            let (raw, history, through) = registry::discover(db, plan, prior, time, &accepted)?;
+            discovery.intervals.push(raw);
+            discovery.history = Some(history);
+            discovery.available_through = through;
+            continue;
+        }
+        let expected = plan.check_definitions.iter().find(|f| f.address == *a);
+        let source = Archive::read(db, a, expected.map(|f| f.target.as_str()))?;
+        if let Some(ar) = &source {
+            state::verify(db, &ar.head.receipt.definition, Some(ar))?;
+        }
+        if plan.check_reads.iter().any(|(check, _)| check == a) {
+            let hash = match (expected, source) {
+                (Some(def), Some(ar)) => {
+                    let r = &ar.head.receipt;
+                    if *def != r.definition
+                        && !(d.mode == Mode::Ingest
+                            && def.same_check_layout(&r.definition, r.counters.rows_after))
+                    {
+                        return Err("refresh: stale Snowflake integrity input".into());
+                    }
+                    Some(fingerprint(&(r, &ar.head.hash)))
+                }
+                (Some(def), None) => {
+                    state::verify(db, def, None)?;
+                    None
+                }
+                (None, None) => {
+                    Some(ordinary(db, a)?.ok_or("refresh: unavailable integrity input")?)
+                }
+                (None, Some(_)) => return Err("refresh: ordinary check hides managed input".into()),
+            };
+            checks.push((a, hash));
+            continue;
+        }
+        let from = discovery
+            .previous
+            .as_ref()
+            .and_then(|r| r.positions.iter().find(|p| &p.address == a))
+            .cloned();
+        if let Some(ar) = source {
+            discovery.intervals.push(managed(db, &ar, from, time)?);
+        } else if let Some(generation) = ordinary(db, a)? {
+            discovery.intervals.push(Interval {
+                from,
+                to: Position {
+                    address: a.clone(),
+                    generation,
+                    version: 1,
+                },
+                volume: None,
+                publications: Vec::new(),
+                definition: None,
+                ancestors: Vec::new(),
+                history: false,
+                breaking: false,
+                lag: None,
+                batches: Vec::new(),
+            });
+        } else {
+            missing = true;
+        }
+    }
+    if missing {
+        return Err(InputIssue::MissingInput.into());
+    }
+    let inputs = &discovery.intervals;
+    check_addresses(
+        db,
+        std::iter::once(&d.address).chain(&plan.reads).chain(
+            inputs
+                .iter()
+                .flat_map(|i| i.ancestors.iter().map(|p| &p.address)),
+        ),
+    )?;
+    if !Lineage::new(SchemaProfile::Snowflake).compatible(&d.address, inputs, None) {
+        return Err(InputIssue::InconsistentLineage.into());
+    }
+    let active = checks.iter().filter(|(_, hash)| hash.is_some()).count();
+    let independent = needs_coordination(active, inputs);
+    if independent && !db.coordinated {
+        return Err("refresh: independent Snowflake inputs require coordinated delivery".into());
+    }
+    if discovery.history.is_some() {
+        registry::bind_approvals(db, plan, &mut discovery)?;
+    }
+    discovery.pin = fingerprint(&(
+        &db.database,
+        &db.schema,
+        &db.scope,
+        d,
+        &discovery.previous,
+        &discovery.intervals,
+        &discovery.history,
+        discovery.available_through,
+        checks,
+        &plan.check_definitions,
+        independent,
+    ));
+    Ok(discovery)
+}
+
+fn fresh_generation<'a>(
+    db: &Db,
+    input: &Address,
+    mut used: impl Iterator<Item = &'a Address>,
+) -> Result<()> {
+    let physical = key(db, input);
+    if used.any(|a| key(db, a) == physical) {
+        return Err("refresh: reset requires an input address never used by this target".into());
+    }
+    Ok(())
+}
+
+fn needs_coordination(checks: usize, inputs: &[Interval]) -> bool {
+    checks + inputs.len() > 1
+        && (checks > 0
+            || !inputs.iter().any(|outer| {
+                inputs
+                    .iter()
+                    .all(|other| other.to == outer.to || outer.ancestors.contains(&other.to))
+            }))
+}
+
+fn ordinary(db: &Db, address: &Address) -> Result<Option<String>> {
+    let journal = state::companion(address, "_CHANGES");
+    if state::exists(db, &journal)? {
+        // A provisioned but uninitialized managed input is unavailable.
+        // Never reinterpret an orphaned publication as an ordinary table.
+        for a in [address, &journal] {
+            if !db
+                .query(&format!("SELECT 1 FROM {} LIMIT 1", table(a)))?
+                .is_empty()
+            {
+                return Err("refresh: unowned Snowflake publication or journal".into());
+            }
+        }
+        return Ok(None);
+    }
+    if !state::exists(db, address)? {
+        return Ok(None);
+    }
+    Ok(Some(registry::table_fingerprint(db, address)?))
+}
+
+fn managed(db: &Db, archive: &Archive, from: Option<Position>, time: u64) -> Result<Interval> {
+    let r = &archive.head.receipt;
+    let to = &r.publication;
+    let lower = from
+        .as_ref()
+        .filter(|p| p.generation == to.generation)
+        .map_or(0, |p| p.version);
+    if lower > to.version {
+        return Err("refresh: Snowflake publication regressed".into());
+    }
+    let mut expected = 0u64;
+    let mut breaking = false;
+    for run in &archive.writes {
+        let publication = &run.receipt.publication;
+        if publication.generation == to.generation && publication.version > lower {
+            let c = &run.receipt.counters;
+            expected = expected
+                .checked_add(c.inserted)
+                .and_then(|n| n.checked_add(c.updated))
+                .and_then(|n| n.checked_add(c.deleted))
+                .ok_or("refresh: Snowflake journal count overflow")?;
+            breaking |= run.receipt.breaking;
+        }
+    }
+    let history = from.as_ref().is_none_or(|p| p.generation == to.generation)
+        && state::journal_count(db, &r.definition, lower, to)? == expected;
+    let mut evidence = BTreeMap::new();
+    archive.proofs(db, &mut evidence)?;
+    let mut ancestors = r.positions.clone();
+    ancestors.extend_from_slice(&r.ancestors);
+    ancestors.sort();
+    let lag = publication_age(
+        archive.writes.last().expect("verified archive").bound(),
+        time,
+    );
+    Ok(Interval {
+        volume: Some(InputVolume {
+            scope: r.scope.clone(),
+            publication: to.clone(),
+            from: from.clone(),
+            rows: r.counters.rows_after,
+            journal_rows: (history && from.is_some()).then_some(expected),
+        }),
+        from,
+        to: to.clone(),
+        publications: evidence.into_values().collect(),
+        definition: Some(r.definition.clone()),
+        ancestors,
+        history,
+        breaking,
+        lag,
+        batches: Vec::new(),
+    })
+}
+
+fn publication_age(bound: &Discovery, time: u64) -> Option<u64> {
+    let elapsed = time.checked_sub(bound.now)?;
+    bound
+        .intervals
+        .iter()
+        .try_fold(0_u64, |lag, i| Some(lag.max(i.lag?)))?
+        .checked_add(elapsed)
+}
+
+pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapshot> {
+    request.validate()?;
+    if request.dialect != "snowflake" || db.scope != request.scope {
+        return Err("refresh: wrong release dialect or scope".into());
+    }
+    for a in &request.ordinary {
+        if Archive::read(db, a, None)?.is_some() {
+            return Err("refresh: ordinary table overlaps a managed publication".into());
+        }
+    }
+    let mut heads = Vec::new();
+    let mut evidence = BTreeMap::new();
+    let mut contents = Vec::new();
+    let mut raw = BTreeSet::new();
+    for (name, a) in &request.targets {
+        let archive = Archive::read(db, a, Some(name))?
+            .ok_or_else(|| format!("refresh: missing Snowflake release head for {name}"))?;
+        let r = &archive.head.receipt;
+        for run in &archive.writes {
+            if let Some(history) = &run.bound().history {
+                raw.extend(
+                    history
+                        .formats
+                        .values()
+                        .map(|format| format.address.clone()),
+                );
+            }
+        }
+        state::verify(db, &r.definition, Some(&archive))?;
+        archive.proofs(db, &mut evidence)?;
+        heads.push(r.clone());
+        contents.push(fingerprint(
+            &archive
+                .writes
+                .iter()
+                .map(|run| (&run.plan.plan_id, &run.hash, &run.receipt))
+                .collect::<Vec<_>>(),
+        ));
+    }
+    check_addresses(
+        db,
+        request
+            .targets
+            .values()
+            .chain(&request.ordinary)
+            .chain(&raw)
+            .chain(
+                heads
+                    .iter()
+                    .flat_map(|r| r.positions.iter().chain(&r.ancestors).map(|p| &p.address)),
+            ),
+    )?;
+    check_companions(
+        &db.database,
+        heads.iter().map(|r| &r.definition),
+        request
+            .targets
+            .values()
+            .chain(&request.ordinary)
+            .chain(&raw),
+    )?;
+    let targets = request
+        .targets
+        .values()
+        .map(|a| key(db, a))
+        .collect::<BTreeSet<_>>();
+    if raw.iter().any(|a| targets.contains(&key(db, a))) {
+        return Err("refresh: a raw history part overlaps a managed target".into());
+    }
+    let snapshot = ReleaseSnapshot {
+        version: request.version,
+        scope: db.scope.clone(),
+        request_id: fingerprint(request),
+        pin: fingerprint(&(&db.database, &db.schema, contents)),
+        heads,
+        publications: evidence.into_values().collect(),
+    };
+    request.accept(&snapshot)?;
+    Ok(snapshot)
+}
+
+#[cfg(test)]
+pub(super) mod tests;

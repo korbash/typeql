@@ -2,9 +2,13 @@
 use rusqlite::Connection;
 
 pub fn model() -> String {
+    model_from("```lua\n")
+}
+
+pub fn model_from(marker: &str) -> String {
     let source = include_str!("../../../docs/materialization-refresh.md");
     let mut fragments = source
-        .split("```lua\n")
+        .split(marker)
         .skip(1)
         .map(|block| block.split_once("```").expect("closed Lua example").0);
     let inputs = fragments.next().expect("documented refresh inputs");

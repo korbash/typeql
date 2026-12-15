@@ -9,7 +9,7 @@ use std::{
 };
 use typeql_protocol::refresh::{
     AdapterRequest, AdapterResponse, Discovery, RecoveryRequest, RefreshPlan, RefreshReceipt,
-    RefreshRequest, VERSION,
+    RefreshRequest, HISTORY_VERSION,
 };
 
 enum Failure {
@@ -134,8 +134,8 @@ pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshRe
             let (saved, receipt) =
                 recover(executable, &plan.request, &plan.plan_id).map_err(|reason| {
                     format!(
-                        "{error}. Recovery failed ({reason}). Retry with --recover {}",
-                        plan.plan_id
+                        "{error}. Recovery failed ({reason}). Retry with --recover {} --dialect {}",
+                        plan.plan_id, plan.request.dialect
                     )
                 })?;
             if saved != *plan {
@@ -154,7 +154,8 @@ pub(crate) fn recover(
     plan_id: &str,
 ) -> Result<(RefreshPlan, RefreshReceipt)> {
     let lookup = RecoveryRequest {
-        version: VERSION,
+        // A lookup can return either an original v1 run or a history run.
+        version: HISTORY_VERSION,
         plan_id: plan_id.to_owned(),
         target: request.target.clone(),
         scope: request.scope.clone().ok_or("recovery requires a scope")?,

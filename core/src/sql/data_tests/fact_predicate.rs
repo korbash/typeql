@@ -28,6 +28,10 @@ use crate::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub(in crate::sql) mod history;
+pub(in crate::sql) use history::history_violations;
+pub(crate) use history::HistoryCheck;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FactCheckKind {
     Version,

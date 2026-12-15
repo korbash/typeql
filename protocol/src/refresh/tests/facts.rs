@@ -595,6 +595,7 @@ fn release_checks_the_first_arrival_owner_across_independent_heads() {
     second.positions[0].address = address("other_raw");
     let heads = vec![first, second];
     let request = ReleaseRequest {
+        dialect: "sqlite".into(),
         version: VERSION,
         compiler: "engine".into(),
         build: "build".into(),

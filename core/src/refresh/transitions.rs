@@ -14,11 +14,12 @@ use crate::{
         Expr,
     },
     storage::{
-        bindings::{constraints::scan, fact, infer_row_key, Representation, Storage},
+        bindings::{fact, infer_row_key, Representation, Storage},
         CellId, CellOverlay, LocalCells, ReadCells, Store,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::SchemaProfile;
 
 mod finite;
 use finite::{Known, States};
@@ -77,6 +78,9 @@ pub struct Proof {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Reason {
+    History {
+        table: String,
+    },
     Contract {
         table: String,
         version: CellId,
@@ -95,6 +99,10 @@ pub enum Reason {
 impl std::fmt::Display for Reason {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::History { table } => write!(
+                out,
+                "{table} adds immutable (ID, revision) states, including late arrivals and Deleted"
+            ),
             Self::Contract {
                 table,
                 breaking: true,
@@ -179,9 +187,18 @@ pub(crate) struct Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
+    #[cfg(test)]
     pub(crate) fn new<'r>(
         store: &'a Store,
         inputs: impl IntoIterator<Item = (&'r Representation, bool)>,
+    ) -> Result<Self> {
+        Self::for_profile(store, inputs, SchemaProfile::Sqlite)
+    }
+
+    pub(crate) fn for_profile<'r>(
+        store: &'a Store,
+        inputs: impl IntoIterator<Item = (&'r Representation, bool)>,
+        profile: SchemaProfile,
     ) -> Result<Self> {
         static EMPTY: LocalCells = LocalCells::new();
         let mut analysis = Self {
@@ -195,8 +212,7 @@ impl<'a> Analysis<'a> {
         };
         let mut next = 0;
         let mut budget = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
-        let address =
-            |input: &super::Address| scan(&input.database, &input.table).to_ascii_lowercase();
+        let address = |input: &super::Address| profile.key(input);
         let inputs = inputs.into_iter().collect::<Vec<_>>();
         let invalid = inputs
             .iter()
@@ -216,6 +232,35 @@ impl<'a> Analysis<'a> {
             };
             let domain = rep.domain.cell(store)?;
             let equations = rep.equations(store)?;
+            // This journal grows by accepted pairs. Neither the order of
+            // deliveries nor a breaking marker constrains the transition
+            // between *different* revisions of the same primary fact.
+            if crate::history::domain(domain, &mut analysis.cells)?
+                .is_some_and(|d| matches!(d.kind, crate::history::Kind::History))
+            {
+                analysis.inputs.push(Input {
+                    domain: source::for_cell(&domain, &mut analysis.cells)?,
+                    reason: Reason::History {
+                        table: rep.name.clone(),
+                    },
+                    removal: false,
+                    columns: equations
+                        .into_iter()
+                        .map(|slot| Column {
+                            reason: Reason::Column {
+                                table: rep.name.clone(),
+                                column: slot.display_name().into(),
+                                rule: "is fixed on a common (ID, revision)",
+                            },
+                            term: slot.term,
+                            sole_key: false,
+                            changed: false,
+                            states: None,
+                        })
+                        .collect(),
+                });
+                continue;
+            }
             let members = equations
                 .iter()
                 .map(|slot| (slot.display_name().to_owned(), slot.target))
@@ -228,8 +273,12 @@ impl<'a> Analysis<'a> {
                 key.as_deref(),
                 &mut analysis.cells,
             )?;
-            let version =
-                CellId::digest(&crate::canonical::key(&(&rep.storage, domain, &members, contract))?);
+            let version = CellId::digest(&crate::canonical::key(&(
+                &rep.storage,
+                domain,
+                &members,
+                contract,
+            ))?);
             let reason = Reason::Contract {
                 table: rep.name.clone(),
                 version,
@@ -304,7 +353,36 @@ impl<'a> Analysis<'a> {
 
     pub(crate) fn prove(&mut self, formula: CellId, domain: CellId) -> Result<Proof> {
         let population = source::for_cell(&domain, &mut self.cells)?;
-        let membership = self.membership(&population)?;
+        let mut membership = self.membership(&population)?;
+        if let Some(state) = super::states::population(domain, &mut self.cells)? {
+            use crate::history::Kind;
+            match state.kind {
+                Kind::Current => {
+                    membership.added = true;
+                    membership.removed = true;
+                    membership.reasons.insert(Reason::Rule(
+                        "compare both latest revisions per ID before filtering Deleted, allowing version changes and returns",
+                    ));
+                }
+                Kind::Identity => {
+                    // This proof applies only to the whole image of a
+                    // pinned append-only source, never to a filtered image.
+                    if population.observed_key().is_some_and(|(input, _)| {
+                        self.inputs.iter().any(|i| {
+                            i.domain.id() == input.id()
+                                && matches!(i.reason, Reason::History { .. })
+                        })
+                    }) {
+                        membership.removed = false;
+                        membership.reasons.clear();
+                        membership.reasons.insert(Reason::Rule(
+                            "only first observations add known IDs, including an initial Deleted",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
         let scalar = self.value(formula, &population)?;
         let mut reasons = membership.reasons;
         reasons.extend(scalar.reasons);
@@ -413,6 +491,44 @@ impl<'a> Analysis<'a> {
                 } else if let Some(mut value) = self.stored(id, domain)? {
                     self.applicability(id, domain, &mut value)?;
                     value
+                } else if let Some((owner, path)) = crate::history::projection(id, &mut self.cells)?
+                {
+                    // A stored state equation is stable on the pair, but
+                    // the very same field on a *current* key can change
+                    // whenever another revision wins. A composed property
+                    // may also be affected solely by the referenced fact.
+                    let mut scalar = Scalar::unknown(
+                        "history projections depend on the selected state and any related facts",
+                    );
+                    if matches!(owner.kind, crate::history::Kind::Current) {
+                        scalar.reasons.insert(Reason::Rule(
+                            "versions, references and payload can change in either direction",
+                        ));
+                    }
+                    // A current ID applied on all known keys becomes NULL
+                    // when the key is deleted and returns on restoration.
+                    if path.len() == 1 && path[0] == "id" && !plan.properties.nullable {
+                        if let crate::semantic_plan::values::StaticType::Metric(ty) =
+                            &cell.result.r#type
+                        {
+                            let (_, storage) = ty.result.scalar_storage()?;
+                            if !matches!(
+                                storage,
+                                crate::storage_kind::StorageKind::Record
+                                    | crate::storage_kind::StorageKind::Unknown
+                            ) && !crate::model::PhysicalType::logical(&ty.result)?
+                                .has_numeric_classes()
+                            {
+                                scalar = Scalar {
+                                    reasons: BTreeSet::from([Reason::Rule(
+                                        "stable primary ID on common facts",
+                                    )]),
+                                    ..Scalar::default()
+                                };
+                            }
+                        }
+                    }
+                    scalar
                 } else {
                     self.expression(&plan.expression, domain)?
                 }
@@ -546,6 +662,9 @@ impl<'a> Analysis<'a> {
                 let related = source::for_cell(function, &mut self.cells)?;
                 let target = self.value(*function, &related)?;
                 value.changed |= target.changed;
+                let applicability = self.membership(&related)?;
+                value.changed |= applicability.removed || applicability.added;
+                value.reasons.extend(applicability.reasons);
                 value.known = None;
                 value.reasons.extend(target.reasons);
                 value.reasons.insert(Reason::Rule(

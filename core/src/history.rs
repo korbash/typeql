@@ -1,0 +1,633 @@
+//! History is a recipe over declarations, not a catalog of observed rows.
+//! All of the views below are reconstructed from immutable inputs. In particular
+//! adding a branch replaces the recipe but never the nominal family of a key.
+use crate::{
+    operations::Method,
+    semantic_plan::{
+        identity::{BaseIdentity, NominalDeclKey},
+        source::{self, ResolvedSource},
+        subject::{cells, member_inputs},
+        values::{StaticType, Value},
+        Expr, Type,
+    },
+    storage::{
+        cell_operation::{Argument, Component, Operation},
+        CellFormula, CellId, CellInput, ReadCells,
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Result<T> = std::result::Result<T, crate::CoreError>;
+type Fields = BTreeMap<String, CellId>;
+
+pub(crate) const BATCH_FIELDS: [&str; 4] = ["id", "generation", "published_at", "breaking"];
+const STATE_FIELDS: [&str; 5] = ["id", "key", "revision", "version", "batch"];
+
+pub(crate) fn structural_role(name: &str) -> bool {
+    STATE_FIELDS.contains(&name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Branch(Option<i64>),
+    History,
+    Filtered,
+    Identity,
+    Current,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Domain {
+    /// The exact set constructor, beneath descriptor and object aliases.
+    pub cell: CellId,
+    pub family: NominalDeclKey,
+    pub kind: Kind,
+    pub id: Type,
+    pub revision: Type,
+    pub fields: Fields,
+    /// Only declared source properties, never arbitrary visible formulas.
+    pub branches: BTreeMap<i64, Fields>,
+    pub variants: BTreeMap<Option<i64>, CellId>,
+    pub state_key: Option<CellId>,
+    pub(crate) declaration: CellId,
+}
+
+// The SDK namespace cannot be used for user publications. Length-prefixing
+// keeps file namespaces, punctuation and similar spellings unambiguous.
+pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
+    NominalDeclKey {
+        namespace: "@sdk".into(),
+        name: format!(
+            "history:{role}:{}:{}{}",
+            family.namespace.len(),
+            family.namespace,
+            family.name
+        ),
+    }
+}
+
+pub(crate) fn is_branch_type(dtype: &Type) -> bool {
+    matches!(dtype, Type::OpaqueSubset { declaration, .. }
+        if declaration.namespace == "@sdk" && declaration.name.starts_with("history:branch:"))
+}
+
+pub(crate) fn recipe(op: Operation, inputs: impl IntoIterator<Item = CellId>) -> CellFormula {
+    CellFormula {
+        operation: op,
+        inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+    }
+}
+
+pub(crate) fn field(domain: CellId, name: &str) -> CellFormula {
+    recipe(Operation::HistoryProjection(name.into()), [domain])
+}
+
+pub(crate) fn state_key(history: CellId) -> Result<CellFormula> {
+    let roles = ["id", "revision"];
+    let fields = roles
+        .iter()
+        .enumerate()
+        .map(|(index, role)| Component {
+            name: Some((*role).into()),
+            value: Argument::Input(index),
+        })
+        .collect();
+    Ok(recipe(
+        Operation::Product {
+            named: true,
+            fields,
+        },
+        [field(history, "id").id()?, field(history, "revision").id()?],
+    ))
+}
+
+pub(crate) fn is_state_key(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let Some(CellInput::Cell(id)) = formula.inputs.first() else {
+        return Ok(false);
+    };
+    let cell = fetch.cell(id)?;
+    let Operation::HistoryProjection(name) = &cell.formula.operation else {
+        return Ok(false);
+    };
+    if name != "id" {
+        return Ok(false);
+    }
+    let history = input(&cell.formula)?;
+    Ok(matches!(
+        fetch.cell(&history)?.formula.operation,
+        Operation::History | Operation::HistoryBranch(_)
+    ) && state_key(history)? == *formula)
+}
+
+fn input(formula: &CellFormula) -> Result<CellId> {
+    match formula.inputs.first() {
+        Some(CellInput::Cell(cell)) => Ok(*cell),
+        _ => Err("history operation has no input".into()),
+    }
+}
+
+pub(crate) fn unwrapped(mut cell: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+    loop {
+        let node = fetch.cell(&cell)?;
+        if matches!(
+            node.formula.operation,
+            Operation::CheckFieldDestination { .. }
+        ) && matches!(node.result.r#type, StaticType::Error)
+        {
+            return Ok(cell);
+        }
+        if !matches!(
+            node.formula.operation,
+            Operation::NamedValue { .. }
+                | Operation::PreparedFields(_)
+                | Operation::CheckFieldDestination { .. }
+        ) {
+            return Ok(cell);
+        }
+        let Some(CellInput::Cell(next)) = node.formula.inputs.first() else {
+            return Ok(cell);
+        };
+        cell = *next;
+    }
+}
+
+impl Domain {
+    /// Unfiltered histories have the same states precisely for the same
+    /// family declaration and the same complete set of branch declarations.
+    /// Their payload is irrelevant when matching the target of an ID.
+    pub(crate) fn same_states(&self, other: &Self) -> bool {
+        self.cell == other.cell
+            || self.kind == Kind::History
+                && other.kind == Kind::History
+                && self.declaration == other.declaration
+                && self.variants == other.variants
+    }
+
+    pub(crate) fn key_type(&self) -> Type {
+        // A key can have states on several branches, so their images are
+        // overlapping subsets of one carrier. The carrier, and therefore
+        // fact identity, is independent of every branch label.
+        let carrier = Type::Base(BaseIdentity::Declared(role(&self.family, "key")));
+        let mut parts: Vec<_> = self
+            .variants
+            .keys()
+            .map(|label| {
+                let label = label.map_or_else(|| "deleted".to_owned(), |v| v.to_string());
+                Type::subset(
+                    role(&self.family, &format!("keys:{label}")),
+                    carrier.clone(),
+                )
+            })
+            .collect();
+        match parts.len() {
+            0 => carrier,
+            1 => parts.pop().unwrap(),
+            _ => {
+                parts.sort_by_key(Type::identity);
+                crate::sets::Node::Union { parts }.into()
+            }
+        }
+    }
+
+    pub(crate) fn batch_type(&self) -> Type {
+        Type::Base(BaseIdentity::Declared(role(&self.family, "batch")))
+    }
+
+    pub(crate) fn projection(&self, name: &str) -> CellFormula {
+        let mut formula = field(self.cell, name);
+        if name == "key" {
+            formula.inputs.extend(self.state_key.map(CellInput::Cell));
+        }
+        formula
+    }
+
+    fn set_fields(&mut self, cell: CellId, kind: Kind) -> Result<()> {
+        self.cell = cell;
+        self.kind = kind;
+        self.fields.clear();
+        self.state_key = None;
+        let mut names: BTreeSet<&str> = match kind {
+            Kind::History | Kind::Branch(_) => {
+                self.state_key = Some(state_key(cell)?.id()?);
+                STATE_FIELDS.into_iter().collect()
+            }
+            Kind::Identity => ["id"].into_iter().collect(),
+            Kind::Current => ["id", "version"].into_iter().collect(),
+            _ => return Ok(()),
+        };
+        if kind != Kind::Identity {
+            names.extend(
+                self.branches
+                    .values()
+                    .flat_map(|fields| fields.keys().map(String::as_str)),
+            );
+        }
+        for name in names {
+            let id = self.projection(name).id()?;
+            self.fields.insert(name.into(), id);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn from_family(declaration: CellId, fetch: &mut dyn ReadCells) -> Result<Self> {
+        let node = fetch.cell(&declaration)?;
+        let Operation::HistoryFamily(family) = &node.formula.operation else {
+            return Err("expected a declared history family".into());
+        };
+        let [CellInput::Cell(id), CellInput::Cell(revision)] = node.formula.inputs.as_slice()
+        else {
+            return Err("history requires id and revision".into());
+        };
+        let dtype = |input: &CellId, fetch: &mut dyn ReadCells| -> Result<Type> {
+            match &fetch.cell(input)?.result.r#type {
+                StaticType::Set(dtype) => Ok(dtype.clone()),
+                _ => Err("history id and revision must be dimensions".into()),
+            }
+        };
+        Ok(Self {
+            cell: declaration,
+            family: family.clone(),
+            kind: Kind::History,
+            id: dtype(id, fetch)?,
+            revision: dtype(revision, fetch)?,
+            fields: BTreeMap::new(),
+            branches: BTreeMap::new(),
+            variants: BTreeMap::new(),
+            state_key: None,
+            declaration,
+        })
+    }
+
+    pub(crate) fn from_history(
+        cell: CellId,
+        formula: &CellFormula,
+        fetch: &mut dyn ReadCells,
+    ) -> Result<Self> {
+        let mut result = Self::from_family(input(formula)?, fetch)?;
+        let mut owners = BTreeMap::new();
+        for child in cells(formula).into_iter().skip(1) {
+            let child = unwrapped(child, fetch)?;
+            let item = fetch.cell(&child)?;
+            match &item.formula.operation {
+                Operation::HistoryBranch(label) => {
+                    if input(&item.formula)? != result.declaration {
+                        return Err("history cannot mix branches from different families".into());
+                    }
+                    if result.variants.insert(*label, child).is_some() {
+                        return Err(
+                            "history requires distinct versions and exactly one Deleted branch"
+                                .into(),
+                        );
+                    }
+                    if let Some(version) = label {
+                        result.branches.insert(*version, BTreeMap::new());
+                    }
+                }
+                Operation::SourceField { key, .. } => {
+                    let owner = unwrapped(input(&item.formula)?, fetch)?;
+                    let branch = fetch.cell(&owner)?;
+                    let Operation::HistoryBranch(Some(label)) = &branch.formula.operation else {
+                        return Err("history properties require a live branch".into());
+                    };
+                    if result.variants.get(&Some(*label)) != Some(&owner) {
+                        return Err("history property belongs to another branch".into());
+                    }
+                    let fields = result.branches.get_mut(label).expect("checked branch");
+                    if structural_role(&key.name)
+                        || fields.insert(key.name.clone(), child).is_some()
+                        || owners
+                            .insert(key.name.clone(), key.namespace.clone())
+                            .is_some_and(|ns| ns != key.namespace)
+                    {
+                        return Err(format!("ambiguous history property {}", key.name).into());
+                    }
+                }
+                _ => return Err("invalid history branch or property".into()),
+            }
+        }
+        if !result.variants.contains_key(&None) || result.branches.is_empty() {
+            return Err(
+                "history requires one or more live branches and exactly one Deleted branch".into(),
+            );
+        }
+        result.set_fields(cell, Kind::History)?;
+        Ok(result)
+    }
+}
+
+/// Follow a selected history field. Checking the operation, not the spelling
+/// of the user-facing read, preserves qualification and renamed imports.
+fn selected(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<(CellId, String)>> {
+    let id = unwrapped(cell, fetch)?;
+    let node = fetch.cell(&id)?;
+    let Operation::HistoryProjection(name) = &node.formula.operation else {
+        return Ok(None);
+    };
+    Ok(Some((input(&node.formula)?, name.clone())))
+}
+
+fn image_history(key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let node = fetch.cell(&key)?;
+    let source = if matches!(node.formula.operation, Operation::Member(_)) {
+        let Some((receiver, field)) = member_inputs(&node.formula, fetch)? else {
+            return Ok(None);
+        };
+        if !matches!(fetch.cell(&receiver)?.result.value, Value::Set { .. })
+            || !matches!(selected(field, fetch)?, Some((_, name)) if name == "key")
+        {
+            return Ok(None);
+        }
+        receiver
+    } else {
+        let Some((owner, name)) = selected(key, fetch)? else {
+            return Ok(None);
+        };
+        if name != "key" {
+            return Ok(None);
+        }
+        owner
+    };
+    Ok(domain(source, fetch)?.filter(|d| matches!(d.kind, Kind::History | Kind::Filtered)))
+}
+
+/// Only the complete key image enumerates the key carrier. An ordinary image
+/// (even another metric with the same result type) is still a dynamic domain.
+pub(crate) fn total_key_image(
+    dtype: &Type,
+    source: &ResolvedSource,
+    fetch: &mut dyn ReadCells,
+) -> Result<bool> {
+    let source::Kind::Image {
+        key: Expr::Input(key),
+        ..
+    } = source.kind()
+    else {
+        return Ok(false);
+    };
+    if !dtype.nominal_roots().is_some_and(|roots| {
+        roots.len() == 1
+            && roots[0].namespace == "@sdk"
+            && roots[0].name.starts_with("history:key:")
+    }) {
+        return Ok(false);
+    }
+    Ok(image_history(*key, fetch)?
+        .is_some_and(|d| d.kind == Kind::History && d.key_type() == *dtype))
+}
+
+pub(crate) fn is_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    Ok(domain(cell, fetch)?.is_some_and(|d| matches!(d.kind, Kind::History | Kind::Filtered)))
+}
+
+pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let cell = unwrapped(cell, fetch)?;
+    let node = fetch.cell(&cell)?;
+    match node.formula.operation {
+        Operation::Current => domain(input(&node.formula)?, fetch),
+        Operation::Image => image_history(input(&node.formula)?, fetch),
+        Operation::Call {
+            method: Method::Filter,
+            ..
+        } => source_history(input(&node.formula)?, fetch),
+        _ => Ok(None),
+    }
+}
+
+/// Keep the receiver even if its provider has not executed. The ordinary
+/// substitution wave fills in the structural fields once the name resolves.
+pub(crate) fn current(receiver: CellId, fetch: &mut dyn ReadCells) -> Result<CellFormula> {
+    let mut inputs = vec![receiver];
+    if matches!(fetch.cell(&receiver)?.result.r#type, StaticType::Set(_)) {
+        if let Some(d) =
+            domain(receiver, fetch)?.filter(|d| matches!(d.kind, Kind::History | Kind::Filtered))
+        {
+            inputs.extend(["key", "revision", "version", "id"].map(|role| d.fields[role]));
+        }
+    }
+    Ok(recipe(Operation::Current, inputs))
+}
+
+pub(crate) fn domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let cell = unwrapped(cell, fetch)?;
+    let node = fetch.cell(&cell)?;
+    let formula = &node.formula;
+    let domain = match formula.operation {
+        Operation::History => Domain::from_history(cell, formula, fetch)?,
+        Operation::HistoryBranch(label) => {
+            let mut d = Domain::from_family(input(formula)?, fetch)?;
+            d.set_fields(cell, Kind::Branch(label))?;
+            d.variants.insert(label, cell);
+            d
+        }
+        Operation::Call {
+            method: Method::Filter,
+            ..
+        } => {
+            let Some(mut d) = domain(input(formula)?, fetch)? else {
+                return Ok(None);
+            };
+            if !matches!(d.kind, Kind::History | Kind::Filtered) {
+                return Ok(None);
+            }
+            d.kind = Kind::Filtered;
+            d.cell = cell;
+            d
+        }
+        Operation::Image => {
+            let Some(mut d) = image_history(input(formula)?, fetch)? else {
+                return Ok(None);
+            };
+            d.set_fields(cell, Kind::Identity)?;
+            d
+        }
+        Operation::Current => {
+            let Some(mut d) = domain(input(formula)?, fetch)? else {
+                return Ok(None);
+            };
+            d.set_fields(cell, Kind::Current)?;
+            d
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(domain))
+}
+
+/// A filter over keys applies after the image or current operation. Preserve
+/// that population separately from the input used for the last-state lookup.
+pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let cell = unwrapped(cell, fetch)?;
+    let mut candidate = cell;
+    loop {
+        let node = fetch.cell(&candidate)?;
+        if !matches!(
+            node.formula.operation,
+            Operation::Call {
+                method: Method::Filter,
+                ..
+            }
+        ) {
+            break;
+        }
+        candidate = unwrapped(input(&node.formula)?, fetch)?;
+    }
+    let Some(mut target) = domain(candidate, fetch)? else {
+        return Ok(None);
+    };
+    if candidate != cell {
+        if !matches!(target.kind, Kind::Identity | Kind::Current) {
+            return domain(cell, fetch);
+        }
+        target.cell = cell;
+    }
+    Ok(Some(target))
+}
+
+/// Target declared by a branch property or by the branches of a prepared
+/// projection. Nullable declarations retain the same nominal target.
+pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let cell = unwrapped(cell, fetch)?;
+    let node = fetch.cell(&cell)?;
+    match &node.formula.operation {
+        Operation::SourceField { .. } => {
+            let Some(returns) = node.formula.source_declared_type() else {
+                return Ok(None);
+            };
+            let mut todo = vec![returns];
+            let mut seen = BTreeSet::new();
+            let mut target: Option<Domain> = None;
+            while let Some(item) = todo.pop() {
+                let item = unwrapped(item, fetch)?;
+                if !seen.insert(item) {
+                    continue;
+                }
+                let candidate = fetch.cell(&item)?;
+                if matches!(
+                    candidate.formula.operation,
+                    Operation::SetExpression {
+                        operator: crate::lua_boundary::SetOperator::PublicUnion,
+                        ..
+                    } | Operation::OneOf
+                        | Operation::Set(crate::storage::cell_operation::SetRecipe::Node(
+                            crate::sets::Node::Union { .. }
+                        ))
+                ) {
+                    todo.extend(cells(&candidate.formula));
+                } else if let Some(found) = reference_domain(item, fetch)? {
+                    if target
+                        .as_ref()
+                        .is_some_and(|previous| previous.cell != found.cell)
+                    {
+                        return Ok(None);
+                    }
+                    target = Some(found);
+                } else if !matches!(&candidate.result.r#type, StaticType::Set(t) if *t == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
+                {
+                    return Ok(None);
+                }
+            }
+            Ok(target)
+        }
+        Operation::HistoryProjection(name) => {
+            let Some(d) = domain(input(&node.formula)?, fetch)? else {
+                return Ok(None);
+            };
+            let mut target: Option<Domain> = None;
+            for field in d.branches.values().filter_map(|fields| fields.get(name)) {
+                let Some(next) = reference(*field, fetch)? else {
+                    return Ok(None);
+                };
+                if target
+                    .as_ref()
+                    .is_some_and(|previous| previous.cell != next.cell)
+                {
+                    return Ok(None);
+                }
+                target = Some(next);
+            }
+            Ok(target)
+        }
+        Operation::Member(member) if !member.projection => {
+            let Some((_, field)) = member_inputs(&node.formula, fetch)? else {
+                return Ok(None);
+            };
+            reference(field, fetch)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Preserve the owner of the first role, including across nested references.
+/// Arbitrary same-name formulas cannot stand in for declared ID projections.
+pub(crate) fn projection(
+    cell: CellId,
+    fetch: &mut dyn ReadCells,
+) -> Result<Option<(Domain, Vec<String>)>> {
+    let cell = unwrapped(cell, fetch)?;
+    let node = fetch.cell(&cell)?;
+    match &node.formula.operation {
+        Operation::HistoryProjection(name) => {
+            let owner = input(&node.formula)?;
+            Ok(domain(owner, fetch)?.map(|d| (d, vec![name.clone()])))
+        }
+        Operation::Member(member) if member.projection => {
+            let Some((d, mut path)) = projection(input(&node.formula)?, fetch)? else {
+                return Ok(None);
+            };
+            let Some(name) = &member.name else {
+                return Ok(None);
+            };
+            path.push(name.clone());
+            Ok(Some((d, path)))
+        }
+        Operation::Member(_) => {
+            let Some((receiver, field)) = member_inputs(&node.formula, fetch)? else {
+                return Ok(None);
+            };
+            let Some((owner, name)) = selected(field, fetch)? else {
+                return Ok(None);
+            };
+            if matches!(fetch.cell(&receiver)?.result.value, Value::Set { .. }) {
+                return Ok(domain(owner, fetch)?.map(|d| (d, vec![name])));
+            }
+            let Some((d, mut path)) = projection(receiver, fetch)? else {
+                return Ok(None);
+            };
+            if path == ["batch"] {
+                let batch = fetch.cell(&owner)?;
+                if !matches!(batch.formula.operation, Operation::HistoryBatch)
+                    || input(&batch.formula)? != d.declaration
+                {
+                    return Ok(None);
+                }
+            } else if path == ["key"] {
+                if !domain(owner, fetch)?.is_some_and(|target| {
+                    target.kind == Kind::Identity && target.family == d.family
+                }) {
+                    return Ok(None);
+                }
+            } else {
+                let Some(target) = reference(receiver, fetch)? else {
+                    return Ok(None);
+                };
+                if target.cell != owner {
+                    use crate::semantic_plan::domains::Domain as Population;
+                    let Some(declared) = domain(owner, fetch)? else {
+                        return Ok(None);
+                    };
+                    let Some(projection) = Population::dimension_cell(&owner, fetch)? else {
+                        return Ok(None);
+                    };
+                    let Some(population) = Population::dimension_cell(&target.cell, fetch)? else {
+                        return Ok(None);
+                    };
+                    if declared.family != target.family || !projection.covers(&population)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            path.push(name);
+            Ok(Some((d, path)))
+        }
+        _ => Ok(None),
+    }
+}

@@ -10,10 +10,11 @@ use crate::semantic_plan::{
 use crate::storage::ReadCells;
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
-mod lag;
 pub(crate) mod constraints;
 pub(crate) mod equations;
 pub(crate) mod fact;
+pub(crate) mod history;
+mod lag;
 pub(crate) mod row_key;
 pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
@@ -1452,12 +1453,27 @@ impl Store {
             ) {
                 continue;
             }
-            if recovery.reference_target(self, &domain)?.is_none() {
+            // Revalidate the precise source for an image/current inverse
+            // just as for one served by a materialization of the image.
+            let (required, version) = if recovery.reference_target(self, &domain)?.is_some() {
+                (metric, None)
+            } else if let Some(history) = history::lookup(metric, &mut fetch)? {
+                let Some((_, candidate)) = recovery.reference_target(self, &history.population)?
+                else {
+                    continue;
+                };
+                if !history.population.covers(&candidate)? {
+                    continue;
+                }
+                (history.state_key, history.version)
+            } else {
                 continue;
-            }
+            };
             self.require_sources(recovery, max_lag)?;
             let target = columns(self, &recovery.target_selection.cell(self)?)?;
-            let (field, _) = target.iter().find(|(_, cell)| *cell == metric)
+            let (field, _) = target
+                .iter()
+                .find(|(_, cell)| *cell == required)
                 .ok_or("recovery lost its inverse key field")?;
             let mut cells = Vec::new();
             // checked_group retained only proven alternatives. Recheck
@@ -1479,6 +1495,19 @@ impl Store {
                 }
             }
             if !cells.is_empty() {
+                if let Some(version) = version {
+                    let (field, _) = target
+                        .iter()
+                        .find(|(_, cell)| *cell == version)
+                        .ok_or("current inverse lost its version field")?;
+                    let mut tags = recovery.options(RecoveryGoal::Field(field)).peekable();
+                    tags.peek()
+                        .ok_or("current inverse requires history version")?;
+                    for option in tags {
+                        cells.push(option.read.population.cell(self)?);
+                        cells.push(option.cell.cell(self)?);
+                    }
+                }
                 return Ok(InverseBinding { binding, recovery, cells });
             }
         }

@@ -272,6 +272,9 @@ pub(crate) fn owner_key(writer: CellId, fetch: &mut dyn ReadCells) -> Result<Cel
     let Value::Composition { members, .. } = &selection.result.value else {
         return Err("missing changes column formulas".into());
     };
+    if let Some(history) = crate::history::domain(*domain, fetch)? {
+        return super::history::owner(&history);
+    }
     let domain = Domain::dimension_cell(domain, fetch)?.ok_or("missing changes domain")?;
     Ok(external_root(&domain, members, fetch)?.unwrap_or(writer))
 }
@@ -337,7 +340,9 @@ fn identify(
 }
 
 pub(crate) fn contract(store: &Store, rep: &Representation) -> Result<Option<FactContract>> {
-    if !matches!(rep.fill, Fill::Changes(_)) {
+    if !matches!(rep.fill, Fill::Changes(_))
+        || crate::history::domain(rep.domain.cell(store)?, &mut store.fetch())?.is_some()
+    {
         return Ok(None);
     }
     let domain = store

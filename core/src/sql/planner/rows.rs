@@ -116,8 +116,12 @@ impl Planner<'_> {
             population: key.clone(),
             // A terminal storage read has no parts to choose. Outer
             // filters narrow the consumers, not the physical input.
-            parts_selected_by: if matches!(population.declared, Some(Source::Read { .. } | Source::Unit))
-                || (population.declared.is_none() && matches!(population.recipe.kind(), Kind::Read(_) | Kind::Unit))
+            parts_selected_by: if matches!(
+                population.declared,
+                Some(Source::Read { .. } | Source::Unit)
+            ) || super::history::derived(formula)
+                || (population.declared.is_none()
+                    && matches!(population.recipe.kind(), Kind::Read(_) | Kind::Unit))
             {
                 Vec::new()
             } else {
@@ -225,6 +229,9 @@ impl Planner<'_> {
             _ => {}
         }
         match source.kind() {
+            Kind::Nominal(domain) if super::history::derived(formula) => {
+                self.history_rows(formula, key, domain)
+            }
             Kind::Filter { .. } => self.filter_rows(formula, population, conditions),
             Kind::Image { input, key: image } | Kind::Group { input, key: Some(image) } => {
                 Ok(vec![self.image(formula, key, population.unary_input(input), image, conditions)?])

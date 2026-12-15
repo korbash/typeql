@@ -485,9 +485,22 @@ function M.export(namespace,name,value,where,destination)
   local callable=ns and ns.name and valid_name and is_function
     and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil
   local missing_source=is_function and not callable
+  -- Another name for the same local descriptor refers to the first
+  -- publication. A changed set of prepared fields is a new revision.
+  local descriptor=valid_name and valid and ns and ns.name and not base
+    and D.stored_owner(value) and symbols[value]
+  local reference=valid_name and valid and not is_function and record_reference(value) or nil
+  if descriptor then
+    if descriptor.published and descriptor.revision==revisions[value] then
+      reference={['$typeql_name']=descriptor.published}
+    else
+      descriptor.published={kind='object',value={namespace=ns.name,name=name}}
+      descriptor.revision=revisions[value]
+    end
+  end
   append{kind='export',ref=token(),namespace=record_address(destination or assert(symbol(namespace))),
     name=name,invalid=not valid,callable=callable,callable_without_source=missing_source,
-    value=valid_name and valid and type(value)~='function' and record_reference(value) or nil,
+    value=reference,
     construction=dimension_location(value),location=location(where),anchor=where.anchor,
     qualified=D.qualified_receiver(value)~=nil,base_reference=record_address(base)}
   if base then revisions[value]=nil end
@@ -509,6 +522,9 @@ local function virtual_dimension(where,args)
   -- A local subset can refer to an earlier unpublished root (§4.1).
   -- Send the zero-argument form too, without assigning a nominal key.
   declaration.unpublished=function()
+    if declaration.referenced then
+      return prepared{kind='sdk',name='unpublished_dimension',ref=ref,location=declaration.location}
+    end
     local parent=args[1]
     return prepared{kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
       parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,location=location(where)}
@@ -526,7 +542,21 @@ function M.detached_nominal(value,clone)
   if prototype then return virtual_dimension(prototype.where,clone(prototype.args)) end
 end
 function M.bind_virtual(value,namespace,name,where)
-  local declaration=unbound[value];if not declaration then return end
+  local declaration=unbound[value]
+  if not declaration then
+    -- The first publication of one_of gives the family its nominal key.
+    -- The union itself is still an ordinary derived object, never a base.
+    local owner=require('typeql.dimensions.core').stored_owner(value)
+    local family=owner and owner.history_union
+    if family and family.record then
+      family.bound=true
+      family.record.namespace=namespace
+      family.record.object=name
+      append(family.record)
+      family.record=nil
+    end
+    return
+  end
   unbound[value]=nil;declaration.bound=true;declaration.bind(namespace,name,where)
   return declaration.ref
 end
@@ -615,7 +645,13 @@ argument=function(value,state,depth)
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
   if D.sets.is(value) then
-    return {reference=D.stored_owner(value) and record_reference(value),dimension=record_reference(value,'type')}
+    local owner=D.stored_owner(value)
+    if depth==1 and state.union and owner and owner.history_branch then
+      -- Snapshot the nominal reference along with the array. Do not iterate
+      -- user tables twice or assign the same key to another pending family.
+      state.family=state.family or owner.history_branch
+    end
+    return {reference=owner and record_reference(value),dimension=record_reference(value,'type')}
   end
   if D.is(value) then
     return {reference=record_reference(value)}
@@ -908,8 +944,43 @@ function M.witness(value)
   if form=='null' then return nil end
   return node('sdk',{name='witness',value=syntax})
 end
+function M.history(...)
+  local options=...
+  local record={kind='sdk',name='history_family',ref=token(),location=location(),
+    options=argument(options),argument_count=select('#',...)}
+  -- As with a local dimension, earlier references wait for publication.
+  -- Measure the syntax now so every branch counts its input depth.
+  chain(record)
+  sizes[record]=nil
+  local family={ref=record.ref,record=record}
+  family.unpublished=function()
+    local pending=family.record
+    family.record=nil
+    return prepared(pending)
+  end
+  nominal_channel().hold(family)
+  local function factory(...)
+    local label=...
+    local branch=node('sdk',{name='history_branch',family=record_reference(factory),
+      label=argument(label),argument_count=select('#',...)},'History branch')
+    if family.record then
+      require('typeql.dimensions.core').stored_owner(branch).history_branch=family
+    end
+    return branch
+  end
+  remember(factory,record.ref)
+  return factory
+end
 function M.union(values)
-  return node('sdk',{name='one_of',alternatives=argument(values)},'Union')
+  local inputs=snapshot()
+  inputs.union=true
+  local union=node('sdk',{name='one_of',alternatives=argument(values,inputs)},'Union')
+  require('typeql.dimensions.core').stored_owner(union).history_union=inputs.family
+  return union
+end
+function M.current(value,site,count)
+  return node('sdk',{name='current',receiver=record_reference(value),
+    argument_count=count,location=site.location},'Result')
 end
 local function defer(receiver,record,invoke)
   record.ref=token()

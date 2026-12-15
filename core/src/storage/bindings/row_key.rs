@@ -78,6 +78,32 @@ pub(crate) struct FixedRole {
     pub dtype: Type,
 }
 
+/// Fixed components in logical key order. Preserve the exact encoding of
+/// one component in old receipt, read and data-test fingerprints.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum FixedRoles {
+    One(FixedRole),
+    Several(Vec<FixedRole>),
+}
+
+impl FixedRoles {
+    fn from_ordered(mut roles: Vec<FixedRole>) -> Option<Self> {
+        match roles.len() {
+            0 => None,
+            1 => roles.pop().map(Self::One),
+            _ => Some(Self::Several(roles)),
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[FixedRole] {
+        match self {
+            Self::One(role) => std::slice::from_ref(role),
+            Self::Several(roles) => roles,
+        }
+    }
+}
+
 /// The row key of a stored representation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowKey {
@@ -85,7 +111,7 @@ pub(crate) struct RowKey {
     /// Key columns. Empty for a single-row representation and for a catalog,
     /// whose key is the record number.
     pub parts: Vec<RowKeyPart>,
-    pub fixed: Option<FixedRole>,
+    pub fixed: Option<FixedRoles>,
     /// Declared metrics (`inverse = true`) an injective-metric key relies on.
     pub premises: Vec<CellId>,
 }
@@ -326,6 +352,14 @@ pub(crate) fn infer_row_key(
             premises: vec![],
         });
     }
+    // History.id alone repeats at every revision. Its image and current
+    // view instead identify facts by all components of the original ID.
+    // A user key may permute these roles or select another direct copy.
+    if let Some(history) = super::history::materialized_domain(*domain_cell, fetch)? {
+        if let Some(key) = history_key(&history, domain_cell, members, explicit, &part, fetch)? {
+            return Ok(key);
+        }
+    }
     if let Some(explicit) = explicit {
         let mut parts = Vec::new();
         for column in explicit {
@@ -415,6 +449,81 @@ pub(crate) fn infer_row_key(
     .into())
 }
 
+fn history_key(
+    history: &crate::history::Domain,
+    domain: &CellId,
+    members: &[(String, CellId)],
+    explicit: Option<&[String]>,
+    part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
+    fetch: &mut Fetch,
+) -> Result<Option<RowKey>> {
+    use super::history::{key_paths, projections, same_carrier, selected_copy};
+    use crate::semantic_plan::evaluation::Evaluator;
+    let paths = key_paths(history)?;
+    let columns = projections(history, members, false, fetch)?;
+    let mut parts = Vec::new();
+    let mut missing = BTreeMap::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        if let Some(column) = columns
+            .get(&path)
+            .and_then(|copies| selected_copy(copies, members, explicit))
+        {
+            let role = path.join(".");
+            parts.push(part(column, path, Some(role), fetch)?);
+        } else {
+            missing.insert(path, index);
+        }
+    }
+    if parts.is_empty() || explicit.is_some_and(|key| key.len() != parts.len()) {
+        return Ok(None);
+    }
+    // Collect exact literal premises once along the whole chain. Filters
+    // need not occur in the same order as the roles of the logical ID.
+    let mut fixed = Vec::with_capacity(missing.len());
+    let mut slice = *domain;
+    while !missing.is_empty() {
+        let Some((parent, test)) = Evaluator::filter_test(slice, fetch)? else {
+            let formula = fetch.cell(&slice)?.formula.clone();
+            let Some((parent, _)) = Evaluator::filter_inputs(formula, fetch)? else {
+                return Ok(None);
+            };
+            slice = parent;
+            continue;
+        };
+        slice = parent;
+        let Some(Node::Literal { value, .. }) = test.bound.logical_node() else {
+            continue;
+        };
+        let Some((owner, path)) = crate::history::projection(test.subject, fetch)? else {
+            continue;
+        };
+        if !same_carrier(history, &owner) {
+            continue;
+        }
+        let Some(index) = missing.remove(&path) else {
+            continue;
+        };
+        let Some(&metric) = history.fields.get(&path[0]) else {
+            return Ok(None);
+        };
+        fixed.push(FixedRole {
+            metric,
+            role: path.join("."),
+            index,
+            literal: test.bound.identity(),
+            value: value.clone(),
+            dtype: test.entire,
+        });
+    }
+    fixed.sort_by_key(|role| role.index);
+    Ok(Some(RowKey {
+        rule: RowKeyRule::InjectiveMetric,
+        parts,
+        fixed: FixedRoles::from_ordered(fixed),
+        premises: vec![],
+    }))
+}
+
 /// A total injective tuple-valued metric of the stored set whose roles are
 /// stored component by component (rule 2 with the injective metric), or
 /// fixed by the literal filter of a stored part (rule 7). A tuple with a
@@ -490,7 +599,7 @@ fn tuple_key(
         return Ok(Some(RowKey {
             rule: RowKeyRule::InjectiveMetric,
             parts,
-            fixed,
+            fixed: fixed.map(FixedRoles::One),
             premises: proof.premises.into_iter().collect(),
         }));
     }
@@ -670,5 +779,40 @@ impl Store {
         };
         let mut fetch = self.fetch();
         infer_row_key(table, &domain_cell, &domain, &members, explicit, &mut fetch).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract_fingerprint::{data_test_v1, refresh_v1};
+
+    #[test]
+    fn every_fixed_role_affects_fingerprints_and_legacy_encoding_is_stable() -> Result<()> {
+        let role = |index: usize, name: &str, value: &str| -> Result<FixedRole> {
+            let dtype = Type::builtin(BuiltinKind::String);
+            let value = Datum::String(value.into());
+            Ok(FixedRole {
+                metric: CellId::fixture("id"),
+                index,
+                role: name.into(),
+                literal: dtype.literal(&value)?.identity(),
+                value,
+                dtype,
+            })
+        };
+        let tenant = role(1, "id.tenant", "A")?;
+        let single = FixedRoles::from_ordered(vec![tenant.clone()]).unwrap();
+        assert_eq!(refresh_v1(&tenant)?, refresh_v1(&single)?);
+        assert_eq!(data_test_v1(&tenant)?, data_test_v1(&single)?);
+        let pair = |zone: &str| -> Result<FixedRoles> {
+            Ok(FixedRoles::from_ordered(vec![tenant.clone(), role(2, "id.zone", zone)?]).unwrap())
+        };
+        let east = pair("east")?;
+        let west = pair("west")?;
+        assert_ne!(refresh_v1(&east)?, refresh_v1(&west)?);
+        assert_ne!(data_test_v1(&east)?, data_test_v1(&west)?);
+        assert_ne!(east, west);
+        Ok(())
     }
 }

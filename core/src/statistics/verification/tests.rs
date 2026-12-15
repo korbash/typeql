@@ -39,6 +39,7 @@ fn publication() -> Publication {
     };
     let source = position("raw", 8);
     let definition = wire::Definition {
+        history: None,
         target: INPUT.into(),
         refresh_semantics: None,
         fact: None,
@@ -63,6 +64,7 @@ fn publication() -> Publication {
         max_lag: None,
     };
     let previous = RefreshReceipt {
+        history: None,
         read_equations: vec![],
         order_independent: false,
         version: wire::VERSION,
@@ -116,6 +118,7 @@ fn publication() -> Publication {
         }
     }
     let discovery = wire::Discovery {
+        history: None,
         version: wire::VERSION,
         schemas: None,
         available_through: None,
@@ -158,6 +161,7 @@ fn publication() -> Publication {
         definition: definition.clone(),
         read_strategy: wire::ReadStrategy::Automatic,
         input_issue: None,
+        potential_aliases: vec![],
         reads: vec![source.address.clone()],
         check_reads: vec![],
         check_definitions: vec![],
@@ -174,6 +178,7 @@ fn publication() -> Publication {
     };
     plan.seal();
     let receipt = RefreshReceipt {
+        history: None,
         read_equations: vec![],
         order_independent: false,
         version: wire::VERSION,
@@ -259,6 +264,7 @@ fn verification(previous: RefreshReceipt) -> Publication {
     plan.seal();
     let rows = previous.counters.rows_after;
     let receipt = RefreshReceipt {
+        history: None,
         plan_id: plan.plan_id.clone(),
         predecessor: Some(previous.publication.clone()),
         completed_at: previous.completed_at + 1,
@@ -442,4 +448,13 @@ fn incomplete_evidence_and_impossible_counters_are_rejected() {
     let mut violation = publication();
     violation.receipt.results[0].rows = 1;
     assert!(verified(vec![violation], true).is_err());
+}
+
+#[test]
+fn same_counts_and_position_do_not_bridge_profiles() -> Result<()> {
+    let baseline = baseline();
+    let mut chain = Chain::start(baseline.manifest.clone(), &baseline, 150)?;
+    chain.publication_profile = Some(wire::SchemaProfile::Snowflake);
+    assert!(verify_entries(&chain, vec![publication()], true).is_err());
+    Ok(())
 }

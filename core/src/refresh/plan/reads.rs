@@ -132,7 +132,8 @@ impl Planner<'_> {
         while let Some((scan, mut path)) = pending.pop() {
             crate::interrupt::check()?;
             let table = self.tables.writer(&scan)?;
-            if !matches!(table.representation.fill, Fill::Refresh(_)) || !seen.insert(scan.clone())
+            if !matches!(table.representation.fill, Fill::Refresh(_))
+                || !seen.insert(dialect.scan_key(&scan))
             {
                 continue;
             }
@@ -186,7 +187,7 @@ impl Planner<'_> {
                 // cover both sides of the interval, including old absences.
                 if let Some(definition) = expected.filter(|_| interval.history) {
                     let name = dialect.stage(Stage::Before(read));
-                    if dialect == Dialect::Sqlite && !aliases.insert(name.to_ascii_uppercase()) {
+                    if !aliases.insert(dialect.scan_key(&name)) {
                         return Err("ambiguous temporary input relation names".into());
                     }
                     old.pin(&scan, &name)?;

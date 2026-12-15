@@ -5,6 +5,9 @@ use super::*;
 impl Settings {
     pub(super) fn inspect_release(&self, request: ReleaseRequest) -> Result<AdapterResponse> {
         request.validate()?;
+        if request.dialect != "sqlite" {
+            return Err("refresh: release profile does not match the SQLite executor".into());
+        }
         let database = &request.targets.values().next().unwrap().database;
         if self.scope != request.scope
             || request.targets.values().any(|a| a.database != *database)
@@ -26,6 +29,11 @@ impl Settings {
         // Retired targets may keep their history. They cannot masquerade
         // as ordinary reads through a still-published physical address.
         for a in &request.ordinary {
+            if a.database.eq_ignore_ascii_case(database) && storage::is_batch_table(&tx, a)? {
+                return Err(
+                    "refresh: ordinary table overlaps a reserved history batch registry".into(),
+                );
+            }
             if a.database.eq_ignore_ascii_case(database)
                 && tx.query_row(
                     &format!(
@@ -53,6 +61,9 @@ impl Settings {
             // Hash typed rows inside SQLite, preserving duplicates and storage
             // classes. A replacement with the same row count changes the pin.
             contents.push(discovery::table_fingerprint(&tx, address)?);
+            if receipt.definition.history.is_some() {
+                contents.push(discovery::table_fingerprint(&tx, &address.batches())?);
+            }
             pins::collect_applied_inputs(&tx, &receipt, &mut publications)?;
             heads.push(receipt);
         }

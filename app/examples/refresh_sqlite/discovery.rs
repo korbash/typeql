@@ -1,6 +1,7 @@
 //! Read the registry and its complete append-only input inside the caller's
 //! transaction. Never infer publication from the last row in the raw table.
 mod formats;
+pub(super) mod states;
 use super::*;
 use formats::Format;
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
@@ -596,6 +597,7 @@ mod tests {
             catalogs: Default::default(),
             input: Some(raw("T")),
             fact: None,
+            history: None,
             on_schema_change: Default::default(),
             mode: Mode::Ingest,
             every: None,

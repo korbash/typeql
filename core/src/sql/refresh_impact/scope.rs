@@ -5,6 +5,8 @@ use super::*;
 use crate::semantic_plan::{source::ResolvedSource, subject};
 use crate::storage::bindings;
 
+mod history;
+
 #[derive(Default)]
 struct Paths {
     // Applications reached on ONE fact. A function applied to a metric
@@ -197,6 +199,9 @@ impl Request<'_> {
     /// to one snapshot. Require a whole identity from a change journal or
     /// the complete typed image projection to elide slot comparisons.
     pub(super) fn fixed_identity(&self, root: CellId, identity: &Key) -> Result<bool> {
+        if let Some(state) = crate::refresh::states::population(root, &mut self.fetch())? {
+            return Ok(self.state_roles(&state, identity)?.is_some());
+        }
         let population = source::for_cell(&root, &mut self.fetch())?;
         if population.is_image() {
             let mut roles = BTreeSet::new();
@@ -324,6 +329,9 @@ impl Request<'_> {
         inputs: &[CellId],
         transfer: &mut Transfer,
     ) -> Result<Option<Candidates>> {
+        if let Some(state) = crate::refresh::states::population(root, &mut self.fetch())? {
+            return self.state_scope(root, &state, identity, inputs, transfer);
+        }
         let population = source::for_cell(&root, &mut self.fetch())?;
         let mut stored = Vec::new();
         for (address, aliases) in &self.tables {

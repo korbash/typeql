@@ -1,0 +1,299 @@
+//! A history enumerates (key, revision) states. Its key image groups the
+//! original states. A current row instead binds a key to its last live state.
+use super::layout::{Access, Value};
+use super::scope::{Binding, RecoveredBinding, RowsId, Scope};
+use super::{defect, unsupported, Planner, Result, RowChange};
+use crate::semantic_plan::{values::Source, Type};
+use crate::sql::relation::{JoinKey, Lookup, RelationRef};
+use crate::sql::{scalar::PhysicalType, Sql};
+use crate::storage::{bindings::Contract, CellFormula, CellId};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+mod graph;
+#[cfg(test)]
+mod tests;
+pub(super) use graph::{can_compute, current, derived, inputs};
+
+/// A projection has no new physical columns. Its values are evaluated on
+/// the selected state, so unused fields do not introduce reads or joins.
+#[derive(PartialEq)]
+pub(super) struct Projection {
+    pub fact: CellId,
+    fields: BTreeMap<String, CellId>,
+    branch: Option<Option<i64>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Current {
+    pub input: CellId,
+    pub key: CellId,
+    pub revision: CellId,
+    pub version: CellId,
+    pub id: CellId,
+}
+
+impl Planner<'_> {
+    pub(super) fn history_rows(
+        &mut self,
+        formula: &CellFormula,
+        population: &str,
+        domain: &Type,
+    ) -> Result<Vec<Scope>> {
+        let base = super::stored::nominal_domain(domain)?;
+        if let Some(current) = current(formula) {
+            let fields = graph::fields(current.input, self.fetch())?;
+            let projection = Arc::new(Projection {
+                fact: current.key,
+                fields,
+                branch: None,
+            });
+            let mut scopes = self.current_states(formula, current)?;
+            for scope in &mut scopes {
+                let rows = self.bind(
+                    scope.rows,
+                    population,
+                    Binding::Projection(projection.clone()),
+                );
+                scope.rows = self.derive(rows, RowChange::Domain(base.clone()));
+            }
+            return Ok(scopes);
+        }
+        // A whole history was not selected. Its declared branches cover
+        // it disjointly, including the branch with no live payload.
+        let mut scopes = Vec::new();
+        for (version, branch, fields) in graph::variants(formula, self.fetch())? {
+            let projection = Arc::new(Projection {
+                fact: branch,
+                fields,
+                branch: Some(version),
+            });
+            for mut scope in self.populations(&branch)? {
+                let rows = self.bind(
+                    scope.rows,
+                    population,
+                    Binding::Projection(projection.clone()),
+                );
+                scope.rows = self.derive(rows, RowChange::Domain(base.clone()));
+                scopes.push(scope);
+            }
+        }
+        if scopes.is_empty() {
+            return defect("history without declared variants");
+        }
+        Ok(scopes)
+    }
+
+    /// Keep a state exactly when its full typed key and its revision
+    /// identify a maximum. The grouped input includes Deleted. Neither
+    /// the live test nor predicates above current() are part of that input.
+    fn current_states(&mut self, formula: &CellFormula, current: Current) -> Result<Vec<Scope>> {
+        let Current {
+            input,
+            key,
+            revision,
+            version,
+            ..
+        } = current;
+        let (last, group) = self.last_revisions(formula, input, key, revision)?;
+        let mut scopes = self.populations(&input)?;
+        for scope in &mut scopes {
+            let rows = self.before_window(scope.rows);
+            let fact = self.cell(&key, rows)?;
+            let probe = self.lookup_key(&fact, &group)?;
+            let revision = self.cell(&revision, rows)?.sql;
+            let physical = revision.physical();
+            let lookup = Lookup::keys(
+                last.clone(),
+                vec![
+                    JoinKey {
+                        probe,
+                        column: "value".into(),
+                        null_safe: false,
+                    },
+                    JoinKey {
+                        probe: revision,
+                        column: "__value_1".into(),
+                        null_safe: false,
+                    },
+                ],
+                "last_",
+            );
+            scope
+                .conditions
+                .push(Sql::found(&lookup, "__value_1", physical).is_null(true));
+            let version = self.cell(&version, rows)?;
+            scope.conditions.push(version.sql.is_null(true));
+        }
+        Ok(scopes)
+    }
+
+    pub(super) fn project_state(
+        &mut self,
+        projection: &Projection,
+        name: &str,
+        rows: RowsId,
+    ) -> Result<Value> {
+        if let ("version", Some(tag)) = (name, projection.branch) {
+            return Ok(tag.map_or_else(Value::null, |v| Value::plain(Sql::int(v))));
+        }
+        match projection.fields.get(name) {
+            Some(id) => self.cell(id, rows),
+            None if projection.branch.is_some() => Ok(Value::null()),
+            None => defect(format!("current projection {name} has no history input")),
+        }
+    }
+
+    /// A derived nominal set still needs enumeration on the target side
+    /// of an application. In particular known keys include deleted facts,
+    /// so their rows cannot by themselves implement current projections.
+    pub(super) fn derived_history(&mut self, source: &Source) -> Result<bool> {
+        match source {
+            Source::Input(input) => Ok(can_compute(*input, self.fetch())?),
+            _ => Ok(false),
+        }
+    }
+
+    pub(super) fn history_field(
+        &mut self,
+        formula: &CellFormula,
+        population: &str,
+        name: &str,
+        rows: RowsId,
+    ) -> Result<Option<Value>> {
+        let Some(owner) = graph::projection(formula) else {
+            return Ok(None);
+        };
+        let binding = self.rows(rows).binding(population).cloned();
+        match &binding {
+            Some(Binding::Projection(_)) => return Ok(None),
+            Some(Binding::Product { fact }) => {
+                if let Some(value) = self.batch_field(formula, fact)? {
+                    return Ok(Some(value));
+                }
+            }
+            _ => {}
+        }
+        match name {
+            "key" => {
+                let id = graph::fields(owner, self.fetch())?
+                    .get("id")
+                    .copied()
+                    .ok_or_else(|| crate::CoreError::Internal("history without id".into()))?;
+                let id = self.cell(&id, rows)?;
+                let domain = self.projection_base(formula)?;
+                Ok(Some(id.as_fact(domain, None)))
+            }
+            "id" if matches!(
+                binding,
+                Some(Binding::Value { .. } | Binding::Product { .. })
+            ) && graph::identity(owner, self.fetch())? =>
+            {
+                let fact = self.fact_of(population, rows)?;
+                Ok(Some(Value::plain(fact.sql)))
+            }
+            "version" => {
+                let cell = self.fetch().source_cell(&owner)?;
+                if let crate::storage::cell_operation::Operation::HistoryBranch(tag) =
+                    cell.formula.operation
+                {
+                    return Ok(Some(
+                        tag.map_or_else(Value::null, |v| Value::plain(Sql::int(v))),
+                    ));
+                }
+                Ok(None)
+            }
+            "batch" if matches!(binding, Some(Binding::Recovered(_))) => {
+                let Some(Binding::Recovered(bound)) = binding else {
+                    unreachable!()
+                };
+                let generation =
+                    self.batch_component(&bound, "(history:batch.generation)", rows)?;
+                let id = self.batch_component(&bound, "(history:batch.id)", rows)?;
+                let layout = self.shape(crate::formula::ValueShape::Roles(vec![
+                    "generation".into(),
+                    "id".into(),
+                ]));
+                let batch = self.construct_product(layout, vec![generation, id]);
+                let base = self.projection_base(formula)?;
+                Ok(Some(batch.as_fact(base, Some(rows))))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn projection_base(
+        &mut self,
+        formula: &CellFormula,
+    ) -> Result<Option<crate::semantic_plan::identity::BaseIdentity>> {
+        let Some(dtype) = self.declared_value_type(&formula.id()?)? else {
+            return defect("history projection without a declared type");
+        };
+        Ok(super::stored::nominal_domain(&dtype)?)
+    }
+
+    pub(super) fn batch_field(
+        &mut self,
+        formula: &CellFormula,
+        fact: &Value,
+    ) -> Result<Option<Value>> {
+        let Some(name) = graph::batch_field(formula, self.fetch())? else {
+            return Ok(None);
+        };
+        let generation = self.role_value(fact, "generation", PhysicalType::Text);
+        let id = self.role_value(fact, "id", PhysicalType::Int);
+        let (column, physical) = match name.as_str() {
+            "id" => return Ok(Some(id)),
+            "generation" => return Ok(Some(generation)),
+            "published_at" => ("PUBLISHED_AT", PhysicalType::Timestamp),
+            "breaking" => ("BREAKING", PhysicalType::Bool),
+            _ => return defect("unknown batch projection"),
+        };
+        let Access::Fact {
+            rows: Some(origin), ..
+        } = fact.shape
+        else {
+            return unsupported("a batch without its managed history");
+        };
+        let Some(registry) = self.batch_registry(origin)? else {
+            return unsupported("a batch without a published managed history registry");
+        };
+        let lookup = Lookup::keys(
+            registry,
+            vec![
+                JoinKey {
+                    probe: generation.sql,
+                    column: "GENERATION".into(),
+                    null_safe: false,
+                },
+                JoinKey {
+                    probe: id.sql,
+                    column: "BATCH_ID".into(),
+                    null_safe: false,
+                },
+            ],
+            "batch_",
+        );
+        Ok(Some(Value::plain(Sql::found(&lookup, column, physical))))
+    }
+
+    fn batch_registry(&self, rows: RowsId) -> Result<Option<RelationRef>> {
+        for RecoveredBinding { record, read } in self.rows(rows).bindings.recovered().iter() {
+            let binding = &record.recovery.reads[read.index()].binding;
+            let Some(physical) = self.store.checked_physical_binding(binding)? else {
+                continue;
+            };
+            let Contract::Representation(source) = physical.contract else {
+                continue;
+            };
+            if !matches!(source.fill, crate::refresh::Fill::Changes(_)) {
+                continue;
+            }
+            if let Some((db, table)) = source.storage.table() {
+                let scan = crate::storage::bindings::constraints::scan(db, table);
+                return Ok(Some(RelationRef::Batches(scan)));
+            }
+        }
+        Ok(None)
+    }
+}

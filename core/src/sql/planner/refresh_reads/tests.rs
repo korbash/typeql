@@ -110,6 +110,36 @@ pub(in crate::sql) fn reads() -> RefreshReads {
 }
 
 #[test]
+fn quoted_snowflake_names_can_differ_only_in_case() -> Result<()> {
+    let mut reads = reads();
+    assert!(!Independent::new(&reads)?.allows("main.CHILD"));
+    reads.dialect = Dialect::Snowflake;
+    let bound = Independent::new(&reads)?;
+    assert!(!bound.allows("main.result"));
+    assert!(bound.allows("main.RESULT"));
+    assert!(bound.allows("main.CHILD"));
+    Ok(())
+}
+
+#[test]
+fn history_registry_is_an_observation_of_the_owner_on_both_sides() -> Result<()> {
+    relation::with_interning(|| {
+        let mut registry = Select::new(vec![Sql::int(1)]);
+        registry.from = Some(From::aliased(RelationRef::Batches("dwh.T".into()), "b"));
+        let query = registry.query();
+        let mut scans = Vec::new();
+        query.visit_tables(&mut |name| scans.push(name.to_owned()));
+        assert_eq!(scans, ["dwh.T"]);
+        for dialect in [Dialect::Sqlite, Dialect::Snowflake] {
+            let previous = query.map_tables(&|_| Some(RelationRef::Table("scratch.before".into())));
+            let sql = relation::print_for(&[], &previous, dialect)?;
+            assert!(sql.contains(r#""dwh"."T__typeql_batches""#), "{sql}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn refresh_lag_applies_only_to_the_requested_projection() -> Result<()> {
     model(|store, root, cells| {
         let temporary = LocalCells::new();

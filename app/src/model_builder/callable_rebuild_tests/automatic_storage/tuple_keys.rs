@@ -1,8 +1,53 @@
-//! Both roles target the same nominal set. Only the mixed choice B1 + A2
-//! can recover the pair under the lag bound.
+//! Complete typed keys from filtered roles or independent reference lookups.
 use super::*;
 use typeql_core::statistics::PlanningOptions;
 
+#[test]
+fn sliced_history_recovers_every_fixed_component_before_joining_the_revision() {
+    const SOURCE: &str = r#"
+local n = tq.namespace("sales")
+local w = tq.namespace("warehouse")
+tq.use(n)
+tq.set_default_namespace(n)
+local S = tq.history{
+    id=tq.product{tenant=tq.Integer,zone=tq.Integer,num=tq.Integer},
+    revision=tq.Integer,
+}
+n.States = tq.one_of{S(1), S("deleted")}
+local H = n.States
+n.Deal = H:filter(H.id.zone:eq(8)):filter(H.id.tenant:eq(7))
+local t = n.Deal:materialized_as{
+    database="fixture",table="PART",refresh={mode="incremental"},
+}
+t.NUM = H.id.num
+t.REV = H.revision
+w.Selected = t
+n.Deal:with_namespace(n:only{"id","revision"}):require_storage{from={w.Selected}}
+"#;
+    let mut p = Project::new();
+    let mut check = |source: &str, columns: Value| {
+        p.write("schema.lua", Some(source));
+        let model = build(&mut p);
+        let errors = model.checked_diagnostics(None).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let tables = json!(model.schema().unwrap());
+        assert_eq!(tables[0]["row_key"]["columns"], columns);
+    };
+    check(SOURCE, json!(["NUM", "REV"]));
+    let constant_id = SOURCE
+        .replace("tenant:eq(7))", "tenant:eq(7)):filter(H.id.num:eq(42))")
+        .replace("t.NUM = H.id.num", "");
+    check(&constant_id, json!(["REV"]));
+    p.write(
+        "schema.lua",
+        Some(&SOURCE.replace("zone:eq(8)", "zone:lte(8)")),
+    );
+    let errors = build(&mut p).checked_diagnostics(None).unwrap();
+    assert!(errors.iter().any(|e| e.to_string().contains("schema.lua")));
+}
+
+// Both roles target the same nominal set. Only the mixed choice B1 + A2
+// can recover the pair under the lag bound.
 const MODEL: &str = r#"
 local n = tq.use('sales')
 n.User = tq.dimension()

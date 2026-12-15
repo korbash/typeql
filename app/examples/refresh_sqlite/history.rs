@@ -242,7 +242,7 @@ pub(super) fn verify(db: &Connection, d: &Definition, scope: &AccessScope) -> Re
 
 // Fixed-width UTC makes SQLite's binary order chronological, including
 // comparisons between an exact second and its fractional successors.
-fn instant(batch: &Batch) -> Result<String> {
+pub(super) fn instant(batch: &Batch) -> Result<String> {
     use chrono::Datelike;
     let nanos = batch.published_at_nanos;
     let time = i64::try_from(batch.published_at)

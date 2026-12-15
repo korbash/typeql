@@ -37,6 +37,9 @@ function M.visit_symbols(exports,visit)
   while #stack>0 do
     local value=table.remove(stack)
     if type(value)=='function' then
+      -- A history factory is a symbolic leaf. Its SDK closure is never
+      -- inspected, but a user function can capture the family reference.
+      visit(value)
       local env=sandbox.stateful_default(value)
       if env then push(env)
       elseif user_closure(value) then visit_upvalues(value,push) end

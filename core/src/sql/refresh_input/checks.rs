@@ -2,11 +2,11 @@
 //! are used as optimization facts while checking the guarantees themselves.
 use super::*;
 
-fn count() -> Sql {
+pub(super) fn count() -> Sql {
     Sql::call(Call::Count, [Sql::int(1)]).group_aggregate()
 }
 
-fn violation(mut select: Select, problems: Vec<(Sql, Sql)>) -> Query {
+pub(super) fn violation(mut select: Select, problems: Vec<(Sql, Sql)>) -> Query {
     select.clauses.push(Clause::Where(vec![or(problems
         .iter()
         .map(|(bad, _)| bad.clone()))]));
@@ -93,7 +93,7 @@ impl Schema<'_> {
 
     /// The adapter checks the declared input schema. SQLite additionally
     /// allows runtime storage classes different from the declared affinity.
-    fn valid_type(&self, value: Sql) -> Sql {
+    pub(super) fn valid_type(&self, value: Sql) -> Sql {
         if self.dialect == Dialect::Snowflake {
             return Sql::bool(true);
         }

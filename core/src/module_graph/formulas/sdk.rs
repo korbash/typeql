@@ -31,6 +31,21 @@ impl Graph {
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
+            HistoryFamily {
+                namespace,
+                object,
+                options,
+                argument_count,
+            } => self.history_family(site, namespace, object, options, argument_count),
+            HistoryBranch {
+                family,
+                label,
+                argument_count,
+            } => self.history_branch(site, family, label, argument_count),
+            Current {
+                receiver,
+                argument_count,
+            } => self.history_current(site, receiver, argument_count),
             RequireStorage {
                 target,
                 target_scope,

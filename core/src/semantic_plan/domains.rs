@@ -144,6 +144,7 @@ impl Domain {
                 Operation::Formula { .. }
                 | Operation::DisplayFormula
                 | Operation::LiftLiteral
+                | Operation::HistoryProjection(_)
                 | Operation::SourceField { .. },
                 Some(CellInput::Cell(input)),
             ) => Some(*input),
@@ -186,7 +187,7 @@ impl Domain {
         source: ResolvedSource,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Self> {
-        if !source.dynamic(true) {
+        if !source.dynamic(true) || crate::history::total_key_image(upper, &source, fetch)? {
             return Ok(Self::typed(upper.clone()));
         }
         let mut keys = PopulationKeys { fetch };

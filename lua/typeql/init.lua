@@ -24,6 +24,18 @@ end
 function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
 end
+
+---@class TypeQLHistory
+---@field id table Non-null ID type with all roles required.
+---@field revision table Non-null, totally ordered scalar type shared by all branches.
+
+---Declare one family of states. Publish its live branches and one deletion branch with tq.one_of.
+---@param ... TypeQLHistory Exactly one table with the ID and revision types.
+---@return fun(label: integer|'deleted'): table Positive live version or the system deletion branch.
+function M.history(...)
+  return require('typeql.runtime.declarations').history(...)
+end
+
 -- Column formulas read metrics in the file scope of the table.
 M.catalog = require('typeql.native').file_access(function(path,options)
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end

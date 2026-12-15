@@ -726,3 +726,112 @@ fn shared_filter_prefix_survives_sibling_union_and_its_own_storage() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn history_filter_joins_only_possible_tags_and_keeps_declared_null() -> Result<()> {
+    use crate::history::{Domain, Kind as HistoryKind};
+    use crate::semantic_plan::identity::{MetricDeclKey, NominalDeclKey};
+    let (types, item) = dates::temporal_types();
+    let mut evaluator = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let number = &types["Number"];
+    let null = &types["Null"];
+    let optional = number.union(null)?;
+    let version = application::field(&mut cells, &rows, &item, &optional, "version", false, true);
+    let amount = application::field(&mut cells, &rows, &item, &optional, "amount", false, true);
+    let discount = application::field(&mut cells, &rows, &item, number, "discount", false, false);
+    let mut add = |formula: CellFormula| {
+        let result = evaluate(&mut evaluator, &formula, &cells);
+        insert(&mut cells, formula, result)
+    };
+    let compare = |subject, method, value| CellFormula {
+        operation: Operation::Call {
+            method,
+            arguments: vec![Syntax::Scalar(Datum::Integer(value))],
+        },
+        inputs: vec![CellInput::Cell(subject)],
+    };
+    let modern = add(compare(version, Method::Gte, 2));
+    let third = add(compare(version, Method::Eq, 3));
+    let positive = add(compare(amount, Method::Gt, 0));
+    let negative = add(compare(amount, Method::Lt, 0));
+    let declare = |name: &str, declared: CellId, predicate: Option<CellId>| CellFormula {
+        operation: Operation::SourceField {
+            key: MetricDeclKey {
+                namespace: "demo".into(),
+                domain: rows,
+                name: name.into(),
+            },
+            fixture_identity: false,
+            unique: false,
+        },
+        inputs: [rows, declared]
+            .into_iter()
+            .chain(predicate)
+            .map(CellInput::Cell)
+            .collect(),
+    };
+    let ty = |dtype: &Type| CellFormula {
+        operation: Operation::Set(cell_operation::SetRecipe::Structural(dtype.clone())),
+        inputs: vec![],
+    };
+    let required = add(ty(number));
+    let maybe = add(ty(&optional));
+    let local = add(declare("amount", required, None));
+    let when = add(compare(local, Method::Gt, 0));
+    let fee = add(declare("fee", required, Some(when)));
+    let memo = add(declare("memo", maybe, Some(when)));
+    let modern = filtered(&mut cells, rows, modern)?;
+    let third = filtered(&mut cells, rows, third)?;
+    let paid = filtered(&mut cells, third, positive)?;
+    let free = filtered(&mut cells, third, negative)?;
+    let mut schema = Domain {
+        cell: rows,
+        declaration: rows,
+        family: NominalDeclKey {
+            namespace: "demo".into(),
+            name: "Deal".into(),
+        },
+        kind: HistoryKind::History,
+        id: types["Integer"].clone(),
+        revision: types["Integer"].clone(),
+        fields: BTreeMap::from([("version".into(), version), ("amount".into(), amount)]),
+        branches: BTreeMap::from([
+            (1, BTreeMap::new()),
+            (2, BTreeMap::from([("discount".into(), discount)])),
+            (
+                3,
+                BTreeMap::from([
+                    ("discount".into(), discount),
+                    ("amount".into(), local),
+                    ("fee".into(), fee),
+                    ("memo".into(), memo),
+                ]),
+            ),
+        ]),
+        variants: BTreeMap::new(),
+        state_key: None,
+    };
+    let mut read = |schema: &Domain, name| {
+        evaluator.history_field_type(schema, name, &mut |id: &CellId| Ok(cells[id].clone()))
+    };
+    assert!(null.subtype(&read(&schema, "version")?)?);
+    schema.kind = HistoryKind::Filtered;
+    schema.cell = modern;
+    let two = number.literal(&Datum::Integer(2))?;
+    let three = number.literal(&Datum::Integer(3))?;
+    assert_eq!(read(&schema, "version")?, two.join(&three)?);
+    assert_eq!(read(&schema, "discount")?, *number);
+    schema.branches.insert(4, BTreeMap::new());
+    assert_eq!(read(&schema, "discount")?, optional);
+    schema.cell = third;
+    assert_eq!(read(&schema, "version")?, three);
+    assert_eq!(read(&schema, "fee")?, optional);
+    schema.cell = paid;
+    assert_eq!(read(&schema, "fee")?, *number);
+    assert_eq!(read(&schema, "memo")?, optional);
+    schema.cell = free;
+    assert_eq!(read(&schema, "fee")?, *null);
+    Ok(())
+}

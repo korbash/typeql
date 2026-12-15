@@ -35,7 +35,7 @@ impl QueryBackend for Fixture {
         _parameters: Value,
         _limit: usize,
         _cancel: CancellationToken,
-    ) -> snowflake::BackendFuture<'a> {
+    ) -> BackendFuture<'a> {
         Box::pin(async move {
             Ok(
                 json!({"columns":[],"rows":[],"rowCount":0,"truncated":false,"database":database,"elapsedMs":1,"executedSql":preview["sql"]}),
@@ -58,7 +58,7 @@ impl QueryBackend for BrowserQueryBackend {
         _parameters: Value,
         _limit: usize,
         _cancel: CancellationToken,
-    ) -> snowflake::BackendFuture<'a> {
+    ) -> BackendFuture<'a> {
         Box::pin(async move {
             let sql = preview["sql"]
                 .as_str()
@@ -154,7 +154,7 @@ impl QueryBackend for PendingBackend {
         _parameters: Value,
         _limit: usize,
         cancel: CancellationToken,
-    ) -> snowflake::BackendFuture<'a> {
+    ) -> BackendFuture<'a> {
         Box::pin(async move {
             self.began.send(()).await.unwrap();
             cancel.cancelled().await;

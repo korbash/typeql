@@ -76,6 +76,7 @@ fn source() -> Definition {
     })
     .collect();
     Definition {
+        history: None,
         target: "dwh.SALES".into(),
         refresh_semantics: Some(RefreshSemantics::V2),
         address: Address {

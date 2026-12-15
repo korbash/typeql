@@ -1,5 +1,9 @@
 //! Compare explicitly selected refresh modes against the same SQLite inputs.
 //! See docs/materialization-refresh-benchmarks.md.
+#[path = "support/history.rs"]
+mod history;
+#[path = "support/measure_history.rs"]
+mod measure_history;
 #[path = "support/refresh.rs"]
 mod refresh;
 #[path = "support/refresh_replay.rs"]
@@ -96,7 +100,7 @@ struct Project {
 }
 
 impl Project {
-    fn new() -> Result<Self> {
+    fn new(model: String) -> Result<Self> {
         let examples = env::current_exe()?.parent().unwrap().to_path_buf();
         let executable = |name| format!("{name}{}", env::consts::EXE_SUFFIX);
         let cli = examples.parent().unwrap().join(executable("typeql-lsp"));
@@ -108,7 +112,7 @@ impl Project {
         fs::create_dir(&root)?;
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(root.join("typeql.json"), json!({"library":sdk}).to_string())?;
-        fs::write(root.join("model.lua"), refresh::model())?;
+        fs::write(root.join("model.lua"), model)?;
         fs::write(
             root.join("scope.json"),
             r#"{"connection":"sqlite","role":"writer","policy":"all"}"#,
@@ -120,7 +124,11 @@ impl Project {
         let mut cmd = Command::new(&self.cli);
         cmd.current_dir(&self.root)
             .env("TYPEQL_SELECTED_LAUNCHER", "measure_refresh")
+            .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+            .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_STORE_FILE")
+            .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
@@ -200,7 +208,7 @@ fn summary(db: &Connection, table: &str, before: (i64, i64), output: &Value) -> 
         if let Some(keys) = job["role"].get("candidates") {
             candidates.insert(keys["slot"].as_str().unwrap_or("domain"), rows);
         }
-        jobs.push(json!({"role":job["role"],"rows":rows,"sql_us":elapsed}));
+        jobs.push(json!({"id":job["id"],"role":job["role"],"rows":rows,"sql_us":elapsed}));
     }
     let (rows, bytes) = journal(db, table)?;
     Ok(json!({
@@ -234,6 +242,10 @@ fn verify(db: &Connection, case: Case, full: bool, result: &mut Value) -> Result
         |r| r.get(0),
     )?;
     assert_eq!(mismatches, 0, "{case:?} full={full}");
+    verify_aggregates(case, full, result)
+}
+
+fn verify_aggregates(case: Case, full: bool, result: &mut Value) -> Result<()> {
     let changed = case.changed().min(GROUPS);
     assert_eq!(result["journal_rows"], changed);
     assert_eq!(result["counters"]["rows_after"], GROUPS);
@@ -314,7 +326,18 @@ fn measure(project: &Project, case: Case, run: usize) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let project = Project::new()?;
+    match env::args().skip(1).collect::<Vec<_>>().as_slice() {
+        [] => series(refresh::model(), measure),
+        [flag] if flag == "--history" => series(
+            refresh::model_from("```lua target\n"),
+            measure_history::measure,
+        ),
+        _ => Err("usage: measure_refresh [--history]".into()),
+    }
+}
+
+fn series(model: String, measure: fn(&Project, Case, usize) -> Result<()>) -> Result<()> {
+    let project = Project::new(model)?;
     for run in 1..=RUNS {
         for case in CASES {
             measure(&project, case, run)?;

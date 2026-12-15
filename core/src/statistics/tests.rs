@@ -226,6 +226,32 @@ fn omitted_job_is_incomplete_but_error_and_no_evidence_are_explicit_gaps() {
 }
 
 #[test]
+fn missing_observed_hash_blocks_a_clean_conflict_check_but_not_its_counterexample() {
+    let (mut manifest, mut run, context) = fixture();
+    manifest.checks[1].kind = CheckKind::HistoryConflict;
+    manifest.checks[1].unit = Unit::Keys;
+    manifest.checks[1].prerequisites.push("observed".into());
+    manifest.checks.push(Check {
+        kind: CheckKind::HistoryPart,
+        evidence: Evidence::NoEvidence {
+            reason: "missing observed hash".into(),
+        },
+        ..check("observed")
+    });
+    let missing = manifest.accept(&run, &context);
+    assert!(matches!(
+        missing.checks["status"],
+        CheckResult::NoEvidence { .. }
+    ));
+    run.results[0] = answer(&manifest.jobs[0], &[5, 0, 1, 0, 2, 1]);
+    let conflict = manifest.accept(&run, &context);
+    assert_eq!(
+        conflict.checks["status"],
+        CheckResult::Fail { violations: 1 }
+    );
+}
+
+#[test]
 fn exactly_one_summary_row_and_integer_counts_are_required() {
     let (manifest, mut run, context) = fixture();
     for invalid in [

@@ -1,0 +1,491 @@
+//! Row-level checks for immutable history states. Even an old revision and
+//! every copy of a repeated observation must satisfy the branch contract.
+use super::*;
+use crate::sql::relation::Binary;
+use typeql_protocol::refresh::HistoryContract;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) enum HistoryCheck {
+    Version,
+    Required,
+    Type,
+    When,
+}
+
+type Violation = (Sql, HistoryCheck, String);
+
+pub(in crate::sql) fn paths(
+    store: &Store,
+    relation: &TestRelation<'_>,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut fetch = store.fetch();
+    let mut paths = BTreeMap::new();
+    for eq in &relation.equations {
+        let (_, path) = crate::history::projection(eq.target, &mut fetch)?
+            .ok_or_else(|| format!("{}: missing history projection", eq.label))?;
+        paths.insert(eq.label.clone(), path);
+    }
+    Ok(paths)
+}
+
+pub(in crate::sql) fn history_violations(
+    store: &Store,
+    relation: &TestRelation<'_>,
+    history: &HistoryContract,
+    incoming: bool,
+    column: impl Fn(&str) -> Result<Sql>,
+) -> Result<Vec<Violation>> {
+    let root = relation.representation.domain.cell(store)?;
+    let domain =
+        crate::history::domain(root, &mut store.fetch())?.ok_or("missing history domain")?;
+    let paths = paths(store, relation)?;
+    let mut bad = shape(history, &column)?;
+    // Two physical copies of one logical projection have to agree even
+    // when the field is absent. Neither can serve as the other's mask.
+    let mut first = BTreeMap::new();
+    for (name, path) in &paths {
+        let representative = *first.entry(path).or_insert(name);
+        if representative != name {
+            let same = Sql::compare(
+                Binary::SameObservation,
+                column(representative)?,
+                column(name)?,
+                true,
+            );
+            bad.push((
+                Sql::unary(Unary::Not, same, true),
+                HistoryCheck::Type,
+                format!("inconsistent bindings for {representative} and {name}"),
+            ));
+        }
+    }
+    bad.extend(promises(
+        store,
+        relation,
+        incoming,
+        &domain.id,
+        &domain.branches,
+        &paths,
+        column(&history.version)?,
+        column,
+    )?);
+    Ok(bad)
+}
+
+fn live(version: &Sql, tag: u64) -> Sql {
+    Sql::compare(Binary::NullSafe, version.clone(), Sql::int(tag), true)
+}
+
+pub(in crate::sql) fn shape(
+    history: &HistoryContract,
+    column: impl Fn(&str) -> Result<Sql>,
+) -> Result<Vec<Violation>> {
+    let mut bad = Vec::new();
+    for name in
+        history
+            .key
+            .iter()
+            .chain([&history.revision, &history.generation, &history.batch_id])
+    {
+        bad.push((
+            column(name)?.is_null(false),
+            HistoryCheck::Required,
+            format!("missing {name}"),
+        ));
+    }
+    bad.push((
+        Sql::binary(
+            Operator::Less,
+            column(&history.batch_id)?,
+            Sql::int(1),
+            true,
+        ),
+        HistoryCheck::Required,
+        "invalid first batch".into(),
+    ));
+    bad.push((
+        Sql::binary(
+            Operator::Equal,
+            column(&history.generation)?,
+            Sql::text(""),
+            true,
+        ),
+        HistoryCheck::Required,
+        "missing generation".into(),
+    ));
+    let version = column(&history.version)?;
+    // Zero is a wire tag only. Deleted has a NULL version and no payload.
+    let mut known = Vec::new();
+    let mut payload = std::collections::BTreeSet::<&String>::new();
+    for (&tag, fields) in &history.branches {
+        if tag == 0 {
+            if !fields.is_empty() {
+                return Err("Deleted cannot declare a payload".into());
+            }
+            known.push(version.clone().is_null(false));
+        } else {
+            known.push(live(&version, tag));
+            payload.extend(fields.keys());
+        }
+    }
+    bad.push((
+        Sql::unary(Unary::Not, Sql::predicates(false, true, known), true),
+        HistoryCheck::Version,
+        format!("unknown version for {}", history.version),
+    ));
+    for name in payload {
+        let value = column(name)?;
+        let mut allowed = Vec::new();
+        let mut required = Vec::new();
+        for (&tag, fields) in &history.branches {
+            if let Some(&nullable) = fields.get(name) {
+                let active = live(&version, tag);
+                allowed.push(active.clone());
+                if !nullable {
+                    required.push(active);
+                }
+            }
+        }
+        let outside = Sql::unary(Unary::Not, Sql::predicates(false, true, allowed), true);
+        bad.push((
+            Sql::predicates(true, true, [outside, value.clone().is_null(true)]),
+            HistoryCheck::Required,
+            format!("unexpected payload for {name}"),
+        ));
+        if !required.is_empty() {
+            bad.push((
+                Sql::predicates(
+                    true,
+                    true,
+                    [Sql::predicates(false, true, required), value.is_null(false)],
+                ),
+                HistoryCheck::Required,
+                format!("missing {name}"),
+            ));
+        }
+    }
+    Ok(bad)
+}
+
+/// The physical column can be wider than a particular declaration, for
+/// example String on V1 but only two status literals on V2. Typecheck the
+/// observed column against each declaration on its own branch.
+struct Promise<'a> {
+    name: &'a str,
+    branch: Option<u64>,
+    required: bool,
+    predicate: Option<CellId>,
+    membership: Option<CellId>,
+}
+
+fn refinement(
+    rows: &mut TestRows<'_, '_>,
+    untrusted: &Untrusted,
+    name: &str,
+    declared: &Type,
+) -> Result<Option<CellId>> {
+    let null = Type::builtin(BuiltinKind::Null);
+    if untrusted.columns[name]
+        .without_null(&null)?
+        .subtype(declared)?
+    {
+        return Ok(None);
+    }
+    let raw = rows.column_value(name)?;
+    membership(rows.cells, raw, declared).map(Some)
+}
+
+// Checking a projection against its role type alone loses correlations.
+// For (1, 2) | (3, 4), (1, 4) has two valid projections but is not a fact.
+enum Components {
+    Any(Vec<Self>),
+    All(Vec<Self>),
+    Null(Sql),
+    Present(Sql, Option<CellId>),
+}
+
+impl Components {
+    fn prepare(
+        declared: &Type,
+        path: &mut Vec<String>,
+        columns: &BTreeMap<Vec<String>, String>,
+        column: &impl Fn(&str) -> Result<Sql>,
+        refine: &mut impl FnMut(&str, &Type) -> Result<Option<CellId>>,
+    ) -> Result<Self> {
+        let null = Type::builtin(BuiltinKind::Null);
+        let mut allowed = Vec::new();
+        if !declared.disjoint(&null)? {
+            // An absent tuple has no observed component. Keep this arm
+            // separate from a present tuple with individually null roles.
+            let missing = columns
+                .iter()
+                .filter(|(roles, _)| roles.starts_with(path))
+                .map(|(_, name)| column(name).map(Self::Null))
+                .collect::<Result<Vec<_>>>()?;
+            if missing.is_empty() {
+                return Err(format!("missing history role {}", path.join(".")).into());
+            }
+            allowed.push(Self::All(missing));
+        }
+        if !declared.subtype(&null)? {
+            if let Some(name) = columns.get(path) {
+                allowed.push(Self::Present(column(name)?, refine(name, declared)?));
+            } else {
+                let alternatives = declared
+                    .product_components(&null)?
+                    .ok_or_else(|| format!("missing history role {}", path.join(".")))?;
+                for fields in alternatives {
+                    let mut required = Vec::new();
+                    for field in fields {
+                        path.push(field.name);
+                        required.push(Self::prepare(&field.dtype, path, columns, column, refine)?);
+                        path.pop();
+                    }
+                    allowed.push(Self::All(required));
+                }
+            }
+        }
+        Ok(Self::Any(allowed))
+    }
+
+    fn valid(&self, sql: &BTreeMap<CellId, Sql>) -> Sql {
+        match self {
+            Self::Any(items) | Self::All(items) => Sql::predicates(
+                matches!(self, Self::All(_)),
+                true,
+                items.iter().map(|item| item.valid(sql)),
+            ),
+            Self::Null(value) => value.clone().is_null(false),
+            Self::Present(value, check) => Sql::predicates(
+                true,
+                true,
+                std::iter::once(value.clone().is_null(true))
+                    .chain(check.iter().map(|id| sql[id].clone())),
+            ),
+        }
+    }
+}
+
+struct Product {
+    name: String,
+    branch: Option<u64>,
+    condition: Option<CellId>,
+    components: Components,
+}
+
+// Keep the branch's declarations as the only possible direct inputs of
+// each predicate. In particular a cached copy of the predicate, or the
+// projection of another branch, cannot witness it.
+pub(super) fn promises(
+    store: &Store,
+    relation: &TestRelation<'_>,
+    incoming: bool,
+    id: &Type,
+    branches: &BTreeMap<i64, BTreeMap<String, CellId>>,
+    paths: &BTreeMap<String, Vec<String>>,
+    version: Sql,
+    column: impl Fn(&str) -> Result<Sql>,
+) -> Result<Vec<Violation>> {
+    let source = if incoming {
+        RowSource::Incoming
+    } else {
+        RowSource::Independent
+    };
+    let mut cells = cells_for(store)?;
+    let (mut rows, untrusted) = rows_with_carriers(&mut cells, relation, source)?;
+    let null = Type::builtin(BuiltinKind::Null);
+    let mut tests = Vec::new();
+    let columns = paths
+        .iter()
+        .map(|(name, path)| (path.clone(), name.clone()))
+        .collect();
+    let mut products = Vec::new();
+    let mut product_tests = Vec::new();
+    let mut product = |rows: &mut TestRows<'_, '_>,
+                       name: &str,
+                       declared: &Type,
+                       branch,
+                       condition|
+     -> Result<()> {
+        let components = Components::prepare(
+            declared,
+            &mut vec![name.into()],
+            &columns,
+            &column,
+            &mut |field, ty| {
+                let check = refinement(rows, &untrusted, field, ty)?;
+                product_tests.extend(check);
+                Ok(check)
+            },
+        )?;
+        product_tests.extend(condition);
+        products.push(Product {
+            name: name.to_string(),
+            branch,
+            condition,
+            components,
+        });
+        Ok(())
+    };
+    if id.has_product_type() {
+        product(&mut rows, "id", id, None, None)?;
+    }
+    for (name, declared) in &relation.columns {
+        if let Some(valid) = refinement(&mut rows, &untrusted, name, declared)? {
+            tests.push(Promise {
+                name,
+                branch: None,
+                required: false,
+                predicate: None,
+                membership: Some(valid),
+            });
+        }
+    }
+    let mut fetch = store.fetch();
+    for (&tag, fields) in branches {
+        let branch = Some(u64::try_from(tag).map_err(|_| "invalid history branch")?);
+        let mut operands = Vec::new();
+        let mut observed = Vec::new();
+        let mut tuples = BTreeMap::new();
+        for (name, path) in paths {
+            let Some((head, tail)) = path.split_first() else {
+                continue;
+            };
+            let Some(&field) = fields.get(head) else {
+                continue;
+            };
+            let declaration = store.require_cell(&field)?;
+            let target = declaration
+                .formula
+                .source_declared_type()
+                .ok_or("missing branch field type")?;
+            let declared = set_type(&store.require_result(&target)?)?;
+            let predicate = declaration.formula.source_when();
+            let direct = tail.is_empty();
+            if direct && predicate.is_none() {
+                operands.push(Equation {
+                    label: name.clone(),
+                    target: field,
+                    term: crate::semantic_plan::subject::term(&field, &mut fetch)?,
+                    expression: None,
+                    column: Some(name.clone()),
+                    columns: [name.clone()].into(),
+                    result: declared.clone(),
+                });
+            }
+            let reference = !direct && crate::history::reference(field, &mut fetch)?.is_some();
+            if !direct && !reference {
+                tuples.insert(head, declared.clone());
+            }
+            let declared = if reference {
+                declared
+            } else {
+                declared
+                    .project_roles(tail, &null)?
+                    .ok_or("missing history field role")?
+            };
+            observed.push((name, declared, predicate, reference));
+        }
+        for (name, declared, predicate, reference) in observed {
+            let predicate = predicate
+                .map(|condition| -> Result<CellId> {
+                    let needed = when_fields(condition, &mut fetch)?;
+                    rows.rewrite_with_fields(operands.iter(), &[condition], Some(&needed))?[0]
+                        .ok_or_else(|| {
+                            CoreError::UnavailableReference(format!(
+                                "V{tag}.{name}: no independent inputs for when"
+                            ))
+                        })
+                })
+                .transpose()?;
+            if let Some((head, ty)) = tuples.remove_entry(&paths[name][0]) {
+                product(&mut rows, head, &ty, branch, predicate)?;
+            }
+            // A reference uses its full physical key. Every role has the
+            // same presence obligation; the key image is checked separately.
+            let membership = if !reference
+                && !relation.columns[name]
+                    .without_null(&null)?
+                    .subtype(&declared)?
+            {
+                refinement(&mut rows, &untrusted, name, &declared)?
+            } else {
+                None
+            };
+            if predicate.is_some() || membership.is_some() {
+                tests.push(Promise {
+                    name,
+                    branch,
+                    required: declared.disjoint(&null)?,
+                    predicate,
+                    membership,
+                });
+            }
+        }
+    }
+    if tests.is_empty() && products.is_empty() {
+        return Ok(Vec::new());
+    }
+    let expressions = product_tests.into_iter().chain(
+        tests
+            .iter()
+            .flat_map(|t| t.predicate.into_iter().chain(t.membership)),
+    );
+    let sql = row_scalars(
+        store,
+        &rows.cells.local,
+        rows.read,
+        &untrusted,
+        expressions,
+        &column,
+    )?;
+    let mut bad = Vec::new();
+    for product in products {
+        let mut invalid = Sql::unary(Unary::Not, product.components.valid(&sql), true);
+        if let Some(condition) = product.condition {
+            invalid = Sql::case([(sql[&condition].clone(), invalid)], Sql::bool(false));
+        }
+        let mut label = product.name;
+        if let Some(tag) = product.branch {
+            label = format!("V{tag}.{label}");
+            invalid = Sql::predicates(true, true, [live(&version, tag), invalid]);
+        }
+        bad.push((
+            invalid,
+            HistoryCheck::Type,
+            format!("invalid tuple for {label}"),
+        ));
+    }
+    for check in tests {
+        let value = column(check.name)?;
+        let label = check.branch.map_or_else(
+            || check.name.to_string(),
+            |tag| format!("V{tag}.{}", check.name),
+        );
+        let scoped = |test: Sql| match check.branch {
+            Some(tag) => Sql::predicates(true, true, [live(&version, tag), test]),
+            None => test,
+        };
+        if let Some(id) = check.predicate {
+            bad.push((
+                scoped(invalid_when(
+                    sql[&id].clone(),
+                    value.clone(),
+                    None,
+                    check.required,
+                )),
+                HistoryCheck::When,
+                format!("condition violated for {label}"),
+            ));
+        }
+        if let Some(id) = check.membership {
+            let invalid = Sql::unary(Unary::Not, sql[&id].clone(), true);
+            bad.push((
+                scoped(Sql::predicates(true, true, [value.is_null(true), invalid])),
+                HistoryCheck::Type,
+                format!("invalid declared type for {label}"),
+            ));
+        }
+    }
+    Ok(bad)
+}

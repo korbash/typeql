@@ -13,18 +13,19 @@ use std::{
     time::{Duration, Instant},
 };
 use typeql_protocol::refresh::{
-    AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest,
+    AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest, SchemaProfile,
 };
 
 mod release;
 
-pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
-    usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID --run EXEC --scope FILE\n\
-     usage: typeql refresh --verify-release [--expect ID] --run EXEC --scope FILE";
+pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect sqlite|snowflake] [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
+    usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
+     usage: typeql refresh --verify-release [--expect ID] [--dialect sqlite|snowflake] --run EXEC --scope FILE";
 
 #[derive(Debug)]
 struct Options<'a> {
     target: &'a str,
+    dialect: SchemaProfile,
     preview: bool,
     full: bool,
     reset: bool,
@@ -34,6 +35,14 @@ struct Options<'a> {
 
 fn valid_fingerprint(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn dialect(name: Option<&str>) -> Result<SchemaProfile> {
+    // Refresh predates profile selection and defaults to SQLite.
+    name.map(SchemaProfile::try_from)
+        .transpose()
+        .map(|profile| profile.unwrap_or(SchemaProfile::Sqlite))
+        .map_err(|_| "--dialect requires sqlite or snowflake".into())
 }
 
 fn parse(args: &[String]) -> Result<Options<'_>> {
@@ -48,9 +57,11 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
         .ok_or(REFRESH_USAGE)?;
     let (mut preview, mut full, mut reset) = (false, false, false);
     let mut recover = None;
+    let mut profile = None;
     let (mut program, mut scope) = (None, None);
     while let Some(flag) = args.next() {
         match flag {
+            "--dialect" if profile.is_none() => profile = Some(value(&mut args, flag)?),
             "--plan" if !preview => preview = true,
             "--full" if !full && !reset => full = true,
             "--reset" if !reset && !full => reset = true,
@@ -76,6 +87,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
     };
     Ok(Options {
         target,
+        dialect: dialect(profile)?,
         preview,
         full,
         reset,
@@ -160,7 +172,7 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         target: options.target.to_owned(),
         full: options.full,
         reset: options.reset,
-        dialect: "sqlite".into(),
+        dialect: options.dialect.as_str().into(),
         scope: options
             .adapter
             .map(|(_, file)| read_scope(file))
@@ -230,6 +242,9 @@ mod tests {
             "raw.DEALS --run adapter --scope s --scope s",
             "raw.DEALS --plan --plan",
             "raw.DEALS --plan --slice s",
+            "raw.DEALS --plan --dialect",
+            "raw.DEALS --plan --dialect unknown",
+            "raw.DEALS --plan --dialect sqlite --dialect sqlite",
             "raw.DEALS --plan --run a --run b --scope s",
         ] {
             let args = input
@@ -266,12 +281,23 @@ mod tests {
         let args = ["a.dwh.TOTALS", "--plan", "--full"].map(String::from);
         let options = parse(&args).unwrap();
         assert_eq!(options.target, "a.dwh.TOTALS");
+        assert_eq!(options.dialect, SchemaProfile::Sqlite);
         assert!(options.preview && options.full && options.adapter.is_none());
-        let mut args = ["raw.DEALS", "--scope", "s", "--run", "a", "--reset"]
-            .map(String::from)
-            .to_vec();
+        let mut args = [
+            "raw.DEALS",
+            "--scope",
+            "s",
+            "--run",
+            "a",
+            "--reset",
+            "--dialect",
+            "snowflake",
+        ]
+        .map(String::from)
+        .to_vec();
         let options = parse(&args).unwrap();
         assert!(!options.preview && options.reset);
+        assert_eq!(options.dialect, SchemaProfile::Snowflake);
         assert_eq!(options.adapter, Some((Path::new("a"), Path::new("s"))));
         args.push("--plan".into());
         assert!(parse(&args).unwrap().preview);

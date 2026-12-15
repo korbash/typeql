@@ -10,7 +10,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
     Action, Address, BatchKind, Definition, Discovery, Job, ReadEquation, ReadStrategy,
-    RefreshPlan, RefreshRequest, Slot, VERSION,
+    RefreshPlan, RefreshRequest, Slot, HISTORY_VERSION, VERSION,
 };
 
 mod availability;
@@ -24,6 +24,20 @@ pub(super) use definition::copied_key_read;
 use definition::{Table, Tables, Target};
 
 type Result<T> = std::result::Result<T, CoreError>;
+
+/// Data checks use the same published projection and role fingerprints as
+/// ingestion. They have no adapter positions or mutable execution state.
+pub(crate) fn history_definition(store: &Store, name: &str) -> Result<Definition> {
+    let tables = Tables::load_for(store, name, "snowflake")?;
+    let definition = tables
+        .target(name)?
+        .resolve_for(store, "snowflake")?
+        .definition;
+    if definition.history.is_none() {
+        return Err(format!("{name} has no accepted history").into());
+    }
+    Ok(definition)
+}
 
 impl PublishedModel {
     /// With no discovery this describes the saved formulas and independent
@@ -40,7 +54,7 @@ impl PublishedModel {
 
     fn plan_refresh(&self, request: &RefreshRequest, base_only: bool) -> Result<RefreshPlan> {
         self.with_reader(|store| {
-            let tables = Tables::load(store, &request.target)?;
+            let tables = Tables::load_for(store, &request.target, &request.dialect)?;
             let table = tables.target(&request.target)?;
             let planner = Planner {
                 store,
@@ -55,7 +69,7 @@ impl PublishedModel {
 }
 
 fn address(a: &Address) -> String {
-    format!("{}.{}", a.database, a.table)
+    a.scan()
 }
 
 struct Planner<'a> {
@@ -239,12 +253,17 @@ impl Planner<'_> {
             d.diagnostics.push(change.to_string());
         }
         Ok(RefreshPlan {
-            version: VERSION,
+            version: if definition.history.is_some() {
+                HISTORY_VERSION
+            } else {
+                VERSION
+            },
             compiler: crate::ENGINE_HASH.into(),
             plan_id: String::new(),
             request: request.clone(),
             read_strategy: ReadStrategy::Automatic,
             input_issue: None,
+            potential_aliases: self.tables.potential_aliases.clone(),
             reads: definition.input.iter().cloned().collect(),
             definition,
             check_reads: vec![],
@@ -336,10 +355,12 @@ impl Planner<'_> {
                     definition::digest(&inputs.integrity)?
                 ));
             }
-            plan.diagnostics.push(format!(
-                "{}: check delivery order and all transitions before comparing final rows",
-                address(raw)
-            ));
+            let check = if plan.definition.history.is_some() {
+                "check every part and every (ID, revision) against accepted history before adding new states, including late arrivals and Deleted"
+            } else {
+                "check delivery order and all transitions before comparing final rows"
+            };
+            plan.diagnostics.push(format!("{}: {check}", address(raw)));
             if let Some((through, available)) = plan.continuation() {
                 plan.diagnostics.push(format!(
                     "{}: selected through batch {through} of {available} observed. Continue with a new run after publication",
@@ -364,7 +385,9 @@ impl Planner<'_> {
                     .push("refresh: recompute from independent base tables".into());
             }
         }
-        let mut analysis = Analysis::new(self.store, sources)?;
+        let profile =
+            typeql_protocol::refresh::SchemaProfile::try_from(plan.request.dialect.as_str())?;
+        let mut analysis = Analysis::for_profile(self.store, sources, profile)?;
         let root = self.target.root;
         let fields = self
             .target
@@ -405,18 +428,23 @@ impl Planner<'_> {
             &self.target.columns,
             &plan.request.dialect,
         )?;
-        // A replacement snapshot supplies the entire new state, including
-        // any values needed to satisfy a tightened applicability condition.
-        // A delta leaves untouched rows in place, so validate those first.
-        if plan.action == Action::Ingest
-            && raw.from.is_some()
+        let history = plan.definition.history.is_some();
+        // A history snapshot attests the latest states, but never replaces
+        // earlier revisions. A changed condition must hold on the entire
+        // archive even when the next delivery is a complete snapshot.
+        if (plan.action == Action::Ingest && raw.from.is_some()
+            || history && plan.action == Action::Reset && state.previous.is_some())
             && (plan.migration.transitions || !plan.migration.backfill.is_empty())
-            && !raw
+        {
+            if history {
+                plan.jobs.extend(refresh_input::validate_history(&schema)?);
+            } else if !raw
                 .batches
                 .first()
                 .is_some_and(|b| b.kind == BatchKind::Snapshot)
-        {
-            plan.jobs.extend(refresh_input::validate_state(&schema)?);
+            {
+                plan.jobs.extend(refresh_input::validate_state(&schema)?);
+            }
         }
         if raw.batches.is_empty() {
             plan.jobs.extend(inputs.integrity.iter().cloned());
@@ -443,8 +471,11 @@ impl Planner<'_> {
             } else {
                 None
             };
-            plan.jobs
-                .extend(refresh_input::ingest(&schema, batch, reset_from)?);
+            plan.jobs.extend(if history {
+                refresh_input::history_ingest(&schema, batch, &raw.to.generation)?
+            } else {
+                refresh_input::ingest(&schema, batch, reset_from)?
+            });
             // The executor applies each patch to the staged state only.
             // Check that state before attempting the next delivery.
             for mut check in inputs.integrity.clone() {

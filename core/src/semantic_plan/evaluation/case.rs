@@ -9,6 +9,7 @@ use crate::formula::{Branch, ExpressionKind, Metadata};
 use crate::semantic_plan::subject::{push_conjuncts, term, Term};
 
 mod conditional_fields;
+mod history;
 pub(super) use conditional_fields::property_at_read;
 
 pub(super) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
@@ -884,9 +885,9 @@ impl Evaluator {
                 }
             }
             let (formula, value) = fetch.read(&id)?;
-            // Only a conditional property needs the assumptions on the
-            // subjects of its declaration. Leave other fields untouched.
-            if has_facts && formula.source_when().is_some() {
+            // A history field depends on the version and may depend on
+            // a different applicability predicate in each version.
+            if has_facts && formula.conditional_result() {
                 let known = |subject: &Term| {
                     Ok((bound(subject, &null)?, filters.and_then(|facts| facts.range(subject))))
                 };
@@ -1305,9 +1306,10 @@ impl Evaluator {
         // An application on the current fact has the type of the metric's
         // formula on that fact.
         let mut same_fact = None;
-        if let Some(predicate) = formula.source_when() {
+        if formula.conditional_result() {
             let truth = self.builtins.require("Bool")?.literal(&true.into())?;
-            if Decision::selected(bounds.types.get(&predicate), &truth)? == Decision::Disproved {
+            let condition = formula.source_when().and_then(|id| bounds.types.get(&id));
+            if Decision::selected(condition, &truth)? == Decision::Disproved {
                 // A failed nullable test (or a failed conjunction) rejects
                 // this exact when without constraining its operands.
                 same_fact = Some(self.builtins.require("Null")?.clone());
@@ -2171,11 +2173,13 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Type> {
         let dtype = constraints.narrow(wanted, dtype, |_| false)?;
-        if dtype.disjoint(self.builtins.require("Null")?)? {
-            return Ok(dtype);
-        }
+        // Even a total projection (e.g. current().version) can lose
+        // alternatives after a range filter on the tag.
         if matches!(wanted, Term::Leaf(_)) {
             return self.conditional_read(value, dtype, constraints, fetch);
+        }
+        if dtype.disjoint(self.builtins.require("Null")?)? {
+            return Ok(dtype);
         }
         // A formula published on a filter may read properties through the
         // unfiltered base, e.g. Modern.net = Deal.amount - Deal.discount.

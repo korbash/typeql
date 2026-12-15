@@ -8,6 +8,8 @@ mod in_flight;
 pub(crate) mod owned;
 mod query;
 pub use query::bind_sql;
+mod query_backend;
+pub use query_backend::{BackendFuture, QueryBackend};
 pub mod settings;
 pub mod snowflake;
 mod start;
@@ -21,7 +23,7 @@ use hyper_util::rt::TokioIo;
 use in_flight::Queue;
 use serde_json::{json, Value};
 use settings::Settings;
-use snowflake::{QueryBackend, Snowflake};
+pub(crate) use snowflake::Snowflake;
 pub use start::start;
 use std::{
     convert::Infallible,

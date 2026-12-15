@@ -29,18 +29,24 @@ impl PhysicalType {
         }
     }
 
-    pub(super) fn name(self) -> &'static str {
+    /// Protocol slot names preserve the logical carrier across dialects.
+    pub(crate) fn slot_type(self) -> &'static str {
         match self {
-            Self::Bool => "BOOLEAN",
-            Self::Int => "NUMBER(38,0)",
-            Self::Decimal => "DECFLOAT",
-            Self::Double => "DOUBLE",
-            Self::Text => "VARCHAR",
-            Self::Date => "DATE",
-            Self::Timestamp => "TIMESTAMP_TZ",
-            Self::Time => "TIME",
-            Self::Variant => "VARIANT",
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::Decimal => "decimal",
+            Self::Double => "double",
+            Self::Text => "text",
+            Self::Date => "date",
+            Self::Timestamp => "timestamp",
+            Self::Time => "time",
+            Self::Variant => "variant",
         }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        typeql_protocol::refresh::SchemaProfile::snowflake_type(self.slot_type())
+            .expect("every physical slot has a Snowflake carrier")
     }
 
     pub(super) fn common(self, other: Self) -> Self {

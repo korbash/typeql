@@ -88,6 +88,7 @@ fn conditional_reference_migrates_only_with_the_same_receiver_and_selected_key()
         state.intervals[0].from = Some(raw.clone());
         pin_direct(&preview.definition, &mut state);
         state.previous = Some(RefreshReceipt {
+            history: None,
             version: VERSION,
             plan_id: "applied".into(),
             scope: state.scope.clone(),
@@ -289,7 +290,8 @@ fn request(name: &str) -> RefreshRequest {
 
 fn binding(plan: &RefreshPlan) -> Discovery {
     Discovery {
-        version: VERSION,
+        version: plan.version,
+        history: None,
         schemas: None,
         available_through: None,
         plan_id: plan.plan_id.clone(),
@@ -566,6 +568,7 @@ fn stale_input_is_unavailable_even_when_the_old_side_is_lost() -> Result<()> {
     source.definition.slots[0].formula.push('x');
     bind_source(input, &source);
     d.previous = Some(RefreshReceipt {
+        history: None,
         version: VERSION,
         plan_id: "applied".into(),
         scope: d.scope.clone(),
@@ -615,6 +618,7 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
     old.generation = "previous".into();
     input.from = Some(old.clone());
     d.previous = Some(RefreshReceipt {
+        history: None,
         version: VERSION,
         plan_id: "applied".into(),
         scope: d.scope.clone(),
@@ -697,6 +701,7 @@ fn ordinary_binding_swap_requires_comparison_even_at_the_same_position() -> Resu
     d.intervals[0].from = Some(position.clone());
     d.intervals[0].history = false;
     d.previous = Some(RefreshReceipt {
+        history: None,
         version: VERSION,
         plan_id: "applied".into(),
         scope: d.scope.clone(),
@@ -764,6 +769,82 @@ fn ordinary_binding_swap_disqualifies_a_stored_copy_but_keeps_bases_available() 
     ledger.discovery = Some(binding(&base));
     let fresh = revised.refresh_base_plan(&ledger)?;
     assert_eq!(fresh.action, Action::Initial);
+    Ok(())
+}
+
+#[test]
+fn writer_and_independence_checks_use_the_request_profile() -> Result<()> {
+    let model = model_with_bindings(true, false, |t| {
+        t["storage"]["entries"]["s:table"]["value"] = json!("copy");
+    })?;
+    let mut req = request("copy");
+    assert!(model.refresh_plan(&req).is_err());
+    let release = |profile| {
+        model.with_reader(|store| {
+            let tables = Tables::collect(store, None, profile)?;
+            let count = tables.publications().count();
+            Ok(count)
+        })
+    };
+    use typeql_protocol::refresh::SchemaProfile;
+    assert!(release(SchemaProfile::Sqlite).is_err());
+    req.dialect = "snowflake".into();
+    let static_plan = model.refresh_plan(&req)?;
+    assert_eq!(
+        static_plan.reads,
+        [Address {
+            database: "main".into(),
+            table: "copy".into(),
+        }]
+    );
+    assert_eq!(release(SchemaProfile::Snowflake)?, 2);
+
+    let split = model_with_records(
+        true,
+        false,
+        |_| {},
+        |records| {
+            for entry in records.iter_mut().filter(|r| r["kind"] == "export") {
+                let (db, table) = if entry["name"] == "events" {
+                    ("DB.S", "T")
+                } else {
+                    ("DB", "S.T")
+                };
+                let storage = &mut entry["table"]["storage"]["entries"];
+                storage["s:database"]["value"] = json!(db);
+                storage["s:table"]["value"] = json!(table);
+            }
+        },
+    );
+    // Both spellings denote the same writer even before the dialect is known.
+    let Err(error) = split else {
+        panic!("split path alias was published");
+    };
+    assert!(
+        error.to_string().contains("duplicate writer for DB.S.T"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unselected_writer_can_conflict_with_the_target_in_the_current_database() -> Result<()> {
+    let model = model_with_bindings(true, false, |t| {
+        let storage = &mut t["storage"]["entries"];
+        storage["s:database"]["value"] = json!("DB.main");
+        storage["s:table"]["value"] = json!("COPY");
+    })?;
+    let mut req = request("events");
+    req.dialect = "snowflake".into();
+    let plan = model.refresh_plan(&req)?;
+    let address = |database: &str| Address {
+        database: database.into(),
+        table: "COPY".into(),
+    };
+    assert!(plan
+        .potential_aliases
+        .contains(&(address("main"), address("DB.main"))));
+    assert!(!plan.reads.contains(&address("main")));
     Ok(())
 }
 

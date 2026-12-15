@@ -30,7 +30,7 @@ fn read(settings: &Settings) -> Result<BTreeSet<String>> {
 pub(super) fn bind(settings: &Settings, plan: &RefreshPlan, state: &mut Discovery) -> Result<()> {
     let d = &plan.definition;
     if d.on_schema_change != SchemaPolicy::Stop
-        || state.schemas.is_none()
+        || (state.schemas.is_none() && state.history.is_none())
         || settings.approvals.is_none()
     {
         return Ok(());
@@ -46,16 +46,24 @@ pub(super) fn bind(settings: &Settings, plan: &RefreshPlan, state: &mut Discover
         .collect::<BTreeSet<_>>();
     if !pending.is_empty() {
         let allowed = read(settings)?;
-        state.schemas.as_mut().unwrap().confirmations =
-            pending.intersection(&allowed).cloned().collect();
+        let confirmations = pending.intersection(&allowed).cloned().collect();
+        if let Some(registry) = &mut state.history {
+            registry.confirmations = confirmations;
+        } else if let Some(registry) = &mut state.schemas {
+            registry.confirmations = confirmations;
+        }
     }
     Ok(())
 }
 
 pub(super) fn recheck(settings: &Settings, bound: &Discovery) -> Result<()> {
     // A long-running check or write can outlive the owner's approval.
-    if let Some(registry) = &bound.schemas {
-        let used = &registry.confirmations;
+    for used in bound
+        .schemas
+        .iter()
+        .map(|r| &r.confirmations)
+        .chain(bound.history.iter().map(|r| &r.confirmations))
+    {
         if !used.is_empty() && !used.is_subset(&read(settings)?) {
             return Err("stale: schema approval withdrawn, replan".into());
         }

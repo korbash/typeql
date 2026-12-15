@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==25, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==26, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 -- A coroutine stack ends at its body. Rust records the resuming call site so a
 -- diagnostic raised inside the coroutine reports the line that resumed it.
@@ -229,12 +229,8 @@ function M.nominal_references(send,address_fields)
     for i=first,#roots do
       local root=roots[i]
       if not root.bound then
-        if root.referenced then
-          channel.append{kind='sdk',name='unpublished_dimension',ref=root.ref,location=root.location}
-        else
-          waiting[root.ref]=nil
-          if root.unpublished then channel.append(root.unpublished()) end
-        end
+        waiting[root.ref]=nil
+        channel.append(root.unpublished())
       end
     end
     for i=#roots,first,-1 do roots[i]=nil end

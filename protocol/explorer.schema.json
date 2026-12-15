@@ -3488,6 +3488,21 @@
               "const": "fact_version"
             },
             {
+              "const": "history_state"
+            },
+            {
+              "const": "history_part"
+            },
+            {
+              "const": "history_conflict"
+            },
+            {
+              "const": "history_batch"
+            },
+            {
+              "const": "current"
+            },
+            {
               "const": "when"
             }
           ]

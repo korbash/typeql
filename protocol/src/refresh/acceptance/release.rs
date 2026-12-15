@@ -6,6 +6,9 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub struct ReleaseRequest {
     pub version: u32,
+    // A v1 SQLite request must retain its exact serialized fingerprint.
+    #[serde(default = "sqlite", skip_serializing_if = "is_sqlite")]
+    pub dialect: String,
     pub compiler: String,
     pub build: String,
     pub scope: AccessScope,
@@ -29,8 +32,17 @@ pub struct ReleaseSnapshot {
     pub publications: Vec<AppliedInput>,
 }
 
+fn sqlite() -> String {
+    SchemaProfile::Sqlite.as_str().into()
+}
+
+fn is_sqlite(dialect: &str) -> bool {
+    dialect == SchemaProfile::Sqlite.as_str()
+}
+
 impl ReleaseRequest {
     pub fn validate(&self) -> Result<(), String> {
+        let profile = SchemaProfile::try_from(self.dialect.as_str())?;
         let mut seen = BTreeSet::new();
         require(
             self.version == VERSION
@@ -41,12 +53,12 @@ impl ReleaseRequest {
                 && !self.scope.policy.trim().is_empty()
                 && !self.targets.is_empty()
                 && self.targets.iter().all(|(name, address)| {
-                    !name.is_empty() && address.valid() && seen.insert(address.sqlite_key())
+                    !name.is_empty() && address.valid() && seen.insert(profile.key(address))
                 })
                 && self
                     .ordinary
                     .iter()
-                    .all(|a| a.valid() && !seen.contains(&a.sqlite_key())),
+                    .all(|a| a.valid() && !seen.contains(&profile.key(a))),
             "invalid release request or no managed tables",
         )
     }
@@ -58,6 +70,7 @@ impl ReleaseRequest {
         snapshot: &'a ReleaseSnapshot,
     ) -> Result<BTreeMap<&'a Position, &'a AppliedInput>, String> {
         self.validate()?;
+        let profile = SchemaProfile::try_from(self.dialect.as_str())?;
         require(
             snapshot.version == VERSION
                 && snapshot.request_id == fingerprint(self)
@@ -82,13 +95,13 @@ impl ReleaseRequest {
         let latest = self
             .targets
             .values()
-            .map(Address::sqlite_key)
+            .map(|a| profile.key(a))
             .zip(snapshot.heads.iter().map(|r| &r.publication))
             .collect::<BTreeMap<_, _>>();
         for ((target, address), r) in self.targets.iter().zip(&snapshot.heads) {
+            r.validate_history_evidence()?;
             require(
-                r.version == VERSION
-                    && r.scope == self.scope
+                r.scope == self.scope
                     && !r.plan_id.trim().is_empty()
                     && r.definition.target == *target
                     && r.publication.address == *address
@@ -111,7 +124,7 @@ impl ReleaseRequest {
             // proof. An ancestor at another version cannot fill a hole.
             let cut = std::iter::once(&r.publication)
                 .chain(&ancestors)
-                .filter(|p| latest.contains_key(&p.address.sqlite_key()))
+                .filter(|p| latest.contains_key(&profile.key(&p.address)))
                 .map(|p| {
                     available
                         .get(p)
@@ -126,10 +139,10 @@ impl ReleaseRequest {
                 cut.iter().copied(),
                 &mut proofs,
             )?;
-            let mut lineage = SqliteLineage::default();
+            let mut lineage = Lineage::new(profile);
             require(
                 lineage.inputs(address, ancestors.iter()) && lineage.publications(cut.into_iter()),
-                "inconsistent SQLite input lineage in release",
+                "inconsistent physical input lineage in release",
             )?;
             require(
                 proofs[&r.publication].positions == r.positions
@@ -141,10 +154,19 @@ impl ReleaseRequest {
             proofs.len() == available.len(),
             "unrelated release publication",
         )?;
+        validate_physical(
+            profile,
+            proofs.values().map(|p| &p.definition),
+            self.targets.values().chain(&self.ordinary).chain(
+                proofs
+                    .values()
+                    .flat_map(|p| p.positions.iter().map(|i| &i.address)),
+            ),
+        )?;
         validate_fact_owners(proofs.values().map(|p| &p.definition))?;
         for p in proofs.keys() {
             require(
-                latest.get(&p.address.sqlite_key()).is_some_and(|head| {
+                latest.get(&profile.key(&p.address)).is_some_and(|head| {
                     p.address == head.address
                         && p.generation == head.generation
                         && p.version <= head.version

@@ -6,9 +6,9 @@
 в [архитектуре](architecture.md).
 
 Математические записи в блоках `text` не задают синтаксис Lua API.
-Примеры описывают целевой API. Блоки `lua target` в [контракте фактов](fact-contracts.md)
-и [обновлении](materialization-refresh.md) требуют реализации. Для текущего
-SDK есть отдельное [руководство](materialization-refresh-guide.md).
+Блоки `lua target` в [контракте фактов](fact-contracts.md)
+и [обновлении](materialization-refresh.md) описывают API истории.
+[Руководство SQLite](materialization-refresh-history.md) показывает приём поставок.
 
 ---
 
@@ -804,8 +804,7 @@ dwh.RAW_DEALS = t
 наблюдениями события по снимку не восстанавливаются.
 
 Эта [целевая спецификация](fact-contracts.md) заменяет контракт поставки
-операций. До реализации [действующий SDK](materialization-refresh.md#действующий-протокол-sdk)
-использует прежние правила.
+операций. Для прежних поставок см. [порядок миграции](fact-contracts.md#миграция).
 
 ### 5.4. Ключ строки и восстановление
 

@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod connectors;
 mod data_test_runner;
 mod deadline;
 pub use typeql_protocol::inputs;

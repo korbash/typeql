@@ -1,0 +1,265 @@
+//! SCHEMAS is supplier metadata. The planner owns compatibility decisions.
+//! Here we attest physical names, nullability and types, even for unused
+//! fields, and reject ambiguous table ownership before scanning a part.
+use super::*;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Column {
+    #[serde(rename = "type")]
+    ty: String,
+    nullable: bool,
+}
+
+// Ordinary serde map decoding keeps only the last value of a repeated key.
+fn unique<T: serde::de::DeserializeOwned>(json: &str) -> Result<BTreeMap<String, T>> {
+    struct Fields<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a mapping of Snowflake delivery columns")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> std::result::Result<Self::Value, M::Error> {
+            let mut fields = BTreeMap::new();
+            while let Some((name, field)) = map.next_entry::<String, T>()? {
+                if name.trim().is_empty()
+                    || name.contains('\0')
+                    || fields.insert(name, field).is_some()
+                {
+                    return Err(serde::de::Error::custom(
+                        "invalid or duplicate delivery column",
+                    ));
+                }
+            }
+            Ok(fields)
+        }
+    }
+    use serde::Deserializer;
+    let mut decoder = serde_json::Deserializer::from_str(json);
+    let fields = decoder.deserialize_map(Fields::<T>(std::marker::PhantomData))?;
+    decoder.end()?;
+    Ok(fields)
+}
+
+// DESCRIBE emits widths even for default declarations. Preserve narrower
+// numbers, timestamps and strings, so they cannot silently attest full width.
+fn canonical(ty: &str) -> String {
+    match ty.trim().to_ascii_uppercase().as_str() {
+        "NUMBER" | "INT" | "INTEGER" | "BIGINT" | "NUMBER(38, 0)" => "NUMBER(38,0)",
+        "TIMESTAMP_TZ(9)" => "TIMESTAMP_TZ",
+        "TIME(9)" => "TIME",
+        "VARCHAR(16777216)" | "TEXT" | "STRING" => "VARCHAR",
+        "FLOAT" | "REAL" | "DOUBLE PRECISION" => "DOUBLE",
+        "DECFLOAT(38)" => "DECFLOAT",
+        other => other,
+    }
+    .to_owned()
+}
+
+pub(super) fn parse_layout(json: &str) -> Result<Layout> {
+    Ok(unique::<Column>(json)?
+        .into_iter()
+        .map(|(name, col)| {
+            (
+                name,
+                SchemaColumn {
+                    ty: canonical(&col.ty),
+                    nullable: col.nullable,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(in super::super) fn schema(db: &Db, address: &Address) -> Result<Layout> {
+    let mut layout = Layout::new();
+    for row in db.query(&format!("DESCRIBE TABLE {}", table(address)))? {
+        let name = required(&row, 0)?;
+        let ty = canonical(required(&row, 1)?);
+        if required(&row, 2)? != "COLUMN" {
+            return Err("unsupported Snowflake column kind".into());
+        }
+        let nullable = match required(&row, 3)? {
+            "Y" => true,
+            "N" => false,
+            _ => return Err("invalid Snowflake column nullability".into()),
+        };
+        if layout
+            .insert(name.into(), SchemaColumn { ty, nullable })
+            .is_some()
+        {
+            return Err("duplicate Snowflake column".into());
+        }
+    }
+    if layout.is_empty() {
+        return Err("missing Snowflake input table".into());
+    }
+    Ok(layout)
+}
+
+pub(super) fn check_registries(db: &Db) -> Result<Address> {
+    let schemas = Address {
+        database: db.registry.database.clone(),
+        table: "SCHEMAS".into(),
+    };
+    let number = "NUMBER(38,0)";
+    let common = [
+        ("SOURCE", "VARCHAR"),
+        ("SCHEMA_VERSION", number),
+        ("VERSION", number),
+    ];
+    for (address, fields) in [
+        (
+            &db.registry,
+            [
+                ("BATCH_ID", number),
+                ("KIND", "VARCHAR"),
+                ("BREAKING", "BOOLEAN"),
+                ("PUBLISHED_AT", "TIMESTAMP_TZ"),
+                ("PARTS", "VARCHAR"),
+                ("ROWS", number),
+                ("CONTENT_HASH", "VARCHAR"),
+            ]
+            .as_slice(),
+        ),
+        (
+            &schemas,
+            [
+                ("INPUT_TABLE", "VARCHAR"),
+                ("LAYOUT", "VARCHAR"),
+                ("COLUMNS", "VARCHAR"),
+            ]
+            .as_slice(),
+        ),
+    ] {
+        let layout = schema(db, address)?;
+        if layout.len() != common.len() + fields.len()
+            || !common
+                .iter()
+                .chain(fields)
+                .all(|(name, ty)| layout.get(*name).is_some_and(|c| c.ty == *ty))
+        {
+            return Err(format!("invalid {} registry layout", address.table).into());
+        }
+    }
+    Ok(schemas)
+}
+
+pub(super) fn load(
+    db: &Db,
+    plan: &RefreshPlan,
+    schemas: &Address,
+    source: &str,
+    input: &Address,
+    batches: &[HistoryBatch],
+) -> Result<BTreeMap<u64, HistorySchema>> {
+    let selected: BTreeSet<_> = batches
+        .iter()
+        .flat_map(|b| b.parts.iter().map(|part| part.schema_version))
+        .collect();
+    let mut layouts = BTreeMap::new();
+    let mut formats = BTreeMap::new();
+    // Only fetch selected formats. A later delivery may rely on a new
+    // carrier or branch that this consumer cannot yet interpret.
+    // An INPUT_TABLE is a single identifier relative to the source
+    // schema. Keep that schema even for ("DB", "S.T") address splits.
+    let (namespace, _) = source.rsplit_once('.').ok_or("missing source schema")?;
+    let canonical = SchemaProfile::Snowflake.resolved_key(input, &db.database);
+    let (physical, _) = canonical
+        .rsplit_once('.')
+        .ok_or("missing resolved schema")?;
+    let request = format!(
+        "WITH registered AS (
+           SELECT *, REGEXP_REPLACE(SOURCE,'[.][^.]+$','') AS ns FROM {}
+         )
+         SELECT s.SCHEMA_VERSION,s.VERSION,s.INPUT_TABLE,s.LAYOUT,s.\"COLUMNS\",
+                IFF(other.INPUT_TABLE IS NULL,0,1)
+         FROM registered s LEFT JOIN registered other
+           ON other.INPUT_TABLE=s.INPUT_TABLE
+          AND IFF(CONTAINS(other.ns,'.'),other.ns,{} || '.' || other.ns)={}
+          AND (other.SOURCE IS DISTINCT FROM s.SOURCE OR other.VERSION IS DISTINCT FROM s.VERSION)
+         WHERE s.SOURCE={} AND s.SCHEMA_VERSION IN ({})",
+        table(schemas),
+        lit(&db.database),
+        lit(physical),
+        lit(source),
+        selected
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for row in db.query(&request)? {
+        let schema_version = required(&row, 0)?.parse::<u64>()?;
+        let version = required(&row, 1)?.parse::<u64>()?;
+        let name = required(&row, 2)?;
+        if name.trim().is_empty()
+            || name.contains(['.', '\0'])
+            || required(&row, 5)? != "0"
+            || formats.contains_key(&schema_version)
+            || !selected.contains(&schema_version)
+        {
+            return Err(format!("ambiguous SCHEMAS entry {schema_version} for {source}").into());
+        }
+        let address = Address {
+            database: namespace.to_owned(),
+            table: name.into(),
+        };
+        let profile = SchemaProfile::Snowflake;
+        if profile.resolved_key(&address, &db.database)
+            == profile.resolved_key(&plan.definition.address, &db.database)
+        {
+            return Err("Snowflake input table aliases the refresh target".into());
+        }
+        let layout = parse_layout(required(&row, 3)?)?;
+        let columns = unique::<String>(required(&row, 4)?)?;
+        if !layouts.contains_key(&address) {
+            layouts.insert(address.clone(), schema(db, &address)?);
+        }
+        if layouts[&address] != layout {
+            return Err(format!(
+                "physical layout differs from SCHEMAS for {source} format {schema_version}"
+            )
+            .into());
+        }
+        formats.insert(
+            schema_version,
+            HistorySchema {
+                version,
+                address,
+                layout,
+                columns,
+            },
+        );
+    }
+    if formats.len() != selected.len() {
+        return Err(format!("missing SCHEMAS format for {source}").into());
+    }
+    Ok(formats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_layout_and_names() {
+        assert_eq!(canonical("TIMESTAMP_TZ(9)"), "TIMESTAMP_TZ");
+        assert_ne!(canonical("TIMESTAMP_TZ(6)"), "TIMESTAMP_TZ");
+        assert_ne!(canonical("NUMBER(37,0)"), "NUMBER(38,0)");
+        assert_ne!(canonical("DECFLOAT(37)"), "DECFLOAT");
+        let fields = unique::<String>(r#"{"x":"ID","X":"id"}"#).unwrap();
+        assert_eq!(fields.len(), 2);
+        for bad in [
+            r#"{"x":"a","x":"b"}"#,
+            r#"{"x":null}"#,
+            r#"{"x":1}"#,
+            r#"{} trailing"#,
+        ] {
+            assert!(unique::<String>(bad).is_err());
+        }
+    }
+}

@@ -32,6 +32,7 @@ pub(crate) use case::{
     PredicateProof,
 };
 mod declarations;
+mod history;
 mod images;
 mod inverse;
 mod membership;
@@ -208,6 +209,8 @@ impl Evaluator {
         match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),
+            HistoryFamily(_) | HistoryBranch(_) | History | HistoryBatch | HistoryProjection(_)
+            | Current => self.history(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
@@ -255,6 +258,7 @@ impl Evaluator {
             | SetExpression { .. }
             | Dimension { .. }
             | CheckDimensionParent
+            | CheckFieldDestination { .. }
             | SourceField { .. }
             | Unit
             | Literal(_)

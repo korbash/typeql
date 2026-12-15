@@ -487,7 +487,7 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
         package.path = ... .. '/lua/?.lua'
         local forced,serial,records=nil,0,{}
         package.loaded['typeql._host']={
-          abi=25,array_metatable={},null={},max_formula_depth=3,
+          abi=26,array_metatable={},null={},max_formula_depth=3,
           file_access=function(f) return f end,
           file_context=function(f) return f end,
           file_default=function(f) return f end,
@@ -570,6 +570,75 @@ fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() 
     .unwrap();
 }
 
+#[test]
+fn history_factory_retains_the_first_publication_and_distinct_pending_families() {
+    let lua = mlua::Lua::new();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let construct = lua
+        .create_function(|_, (name, dimension): (String, bool)| {
+            Ok(typeql_core::builtin_method_construction(&name, dimension))
+        })
+        .unwrap();
+    let packet = lua
+        .load(
+            r#"
+        local sdk,abi,construct=...
+        package.path=sdk..'/lua/?.lua;'..sdk..'/lua/?/init.lua'
+        local records,serial={},0
+        local function wrap(f) return f end
+        package.loaded['typeql._host']={
+          abi=abi,array_metatable={},null={},
+          file_access=wrap,file_context=wrap,file_default=wrap,file_use=wrap,
+          file_location=function() return 'a.lua',3 end,
+          reference_generation=function() return 1 end,
+          method_construction=construct,
+          node_reference=function() serial=serial+1;return '@typeql:1:'..serial end,
+          emit=function(request)
+            for _,record in ipairs(request.records) do records[#records+1]=record end
+            return true
+          end
+        }
+        local tq=require('typeql')
+        local d=require('typeql.runtime.declarations')
+        local scope=d.begin_nominals()
+        local options={id=tq.Integer,revision=tq.Time}
+        local S=tq.history(options)
+        local T=tq.history(options)
+        options.revision=tq.Bool
+        local V=S(2)
+        V:declare('amount',tq.Number)
+        local H=tq.one_of{S('deleted'),V}
+        d.flush()
+        assert(#records==0)
+        d.bind_virtual(H,'events','Items')
+        d.bind_virtual(H,'events','Alias')
+        local current=H:current()
+        d.bind_virtual(tq.one_of{V,T('deleted')},'events','Mixed')
+        d.finish_nominals(scope)
+        d.flush()
+        local first=records[1]
+        assert(first.name=='history_family' and first.namespace=='events' and first.object=='Items')
+        assert(first.options.entries['s:revision'].dimension['$typeql_builtin']=='Time')
+        assert(records[2].family==first.ref and records[2].label.value==2)
+        assert(records[3].kind=='field' and records[3].domain==records[2].ref)
+        assert(records[4].family==first.ref and records[4].label.value=='deleted')
+        assert(records[5].name=='one_of' and records[6].receiver==records[5].ref)
+        assert(records[6].name=='current' and records[6].argument_count==0)
+        assert(records[7].name=='history_family' and not records[7].object)
+        assert(records[8].family==records[7].ref and records[8].family~=first.ref)
+        assert(records[9].name=='one_of' and #records==9)
+        return require('typeql.json').encode{records=records}
+    "#,
+        )
+        .call::<String>((
+            sdk.to_str().unwrap(),
+            typeql_lsp::lua_worker::ABI,
+            construct,
+        ))
+        .unwrap();
+    serde_json::from_str::<typeql_core::lua_boundary::DeclarationBatch>(&packet).unwrap();
+}
+
 /// Inspect the actual records at the worker boundary. No semantics or
 /// transport encoding are needed to check order and the snapshot lifetime.
 #[test]
@@ -594,7 +663,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         package.path = ... .. '/lua/?.lua'
         local packets,ref={},0
         package.loaded['typeql._host']={
-          abi=25,array_metatable={},null={},
+          abi=26,array_metatable={},null={},
           file_access=function(f) return f end,
           file_location=function() return 'a.lua',3 end,
           reference_generation=function() return 1 end,

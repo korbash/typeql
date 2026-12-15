@@ -4,8 +4,9 @@ use super::{acceptance::require, *};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod decision;
+mod history;
 mod profile;
-pub use profile::SchemaProfile;
+pub use profile::{SchemaProfile, BATCHES_SUFFIX};
 
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
@@ -69,6 +70,9 @@ pub enum SchemaField {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaChange {
+    /// Branch label, including zero for Deleted. Absent on operation streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
     pub id: String,
     /// Position immediately preceding this change, possibly within the cut.
     pub from: Position,
@@ -84,10 +88,12 @@ impl std::fmt::Display for SchemaChange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}.{} batch {} schema {} -> {}: {} ({}, id {})",
+            "{}.{} batch {}{} schema {} -> {}: {} ({}, id {})",
             self.from.address.database,
             self.from.address.table,
             self.batch_id,
+            self.version
+                .map_or_else(String::new, |version| format!(" version {version}")),
             self.previous.schema_version,
             self.current.schema_version,
             self.reason,
@@ -221,14 +227,19 @@ impl RefreshPlan {
         let expected = self
             .definition
             .schema_changes(state, &self.request.dialect)?;
-        if let Some(registry) = &state.schemas {
+        let confirmations = state
+            .schemas
+            .as_ref()
+            .map(|r| &r.confirmations)
+            .or_else(|| state.history.as_ref().map(|r| &r.confirmations));
+        if let Some(confirmations) = confirmations {
             let confirmed = expected
                 .iter()
                 .filter(|c| c.decision == SchemaDecision::Confirmed)
                 .map(|c| &c.id)
                 .collect::<BTreeSet<_>>();
             require(
-                confirmed.into_iter().eq(&registry.confirmations),
+                confirmed.into_iter().eq(confirmations),
                 "schema confirmation does not match a compatible transition in this cut",
             )?;
         }

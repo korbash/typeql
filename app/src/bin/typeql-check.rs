@@ -4,10 +4,7 @@ mod sql;
 #[path = "typeql_check/probes.rs"]
 mod probes;
 use std::io::Read;
-use typeql_lsp::web::{
-    settings::Settings,
-    snowflake::{QueryBackend, Snowflake},
-};
+use typeql_lsp::web::{settings::Settings, snowflake::Snowflake, QueryBackend};
 #[global_allocator]
 static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 fn main() {

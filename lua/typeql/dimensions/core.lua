@@ -66,6 +66,11 @@ end
 function methods.image(receiver,site,dimension,...)
   return require('typeql.runtime.declarations').image(receiver,site,dimension,...)
 end
+---Return the keys whose last state in this history or filtered slice is live.
+---@return table
+function methods.current(receiver,site,_,...)
+  return require('typeql.runtime.declarations').current(receiver,site,select('#',...))
+end
 function methods.require_storage(receiver,site,_,...)
   return require('typeql.runtime.declarations').require_storage(receiver,site,...)
 end
@@ -85,10 +90,8 @@ end,'materialized_as')
 ---@field table string
 
 ---@class TypeQLChanges
----@field input TypeQLTableAddress Logical source of append-only batches. Each format can use its own table.
----@field on_schema_change? 'compatible'|'stop' Accept a proven compatible format by default. 'stop' also requires confirmation of each change.
----@field allow_delete? boolean Defaults to false.
----@field mutable? table<string, true|table<string, string[]>> Physical columns and allowed transitions.
+---@field input TypeQLTableAddress One supplier of all state branches, including deletions.
+---@field on_schema_change? 'compatible'|'stop' Check each branch for compatibility. 'stop' also requires confirmation of each change.
 
 ---@class TypeQLRefresh
 ---@field mode 'full'|'incremental'
@@ -98,7 +101,7 @@ end,'materialized_as')
 ---@field key? string[] Physical row key.
 ---@field optional? boolean Only available for unmanaged tables.
 ---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
----@field changes? TypeQLChanges Accept external deliveries. Excludes refresh.
+---@field changes? TypeQLChanges Accept batches for a complete history. Excludes refresh.
 ---@field refresh? TypeQLRefresh Compute from formulas. Excludes changes.
 
 ---@param storage TypeQLMaterialization

@@ -281,6 +281,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -793,6 +799,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -1340,6 +1352,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -2143,6 +2161,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -2611,6 +2635,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -3569,6 +3599,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -4133,6 +4169,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -4692,6 +4734,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -5245,6 +5293,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -5754,6 +5808,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -6297,6 +6357,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -6855,6 +6921,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -7324,6 +7396,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -7844,6 +7922,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -8348,6 +8432,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -8770,6 +8860,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -9399,6 +9495,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -10113,6 +10215,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -10933,6 +11041,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -12733,6 +12847,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -13165,6 +13285,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -13675,6 +13801,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -14181,6 +14313,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -14647,6 +14785,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -19812,6 +19956,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -21224,6 +21374,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -23020,6 +23176,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -24842,6 +25004,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -25981,6 +26149,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -27232,6 +27406,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -29133,6 +29313,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -30602,6 +30788,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -32274,6 +32466,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -33575,6 +33773,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -36772,6 +36976,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -42950,6 +43160,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -51751,6 +51967,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -51849,6 +52071,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
           {
             "detail": "Lua function",
             "kind": 3,
@@ -52525,6 +52753,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -54270,6 +54504,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -56509,6 +56749,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -56607,6 +56853,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
           {
             "detail": "Lua function",
             "kind": 3,
@@ -59473,6 +59725,12 @@
           {
             "detail": "Lua function",
             "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
             "label": "hours",
             "sortText": "1_hours"
           },
@@ -61132,6 +61390,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",
@@ -64087,6 +64351,12 @@
             "kind": 3,
             "label": "file_namespace",
             "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "history",
+            "sortText": "1_history"
           },
           {
             "detail": "Lua function",

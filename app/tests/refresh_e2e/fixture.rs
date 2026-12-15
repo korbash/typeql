@@ -78,7 +78,7 @@ impl Run {
 }
 
 impl Case {
-    pub fn new(source: &str) -> Self {
+    pub(super) fn empty(source: &str) -> Self {
         let project = TempProject::new("typeql-refresh");
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(
@@ -93,7 +93,21 @@ impl Case {
         .unwrap();
         let raw = Connection::open(project.join("raw.db")).unwrap();
         let dwh = Connection::open(project.join("managed.db")).unwrap();
-        example::raw_schema(&raw).unwrap();
+        let case = Self {
+            raw,
+            dwh,
+            project,
+            max_batches: None,
+            schema_approvals: None,
+        };
+        case.revise(source);
+        case
+    }
+
+    pub fn new(source: &str) -> Self {
+        let case = Self::empty(source);
+        let raw = &case.raw;
+        example::raw_schema(raw).unwrap();
         // Full state = latest operation per id since the most recent snapshot.
         // Rank *after* joining the registry, so a hidden event cannot win.
         for table in ["USERS", "DEALS"] {
@@ -110,14 +124,6 @@ impl Case {
             ))
             .unwrap();
         }
-        let case = Self {
-            raw,
-            dwh,
-            project,
-            max_batches: None,
-            schema_approvals: None,
-        };
-        case.revise(source);
         case
     }
 
@@ -339,6 +345,17 @@ impl Case {
     pub fn compare(&self, table: &str, columns: &str, keys: usize, oracle: &str) {
         let order = if keys == 2 { "1,2" } else { "1" };
         let expected = rows(&self.raw, &format!("{oracle} ORDER BY {order}"));
+        self.assert_rows(table, columns, keys, &expected);
+    }
+
+    pub(super) fn assert_rows(
+        &self,
+        table: &str,
+        columns: &str,
+        keys: usize,
+        expected: &[Vec<Value>],
+    ) {
+        let order = if keys == 2 { "1,2" } else { "1" };
         let actual = rows(
             &self.dwh,
             &format!("SELECT {columns} FROM {table} ORDER BY {order}"),

@@ -1051,6 +1051,9 @@ enum Node {
 pub(super) enum RelationRef {
     Cte(String),
     Table(String),
+    /// The batch registry is read through the pinned history owner. Its
+    /// immutable records are shared by both endpoints of an interval.
+    Batches(String),
     Flatten(Sql),
 }
 
@@ -1453,7 +1456,7 @@ impl Query {
 
     pub(super) fn visit_tables(&self, visit: &mut impl FnMut(&str)) {
         self.visit_sources(&mut |relation| {
-            if let RelationRef::Table(name) = relation {
+            if let RelationRef::Table(name) | RelationRef::Batches(name) = relation {
                 visit(name);
             }
         });
@@ -2687,41 +2690,7 @@ pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
 
 /// A dialect is a property of the final SQL plan, never of the logical
 /// expression, physical table contract or metric resolution.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Dialect {
-    #[default]
-    Snowflake,
-    Sqlite,
-}
-
-impl Dialect {
-    pub(crate) fn stage(self, stage: typeql_protocol::refresh::Stage<'_>) -> String {
-        match self {
-            Self::Snowflake => stage.name(),
-            Self::Sqlite => format!("temp.{}", stage.name()),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Snowflake => "snowflake",
-            Self::Sqlite => "sqlite",
-        }
-    }
-}
-
-impl TryFrom<&str> for Dialect {
-    type Error = crate::CoreError;
-
-    fn try_from(value: &str) -> Result<Self> {
-        match value {
-            "snowflake" => Ok(Self::Snowflake),
-            "sqlite" => Ok(Self::Sqlite),
-            _ => Err(crate::CoreError::Invalid(format!("unsupported SQL dialect {value:?}"))),
-        }
-    }
-}
+pub use typeql_protocol::refresh::SchemaProfile as Dialect;
 
 pub(super) fn print_for(
     ctes: &[(String, Query)],
@@ -2741,6 +2710,10 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn dialect(&self) -> Dialect {
+        self.summary.dialect
+    }
+
     pub(super) fn print(&self) -> Result<String> {
         printer::print_validated(&self.reversed_ctes, &self.output, &self.summary)
     }

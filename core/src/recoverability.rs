@@ -1089,6 +1089,15 @@ fn recovery_literal(dtype: &Type) -> Option<&Datum> {
     }
 }
 
+fn literal_product(dtype: &Type) -> bool {
+    match dtype.logical_node() {
+        Some(crate::sets::Node::Product { fields }) => {
+            fields.iter().all(|field| literal_product(&field.dtype))
+        }
+        _ => recovery_literal(dtype).is_some_and(|literal| !literal.is_null()),
+    }
+}
+
 /// Declared nominal bases of a reference type, without Null.
 pub(crate) fn bases(dtype: &Type) -> Result<Option<Vec<Type>>> {
     use crate::sets::Node;
@@ -1726,10 +1735,12 @@ impl Deriver<'_, '_> {
                 }
             })
             .collect::<Vec<_>>();
-        // A tuple none of whose roles is stored is not a tuple recipe.
+        // A filtered part may fix an entire nested ID to literals and
+        // store just the revision. No column is needed for that subtuple.
         if !components
             .iter()
             .any(|component| values.iter().any(|value| value.term.contains(component)))
+            && (declared == dtype || !literal_product(dtype))
         {
             return Ok(None);
         }
@@ -1842,7 +1853,42 @@ impl Deriver<'_, '_> {
         // branch key K_i(ref) under each `ref:is(B_i)`.
         let mut candidates = Vec::new();
         let mut projected = std::collections::HashSet::new();
+        let mut states =
+            std::collections::BTreeMap::<CellId, (usize, [Option<Arc<Term>>; 2])>::new();
         for value in values {
+            // A reference to a specific state is recovered by the logical
+            // (id, revision) pair. Group the two selected applications on
+            // this receiver only, never on a matching name or result type.
+            let mut head = &value.term;
+            while let Term::Project { parent, .. } = head {
+                head = parent.as_ref();
+            }
+            if let Term::Apply {
+                selected, receiver, ..
+            } = head
+            {
+                if **receiver == *target
+                    && matches!(
+                        self.fetch.cell(selected)?.formula.operation,
+                        Operation::HistoryProjection(_)
+                    )
+                {
+                    if let Some((owner, path)) = crate::history::projection(*selected, self.fetch)?
+                    {
+                        if let (Some(key), [role]) = (owner.state_key, path.as_slice()) {
+                            let index = match role.as_str() {
+                                "id" => Some(0),
+                                "revision" => Some(1),
+                                _ => None,
+                            };
+                            if let Some(index) = index {
+                                states.entry(key).or_insert((value.root, [None, None])).1[index] =
+                                    Some(Arc::new(head.clone()));
+                            }
+                        }
+                    }
+                }
+            }
             match &value.term {
                 Term::Apply {
                     selected, receiver, ..
@@ -1851,20 +1897,34 @@ impl Deriver<'_, '_> {
                 }
                 // A tuple-valued key can be assembled from stored roles,
                 // independently of other keys on this same row.
-                Term::Project { parent, .. } => {
-                    let Term::Apply { selected, receiver, .. } = parent.as_ref() else { continue };
+                Term::Project { .. } => {
+                    let Term::Apply {
+                        selected, receiver, ..
+                    } = head
+                    else {
+                        continue;
+                    };
                     if **receiver != *target || !projected.insert(*selected) {
                         continue;
                     }
                     let crate::semantic_plan::values::StaticType::Metric(key_type) =
                         self.fetch.read(selected)?.1.r#type
                     else { continue };
+                    let stored_type = if dtype.disjoint(&null())?
+                        || !matches!(
+                            self.fetch.cell(selected)?.formula.operation,
+                            Operation::HistoryProjection(_)
+                        ) {
+                        key_type.result
+                    } else {
+                        key_type.result.union(&null())?
+                    };
                     if let Some(Ok((recipe, premises))) =
-                        self.tuple(subject, parent, &key_type.result, &key_type.result, values, depth + 1)?
+                        self.tuple(subject, head, &stored_type, &stored_type, values, depth + 1)?
                     {
                         candidates.push((
                             Unfolded {
-                                term: parent.as_ref().clone(),
+                                term: head.clone(),
                                 recipe: Arc::new(recipe),
                                 premises,
                                 root: value.root,
@@ -1904,6 +1964,40 @@ impl Deriver<'_, '_> {
                     }
                 }
                 _ => {}
+            }
+        }
+        for (key, (root, pair)) in states {
+            let [Some(id), Some(revision)] = pair else {
+                continue;
+            };
+            let crate::semantic_plan::values::StaticType::Metric(key_type) =
+                self.fetch.read(&key)?.1.r#type
+            else {
+                continue;
+            };
+            let stored_type = if dtype.disjoint(&null())? {
+                key_type.result
+            } else {
+                key_type.result.union(&null())?
+            };
+            let tuple = Term::Tuple(vec![("id".into(), id), ("revision".into(), revision)]);
+            if let Some(Ok((recipe, premises))) = self.tuple(
+                subject,
+                &tuple,
+                &stored_type,
+                &stored_type,
+                values,
+                depth + 1,
+            )? {
+                candidates.push((
+                    Unfolded {
+                        term: tuple,
+                        recipe: Arc::new(recipe),
+                        premises,
+                        root,
+                    },
+                    ReferenceKey::Single(key),
+                ));
             }
         }
         if candidates.is_empty() {

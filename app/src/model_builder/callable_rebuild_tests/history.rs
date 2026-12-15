@@ -1,0 +1,511 @@
+//! Exercise the documented declarations through the SDK and the saved model.
+use super::*;
+use typeql_core::read_model::ExplorerOutput;
+use typeql_core::{interrupt, PublishedModel};
+
+mod sql;
+mod storage;
+
+fn examples<const N: usize>(source: &'static str) -> [&'static str; N] {
+    source
+        .split("```lua target\n")
+        .skip(1)
+        .map(|block| block.split_once("```").expect("closed Lua example").0)
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("each target example needs a test")
+}
+
+fn facts() -> [&'static str; 5] {
+    examples(include_str!("../../../../docs/fact-contracts.md"))
+}
+
+fn refresh() -> [&'static str; 2] {
+    examples(include_str!("../../../../docs/materialization-refresh.md"))
+}
+
+fn saved(p: &mut Project) -> PublishedModel {
+    let builder = p.model();
+    builder.wait(|| false).unwrap();
+    builder.host.published().unwrap()
+}
+
+fn accepted(p: &mut Project) -> PublishedModel {
+    let model = saved(p);
+    let diagnostics = model.diagnostics(None).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    model
+}
+
+fn rejected(p: &mut Project, file: &str, expected: &str) -> PublishedModel {
+    let model = saved(p);
+    let diagnostics = model.diagnostics(None).unwrap();
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.to_string().contains(file) && d.message.to_lowercase().contains(expected)
+        }),
+        "expected {expected:?} in {file}: {diagnostics:?}"
+    );
+    model
+}
+
+fn request(p: &Project, file: &str) -> DisplayRequest {
+    DisplayRequest {
+        selector: DisplayTarget::File {
+            path: crate::platform::normalized(&p.root.join(file)),
+        },
+        max_lag: None,
+        scope: None,
+    }
+}
+
+// Display performs type inference without requiring a physical source.
+fn display(p: &mut Project, file: &str) -> Value {
+    let model = accepted(p);
+    let request = ExplorerRequest::Display(request(p, file));
+    let ExplorerOutput::Dimension(view) =
+        interrupt::with_engine_work(|| model.explorer(request)).unwrap()
+    else {
+        panic!("expected display for {file}");
+    };
+    json!(view)
+}
+
+fn column<'a>(view: &'a Value, name: &str) -> &'a Value {
+    view["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name} in {view}"))
+}
+
+fn types(view: &Value, expected: &[(&str, &str)]) {
+    for &(name, ty) in expected {
+        let c = column(view, name);
+        let parts = |s: &str| s.split(" | ").map(str::to_owned).collect::<BTreeSet<_>>();
+        assert_eq!(
+            parts(c["type"]["name"].as_str().unwrap()),
+            parts(ty),
+            "{name}"
+        );
+        assert_eq!(c["nullable"], ty.contains("Null"), "{name}");
+    }
+}
+
+#[test]
+fn documented_fields_follow_live_versions_and_conditions() {
+    let [schema, imported, states, past, when] = facts();
+    let mut p = Project::new();
+    p.write("shop.lua", Some(schema));
+    p.write("positive.lua", Some(imported));
+    let modern = display(&mut p, "shop.lua");
+    types(
+        &modern,
+        &[
+            ("version", "2 | 3"),
+            ("discount", "Number"),
+            ("amount", "Number"),
+            ("currency", "Null | String"),
+            ("buyer_name", "Null | String"),
+        ],
+    );
+    assert_eq!(column(&modern, "buyer")["nullable"], false);
+    types(&display(&mut p, "positive.lua"), &[("amount", "Number")]);
+
+    let prefix = schema.strip_suffix("return Modern\n").unwrap();
+    p.write("shop.lua", Some(&format!("{prefix}\n{states}")));
+    let history = display(&mut p, "shop.lua");
+    assert_eq!(column(&history, "id")["nullable"], false);
+    types(
+        &history,
+        &[
+            ("version", "1 | 2 | 3 | Null"),
+            ("amount", "Null | Number"),
+            ("discount", "Null | Number"),
+            ("currency", "Null | String"),
+            ("revision", "Integer"),
+        ],
+    );
+    for (name, nullable) in [("buyer", true), ("key", false), ("batch", false)] {
+        assert_eq!(column(&history, name)["nullable"], nullable, "{name}");
+    }
+    p.write("shop.lua", Some(&format!("{prefix}\n{past}")));
+    let snapshot = display(&mut p, "shop.lua");
+    types(
+        &snapshot,
+        &[
+            ("id", "Integer"),
+            ("version", "1 | 2 | 3"),
+            ("amount", "Number"),
+            ("discount", "Null | Number"),
+            ("currency", "Null | String"),
+        ],
+    );
+    assert_eq!(column(&snapshot, "buyer")["nullable"], false);
+
+    let conditional = prefix.replace("history.Deal =", &format!("{when}\nhistory.Deal ="));
+    p.write(
+        "shop.lua",
+        Some(&format!(
+            "{conditional}\nreturn Deal:filter(Deal.version:eq(3))"
+        )),
+    );
+    types(
+        &display(&mut p, "shop.lua"),
+        &[
+            ("version", "3"),
+            ("discount", "Number"),
+            ("currency", "String"),
+            ("fee", "Null | Number"),
+        ],
+    );
+    let combined = r#"
+local H = history.Deal
+local v3 = tq.namespace("v3")
+v3:with_fields_in(v3).Deal = H:filter(H.version:eq(3)):current()
+local C = v3.Deal:with_namespace(v3)
+return C:filter(C.amount:gt(0)):with_namespace(v3)
+"#;
+    p.write("shop.lua", Some(&format!("{conditional}\n{combined}")));
+    types(
+        &display(&mut p, "shop.lua"),
+        &[("version", "3"), ("fee", "Number")],
+    );
+}
+
+#[test]
+fn adding_a_live_branch_rechecks_consumers_across_restart() {
+    let [schema, ..] = facts();
+    let mut p = Project::new();
+    let fourth = schema.replace(
+        "history.Deal = tq.one_of{V1, V2, V3,",
+        r#"local V4 = DealState(4)
+V4:declare("buyer", identity.User)
+V4:declare("amount", tq.Number)
+history.Deal = tq.one_of{V4, V3, V1, V2,"#,
+    );
+    p.write(
+        "report.lua",
+        Some(
+            r#"
+local D = tq.use("shop").Deal
+return D:filter(D.version:gte(2))
+"#,
+        ),
+    );
+    for (source, versions, discount) in [
+        (schema, "2 | 3", "Number"),
+        (&fourth, "2 | 3 | 4", "Null | Number"),
+        (schema, "2 | 3", "Number"),
+    ] {
+        p.write("schema.lua", Some(source));
+        types(
+            &display(&mut p, "report.lua"),
+            &[("version", versions), ("discount", discount)],
+        );
+        p.restart();
+        types(
+            &display(&mut p, "report.lua"),
+            &[("version", versions), ("discount", discount)],
+        );
+    }
+}
+
+#[test]
+fn own_history_key_reference_is_removed_with_its_declaring_module() {
+    let mut p = Project::new();
+    p.write(
+        "a.lua",
+        Some(
+            r#"
+local p = tq.use('p')
+tq.set_default_namespace(p)
+local S = tq.history{id = tq.Integer, revision = tq.Integer}
+local V = S(1)
+p.H = tq.one_of{V,S('deleted')}
+p.V = V
+p.Keys = p.H.key:image()
+return p.H
+"#,
+        ),
+    );
+    let declaration = r#"
+local p = tq.use('p')
+tq.set_default_namespace(p)
+p.V:declare('parent', p.Keys)
+"#;
+    let optional = declaration.replace("p.Keys)", "p.Keys | nil)");
+    for entry in [None, Some(declaration), None, Some(optional.as_str()), None] {
+        let present = entry.is_some();
+        p.write("b.lua", entry);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        p.model()
+            .wait(|| std::time::Instant::now() >= deadline)
+            .unwrap();
+        let view = display(&mut p, "a.lua");
+        let parent = view["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "parent");
+        assert_eq!(parent.is_some(), present, "{view}");
+        if let Some(parent) = parent {
+            assert_eq!(parent["nullable"], true);
+        }
+    }
+}
+
+#[test]
+fn branch_alias_rekeys_declared_references_when_only_the_receiver_moves() {
+    for target in ["q.Keys", "q.User"] {
+        let mut p = Project::new();
+        let receiver = r#"
+local q = tq.namespace('q')
+local p = tq.use('p')
+tq.set_default_namespace(p)
+q.User = tq.dimension()
+local U = tq.history{id = tq.Integer, revision = tq.Integer}
+q.H = tq.one_of{U(1), U('deleted')}
+q.Keys = q.H.key:image()
+local S = tq.history{id = tq.Integer, revision = tq.Integer}
+local V1,V2 = S(1),S(2)
+p.H = tq.one_of{V1,V2,S('deleted')}
+p.V = V1
+p.C = p.H:current()
+return p.C:filter(p.C.version:eq(1))
+"#;
+        p.write(
+            "b.lua",
+            Some(&format!(
+                "local q=tq.namespace('q'); local p=tq.use('p'); tq.set_default_namespace(p); p.V:declare('peer',{target})"
+            )),
+        );
+        for selected in [true, false, true] {
+            let branch = if selected { "V1" } else { "V2" };
+            p.write(
+                "a.lua",
+                Some(&receiver.replace("p.V = V1", &format!("p.V = {branch}"))),
+            );
+            let view = display(&mut p, "a.lua");
+            let peer = column(&view, "peer");
+            assert_eq!(peer["nullable"], !selected, "{target} at {branch}");
+            if !selected {
+                assert_eq!(peer["type"]["name"], "Null");
+            }
+        }
+    }
+}
+
+#[test]
+fn mutual_key_references_follow_branch_and_field_changes() {
+    fn family(own: &str, other: &str, extra: bool) -> String {
+        let version = if extra { ", S(2)" } else { "" };
+        format!(
+            r#"
+local p = tq.use('{own}')
+tq.set_default_namespace(p)
+local S = tq.history{{id = tq.Integer, revision = tq.Integer}}
+local V = S(1)
+V:declare('peer', tq.namespace('{other}').Keys)
+p.H = tq.one_of{{V, S('deleted'){version}}}
+p.Keys = p.H.key:image()
+p.C = p.H:current()
+return p.C
+"#
+        )
+    }
+
+    for (a, b) in [("first", "second"), ("second", "first")] {
+        let mut p = Project::new();
+        p.write("a.lua", Some(&family(a, b, false)));
+        for extra in [false, true, false] {
+            p.write("b.lua", Some(&family(b, a, extra)));
+            let view = display(&mut p, "b.lua");
+            assert_eq!(column(&view, "peer")["nullable"], extra);
+            assert_eq!(column(&display(&mut p, "a.lua"), "peer")["nullable"], false);
+        }
+        p.write("b.lua", None);
+        assert!(!saved(&mut p).diagnostics(None).unwrap().is_empty());
+        p.write("b.lua", Some(&family(b, a, false)));
+        assert_eq!(column(&display(&mut p, "a.lua"), "peer")["nullable"], false);
+    }
+}
+
+#[test]
+fn explicit_currency_recovers_when_an_imported_history_field_is_withdrawn() {
+    let mut p = Project::new();
+    let schema = r#"
+local p = tq.use('p')
+tq.set_default_namespace(p)
+local S = tq.history{id = tq.Integer, revision = tq.Integer}
+local V, D = S(1), S('deleted')
+V:declare('amount', tq.Number)
+p.H = tq.one_of{V,D}
+"#;
+    let duplicate = schema.replace("p.H =", "V:declare('currency', tq.String)\np.H =");
+    p.write(
+        "a.lua",
+        Some(
+            r#"
+local p = tq.use('p')
+local q = tq.use('q')
+tq.set_default_namespace(q)
+local C = p.H:current()
+C.currency = C.amount
+q.C = C
+return q.C
+"#,
+        ),
+    );
+    p.write("z.lua", Some(schema));
+    types(&display(&mut p, "a.lua"), &[("currency", "Number")]);
+    p.write("z.lua", Some(&duplicate));
+    rejected(&mut p, "a.lua", "currency");
+    p.write("z.lua", Some(schema));
+    types(&display(&mut p, "a.lua"), &[("currency", "Number")]);
+    p.restart();
+    types(&display(&mut p, "a.lua"), &[("currency", "Number")]);
+}
+
+#[test]
+fn alias_and_object_access_do_not_import_fields() {
+    let [schema, imported, ..] = facts();
+    let mut p = Project::new();
+    let rename = |s: &str| {
+        s.replace("\"history\"", "\"archive\"")
+            .replace("\"identity\"", "\"known\"")
+            .replace("\"shop\"", "\"sales\"")
+    };
+    p.write("schema.lua", Some(&rename(schema)));
+    p.write(
+        "aliases.lua",
+        Some("local a=tq.namespace('aliases'); a.Purchase=tq.namespace('archive').Deal"),
+    );
+    let via_alias = rename(imported)
+        .replace("archive", "aliases")
+        .replace("states.Deal", "states.Purchase");
+    p.write("report.lua", Some(&via_alias));
+    let before = display(&mut p, "report.lua");
+    p.write(
+        "report.lua",
+        Some(&via_alias.replace(
+            "tq.use(\"sales\")",
+            "tq.set_default_namespace(tq.namespace('sales'))",
+        )),
+    );
+    rejected(&mut p, "report.lua", "amount");
+    p.write("report.lua", Some(&rename(imported)));
+    let direct = display(&mut p, "report.lua");
+    assert_eq!(
+        column(&before, "amount")["cell"],
+        column(&direct, "amount")["cell"]
+    );
+}
+
+const FAMILY: &str = r#"
+local n = tq.use("domain")
+tq.set_default_namespace(n)
+local S = tq.history{id=tq.Integer, revision=tq.Integer}
+local V, D = S(1), S("deleted")
+"#;
+
+#[test]
+fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
+    let mut p = Project::new();
+    let valid = "n.H=tq.one_of{V,D}; n.C=n.H:current()";
+    for ty in ["tq.Time", "tq.String", "tq.Integer"] {
+        let source = FAMILY.replace("revision=tq.Integer", &format!("revision={ty}"));
+        p.write("schema.lua", Some(&format!("{source}{valid}")));
+        accepted(&mut p);
+    }
+    for (param, invalid, expected) in [
+        ("id=tq.Integer", "id=tq.Integer | nil", "id"),
+        (
+            "id=tq.Integer",
+            "id=tq.product{tenant=tq.String,seq=tq.Integer | nil}",
+            "id",
+        ),
+        (
+            "revision=tq.Integer",
+            "revision=tq.Integer | nil",
+            "revision",
+        ),
+        ("revision=tq.Integer", "revision=tq.Bool", "revision"),
+        (
+            "revision=tq.Integer",
+            "revision=tq.String | tq.Integer",
+            "revision",
+        ),
+        (
+            "revision=tq.Integer",
+            "revision=tq.product(tq.Integer,tq.Integer)",
+            "revision",
+        ),
+        ("S(1)", "S(0)", "history"),
+        ("S(1)", "S(-1)", "history"),
+        ("S(1)", "S(1.5)", "history"),
+        ("S(1)", "S('1')", "history"),
+    ] {
+        let source = FAMILY.replace(param, invalid);
+        p.write("schema.lua", Some(&format!("{source}{valid}")));
+        rejected(&mut p, "schema.lua", expected);
+    }
+    for (body, expected) in [
+        ("n.H=tq.one_of{V,S(2)}; n.C=n.H:current()", "history"),
+        ("n.H=tq.one_of{V,S(1),D}", "history"),
+        ("n.H=tq.one_of{V,D,S('deleted')}", "history"),
+        (
+            "local T=tq.history{id=tq.Integer,revision=tq.Integer}; n.H=tq.one_of{V,T(2),D}",
+            "history",
+        ),
+        (
+            "D:declare('payload', tq.String); n.H=tq.one_of{V,D}",
+            "deleted",
+        ),
+        (
+            "V:declare('version', tq.String); n.H=tq.one_of{V,D}",
+            "version",
+        ),
+        (
+            "n.H=tq.one_of{V,D}; n.H:declare('payload', tq.String)",
+            "declare",
+        ),
+        (
+            "n.H=tq.one_of{V,D}; n.C=n.H:current(); n.C:declare('payload',tq.String)",
+            "declare",
+        ),
+        (
+            "n.H=tq.one_of{V,D}; n.C=n.H:current(); n.C.bad=n.C.batch",
+            "batch",
+        ),
+        (
+            "n.H=tq.one_of{V,D}; n.C=n.H:current(); n.C.bad=n.C.revision",
+            "revision",
+        ),
+        (
+            "n.A=tq.dimension(); n.B=tq.dimension(); n.C=tq.one_of{n.A,n.B}:current()",
+            "current",
+        ),
+    ] {
+        p.write("schema.lua", Some(&format!("{FAMILY}{body}")));
+        rejected(&mut p, "schema.lua", expected);
+    }
+    p.write("schema.lua", Some(&format!("{FAMILY}{valid}")));
+    accepted(&mut p);
+}
+
+#[test]
+fn raw_id_is_invertible_on_known_keys_but_can_repeat_on_states() {
+    let source = format!("{FAMILY}n.H=tq.one_of{{V,D}}; n.K=n.H.key:image()\n");
+    let mut p = Project::new();
+    for target in ["n.K", "n.H", "n.K"] {
+        let resolve = format!("{source}n.H.owner={target}.id:inverse(n.H.id)");
+        p.write("schema.lua", Some(&resolve));
+        if target == "n.H" {
+            rejected(&mut p, "schema.lua", "invertible");
+        } else {
+            accepted(&mut p);
+        }
+    }
+}

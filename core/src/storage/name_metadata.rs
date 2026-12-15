@@ -26,6 +26,9 @@ pub(crate) enum NameKind {
     Function,
     /// Which field was appended at this local descriptor's definition.
     PreparedField(String),
+    /// An object whose implicit fields can change as a symbolic provider
+    /// resolves. Preserve the chosen field namespace, including with_fields_in.
+    PreparedExport(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -323,7 +326,9 @@ impl NameMetadata {
                 Some(match kind {
                     NameKind::DimensionDeclaration => "dimension-declaration",
                     NameKind::MetricDeclaration => "metric-declaration",
-                    NameKind::Export | NameKind::PreparedField(_) => "export",
+                    NameKind::Export | NameKind::PreparedField(_) | NameKind::PreparedExport(_) => {
+                        "export"
+                    }
                     NameKind::Function => "function",
                 })
             }

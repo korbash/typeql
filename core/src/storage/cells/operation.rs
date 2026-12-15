@@ -120,6 +120,10 @@ pub(crate) enum Operation {
         /// Checked along with the equations before claiming a writer name.
         #[serde(default, skip_serializing_if = "crate::refresh::Fill::unmanaged")]
         fill: crate::refresh::Fill,
+        /// Preserve explicit legacy syntax, even allow_delete=false or mutable={}.
+        /// A later name substitution can change the represented domain.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        legacy_option: Option<String>,
     },
     ImplementationColumn(String),
     /// The value of a slot (semantics §5.3) on the read: the expression of
@@ -139,6 +143,24 @@ pub(crate) enum Operation {
     /// Validate an unpublished root (no inputs) or subset (one parent).
     /// This check has no nominal declaration key.
     CheckDimensionParent,
+    /// An unnamed scalar image may acquire an implicit ID once its input
+    /// resolves. A publication without a field destination must then fail.
+    CheckFieldDestination {
+        explicit: Option<Vec<String>>,
+    },
+    /// One declaration key, with the type of the raw ID and revision as inputs.
+    HistoryFamily(NominalDeclKey),
+    /// A subset of the family's states. None is the system Deleted branch.
+    HistoryBranch(Option<i64>),
+    /// Inputs: family, branches in label order, their declared properties,
+    /// and one Name subscription per branch's exact declaration domain.
+    History,
+    /// The batch registry of one family.
+    HistoryBatch,
+    /// A logical field of a history, key image, current set or batch.
+    HistoryProjection(String),
+    /// Exact state population, key, revision, version and raw ID.
+    Current,
     #[cfg(test)]
     Fixture(crate::storage::test_support::FixtureOperation),
 }

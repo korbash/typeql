@@ -53,6 +53,67 @@ fn ints(db: &Connection, ctes: &Ctes, relation: &Candidates) -> Vec<i64> {
 }
 
 #[test]
+fn revisions_known_ids_and_current_rows_have_independent_key_deltas() {
+    with_interning(|| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE before(id INTEGER, rev INTEGER, version INTEGER, amount INTEGER);
+             CREATE TABLE after(id INTEGER, rev INTEGER, version INTEGER, amount INTEGER);
+             INSERT INTO before VALUES
+                (1,1,1,10),(1,3,1,20),(2,2,NULL,NULL),(3,3,2,40),(4,1,1,10),(5,1,1,55);
+             INSERT INTO after SELECT * FROM before;
+             INSERT INTO after VALUES
+                (1,2,2,99),(2,3,1,30),(3,4,1,40),(4,2,1,10),(5,2,NULL,NULL),(6,1,NULL,NULL);",
+        )
+        .unwrap();
+        for side in ["before", "after"] {
+            db.execute_batch(&format!(
+                "CREATE VIEW known_{side} AS SELECT id FROM {side} GROUP BY id;
+                 CREATE VIEW current_{side} AS SELECT h.id,h.version,h.amount FROM {side} h
+                    WHERE h.rev=(SELECT MAX(t.rev) FROM {side} t WHERE t.id=h.id)
+                    AND h.version IS NOT NULL;
+                 CREATE VIEW window_{side} AS SELECT id,rev,LAG(amount) OVER
+                    (PARTITION BY id ORDER BY rev) AS previous FROM {side};"
+            ))
+            .unwrap();
+        }
+        let mut ctes = Vec::new();
+        let id = Key(vec![field("id")]);
+        let state = Key(vec![field("id"), field("rev")]);
+        let delta = |ctes: &mut Ctes, prefix: &str, key: &Key, slot: Option<&str>| {
+            let sides =
+                ["before", "after"].map(|side| RelationRef::Table(format!("{prefix}{side}")));
+            let mut columns = key.0.clone();
+            let value = slot.map(field);
+            columns.extend(value.clone());
+            let pair = Pair::marked(ctes, sides, &columns, vec![]);
+            pair.delta(ctes, key, key, None, value.as_ref())
+        };
+        let pairs = delta(&mut ctes, "", &state, None);
+        let known = delta(&mut ctes, "known_", &id, None);
+        let current = delta(&mut ctes, "current_", &id, None);
+        let version = delta(&mut ctes, "current_", &id, Some("version"));
+        let amount = delta(&mut ctes, "current_", &id, Some("amount"));
+        let lag = delta(&mut ctes, "window_", &state, Some("previous"));
+        assert_eq!(
+            keys(&db, &ctes, &pairs),
+            [[1, 2], [2, 3], [3, 4], [4, 2], [5, 2], [6, 1]].map(|pair| pair.map(Some).to_vec())
+        );
+        assert_eq!(ints(&db, &ctes, &known), [6]);
+        assert_eq!(ints(&db, &ctes, &current), [2, 5]);
+        assert_eq!(ints(&db, &ctes, &version), [2, 3, 5]);
+        assert_eq!(ints(&db, &ctes, &amount), [2, 5]);
+        assert!(keys(&db, &ctes, &lag).contains(&vec![Some(1), Some(3)]));
+        // Re-observing identical states adds no facts or write candidates.
+        db.execute_batch("DELETE FROM before; INSERT INTO before SELECT * FROM after;")
+            .unwrap();
+        for set in [&pairs, &known, &current, &version, &amount, &lag] {
+            assert!(keys(&db, &ctes, set).is_empty());
+        }
+    })
+}
+
+#[test]
 fn unchanged_nullable_values_still_need_visible_or_unavailable_when_inputs() {
     with_interning(|| {
         let db = Connection::open_in_memory().unwrap();

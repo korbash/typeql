@@ -31,7 +31,9 @@ pub(super) fn query(query: &Query) -> usize {
     {
         bytes += source.alias.as_ref().map_or(0, String::capacity);
         match &source.relation {
-            RelationRef::Table(s) | RelationRef::Cte(s) => bytes += s.capacity(),
+            RelationRef::Table(s) | RelationRef::Batches(s) | RelationRef::Cte(s) => {
+                bytes += s.capacity()
+            }
             RelationRef::Flatten(_) => (),
         }
     }

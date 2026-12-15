@@ -337,6 +337,21 @@ impl Walk<'_> {
                 self.plan.reads += 1;
                 Ok(n)
             }
+            RelationRef::Batches(owner) => {
+                let name = format!("{owner}{}", typeql_protocol::refresh::BATCHES_SUFFIX);
+                let n = Unknown(format!("read:{name}"));
+                self.operation(
+                    "read",
+                    &n,
+                    None,
+                    n.clone(),
+                    std::slice::from_ref(&n),
+                    "unknown",
+                );
+                self.plan.operations.last_mut().unwrap().table = Some(name);
+                self.plan.reads += 1;
+                Ok(n)
+            }
             RelationRef::Flatten(input) => {
                 let Expression::Parameter { name, .. } = input.0.as_ref() else {
                     return Err(CoreError::Internal(

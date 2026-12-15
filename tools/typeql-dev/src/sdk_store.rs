@@ -160,14 +160,12 @@ fn sums(entry: &Path) -> Result<String> {
 pub fn stage(sdk: &Path, revision: &str) -> Result<()> {
     check_revision(revision)?;
     let exe = env::consts::EXE_SUFFIX;
-    same_bytes(
-        &sdk.join(format!("app/target/release/typeql-lsp{exe}")),
-        &sdk.join(format!("bin/typeql{exe}")),
-    )?;
-    same_bytes(
-        &sdk.join(format!("app/target/release/typeql-check{exe}")),
-        &sdk.join(format!("bin/typeql-check{exe}")),
-    )?;
+    for (target, installed) in crate::RELEASE_BINARIES {
+        same_bytes(
+            &sdk.join(format!("app/target/release/{target}{exe}")),
+            &sdk.join(format!("bin/{installed}{exe}")),
+        )?;
+    }
     same_bytes(
         &sdk.join("editors/zed/target/wasm32-wasip2/release/typeql_zed.wasm"),
         &sdk.join("editors/zed/extension.wasm"),

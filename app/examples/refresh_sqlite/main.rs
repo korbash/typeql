@@ -3,10 +3,13 @@
 //! Build with cargo build --manifest-path app/Cargo.toml --example refresh_sqlite.
 mod discovery;
 mod history;
+#[path = "../support/history_hash.rs"]
+mod history_hash;
 mod jobs;
 mod pins;
 mod release;
 mod schema_approvals;
+mod states;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -130,7 +133,10 @@ impl Settings {
     }
 
     fn recover(&self, lookup: RecoveryRequest) -> Result<AdapterResponse> {
-        if lookup.version != VERSION || lookup.scope != self.scope || lookup.dialect != "sqlite" {
+        if !matches!(lookup.version, VERSION | HISTORY_VERSION)
+            || lookup.scope != self.scope
+            || lookup.dialect != "sqlite"
+        {
             return Err("refresh: SQLite recovery version, scope or dialect mismatch".into());
         }
         // No initialization, source connection, or current head required.
@@ -262,6 +268,7 @@ impl Settings {
         let bound = plan.request.discovery.as_ref().unwrap();
         let (current, first_schema) = pins::discover(&tx, &plan, self, bound.now)?;
         if current.schemas != bound.schemas
+            || current.history != bound.history
             || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
         {
             return Err("stale: input schemas or approvals changed, replan".into());
@@ -313,7 +320,7 @@ impl Settings {
                 .checked_add(batch.rows)
                 .ok_or("refresh: operation count overflow")?;
         }
-        counters.rows_before = if plan.action == Action::Reset {
+        counters.rows_before = if plan.action == Action::Reset && d.history.is_none() {
             0
         } else {
             bound.previous.as_ref().map_or(0, |r| r.counters.rows_after)
@@ -363,7 +370,8 @@ impl Settings {
         }
         counters.duration_ms = start.elapsed().as_millis().try_into()?;
         Ok(RefreshReceipt {
-            version: VERSION,
+            version: plan.version,
+            history: plan.history_evidence()?,
             plan_id: plan.plan_id.clone(),
             scope: self.scope.clone(),
             definition: d.clone(),

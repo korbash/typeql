@@ -17,6 +17,7 @@ fn verified(c: &Case, expected: Option<&str>, count: usize) -> String {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["heads"].as_array().unwrap().len(), count);
     assert_eq!(report["scope"]["connection"], "sqlite");
+    assert_eq!(report["dialect"], "sqlite");
     let id = report["release_id"].as_str().unwrap();
     assert_eq!(id.len(), 64);
     id.into()
@@ -28,6 +29,26 @@ fn blocked(c: &Case, expected: Option<&str>) {
         !output.status.success() && output.stdout.is_empty(),
         "{output:?}"
     );
+}
+
+#[test]
+fn sqlite_release_rejects_another_profile_even_with_the_same_scope() {
+    let c = initial();
+    let id = verified(&c, None, 3);
+    let inspect = |profile: &str| {
+        c.invoke_refresh(
+            "--verify-release",
+            &["--dialect", profile, "--expect", &id],
+            None,
+        )
+    };
+    assert!(inspect("sqlite").status.success());
+    let rejected = inspect("snowflake");
+    assert!(
+        !rejected.status.success() && rejected.stdout.is_empty(),
+        "{rejected:?}"
+    );
+    assert_eq!(verified(&c, Some(&id), 3), id);
 }
 
 #[test]

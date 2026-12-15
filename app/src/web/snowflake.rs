@@ -1,28 +1,15 @@
 use super::{
     auth::Auth, execution::ExecutionLimits, query::bind_parameters, settings::SnowflakeConfig,
-    ApiError, ApiResult,
+    ApiError, ApiResult, BackendFuture, QueryBackend,
 };
 use serde_json::{json, Value};
 use std::{
     future::Future,
     io::Read,
-    pin::Pin,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 use tokio_util::sync::CancellationToken;
-pub type BackendFuture<'a> = Pin<Box<dyn Future<Output = ApiResult<Value>> + Send + 'a>>;
-pub trait QueryBackend: Send + Sync {
-    fn databases(&self) -> ApiResult<Value>;
-    fn execute<'a>(
-        &'a self,
-        database: String,
-        preview: Value,
-        parameters: Value,
-        limit: usize,
-        cancel: CancellationToken,
-    ) -> BackendFuture<'a>;
-}
 pub struct Snowflake {
     config: SnowflakeConfig,
     auth: Auth,
@@ -457,6 +444,29 @@ impl Snowflake {
             bound.statement,
             limit + 1
         );
+        self.statement(&query, bound.bindings, Some(limit), cancel)
+            .await
+    }
+
+    /// Only the consumer's refresh executor uses this path. Keep the SQL API
+    /// wire representation (including decimal strings and SQL NULL) intact.
+    pub(crate) async fn refresh_statement(&self, sql: &str) -> ApiResult<Vec<Vec<Option<String>>>> {
+        let rows = self
+            .statement(sql, json!({}), None, CancellationToken::new())
+            .await?;
+        serde_json::from_value(rows)
+            .map_err(|_| ApiError::new(502, "invalid Snowflake SQL API metadata"))
+    }
+
+    async fn statement(
+        &self,
+        query: &str,
+        bindings: Value,
+        preview: Option<usize>,
+        cancel: CancellationToken,
+    ) -> ApiResult<Value> {
+        let database = &self.config.database;
+        let row_bound = preview.map_or(usize::MAX, |limit| limit + 1);
         let operation = Operation {
             cancel,
             deadline: Instant::now() + self.options.query_timeout,
@@ -468,12 +478,12 @@ impl Snowflake {
         let result = async {
             let mut body = json!({
                 "statement": query,
-                "bindings": bound.bindings,
+                "bindings": bindings,
                 "timeout": self.options.statement_timeout_seconds,
                 "database": database,
                 "parameters": {
                     "multi_statement_count": "1",
-                    "query_tag": "typeql-explorer",
+                    "query_tag": if preview.is_some() { "typeql-explorer" } else { "typeql-refresh" },
                     "timezone": "UTC",
                     "date_output_format": "YYYY-MM-DD",
                     "time_output_format": "HH24:MI:SS.FF9",
@@ -482,6 +492,17 @@ impl Snowflake {
                     "timestamp_tz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM"
                 }
             });
+            // Snowflake SQL API requires a multi-statement submission for
+            // temporary tables and explicit transactions. Pin identifier
+            // resolution in this same request. Bindings are unsupported here.
+            let block = preview.is_none() && query.trim_start().starts_with("EXECUTE IMMEDIATE ");
+            if block {
+                body["statement"] = json!(format!(
+                    "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\n{query}"
+                ));
+                body["parameters"]["multi_statement_count"] = json!("2");
+                body.as_object_mut().unwrap().remove("bindings");
+            }
             for (key, value) in [
                 ("schema", &self.config.schema),
                 ("warehouse", &self.config.warehouse),
@@ -498,9 +519,23 @@ impl Snowflake {
                 result
             };
             let mut response = answer(response, &mut handle, &mut finished)?;
-            while response.0 == 202 {
+            let mut fetch_block = block;
+            while response.0 == 202 || fetch_block {
+                if response.0 != 202 {
+                    let Some([first, last]) = response.1["statementHandles"].as_array().map(Vec::as_slice) else {
+                        return Err(ApiError::new(502, "missing Snowflake statement handles"));
+                    };
+                    statement_path(first.as_str())?;
+                    statement_path(last.as_str())?;
+                    if first == last {
+                        return Err(ApiError::new(502, "duplicate Snowflake statement handles"));
+                    }
+                    handle = last.as_str().map(str::to_owned);
+                    fetch_block = false;
+                } else {
+                    operation.pause(self.options.poll).await?;
+                }
                 let path = statement_path(handle.as_deref())?;
-                operation.pause(self.options.poll).await?;
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
                 response = answer(next, &mut handle, &mut finished)?;
             }
@@ -517,19 +552,22 @@ impl Snowflake {
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
                 response = answer(next, &mut handle, &mut finished)?;
             }
-            append_rows(&mut rows, &response.1, columns.len(), limit + 1)?;
+            append_rows(&mut rows, &response.1, columns.len(), row_bound)?;
             let partitions = metadata["partitionInfo"].as_array().map_or(1, Vec::len);
             for partition in 1..partitions {
-                if rows.len() >= count.min(limit + 1) { break; }
+                if rows.len() >= count.min(row_bound) { break; }
                 let path = format!("{}?partition={partition}", statement_path(handle.as_deref())?);
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
                 let next = answer(next, &mut handle, &mut finished)?;
-                append_rows(&mut rows, &next.1, columns.len(), limit + 1)?;
+                append_rows(&mut rows, &next.1, columns.len(), row_bound)?;
             }
             operation.check()?;
-            if rows.len() < count.min(limit + 1) {
+            if rows.len() < count.min(row_bound) || (preview.is_none() && rows.len() != count) {
                 return Err(ApiError::new(502, "Snowflake вернул неполный результат"));
             }
+            let Some(limit) = preview else {
+                return Ok(Value::Array(rows));
+            };
             let values: Vec<_> = rows.iter().take(limit).map(|row| {
                 row.as_array().unwrap().iter().zip(columns).map(|(v,c)| decode(v,c)).collect::<Vec<_>>()
             }).collect();
@@ -545,6 +583,11 @@ impl Snowflake {
         if !finished {
             if let Some(handle) = &handle {
                 self.cancel(handle).await;
+            }
+        }
+        if preview.is_none() {
+            if let Some(id) = query_id(&handle) {
+                eprintln!("typeql-refresh-snowflake: query_id={id}");
             }
         }
         // Every execution error after Snowflake accepted the statement names its query.
@@ -716,6 +759,73 @@ mod tests {
         }
     }
     const HANDLE: &str = "12345678-1234-1234-1234-123456789abc";
+    #[tokio::test]
+    async fn refresh_block_fetches_the_last_statement_of_one_submission() {
+        const FIRST: &str = "a2345678-1234-1234-1234-123456789abc";
+        const LAST: &str = "b2345678-1234-1234-1234-123456789abc";
+        let mock = Mock::new(move |i, call| {
+            let (status, body) = match i {
+                0 => {
+                    assert_eq!(call.body["parameters"]["multi_statement_count"], "2");
+                    assert!(call.body.get("bindings").is_none());
+                    assert_eq!(call.body["statement"],
+                        "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\nEXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'");
+                    (202, json!({"statementHandle":HANDLE}))
+                }
+                1 => {
+                    assert!(call.path.ends_with(HANDLE));
+                    (200, json!({"statementHandle":HANDLE,"statementHandles":[FIRST,LAST]}))
+                }
+                2 => {
+                    assert!(call.path.ends_with(LAST));
+                    (200, json!({"statementHandle":LAST,"resultSetMetaData":{
+                        "numRows":1,"rowType":[{"type":"fixed"}]},"data":[["1"]]}))
+                }
+                _ => panic!("unexpected statement submission"),
+            };
+            (status,body,Duration::ZERO)
+        }).await;
+        let rows = mock
+            .backend()
+            .refresh_statement("EXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'")
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![vec![Some("1".into())]]);
+    }
+    #[tokio::test]
+    async fn refresh_keeps_sql_and_all_wire_values_across_partitions() {
+        let mock = Mock::new(move |i, call| {
+            let body = if i == 0 {
+                assert_eq!(call.body["statement"], "SELECT value FROM test");
+                assert_eq!(call.body["parameters"]["multi_statement_count"], "1");
+                assert_eq!(call.body["parameters"]["query_tag"], "typeql-refresh");
+                json!({"statementHandle": HANDLE,
+                    "resultSetMetaData": {"numRows": 3,
+                    "rowType": [{"type":"decfloat"}],
+                    "partitionInfo":[{"rowCount":1},{"rowCount":2}]},
+                    "data":[["9007199254740993"]]})
+            } else {
+                assert!(call.path.ends_with("?partition=1"));
+                json!({"data":[["10000000000000000000000000000000000001"],[null]]})
+            };
+            (200, body, Duration::ZERO)
+        })
+        .await;
+        let mut backend = mock.backend();
+        backend.options.max_rows = 1;
+        let rows = backend
+            .refresh_statement("SELECT value FROM test")
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                vec![Some("9007199254740993".into())],
+                vec![Some("10000000000000000000000000000000000001".into())],
+                vec![None]
+            ]
+        );
+    }
     fn preview() -> Value {
         json!({"dialect":"snowflake","sql":"SELECT :amount","parameters":[{"name":"amount","value_type":"Number"}]})
     }

@@ -90,6 +90,11 @@ impl Evaluator {
         formula: &CellFormula,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
+        if let Operation::PreparedFields(names) = &formula.operation {
+            if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+                return Err(format!("duplicate prepared field {}", pair[0]).into());
+            }
+        }
         let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
             return Err("local dimension has no source".into());
         };

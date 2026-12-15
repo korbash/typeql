@@ -113,7 +113,7 @@ impl Representation {
 #[derive(PartialEq)]
 pub(crate) struct KeySubjects {
     parts: Vec<(Vec<String>, Term)>,
-    fixed: Option<super::row_key::FixedRole>,
+    fixed: Option<super::row_key::FixedRoles>,
 }
 
 impl RowKey {

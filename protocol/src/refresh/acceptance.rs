@@ -9,7 +9,7 @@ pub(super) fn require(valid: bool, message: &'static str) -> Result<(), String> 
 }
 
 mod lineage;
-pub use lineage::SqliteLineage;
+pub use lineage::Lineage;
 
 impl Address {
     pub(super) fn valid(&self) -> bool {
@@ -69,6 +69,9 @@ impl Definition {
                     .any(|slot| self.key_identity(slot).is_some()),
             "invalid scalar key proof or mismatched key slot",
         )?;
+        if let Some(history) = &self.history {
+            history.validate(self)?;
+        }
         if let Some(fact) = &self.fact {
             let required = |name: &String, ty: &str| {
                 !self.key.contains(name)
@@ -170,6 +173,9 @@ impl Definition {
     /// prior logical role when a new alias sorts before its original column.
     /// The retained equation itself must be unchanged, including its predicate.
     pub fn copy_source<'a>(&self, old: &'a Self, slot: &Slot) -> Result<Option<&'a Slot>, String> {
+        if self.history.is_some() {
+            return self.history_copy_source(old, slot);
+        }
         let (Some(new), Some(previous)) = (&self.fact, &old.fact) else {
             return Ok(None);
         };
@@ -253,7 +259,19 @@ fn validate_fact_owners<'a>(
 ) -> Result<(), String> {
     let mut owners = BTreeMap::new();
     let mut identities = BTreeMap::new();
+    let mut histories = BTreeMap::new();
     for d in definitions {
+        if let Some(history) = &d.history {
+            require(
+                histories
+                    .insert(&history.identity, (&d.target, &d.address, &d.input))
+                    .is_none_or(|owner| owner == (&d.target, &d.address, &d.input))
+                    && identities
+                        .insert(&d.address, &history.identity)
+                        .is_none_or(|identity| identity == &history.identity),
+                "inconsistent ownership of state history",
+            )?;
+        }
         if let Some(fact) = &d.fact {
             require(
                 owners.insert(&fact.identity, d).is_none_or(|prior| {
@@ -271,16 +289,60 @@ fn validate_fact_owners<'a>(
     Ok(())
 }
 
+/// Check physical ownership in addition to the logical publication keys.
+/// A stored position may appear in several branches of the same cut.
+fn validate_physical<'a>(
+    profile: SchemaProfile,
+    definitions: impl Iterator<Item = &'a Definition>,
+    scans: impl Iterator<Item = &'a Address>,
+) -> Result<(), String> {
+    let mut histories = Vec::new();
+    for d in definitions {
+        let mut names = BTreeSet::from([profile.identifier("UPDATED_AT")]);
+        if d.history.is_some() {
+            histories.push(&d.address);
+            names.insert(profile.identifier("_batch_id"));
+        }
+        require(
+            d.slots
+                .iter()
+                .all(|s| names.insert(profile.identifier(&s.name))),
+            "reserved or duplicate physical refresh column",
+        )?;
+    }
+    profile.check_batch_addresses(histories, scans)
+}
+
 impl RefreshPlan {
     pub fn validate(&self) -> Result<(), String> {
         let mut copy = self.clone();
         copy.seal();
         require(
-            self.version == VERSION && self.plan_id == copy.plan_id,
+            self.version == self.definition.protocol_version() && self.plan_id == copy.plan_id,
             "stale or invalid refresh plan",
         )?;
         self.definition.validate()?;
+        if self.definition.history.is_some() {
+            require(
+                self.mode == Mode::Ingest && (self.action.executable() || self.jobs.is_empty()),
+                "invalid history mode or jobs in a blocked history plan",
+            )?;
+        }
         let req = &self.request;
+        let profile = SchemaProfile::try_from(req.dialect.as_str())?;
+        require(
+            self.potential_aliases.iter().all(|(short, full)| {
+                let path = profile.key(full);
+                profile == SchemaProfile::Snowflake
+                    && short.valid()
+                    && full.valid()
+                    && path.split('.').count() == 3
+                    && path
+                        .split_once('.')
+                        .is_some_and(|(_, suffix)| suffix == profile.key(short))
+            }),
+            "invalid context-dependent publication aliases",
+        )?;
         let ingest = self.definition.mode == Mode::Ingest;
         require(
             (self.read_strategy == ReadStrategy::Automatic || !ingest)
@@ -303,7 +365,6 @@ impl RefreshPlan {
         require(
             req.target == self.definition.target
                 && !self.compiler.is_empty()
-                && !req.dialect.is_empty()
                 && (!req.full || !ingest)
                 && (!req.reset || ingest)
                 && req.scope.as_ref().is_none_or(|s| {
@@ -319,7 +380,7 @@ impl RefreshPlan {
         require(
             !self.order_independent
                 || (!ingest
-                    && req.dialect == "sqlite"
+                    && profile == SchemaProfile::Sqlite
                     && req
                         .discovery
                         .as_ref()
@@ -333,12 +394,18 @@ impl RefreshPlan {
                     }),
             "missing evidence for order-independent ordinary reads",
         )?;
+        validate_physical(
+            profile,
+            std::iter::once(&self.definition).chain(&self.check_definitions),
+            std::iter::once(&self.definition.address).chain(&self.reads),
+        )?;
+        let mut scans = BTreeSet::from([profile.key(&self.definition.address)]);
         let mut reads = BTreeSet::new();
         let mut checks = BTreeSet::new();
         require(
             self.reads
                 .iter()
-                .all(|a| a.valid() && a != &self.definition.address && reads.insert(a))
+                .all(|a| a.valid() && scans.insert(profile.key(a)) && reads.insert(a))
                 && self
                     .check_reads
                     .iter()
@@ -421,18 +488,19 @@ impl RefreshPlan {
 
     fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {
         require(
-            discovery.version == VERSION
+            discovery.version == self.version
                 && self.request.scope.as_ref() == Some(&discovery.scope)
                 && !discovery.pin.trim().is_empty()
                 && !discovery.plan_id.is_empty(),
             "refresh discovery version, scope or pin mismatch",
         )?;
         let target = &self.definition.address;
+        let profile = SchemaProfile::try_from(self.request.dialect.as_str())?;
         if let Some(previous) = &discovery.previous {
             previous.definition.validate()?;
+            previous.validate_history_evidence()?;
             require(
-                previous.version == VERSION
-                    && previous.scope == discovery.scope
+                previous.scope == discovery.scope
                     && previous.definition.target == self.definition.target
                     && previous.definition.address == *target
                     && previous.publication.address == *target
@@ -445,7 +513,7 @@ impl RefreshPlan {
             previous.definition.validate_counts(&previous.counters)?;
             unique_positions(&previous.positions, target)?;
             unique_positions(&previous.ancestors, target)?;
-            if previous.definition.fact.is_some() {
+            if previous.definition.fact.is_some() || previous.definition.history.is_some() {
                 require(
                     matches!(previous.positions.as_slice(), [raw]
                         if raw.version > 0 && Some(&raw.address) == previous.definition.input.as_ref())
@@ -454,10 +522,12 @@ impl RefreshPlan {
                 )?;
             }
             require(
-                !previous
-                    .positions
-                    .iter()
-                    .any(|p| previous.ancestors.iter().any(|a| a.address == p.address)),
+                Lineage::new(profile)
+                    .inputs(target, previous.positions.iter().chain(&previous.ancestors))
+                    && !previous
+                        .positions
+                        .iter()
+                        .any(|p| previous.ancestors.contains(p)),
                 "ambiguous prior refresh lineage",
             )?;
         }
@@ -466,7 +536,21 @@ impl RefreshPlan {
             .iter()
             .filter(|a| !self.check_reads.iter().any(|(check, _)| check == *a))
             .collect();
-        let mut lineage = BTreeMap::new();
+        // Discovery may still be replanned when SQLite observations are
+        // order-sensitive. No executable plan may use that inconsistent cut.
+        let mut lineage = Lineage::new(profile);
+        let consistent = if self.request.discovery.is_some() && self.action.executable() {
+            lineage.compatible(target, &discovery.intervals, None)
+        } else {
+            lineage.inputs(
+                target,
+                discovery
+                    .intervals
+                    .iter()
+                    .flat_map(|i| std::iter::once(&i.to).chain(&i.ancestors)),
+            )
+        };
+        require(consistent, "inconsistent refresh ancestor or cyclic read")?;
         let mut proofs = BTreeMap::new();
         for interval in &discovery.intervals {
             let address = &interval.to.address;
@@ -506,10 +590,7 @@ impl RefreshPlan {
             }
             for p in std::iter::once(&interval.to).chain(&interval.ancestors) {
                 require(
-                    p.address != *target
-                        && p.address.valid()
-                        && !p.generation.trim().is_empty()
-                        && lineage.insert(&p.address, p).is_none_or(|other| other == p),
+                    p.address.valid() && !p.generation.trim().is_empty(),
                     "inconsistent refresh ancestor or cyclic read",
                 )?;
             }
@@ -543,6 +624,16 @@ impl RefreshPlan {
         require(
             self.definition.fact.is_none() || discovery.intervals.len() == 1,
             "expected one registry for a fact source",
+        )?;
+        validate_physical(
+            profile,
+            proofs.values().map(|p| &p.definition),
+            std::iter::once(target).chain(&self.reads).chain(
+                discovery
+                    .intervals
+                    .iter()
+                    .flat_map(|i| i.ancestors.iter().map(|p| &p.address)),
+            ),
         )?;
         validate_fact_owners(
             std::iter::once(&self.definition)
@@ -697,8 +788,21 @@ impl RefreshPlan {
         )?;
         let source = self.definition.input.is_some();
         let previous = discovery.previous.as_ref();
+        let history = self.definition.history.is_some();
+        if let Some(prior) = previous {
+            require(
+                history == prior.definition.history.is_some(),
+                "cannot switch delivery protocols without migration evidence",
+            )?;
+            if history {
+                self.validate_history_migration(&prior.definition)?;
+            }
+        }
         require(
             self.migration.copies.is_empty()
+                || (history
+                    && previous.is_some()
+                    && matches!(self.action, Action::Ingest | Action::Reset))
                 || (self.action == Action::Ingest
                     && self.definition.fact.is_some()
                     && previous.is_some()),
@@ -728,7 +832,7 @@ impl RefreshPlan {
                     && !self.request.reset
                     && previous.is_none_or(|r| {
                         self.definition.input == r.definition.input
-                            && (!changed
+                            && (history || !changed
                                 || self.definition.contract == r.definition.contract
                                 // The planner checked the existing transitions
                                 // separately from rules for newly added slots.
@@ -928,7 +1032,8 @@ impl RefreshPlan {
             .ok_or("cannot accept a static refresh plan")?;
         require(
             self.action.executable()
-                && receipt.version == VERSION
+                && receipt.version == self.version
+                && receipt.history == self.history_evidence()?
                 && self.plan_id == receipt.plan_id
                 && receipt.scope == d.scope
                 && receipt.definition == self.definition
@@ -969,7 +1074,8 @@ impl RefreshPlan {
         )?;
         let counts = &receipt.counters;
         self.definition.validate_counts(counts)?;
-        let before = if reset {
+        let history = self.definition.history.is_some();
+        let before = if reset && !history {
             0
         } else {
             d.previous.as_ref().map_or(0, |p| p.counters.rows_after)
@@ -983,6 +1089,7 @@ impl RefreshPlan {
             counts.rows_before == before
                 && operations == Some(counts.operations)
                 && (!matches!(self.action, Action::Initial | Action::Full | Action::Reset)
+                    || history
                     || counts.written == counts.rows_after)
                 && (self.action != Action::Verify || (counts.written == 0 && counts.deleted == 0)),
             "inconsistent refresh operation or prior row count",
@@ -991,6 +1098,10 @@ impl RefreshPlan {
             receipt.results.len() == self.jobs.len(),
             "incomplete refresh job results",
         )?;
+        if history {
+            receipt.validate_history_evidence()?;
+            return self.accept_history_results(d, receipt);
+        }
         if self.action == Action::Incremental && !self.migration.added.is_empty() {
             require(
                 counts.written == counts.rows_after,
@@ -1135,7 +1246,7 @@ fn validate_publications<'a>(
                 .input
                 .as_ref()
                 .is_none_or(|raw| direct.len() == 1 && direct.contains(raw))
-                && (applied.definition.fact.is_none()
+                && ((applied.definition.fact.is_none() && applied.definition.history.is_none())
                     || applied.positions.iter().all(|p| p.version > 0))
                 && applied.read_equations.iter().all(|e| {
                     direct.contains(&e.address)

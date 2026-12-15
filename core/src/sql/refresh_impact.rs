@@ -186,7 +186,7 @@ impl Request<'_> {
             return Ok(known.clone());
         }
         let cell = self.fetch().cell(&id)?;
-        let mut inputs = BTreeSet::new();
+        let mut inputs = crate::refresh::states::condition_inputs(id, &mut self.fetch())?;
         if let Some(predicate) = cell.formula.source_when() {
             inputs = when_fields(predicate, &mut self.fetch())?;
             if !inputs.is_empty() {
@@ -273,6 +273,14 @@ impl Request<'_> {
     }
 
     fn image(&self, id: CellId) -> Result<Option<Group>> {
+        // A new revision contributes to aggregates over the history, but
+        // does not change an already known ID. Test existence on both cuts
+        // for the identity population itself.
+        if crate::history::domain(id, &mut self.fetch())?
+            .is_some_and(|state| matches!(state.kind, crate::history::Kind::Identity))
+        {
+            return Ok(None);
+        }
         let image = source::for_cell(&id, &mut self.fetch())?;
         if image.is_image() {
             if let Some((_, Expr::Input(by))) = image.observed_key() {
@@ -333,6 +341,16 @@ impl Request<'_> {
                     };
                     applied
                 }
+                Operation::HistoryProjection(field)
+                    if field == "id" && tuple.is_none() && target.0.len() == 1 =>
+                {
+                    // H.key carries the family identity. Project it through
+                    // the target's actual selected ID, never a display field.
+                    let Some(applied) = self.apply(by, origin)? else {
+                        return Ok(None);
+                    };
+                    applied
+                }
                 _ => return Ok(None),
             };
             if self.scalar(field)? != Some(*kind) {
@@ -364,12 +382,21 @@ impl Request<'_> {
         let Some((key, scalar)) = self.group_key(group.by, target)? else {
             return Ok(None);
         };
-        let Some((id, kind)) =
-            refresh_reads::identity(self.store, &mut self.local, &group.root, self.sides[1])?
-        else {
-            return Ok(None);
+        let identity = if let Some(state) =
+            crate::refresh::states::population(group.root, &mut self.fetch())?
+        {
+            let Some(key) = self.state_identity(group.root, &state)? else {
+                return Ok(None);
+            };
+            key
+        } else {
+            let Some((id, kind)) =
+                refresh_reads::identity(self.store, &mut self.local, &group.root, self.sides[1])?
+            else {
+                return Ok(None);
+            };
+            Key(vec![("__observation".to_owned(), id, kind)])
         };
-        let identity = Key(vec![("__observation".to_owned(), id, kind)]);
         let mut columns = key.0.clone();
         let value = if let Some(measure) = group.measure {
             let Some(kind) = self.scalar(measure)? else {
@@ -492,7 +519,7 @@ pub(super) fn plan(
             };
             Some((table, breaking.contains(address)))
         });
-        let mut analysis = Analysis::new(store, inputs)?.with_local(temporary);
+        let mut analysis = Analysis::for_profile(store, inputs, new.dialect)?.with_local(temporary);
         for (name, id) in std::iter::once(("domain", root)).chain(
             columns
                 .iter()

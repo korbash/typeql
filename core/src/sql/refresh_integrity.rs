@@ -15,6 +15,7 @@ use crate::CoreError;
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
 
+mod history;
 mod incoming;
 
 pub(super) use incoming::incoming_values;
@@ -28,11 +29,7 @@ fn address(rep: &Representation) -> Result<Address> {
 }
 
 fn physical(addr: &Address) -> String {
-    format!("{}.{}", addr.database, addr.table)
-}
-
-pub(crate) fn same_address(a: &Address, b: &Address, dialect: &str) -> bool {
-    a == b || (dialect == "sqlite" && a.sqlite_key() == b.sqlite_key())
+    addr.scan()
 }
 
 fn stage(sql: Dialect) -> RelationRef {
@@ -153,7 +150,7 @@ impl Table<'_> {
         let demand = SourceDemand::from_query(ctes, query);
         let columns = demand.scans.get(&scan).and_then(Option::as_ref);
         let owner = resolve_alias(&self.rows.representation.name, columns)?;
-        if &owner != alias {
+        if owner.scan() != scan {
             redirect(ctes, query, &scan, RelationRef::Table(physical(&owner)))?;
         }
         Ok(Some(owner))
@@ -266,6 +263,8 @@ pub(crate) fn source_integrity(
 ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
     let sql = Dialect::try_from(dialect_name)?;
     let address_of_source = address(source)?;
+    let source_key = sql.key(&address_of_source);
+    let is_source = |a: &Address| sql.key(a) == source_key;
     let mut published = store.published_bindings(BindingKind::Table)?;
     published.extend(store.published_bindings(BindingKind::Catalog)?);
     let mut tables = Vec::new();
@@ -300,6 +299,11 @@ pub(crate) fn source_integrity(
     let mut jobs = Vec::new();
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
+            if crate::history::domain(source.domain.cell(store)?, &mut store.fetch())?
+                .is_some_and(|domain| domain.kind == crate::history::Kind::History)
+            {
+                return history::checks(store, &tables, &address_of_source, sql);
+            }
             // The row key is checked by normalization. Other inverse metrics
             // can collide with unchanged rows, including in breaking batches.
             for slot in &staged.rows.equations {
@@ -321,21 +325,18 @@ pub(crate) fn source_integrity(
                     .address
                     .as_ref()
                     .ok_or("expected physical ingest source")?;
-                let inbound = actual_address != &address_of_source;
+                let inbound = !is_source(actual_address);
                 for (domain, probes) in groups(store, actual, inbound.then_some(staged.domain))? {
                     let mut candidates = tables
                         .iter()
                         .filter(|t| {
                             t.domain == domain
-                                && (!inbound
-                                    || t.address.as_ref().is_some_and(|a| {
-                                        same_address(a, &address_of_source, dialect_name)
-                                    }))
+                                && (!inbound || t.address.as_ref().is_some_and(is_source))
                         })
                         .collect::<Vec<_>>();
                     candidates.sort_by_key(|t| {
                         (
-                            t.address != staged.address,
+                            !t.address.as_ref().is_some_and(is_source),
                             !t.managed(),
                             t.address.is_some(),
                             t.rows.binding,
@@ -384,7 +385,7 @@ pub(crate) fn source_integrity(
                     if inbound {
                         reads.insert(actual_address.clone());
                     } else if let Some(addr) = pin {
-                        if addr != address_of_source {
+                        if !is_source(&addr) {
                             reads.insert(addr);
                         }
                     } else {

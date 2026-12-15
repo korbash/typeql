@@ -2,6 +2,7 @@
 //! so retarget and candidate reselection never scan the Names table.
 use super::*;
 use std::collections::BTreeMap;
+mod history;
 #[derive(Default)]
 pub(crate) struct Wave {
     pub replacements: BTreeMap<CellId, CellId>,
@@ -785,7 +786,30 @@ impl Store {
                 };
                 selected_at.insert(new, revision);
                 if old != new {
+                    let prepared = if matches!(
+                        formula.operation,
+                        operation::Operation::History
+                            | operation::Operation::OneOf
+                            | operation::Operation::CheckFieldDestination { explicit: Some(_) }
+                            | operation::Operation::Current
+                            | operation::Operation::Image
+                    ) {
+                        self.history_exports(
+                            old,
+                            new,
+                            &mut select,
+                            &mut complete,
+                            &mut diagnostics,
+                        )?
+                    } else {
+                        BTreeSet::new()
+                    };
                     late_names = self.cell_retarget_roots(&old, &new, &mut diagnostics)?;
+                    if !prepared.is_empty() {
+                        late_names.roots.extend(prepared.iter().cloned());
+                        late_names.readers.extend(prepared);
+                        extend_subscriptions(&mut late_names.readers);
+                    }
                     wave.replace(old.clone(), new);
                 }
             }

@@ -1,7 +1,7 @@
 //! SQLite stores Date as YYYY-MM-DD and Timestamp as fixed-width UTC text.
 //! Nine fractional digits, even at midnight, make binary order instant order.
 //! Never round-trip through SQLite's millisecond calendar or floating seconds.
-use super::{Call, Dialect, Literal, NativeOp, Sql, P};
+use super::{Call, Dialect, Literal, NativeOp, ShowDialect, Sql, P};
 use crate::sql::scalar::{CastFlavor, CastMode};
 use crate::temporal::utc_instant;
 use std::fmt;

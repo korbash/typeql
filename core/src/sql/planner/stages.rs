@@ -662,6 +662,7 @@ impl Planner<'_> {
     fn observation_order(
         &mut self,
         index: usize,
+        formula: &CellFormula,
         node: &super::values::Node,
     ) -> Result<Option<Sql>> {
         let ExpressionKind::Aggregate {
@@ -675,6 +676,19 @@ impl Planner<'_> {
         else {
             return Ok(None);
         };
+        // History contracts fix the same injection on every implementation.
+        // A state has a revision in addition to the complete business ID.
+        // Current and the key image each enumerate one fact per business ID.
+        if let Some(history) = crate::refresh::states::population(root, self.fetch())? {
+            let key = history
+                .state_key
+                .or_else(|| history.fields.get("id").copied());
+            if let Some(key) = key {
+                let fact = self.stage_operand(index, formula, &Expr::Input(key))?;
+                let key = self.write_key(&fact)?;
+                return Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])));
+            }
+        }
         let source = crate::semantic_plan::source::for_cell(&root, self.fetch())?;
         let nominal = super::stored::nominal_domain(&domain)?.is_some();
         let stage = &self.stages[index];
@@ -726,23 +740,19 @@ impl Planner<'_> {
         Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])))
     }
 
-    /// The value of the aggregate node on `rows` (the rows of a stage, or
-    /// the union of the parts of its input).
-    pub(super) fn aggregated(
+    /// Read an operand on the complete stage input, including a union
+    /// whose parts can use different physical columns or literal keys.
+    fn stage_operand(
         &mut self,
+        index: usize,
         formula: &CellFormula,
-        node: &super::values::Node,
-        name: crate::formula::Aggregate,
         metric: &Expr,
-        rows: RowsId,
-    ) -> Result<Sql> {
-        use crate::formula::Aggregate;
-        // On the union of parts the aggregated value is computed in each
-        // part.
-        let Some(index) = self.rows(rows).stage else {
-            return defect("aggregate without its input stage");
-        };
-        let value = match self.stages[index].union.as_ref().map(|union| union.parts.clone()) {
+    ) -> Result<Value> {
+        match self.stages[index]
+            .union
+            .as_ref()
+            .map(|union| union.parts.clone())
+        {
             Some(parts) => {
                 // The value in a part may read other aggregates of the same
                 // stage, which add their own columns to the union.
@@ -755,16 +765,69 @@ impl Planner<'_> {
                 })?;
                 let value = self.union_value(&mut union, &values);
                 self.stages[index].union = Some(union);
-                value?
+                value
             }
             None => {
                 // Aggregates evaluate operands on the input population too.
                 // WHERE and a CTE boundary cannot guard a checked conversion
                 // or arithmetic in their argument.
                 let scope = self.stages[index].scope.clone();
-                self.candidate_operand(formula, metric, &scope)?
+                self.candidate_operand(formula, metric, &scope)
             }
+        }
+    }
+
+    /// Last revision on the exact input of current(). Never inherit a
+    /// restriction from a reader of a different image of these keys.
+    pub(super) fn last_revisions(
+        &mut self,
+        formula: &CellFormula,
+        input: CellId,
+        key: CellId,
+        revision: CellId,
+    ) -> Result<(RelationRef, Value)> {
+        let input = Source::Input(input);
+        let by = Expr::Input(key);
+        let stage = StageInput::group(&input, Some(&by), formula, self.fetch())?;
+        self.check_input(&stage, &None)?;
+        let (scope, group, union) = self.stage_input(formula, &input, Some(&by), true, &stage)?;
+        let Some(group) = group else {
+            return defect("current without a key");
         };
+        let name = self.cte_name("last_revision");
+        let index = self.stages.len();
+        self.stages.push(Stage {
+            scope,
+            group: Some(group.clone()),
+            group_cell: Some(key),
+            identity: None,
+            columns: Vec::new(),
+            column_positions: Default::default(),
+            name: name.clone(),
+            union,
+            input: stage,
+            grouped: true,
+        });
+        let value = self.stage_operand(index, formula, &Expr::Input(revision))?;
+        self.stage_add(index, Sql::call(Call::Max, [value.sql]).group_aggregate());
+        Ok((RelationRef::Cte(name), group))
+    }
+
+    /// The value of the aggregate node on `rows` (the rows of a stage, or
+    /// the union of the parts of its input).
+    pub(super) fn aggregated(
+        &mut self,
+        formula: &CellFormula,
+        node: &super::values::Node,
+        name: crate::formula::Aggregate,
+        metric: &Expr,
+        rows: RowsId,
+    ) -> Result<Sql> {
+        use crate::formula::Aggregate;
+        let Some(index) = self.rows(rows).stage else {
+            return defect("aggregate without its input stage");
+        };
+        let value = self.stage_operand(index, formula, metric)?;
         let constructed = value.is_present_product();
         let value = match value.tagged() {
             true => self.tag(&value),
@@ -796,7 +859,7 @@ impl Planner<'_> {
                         .independent
                         .is_some_and(|reads| reads.dialect == Dialect::Sqlite)
                 {
-                    self.observation_order(index, node)?
+                    self.observation_order(index, formula, node)?
                 } else {
                     None
                 };
@@ -929,6 +992,10 @@ impl Planner<'_> {
             && current.stage.is_none()
             && current.whole.as_deref() == Some(source.address())
             && current.part.is_none()
+            && !matches!(
+                current.binding(source.address()),
+                Some(Binding::Projection(_))
+            )
         {
             let population_rows = current.branch_start.unwrap_or(rows);
             return self.window(node, &mut |planner, expr| {

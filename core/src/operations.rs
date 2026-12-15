@@ -154,6 +154,7 @@ pub(crate) struct Methods<'a> {
     pub(crate) storage: crate::storage_kind::StorageKind,
     pub(crate) dimension: bool,
     pub(crate) declare: bool,
+    pub(crate) history: bool,
     pub(crate) temporal: Option<crate::temporal::Kind>,
 }
 
@@ -201,6 +202,7 @@ impl Methods<'_> {
             .iter()
             .copied()
             .chain(self.declare.then_some(Declare))
+            .chain(self.history.then_some(Current))
     }
 
     fn temporal(&self) -> &'static [&'static str] {
@@ -606,6 +608,7 @@ builtins! {
         Diff => "diff", Basic(Special), None;
         InSeconds => "in_seconds", Basic(Special), None;
         InMonths => "in_months", Basic(Special), None;
+        Current => "current", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
     }
     scalar {
         Round => "round", "Number", 1, 2, ScalarOp::Function;
@@ -684,6 +687,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         storage: crate::storage_kind::StorageKind::Number,
         dimension: true,
         declare: false,
+        history: false,
         temporal: None,
     }
     .describe();
@@ -694,6 +698,10 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         .collect();
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
     assert!(
+        !names.contains(&"current"),
+        "unexpected current in {names:?}"
+    );
+    assert!(
         names.contains(&"require_storage"),
         "missing require_storage in {names:?}"
     );
@@ -701,6 +709,33 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
     assert!(Method::from_name("from").is_none());
     assert!(!names.contains(&"doc"), "unexpected doc in {names:?}");
     assert!(!names.contains(&"rename"), "unexpected rename in {names:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn history_completion_describes_current_as_a_no_argument_dimension_method() {
+    let (_, common) = Methods {
+        groups: &[],
+        shape: crate::model::MetricShape::Row,
+        storage: crate::storage_kind::StorageKind::Record,
+        dimension: true,
+        declare: false,
+        history: true,
+        temporal: None,
+    }
+    .describe();
+    let current = common
+        .iter()
+        .find(|method| method.name == "current")
+        .unwrap();
+    let signature = current.signature.as_ref().unwrap();
+    assert_eq!(signature.result, "dimension");
+    assert_eq!(signature.min_arguments, 0);
+    assert_eq!(signature.max_arguments, Some(0));
+    assert_eq!(
+        builtin_method_construction("current", true),
+        (Some("current"), true)
+    );
 }
 
 #[cfg(test)]
@@ -714,6 +749,7 @@ fn case_is_described_only_for_dimensions() {
             storage: crate::storage_kind::StorageKind::Number,
             dimension,
             declare: false,
+            history: false,
             temporal: None,
         }
         .describe();

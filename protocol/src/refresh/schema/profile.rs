@@ -1,11 +1,14 @@
 //! Physical name and type semantics for registered input schemas. Derive
 //! these from the dialect and the original, fingerprinted DDL strings.
-use serde::Serialize;
+use crate::refresh::{Address, Stage};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchemaProfile {
     Sqlite,
+    #[default]
     Snowflake,
 }
 
@@ -23,6 +26,22 @@ impl TryFrom<&str> for SchemaProfile {
     }
 }
 
+pub const BATCHES_SUFFIX: &str = "__typeql_batches";
+
+impl Address {
+    /// Immutable first-acceptance metadata belongs to the history writer.
+    pub fn batches(&self) -> Self {
+        Self {
+            database: self.database.clone(),
+            table: format!("{}{BATCHES_SUFFIX}", self.table),
+        }
+    }
+
+    pub fn scan(&self) -> String {
+        format!("{}.{}", self.database, self.table)
+    }
+}
+
 enum Carrier {
     Integer,
     Real,
@@ -31,7 +50,112 @@ enum Carrier {
 }
 
 impl SchemaProfile {
-    pub(super) fn identifier(self, name: &str) -> String {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Snowflake => "snowflake",
+        }
+    }
+
+    /// The SQL printer quotes each dot-separated component of the joined
+    /// path. Keep the two original fields on the wire and in fingerprints.
+    pub fn key(self, address: &Address) -> String {
+        self.scan_key(&address.scan())
+    }
+
+    pub fn scan_key(self, path: &str) -> String {
+        self.identifier(path)
+    }
+
+    /// Only the executor knows which database a two-part Snowflake name
+    /// resolves to. It must check for aliases again with that context.
+    pub fn resolved_key(self, address: &Address, current_database: &str) -> String {
+        let path = self.key(address);
+        if self == Self::Snowflake && path.split('.').count() == 2 {
+            format!("{current_database}.{path}")
+        } else {
+            path
+        }
+    }
+
+    /// A history's registry is part of that publication. Even an ordinary
+    /// table cannot claim its address, including under another path split.
+    pub fn check_batch_addresses<'a>(
+        self,
+        histories: impl IntoIterator<Item = &'a Address>,
+        scans: impl IntoIterator<Item = &'a Address>,
+    ) -> Result<(), String> {
+        let reserved = histories
+            .into_iter()
+            .map(|owner| self.key(&owner.batches()))
+            .collect::<BTreeSet<_>>();
+        if !reserved.is_empty() {
+            for scan in scans {
+                if reserved.contains(&self.key(scan)) {
+                    return Err(format!("reserved history batch registry {}", scan.scan()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Only Snowflake can turn distinct two- and three-part paths into
+    /// aliases. Include all writers, their service tables and raw inputs,
+    /// even when the current calculation does not need to read them.
+    pub fn publication_aliases<'a>(
+        self,
+        writers: impl IntoIterator<Item = &'a Address>,
+        histories: &[&Address],
+        scans: &[&Address],
+    ) -> Result<Vec<(Address, Address)>, String> {
+        self.check_batch_addresses(histories.iter().copied(), scans.iter().copied())?;
+        if self != Self::Snowflake {
+            return Ok(vec![]);
+        }
+
+        let mut paths = BTreeMap::new();
+        for &address in scans {
+            paths.entry(self.key(address)).or_insert((address, false));
+        }
+        let mut services = Vec::new();
+        for address in writers {
+            paths.insert(self.key(address), (address, true));
+            services.push(Address {
+                database: address.database.clone(),
+                table: format!("{}_CHANGES", address.table),
+            });
+        }
+        services.extend(histories.iter().map(|owner| owner.batches()));
+        for service in &services {
+            if paths.insert(self.key(service), (service, true)).is_some() {
+                return Err(format!("reserved publication table {}", service.scan()));
+            }
+        }
+
+        let mut aliases = Vec::new();
+        for (path, &(qualified, owner)) in &paths {
+            if path.split('.').count() != 3 {
+                continue;
+            }
+            if let Some((_, short)) = path.split_once('.') {
+                if let Some(&(unqualified, other_owner)) = paths.get(short) {
+                    if owner || other_owner {
+                        aliases.push((unqualified.clone(), qualified.clone()));
+                    }
+                }
+            }
+        }
+        Ok(aliases)
+    }
+
+    pub fn stage(self, stage: Stage<'_>) -> String {
+        match self {
+            Self::Snowflake => stage.name(),
+            Self::Sqlite => format!("temp.{}", stage.name()),
+        }
+    }
+
+    pub fn identifier(self, name: &str) -> String {
         match self {
             Self::Sqlite => name.to_ascii_lowercase(),
             // The SQL printer quotes each physical identifier verbatim.

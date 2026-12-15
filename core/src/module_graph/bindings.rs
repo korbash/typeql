@@ -5,7 +5,10 @@ use super::derivation::Identifying;
 use super::*;
 use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableDeclaration};
 use crate::refresh::Fill;
-use crate::storage::{bindings::*, CellInput, CellNameKey, DiagnosticSubject, ProjectName};
+use crate::storage::{
+    bindings::{history as history_binding, *},
+    CellInput, CellNameKey, DiagnosticSubject, ProjectName,
+};
 
 pub(super) fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
@@ -321,6 +324,10 @@ impl Graph {
                 optional,
                 max_lag,
                 fill: fill.clone(),
+                legacy_option: table
+                    .storage
+                    .as_ref()
+                    .and_then(declaration_syntax::legacy_changes_option),
             },
             inputs,
         })?;
@@ -987,6 +994,7 @@ impl Graph {
             name: &name,
             field: &field,
             set: &set,
+            version: None,
         };
         let mut candidates = Vec::new();
         for (declaration, entry) in self.catalog_recoveries(&domain)? {
@@ -1019,6 +1027,54 @@ impl Graph {
                 }
             }
         }
+        // A computed image/current needs no physical copy of its own.
+        // Prove enumeration on the exact input of that computation. A
+        // table listing live IDs cannot witness membership in the image.
+        if let Some(history) = history_binding::lookup(metric, &mut fetch)? {
+            let request = LookupRequest {
+                metric: history.state_key,
+                version: history.version,
+                ..request
+            };
+            for (declaration, entry) in self.catalog_recoveries(&history.population)? {
+                if store.cell_declaration_retiring(entry.metadata.owner(), &declaration) {
+                    continue;
+                }
+                let CellNameKey::Project(ProjectName::Recovery { binding, .. }) = &declaration
+                else {
+                    continue;
+                };
+                let recovery = store.recovery_recipe(&entry.cell)?;
+                let Some((other, candidate)) =
+                    recovery.reference_target(store, &history.population)?
+                else {
+                    continue;
+                };
+                if !history.population.covers(&candidate)? {
+                    continue;
+                }
+                match self.lookup_candidate(
+                    &request,
+                    binding,
+                    &declaration,
+                    &recovery,
+                    other,
+                    outer,
+                ) {
+                    Ok(Ok(mut found)) => {
+                        found.key = metric;
+                        return Ok(Ok(found));
+                    }
+                    Err(error) if error.invalidates_command() => return Err(error),
+                    Ok(Err(message)) => {
+                        cause.get_or_insert(message);
+                    }
+                    Err(error) => {
+                        cause.get_or_insert_with(|| format!("{subject}: {error}"));
+                    }
+                }
+            }
+        }
         let mut cause =
             cause.unwrap_or_else(|| format!("{subject}: у {set} нет физической реализации"));
         if let Some(limit) = outer.max_lag {
@@ -1046,6 +1102,7 @@ impl Graph {
             name,
             field,
             set,
+            version,
         } = *request;
         let missing = format!("{subject}: физическая реализация {set} не восстанавливает {name}");
         if let Some(start) = outer
@@ -1112,6 +1169,9 @@ impl Graph {
                 field.to_owned()
             };
             fields.push((field, metric));
+        }
+        if let Some(version) = version {
+            fields.push(("(history:version)".into(), version));
         }
         let identifying = Identifying::Available { candidates, hidden };
         let (derived, nested) =
@@ -1733,8 +1793,12 @@ fn promised_fields(
         Some(target_domain),
         &mut fetch,
     )?;
-    let derived = projections.is_some() || crate::recoverability::bases(&dtype)?.is_none();
+    let history = history_binding::materialized_domain(*target, &mut fetch)?;
+    let derived = history.is_some()
+        || projections.is_some()
+        || crate::recoverability::bases(&dtype)?.is_none();
     let mut stored = Vec::new();
+    let mut batch = BTreeMap::new();
     if derived {
         for binding in bindings.values() {
             let Some(Contract::Representation(table)) = store
@@ -1745,6 +1809,24 @@ fn promised_fields(
             };
             for (_, column) in columns(store, &table.selection.cell(store)?)? {
                 stored.push(term(&column, &mut fetch)?);
+                // The batch belongs to this source. Its two structural
+                // projections are needed even without an imported alias.
+                if let Some(history) = &history {
+                    if let Some((owner, path)) = crate::history::projection(column, &mut fetch)? {
+                        if let [role, field] = path.as_slice() {
+                            if owner.family == history.family
+                                && role == "batch"
+                                && matches!(field.as_str(), "generation" | "id")
+                                && matches!(crate::semantic_plan::domains::Domain::metric_cell(&column, &mut fetch)?,
+                                    Some(source) if source.covers(target_domain)?)
+                            {
+                                batch
+                                    .entry(format!("(history:batch.{field})"))
+                                    .or_insert(column);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1762,14 +1844,25 @@ fn promised_fields(
             ),
             _ => false,
         };
-        let kept = match &projections {
-            Some(_) => projection || stored.contains(&requested),
-            None => declared || derived && stored.contains(&requested),
+        let history_field = match &requested {
+            Term::Leaf(leaf) if history.is_some() => {
+                matches!(
+                    store.formula(leaf)?.map(|formula| formula.operation),
+                    Some(Operation::HistoryProjection(name)) if name != "batch" && name != "key"
+                ) && stored.iter().any(|value| value.contains(&requested))
+            }
+            _ => false,
         };
+        let kept = history_field
+            || match &projections {
+                Some(_) => projection || stored.contains(&requested),
+                None => declared || derived && stored.contains(&requested),
+            };
         if kept {
             promised.push((name.clone(), *cell));
         }
     }
+    promised.extend(batch);
     Ok(promised)
 }
 
@@ -1804,6 +1897,23 @@ pub(super) fn recovery_properties(
     for (_, cell) in &promised {
         if store.invertibility(cell)?.is_some() {
             known.push(crate::semantic_plan::subject::term(cell, &mut fetch)?);
+        }
+    }
+    // A state is addressed by the logical tuple (id, revision). Its ID
+    // projection cannot identify it. Use the family key already created
+    // with the logical projections, including for a restricted view.
+    if let Some(history) = history_binding::materialized_domain(*target, &mut fetch)? {
+        if let Some(key) = history
+            .state_key
+            .or_else(|| history.fields.get("id").copied())
+        {
+            let term = crate::semantic_plan::subject::term(&key, &mut fetch)?;
+            if !known.contains(&term) && store.invertibility(&key)?.is_some() {
+                let name = format!("(key:{key})");
+                hidden.insert(name.clone());
+                promised.push((name, key));
+                known.push(term);
+            }
         }
     }
     for binding in bindings.values() {
@@ -1982,6 +2092,7 @@ struct LookupRequest<'a> {
     name: &'a str,
     field: &'a str,
     set: &'a str,
+    version: Option<CellId>,
 }
 
 /// Rule 4 lookups collected for one recovery.

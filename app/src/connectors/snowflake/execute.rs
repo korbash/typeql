@@ -1,0 +1,371 @@
+//! Validate an exact cut, then publish the same cut with compare-and-swap.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Debug)]
+pub(super) struct Interrupted;
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Snowflake publication response lost")
+    }
+}
+impl std::error::Error for Interrupted {}
+
+fn replay(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
+    let lookup = RecoveryRequest {
+        version: plan.version,
+        plan_id: plan.plan_id.clone(),
+        target: plan.request.target.clone(),
+        scope: db.scope.clone(),
+        dialect: plan.request.dialect.clone(),
+    };
+    let Some((saved, receipt)) = inputs::replay(db, &lookup)? else {
+        return Ok(None);
+    };
+    if saved != *plan {
+        return Err("refresh: archived Snowflake plan mismatch".into());
+    }
+    lookup.accept(plan, &receipt)?;
+    Ok(Some(receipt))
+}
+
+pub(super) fn publish(db: &Db, plan: &RefreshPlan) -> Result<RefreshReceipt> {
+    // Committed retries do not need the registry, approvals, or current head.
+    if let Some(receipt) = replay(db, plan)? {
+        return Ok(receipt);
+    }
+    let sql = match prepare(db, plan) {
+        Ok(sql) => sql,
+        Err(error) => return replay(db, plan)?.ok_or(error),
+    };
+    // A racing process might have published this exact plan while we waited.
+    // Always use the immutable archive, never infer success from affected rows.
+    commit_and_read(db, plan, &sql)
+}
+
+fn commit_and_read(db: &Db, plan: &RefreshPlan, sql: &str) -> Result<RefreshReceipt> {
+    let response = db.query(sql);
+    if let Ok(Some(receipt)) = replay(db, plan) {
+        return Ok(receipt);
+    }
+    if let Ok(rows) = response {
+        check_failure(&rows)?;
+    }
+    Err(Interrupted.into())
+}
+
+fn check_failure(rows: &db::Rows) -> Result<()> {
+    if let [row] = rows.as_slice() {
+        if let [Some(example)] = row.as_slice() {
+            if example.starts_with("check: ") || example.starts_with("stale: ") {
+                let mut sample = String::new();
+                for c in example.chars().filter(|c| !c.is_control()) {
+                    if sample.len() + c.len_utf8() > 1024 {
+                        break;
+                    }
+                    sample.push(c);
+                }
+                return Err(sample.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
+    let d = &plan.definition;
+    let bound = plan
+        .request
+        .discovery
+        .as_ref()
+        .ok_or("refresh: missing input cut")?;
+    check_plan(db, plan, Some(bound))?;
+    let (rev, started) = db.revision()?;
+    let current = inputs::discover(db, plan, bound.now)?;
+    if current != *bound
+        || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
+    {
+        return Err("stale: Snowflake inputs, approvals or predecessor changed".into());
+    }
+    plan.check_freshness(started / 1000)?;
+    let publication = next_position(plan, bound)?;
+    let mut p = Program::default();
+    let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
+    let target = lit(&d.target);
+    let at_target = format!("FROM _TQ_RUNS WHERE TARGET={target} OR ADDRESS={address}");
+    p.require(match &bound.previous {
+        Some(head) => format!(
+            "SELECT COUNT(*)=1 AND MAX(PLAN_ID)={} FROM _TQ_RUNS
+             WHERE REV=(SELECT MAX(REV) {at_target})",
+            lit(&head.plan_id)
+        ),
+        None => format!("SELECT COUNT(*)=0 {at_target}"),
+    });
+    if let Some(history) = &bound.history {
+        for id in &history.confirmations {
+            p.require(format!(
+                "SELECT COUNT(*)=1 FROM _TQ_APPROVALS WHERE ID={}",
+                lit(id)
+            ));
+        }
+    }
+    if plan.action == Action::Verify && plan.jobs.is_empty() {
+        p.counts(
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            format!("SELECT COUNT(*) FROM {}", table(&d.address)),
+        );
+    } else if d.history.is_some() {
+        ingest::build(&mut p, plan, &publication)?;
+    } else {
+        derived::build(db, &mut p, plan, &publication)?;
+    }
+    let state = inputs::state_hash(db, plan)?;
+    db.verify_revision(rev)?;
+    let trial = p.render(rev, &plan.plan_id, plan.jobs.len(), None)?;
+    let response = db.query(&trial)?;
+    check_failure(&response)?;
+    let invalid = "refresh: invalid Snowflake accounting response";
+    let [row] = response.as_slice() else {
+        return Err(invalid.into());
+    };
+    let [Some(values)] = row.as_slice() else {
+        return Err(invalid.into());
+    };
+    let mut values: Vec<u64> = serde_json::from_str(values).map_err(|_| invalid)?;
+    let ms = values.pop().ok_or(invalid)?;
+    let receipt = receipt(plan, bound, publication, &values, started, ms)?;
+    plan.accept(&receipt)?;
+    // Preserve all opaque protocol strings and full-width integers as JSON
+    // text. Only the timestamps must be computed inside the final transaction.
+    let payload = receipt_expression(&receipt, started)?;
+    let archive = format!(
+        "INSERT INTO _TQ_RUNS
+(REV,TARGET,ADDRESS,GENERATION,VERSION,PLAN_ID,PLAN,RECEIPT,WRITTEN,STATE_HASH)
+SELECT REV,{target},{address},{},{},{},{},{payload},{},({state}) FROM _TQ_LOCK
+WHERE :tq_ms >= {started}",
+        lit(&receipt.publication.generation),
+        receipt.publication.version,
+        lit(&plan.plan_id),
+        lit(&serde_json::to_string(plan)?),
+        plan.action != Action::Verify
+    );
+    let commit = program::Commit {
+        counters: &values,
+        archive: &archive,
+        deadline: deadline(plan, bound)?,
+    };
+    Ok(p.render(rev, &plan.plan_id, plan.jobs.len(), Some(commit))?)
+}
+
+fn deadline(plan: &RefreshPlan, bound: &Discovery) -> Result<Option<u64>> {
+    if plan.definition.input.is_some() || bound.intervals.is_empty() {
+        return Ok(None);
+    }
+    let Some(limit) = plan.definition.max_lag else {
+        return Ok(None);
+    };
+    let age = bound
+        .intervals
+        .iter()
+        .try_fold(0_u64, |age, i| Some(age.max(i.lag?)))
+        .ok_or("stale: unknown input age")?;
+    let remaining = limit.checked_sub(age).ok_or("stale: excessive input lag")?;
+    Ok(Some(bound.now.saturating_add(remaining)))
+}
+
+fn next_position(plan: &RefreshPlan, bound: &Discovery) -> Result<Position> {
+    let mut p = match &bound.previous {
+        Some(head) if plan.action != Action::Reset => head.publication.clone(),
+        _ => Position {
+            address: plan.definition.address.clone(),
+            generation: uuid::Uuid::new_v4().to_string(),
+            version: 0,
+        },
+    };
+    if plan.action != Action::Verify {
+        p.version = p
+            .version
+            .checked_add(1)
+            .ok_or("refresh: publication overflow")?;
+    }
+    Ok(p)
+}
+
+fn receipt(
+    plan: &RefreshPlan,
+    bound: &Discovery,
+    publication: Position,
+    values: &[u64],
+    start: u64,
+    end: u64,
+) -> Result<RefreshReceipt> {
+    if values.len() != plan.jobs.len() + 5 {
+        return Err("refresh: unexpected Snowflake counter count".into());
+    }
+    let prior = bound.previous.as_ref();
+    let positions: Vec<_> = bound.intervals.iter().map(|i| i.to.clone()).collect();
+    let ancestors = bound
+        .intervals
+        .iter()
+        .flat_map(|i| &i.ancestors)
+        .filter(|a| !positions.iter().any(|p| p.address == a.address))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let results = plan
+        .jobs
+        .iter()
+        .zip(values)
+        .map(|(job, &rows)| JobResult {
+            id: job.id.clone(),
+            rows,
+            duration_us: None,
+        })
+        .collect();
+    let v = &values[plan.jobs.len()..];
+    let counters = Counters {
+        inserted: v[0],
+        updated: v[1],
+        deleted: v[2],
+        written: v[3],
+        rows_after: v[4],
+        duration_ms: end
+            .checked_sub(start)
+            .ok_or("refresh: database clock regressed")?,
+        rows_before: if plan.action == Action::Reset && plan.definition.history.is_none() {
+            0
+        } else {
+            prior.map_or(0, |r| r.counters.rows_after)
+        },
+        operations: bound
+            .intervals
+            .iter()
+            .flat_map(|i| &i.batches)
+            .try_fold(0_u64, |sum, b| sum.checked_add(b.rows))
+            .ok_or("refresh: operation count overflow")?,
+    };
+    Ok(RefreshReceipt {
+        version: plan.version,
+        plan_id: plan.plan_id.clone(),
+        scope: bound.scope.clone(),
+        definition: plan.definition.clone(),
+        read_equations: plan.read_equations.clone(),
+        order_independent: plan.order_independent,
+        predecessor: prior.map(|r| r.publication.clone()),
+        publication,
+        positions,
+        ancestors,
+        breaking: bound.intervals.iter().any(|i| i.breaking),
+        completed_at: end / 1000,
+        counters,
+        results,
+        history: plan.history_evidence()?,
+    })
+}
+
+fn receipt_expression(receipt: &RefreshReceipt, started: u64) -> Result<String> {
+    let mut data = serde_json::to_value(receipt)?;
+    let time = uuid::Uuid::new_v4().to_string();
+    let elapsed = uuid::Uuid::new_v4().to_string();
+    data["completed_at"] = time.clone().into();
+    data["counters"]["duration_ms"] = elapsed.clone().into();
+    let mut sql = lit(&serde_json::to_string(&data)?);
+    for (marker, expr) in [
+        (time, "FLOOR(:tq_ms/1000)".into()),
+        (elapsed, format!(":tq_ms-{started}")),
+    ] {
+        let quoted = format!("\"{marker}\"");
+        if sql.matches(&quoted).count() != 1 {
+            return Err("refresh: invalid receipt template".into());
+        }
+        sql = sql.replace(&quoted, &format!("' || TO_VARCHAR({expr}) || '"));
+    }
+    Ok(sql)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn reset_of_nonempty_derived_table_starts_with_no_rows() {
+        let (mut plan, mut prior) = inputs::tests::publication();
+        prior.counters.rows_after = 5;
+        plan.action = Action::Reset;
+        let mut bound = plan.request.discovery.clone().unwrap();
+        bound.previous = Some(prior);
+        let publication = next_position(&plan, &bound).unwrap();
+        let receipt = receipt(
+            &plan,
+            &bound,
+            publication,
+            &[1, 1, 0, 0, 1, 1],
+            51_000,
+            52_000,
+        )
+        .unwrap();
+        assert_eq!(receipt.counters.rows_before, 0);
+        assert_eq!(receipt.counters.rows_after, 1);
+        assert_eq!(receipt.publication.version, 1);
+        assert_ne!(
+            receipt.publication.generation,
+            receipt.predecessor.unwrap().generation
+        );
+    }
+
+    #[test]
+    fn read_failure_after_successful_commit_allows_only_recovery() {
+        let (plan, r) = inputs::tests::publication();
+        let calls = Rc::new(Cell::new(0));
+        let observed = calls.clone();
+        let row = vec![
+            Some("1".into()),
+            Some(r.definition.target.clone()),
+            Some("DB.DWH.Sales".into()),
+            Some(r.publication.generation.clone()),
+            Some("1".into()),
+            Some(plan.plan_id.clone()),
+            Some(serde_json::to_string(&plan).unwrap()),
+            Some(serde_json::to_string(&r).unwrap()),
+            Some("1".into()),
+            Some("a".repeat(64)),
+        ];
+        let db = Db::mock(
+            r.scope.clone(),
+            Box::new(move |sql| {
+                let i = observed.get();
+                observed.set(i + 1);
+                if i == 0 {
+                    assert_eq!(sql, "commit block");
+                    return Ok(vec![vec![Some("committed".into())]]);
+                }
+                assert!(sql.contains("FROM _TQ_RUNS WHERE PLAN_ID"));
+                if i == 1 {
+                    return Err("interrupted read".into());
+                }
+                Ok(vec![row.clone()])
+            }),
+        );
+        assert!(commit_and_read(&db, &plan, "commit block")
+            .unwrap_err()
+            .is::<Interrupted>());
+        assert_eq!(replay(&db, &plan).unwrap().unwrap(), r);
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn diagnostic_limit_is_measured_in_utf8_bytes() {
+        let message = format!("check: conflict\n{}", "я".repeat(900));
+        let e = check_failure(&vec![vec![Some(message)]])
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("check: conflict"));
+        assert!(!e.contains('\n'));
+        assert!(e.len() <= 1024);
+    }
+}

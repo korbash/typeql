@@ -19,8 +19,10 @@ mod migrations;
 mod nested;
 mod numeric;
 mod portability;
+mod producer;
 mod recovery;
 mod release;
+mod revisioned;
 mod schema_policy;
 mod singleton;
 

@@ -84,6 +84,18 @@ impl Evaluator {
         known: impl Fn(&Term) -> Result<Known>,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<Type>> {
+        if matches!(field.operation, Operation::HistoryProjection(_)) {
+            return self.history_bound(field.id()?, known, fetch);
+        }
+        self.declaration_bound(field, known, fetch)
+    }
+
+    pub(super) fn declaration_bound(
+        &mut self,
+        field: &CellFormula,
+        known: impl Fn(&Term) -> Result<Known>,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Type>> {
         let Some(predicate) = field.source_when() else {
             return Ok(None);
         };

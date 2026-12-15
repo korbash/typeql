@@ -539,10 +539,12 @@ impl Graph {
             return Err("publish metrics through Receiver.name".into());
         }
         let mut fields = Vec::new();
+        let mut batch_roles = Vec::new();
+        let mut export_kind = NameKind::Export;
         if local {
             let descriptor = crate::context::with(|c| c.store.formula(&cell))?
                 .ok_or("missing object declaration formula")?;
-            if let Some((domain, prepared)) =
+            if let Some((domain, mut prepared)) =
                 cell_operation::prepared_descriptor(descriptor, |id| {
                     crate::context::with(|c| c.store.formula(id))?
                         .ok_or_else(|| "missing prepared dimension formula".into())
@@ -550,12 +552,87 @@ impl Graph {
             {
                 cell = domain;
                 source = None;
+                let constructor = crate::context::with(|c| c.store.formula(&cell))?
+                    .ok_or("missing prepared domain formula")?
+                    .operation;
+                if matches!(
+                    constructor,
+                    Operation::OneOf | Operation::History | Operation::Current | Operation::Image
+                ) {
+                    let mut explicit = Vec::new();
+                    for (name, field) in &prepared {
+                        if !matches!(
+                            crate::context::with(|c| c.store.formula(field))?.map(|f| f.operation),
+                            Some(Operation::HistoryProjection(_))
+                        ) {
+                            explicit.push(name.clone());
+                        }
+                    }
+                    let destination = match fields_namespace {
+                        Some(fields) => Some(fields.to_owned()),
+                        None => match self.default_metric_namespace(&location.path) {
+                            Ok(fields) => Some(fields),
+                            Err(error)
+                                if matches!(
+                                    constructor,
+                                    Operation::Image | Operation::OneOf | Operation::History
+                                ) && explicit.is_empty()
+                                    && !error.invalidates_command() =>
+                            {
+                                // The object itself must reject late implicit
+                                // fields. A disconnected check would still
+                                // expose a successful object to its readers.
+                                prepared.clear();
+                                cell = complete(CellFormula {
+                                    operation: Operation::CheckFieldDestination { explicit: None },
+                                    inputs: vec![CellInput::Cell(cell)],
+                                })?;
+                                self.keep_local_check(cell, location)?;
+                                None
+                            }
+                            Err(error) => return Err(error),
+                        },
+                    };
+                    if !explicit.is_empty()
+                        && (!matches!(constructor, Operation::Image)
+                            || explicit.iter().any(|name| name == "id"))
+                    {
+                        cell = complete(CellFormula {
+                            operation: Operation::CheckFieldDestination {
+                                explicit: Some(explicit.clone()),
+                            },
+                            inputs: vec![CellInput::Cell(cell)],
+                        })?;
+                        self.keep_local_check(cell, location)?;
+                        for (_, field) in &mut prepared {
+                            let Some(mut projection) =
+                                crate::context::with(|c| c.store.formula(field))?
+                            else {
+                                continue;
+                            };
+                            if matches!(
+                                projection.operation,
+                                Operation::PreparedProjection(_) | Operation::Formula { .. }
+                            ) {
+                                projection.inputs[0] = CellInput::Cell(cell);
+                                *field = complete(projection)?;
+                            }
+                        }
+                    }
+                    if let Some(fields) = destination {
+                        export_kind = NameKind::PreparedExport(fields);
+                    }
+                }
                 fields = self.prepare_export_fields(
                     &cell,
                     prepared.iter().map(|(name, cell)| (name.as_str(), cell)),
                     fields_namespace,
                     location,
                 )?;
+                if matches!(constructor, Operation::History) && self.error_message(&cell)?.is_none()
+                {
+                    batch_roles = self.prepare_batch_fields(cell, fields_namespace, location)?;
+                }
             };
         } else if fields_namespace.is_some() {
             return Err("with_fields_in requires a local result".into());
@@ -581,33 +658,39 @@ impl Graph {
                 NameMetadata::new(
                     origin.clone(),
                     NameProvenance::Export {
-                        kind: NameKind::Export,
+                        kind: export_kind,
                         publication,
                     },
                 )
             }
             .with_construction(declaration.construction);
-            for (key, field) in &fields {
-                c.store.cell_put_name(
-                    &key.name_key(),
-                    &CellName {
-                        source: None,
-                        cell: field.clone(),
-                        metadata: NameMetadata::new(
-                            origin.clone(),
-                            NameProvenance::Declaration {
-                                kind: NameKind::MetricDeclaration,
-                                reference: declaration.reference.clone(),
-                                exported_at: None,
-                                publication: Publication {
-                                    anchor: declaration.anchor.into(),
-                                    definition: location.clone(),
-                                    doc: PublicationDoc::Undocumented,
-                                },
+            for (batch, (key, field)) in fields
+                .iter()
+                .map(|f| (false, f))
+                .chain(batch_roles.iter().map(|f| (true, f)))
+            {
+                let name = CellName {
+                    source: None,
+                    cell: field.clone(),
+                    metadata: NameMetadata::new(
+                        origin.clone(),
+                        NameProvenance::Declaration {
+                            kind: NameKind::MetricDeclaration,
+                            reference: declaration.reference.clone(),
+                            exported_at: None,
+                            publication: Publication {
+                                anchor: declaration.anchor.into(),
+                                definition: location.clone(),
+                                doc: PublicationDoc::Undocumented,
                             },
-                        ),
-                    },
-                )?;
+                        },
+                    ),
+                };
+                if batch {
+                    c.store.put_batch_role(&key.name_key(), &name)?;
+                } else {
+                    c.store.cell_put_name(&key.name_key(), &name)?;
+                }
             }
             c.store.cell_put_name(
                 &key,
@@ -626,7 +709,7 @@ impl Graph {
             }
             Ok::<(), CoreError>(())
         })?;
-        for (key, _) in fields {
+        for (key, _) in fields.into_iter().chain(batch_roles) {
             self.validate_family_at(location, &key.namespace, Some(&key.name))?;
         }
         Ok(())

@@ -316,6 +316,10 @@ impl Planner<'_> {
         let current = self.rows(rows).clone();
         match current.binding(key).cloned() {
             Some(super::scope::Binding::Product { fact }) => Ok(fact),
+            Some(Binding::Projection(projection)) => {
+                let fact = self.cell(&projection.fact, rows)?;
+                Ok(fact.as_fact(current.domain, Some(rows)))
+            }
             Some(super::scope::Binding::Value { physical, group }) => {
                 let sql = match physical {
                     // A composite value is laid out in columns; its logical

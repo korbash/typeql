@@ -122,6 +122,14 @@ impl Batch {
         store: &Store,
         previous: crate::sql::data_tests::scope::Previous,
     ) -> Result<Self> {
+        Self::build_pinned(store, previous, None)
+    }
+
+    pub(super) fn build_pinned(
+        store: &Store,
+        previous: crate::sql::data_tests::scope::Previous,
+        history: Option<&super::history::Inputs<'_>>,
+    ) -> Result<Self> {
         let mut batch = Self {
             previous,
             model: store.saved_revision()?.to_string(),
@@ -163,6 +171,7 @@ impl Batch {
         }
         super::crosschecks::append(store, &mut batch)?;
         super::derived::append(store, &mut batch)?;
+        super::history::append(store, &mut batch, history)?;
         batch.finish_comparisons();
         batch.finish_coverage();
         super::evidence::append(store, &mut batch)?;
@@ -178,7 +187,9 @@ impl Batch {
             version: FORMAT_VERSION,
             compiler: crate::ENGINE_HASH.into(),
             model: self.model.clone(),
-            dialect: "snowflake".into(),
+            dialect: typeql_protocol::refresh::SchemaProfile::Snowflake
+                .as_str()
+                .into(),
             scope,
             slice,
             checks: self.checks.clone(),

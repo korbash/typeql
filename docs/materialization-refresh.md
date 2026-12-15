@@ -1,11 +1,10 @@
 # Обновление материализаций TypeQL
 
-**Целевой контракт.** Параметры Lua `changes` и `refresh` задают приём
-состояний и расчёт по формулам. Новый вход с ревизиями и `Deleted`
-требует [реализации](materialization-refresh-plan.md#зависимости-и-результат-этапов).
-[Примеры действующего SDK](#действующий-протокол-sdk),
-[руководство SQLite](materialization-refresh-guide.md) и
-[замеры](materialization-refresh-benchmarks.md) описывают прежние поставки.
+Параметры Lua `changes` и `refresh` задают приём состояний и расчёт
+по формулам. [Руководство SQLite](materialization-refresh-history.md)
+показывает приём ревизий и `Deleted` на одной сделке.
+[Протокол операций](#протокол-операций) и [пример со старыми поставками](materialization-refresh-guide.md)
+приведены отдельно.
 Правила языка и устройства движка задают
 [семантика](semantics.md) §5–6, [архитектура](architecture.md) §3 и
 [генерация SQL](sql-generation.md).
@@ -15,8 +14,9 @@
 ссылки, версии, ревизии, вывод полей текущего среза и
 [настройка реакции на смену входной схемы](fact-contracts.md#политика-смены-входной-схемы).
 
-Сейчас `typeql refresh` выбирает SQLite даже при подключении Explorer
-к Snowflake. См. [план поддержки Snowflake](materialization-refresh-snowflake.md).
+Для `typeql refresh` диалект задаётся через `--dialect sqlite` или
+`--dialect snowflake`. Выбор Explorer на него не влияет. По умолчанию
+используется SQLite. См. [критерии проверки на Snowflake](materialization-refresh-snowflake.md#4-сквозная-проверка-на-snowflake).
 
 При вычислении метрики TypeQL находит её значение на заданном множестве фактов.
 Для обновления нужны ещё два ответа. **У каких фактов значение могло измениться?**
@@ -1111,14 +1111,14 @@ Bad(C,1) = (Bad(C,0) ∖ Bad(C,0)|K) ∪ Check(C, State₁, K)
 Сумма размеров затронутых групп не даёт `N(D)`. Поиск по стоимости остаётся
 экспериментальным, M1–M3 по умолчанию не меняется.
 
-## Действующий протокол SDK
+## Протокол операций
 
 Этот раздел нужен для воспроизведения [руководства SQLite](materialization-refresh-guide.md)
 и [замеров](materialization-refresh-benchmarks.md) до внедрения ревизий.
 [Тестовый код](../app/examples/support/refresh.rs) читает два блока `lua`
-ниже. Целевой пример §1 помечен `lua target` и пока не исполняется SDK.
+ниже. Пример с историей в §1 помечен `lua target`.
 
-В действующем протоколе одна запись `BATCHES` задаёт одну поставку.
+В протоколе операций одна запись `BATCHES` задаёт одну поставку.
 [Правила видимости и подготовки](materialization-refresh-producer.md#что-видно-до-публикации)
 действуют и для этого формата.
 Используется `BATCHES(source,batch_id,kind,breaking,rows,published_at)`

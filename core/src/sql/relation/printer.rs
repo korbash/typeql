@@ -70,7 +70,11 @@ impl<T: Render> fmt::Display for InDialect<'_, T> {
     }
 }
 
-impl Dialect {
+trait ShowDialect {
+    fn show<T: Render>(self, value: &T) -> InDialect<'_, T>;
+}
+
+impl ShowDialect for Dialect {
     fn show<T: Render>(self, value: &T) -> InDialect<'_, T> {
         InDialect(self, value)
     }
@@ -141,6 +145,10 @@ impl Render for RelationRef {
         match self {
             Self::Cte(name) => out.write_str(&quote(name)),
             Self::Table(name) => out.write_str(&qualified(name)),
+            Self::Batches(owner) => out.write_str(&qualified(&format!(
+                "{owner}{}",
+                typeql_protocol::refresh::BATCHES_SUFFIX
+            ))),
             Self::Flatten(input) => write!(
                 out,
                 "TABLE(FLATTEN(INPUT => PARSE_JSON({})))",
@@ -680,7 +688,7 @@ pub(super) fn print_query(reversed_ctes: &[(String, Query)], query: &Query) -> R
 }
 
 pub(super) struct Summary {
-    dialect: Dialect,
+    pub(super) dialect: Dialect,
     size: Expanded,
     pub(super) weight: usize,
 }
@@ -974,7 +982,7 @@ fn validate_sqlite_select(select: &super::Select) -> Result<()> {
         .chain(select.joins.iter().map(JoinClause::target))
     {
         match &source.relation {
-            RelationRef::Table(name)
+            RelationRef::Table(name) | RelationRef::Batches(name)
                 if name.contains('\0')
                     || name.split('.').count() > 2
                     || name.split('.').any(str::is_empty) =>

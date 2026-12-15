@@ -71,6 +71,8 @@ impl Planner<'_> {
             return Ok(true);
         }
         let mut terms = Vec::new();
+        let mut state_keys = BTreeSet::new();
+        let mut revisions = BTreeSet::new();
         for expression in partition.iter().chain(order) {
             let Expr::Input(id) = expression else {
                 continue;
@@ -86,7 +88,29 @@ impl Planner<'_> {
             if self.store.invertibility(id)?.is_some() {
                 return Ok(true);
             }
+            // H.key carries the entire ID even when it has multiple roles.
+            // Both structural projections must apply on this population.
+            // Neither a revision by itself nor a related fact's key can
+            // establish an order among states of different facts.
+            if let Some((owner, path)) = crate::history::projection(*id, &mut fetch)? {
+                if matches!(owner.kind, crate::history::Kind::History)
+                    && input.filters_from(&source::for_cell(&owner.cell, &mut fetch)?)?
+                {
+                    match path.as_slice() {
+                        [field] if field == "key" || field == "id" => {
+                            state_keys.insert(owner.family);
+                        }
+                        [field] if field == "revision" => {
+                            revisions.insert(owner.family);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             terms.push(subject::term(id, &mut fetch)?);
+        }
+        if !state_keys.is_disjoint(&revisions) {
+            return Ok(true);
         }
 
         // A declared composite key can distinguish rows even if no single

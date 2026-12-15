@@ -74,6 +74,7 @@ impl std::hash::Hash for RowChange {
                     Binding::Recovered(bound) => (&bound.record.binding, bound.read).hash(state),
                     Binding::Value { physical, group } => (physical, group).hash(state),
                     Binding::Product { fact } => fact.hash(state),
+                    Binding::Projection(projection) => projection.fact.hash(state),
                 }
             }
             Self::UnionParents(partition, index, _) => (partition, index).hash(state),
@@ -336,6 +337,8 @@ pub(super) enum Binding {
     /// A symbolic fact bound to its population: a tuple for a product, or
     /// a fact passed to a pointwise formula of a derived population.
     Product { fact: super::layout::Value },
+    /// States on a declared branch or a current fact on its last live state.
+    Projection(Arc<super::history::Projection>),
 }
 
 /// The select a population becomes: its rows, the joins that produce them
@@ -515,6 +518,11 @@ impl Rows {
 
     /// The population key of the recovered facts of the rows, if any.
     pub fn recovered_key(&self) -> Option<String> {
+        if let Some(key) = &self.whole {
+            if matches!(self.binding(key), Some(Binding::Projection(_))) {
+                return Some(key.clone());
+            }
+        }
         self.bindings
             .iter()
             .find(|(_, binding)| matches!(binding, Binding::Recovered(_)))

@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub(super) struct QueryContext<'a> {
     pub store: &'a Store,
+    pub dialect: crate::sql::relation::Dialect,
     pub max_lag: Option<u64>,
     pub statistics: Option<&'a crate::statistics::QueryStatistics<'a>>,
     pub mode: Mode,
@@ -30,6 +31,7 @@ impl<'a> QueryContext<'a> {
         let budget_ms = search::effective_budget_ms(budget_ms);
         Self {
             store,
+            dialect: crate::sql::relation::Dialect::Snowflake,
             max_lag: None,
             statistics: None,
             mode,

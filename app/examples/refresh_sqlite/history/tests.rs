@@ -42,6 +42,7 @@ fn definition(identity: &str) -> Definition {
         key_proof: None,
         single_row: None,
         domain: identity.into(),
+        history: None,
         fact: Some(FactContract {
             key: vec!["NUM".into(), "PART".into()],
             fixed: None,

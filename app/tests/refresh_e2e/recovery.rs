@@ -43,7 +43,7 @@ fn plan_id(output: &Output) -> &str {
         .unwrap_or_else(|| panic!("missing recovery ID: {output:?}"))
 }
 
-fn interrupted(c: &Case, target: &str, flags: &[&str], phase: &str) {
+pub(super) fn interrupted(c: &Case, target: &str, flags: &[&str], phase: &str) {
     let output = c.invoke(target, flags, Some(phase));
     assert!(!output.status.success(), "{target} {phase}: {output:?}");
     assert!(output.stdout.is_empty(), "unexpected receipt: {output:?}");

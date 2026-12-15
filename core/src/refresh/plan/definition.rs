@@ -24,7 +24,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
     Address, Definition, FactContract, FactDeclaration, FixedFactRole, Job, KeyLiteral, KeyProof,
-    Mode, ReadEquation, RefreshSemantics, SingleRow, Slot,
+    Mode, ReadEquation, RefreshSemantics, SchemaProfile, SingleRow, Slot,
 };
 
 pub(super) struct Table {
@@ -40,7 +40,14 @@ pub(super) struct Target {
     pub expressions: Vec<(String, CellId, PhysicalType)>,
 }
 
-pub(super) struct Tables(BTreeMap<String, Table>);
+pub(super) struct Tables {
+    tables: BTreeMap<String, Table>,
+    profile: SchemaProfile,
+    /// Map only writers. Read-only publications keep their individual
+    /// binding names, even if they are aliases of the same physical scan.
+    writers: BTreeMap<String, String>,
+    pub(super) potential_aliases: Vec<(Address, Address)>,
+}
 
 impl Tables {
     /// Resolve only the catalog publications actually used by this plan
@@ -69,13 +76,22 @@ impl Tables {
         Ok(catalogs)
     }
 
+    #[cfg(test)]
     pub fn load(store: &Store, target: &str) -> Result<Self> {
-        Self::collect(store, Some(target))
+        Self::load_for(store, target, "sqlite")
+    }
+
+    pub fn load_for(store: &Store, target: &str, dialect: &str) -> Result<Self> {
+        Self::collect(store, Some(target), SchemaProfile::try_from(dialect)?)
     }
 
     /// A release covers the entire inventory. Never discard an invalid
     /// publication merely because it was not needed for a particular plan.
-    pub(super) fn collect(store: &Store, target: Option<&str>) -> Result<Self> {
+    pub(super) fn collect(
+        store: &Store,
+        target: Option<&str>,
+        profile: SchemaProfile,
+    ) -> Result<Self> {
         let mut tables = BTreeMap::new();
         for (binding, row, cause) in store.bindings_with_causes(BindingKind::Table)? {
             let Contract::Representation(representation) = row.contract else {
@@ -108,15 +124,50 @@ impl Tables {
                 return Err("refresh: ambiguous table publication name".into());
             }
         }
-        Ok(Self(tables))
+        // First-acceptance metadata belongs to the history writer, even
+        // when a second declaration only wants to read it as an ordinary
+        // table. Include raw sources in the same address check.
+        let mut histories = Vec::new();
+        let mut scans = Vec::new();
+        let mut writers = BTreeMap::new();
+        for (name, table) in &tables {
+            scans.push(&table.address);
+            if let Fill::Changes(changes) = &table.representation.fill {
+                scans.push(&changes.input);
+                if bindings::history::contract(store, &table.representation)?.is_some() {
+                    histories.push(&table.address);
+                }
+            }
+            if table.representation.fill.unmanaged() {
+                continue;
+            }
+            let key = profile.key(&table.address);
+            if let Some(other) = writers.insert(key.clone(), name.clone()) {
+                return Err(format!(
+                    "refresh: ambiguous physical writer address {key} ({other}, {name})"
+                )
+                .into());
+            }
+        }
+        let potential_aliases = profile.publication_aliases(
+            writers.values().map(|name| &tables[name].address),
+            &histories,
+            &scans,
+        )?;
+        Ok(Self {
+            potential_aliases,
+            tables,
+            writers,
+            profile,
+        })
     }
 
     pub(super) fn publications(&self) -> impl Iterator<Item = &Table> {
-        self.0.values()
+        self.tables.values()
     }
 
     pub fn target(&self, name: &str) -> Result<&Table> {
-        self.0.get(name).ok_or_else(|| {
+        self.tables.get(name).ok_or_else(|| {
             CoreError::UnavailableReference(format!("refresh: unknown published table {name}"))
         })
     }
@@ -124,28 +175,31 @@ impl Tables {
     // A logical alias must never hide the writer or let the query use an
     // unmanaged shortcut through the target's physical address.
     pub fn writer(&self, scan: &str) -> Result<&Table> {
-        self.0
-            .values()
-            .filter(|table| address(&table.address) == scan)
-            .min_by_key(|table| matches!(table.representation.fill, Fill::Unmanaged))
+        if let Some(owner) = self.writers.get(&self.profile.scan_key(scan)) {
+            let table = self.target(owner)?;
+            if table.address.scan() != scan {
+                // Slots and pins in v1 are recorded under exact spellings.
+                // A case variant cannot establish a second, ordinary input.
+                return Err(CoreError::UnavailableReference(format!(
+                    "refresh: ordinary read {scan} aliases a SQLite writer"
+                )));
+            }
+            return Ok(table);
+        }
+        self.publications()
+            .find(|table| table.address.scan() == scan)
             .ok_or_else(|| CoreError::UnavailableReference(format!("unknown physical read {scan}")))
     }
 
     pub fn derived(&self) -> impl Iterator<Item = &Table> {
-        self.0
-            .values()
+        self.publications()
             .filter(|table| matches!(table.representation.fill, Fill::Refresh(_)))
     }
 
-    fn physical_writers<'a>(
-        &'a self,
-        table: &'a Table,
-        dialect: &'a str,
-    ) -> impl Iterator<Item = &'a Table> {
-        self.publications().filter(move |t| {
-            !t.representation.fill.unmanaged()
-                && refresh_integrity::same_address(&t.address, &table.address, dialect)
-        })
+    pub(super) fn physical_writer(&self, alias: &Address) -> Option<&Table> {
+        self.writers
+            .get(&self.profile.key(alias))
+            .and_then(|owner| self.tables.get(owner))
     }
 
     pub(super) fn source_integrity(
@@ -160,13 +214,10 @@ impl Tables {
             dialect,
             |name, demand| {
                 let alias = self.target(name)?;
-                let mut owners = self.physical_writers(alias, dialect);
-                let Some(writer) = owners.next() else {
+                let Some(writer) = self.physical_writer(&alias.address) else {
                     return Ok(alias.address.clone());
                 };
-                if owners.next().is_some()
-                    || !matches!(writer.representation.fill, Fill::Changes(_))
-                {
+                if !matches!(writer.representation.fill, Fill::Changes(_)) {
                     return Err(CoreError::UnavailableReference(format!(
                         "refresh: {name} has no unique current source for integrity checks"
                     )));
@@ -199,17 +250,8 @@ impl Tables {
         dialect: &str,
     ) -> Result<Vec<ReadEquation>> {
         let writer = self.writer(scan)?;
-        if dialect == "sqlite" && writer.representation.fill.unmanaged() {
-            // A case variant must not turn a managed address into an
-            // independent ordinary scan, even before its first publication.
-            if self.physical_writers(writer, dialect).next().is_some() {
-                return Err(
-                    format!("refresh: ordinary read {scan} aliases a SQLite writer").into(),
-                );
-            }
-        }
         let mut result = Vec::new();
-        for table in self.0.values().filter(|t| address(&t.address) == scan) {
+        for table in self.tables.values().filter(|t| address(&t.address) == scan) {
             table.record_equations(store, writer, demand, dialect, &mut result)?;
         }
         Ok(result)
@@ -336,7 +378,10 @@ fn history_key(
     // A selected tuple projection and the exact same projection supplied
     // by a filter have one identity. Keep its actual value in the row key
     // so the archive can include several populations of the same root.
-    let fixed = if let Some(role) = &key.fixed {
+    let fixed = if let Some(fixed) = &key.fixed {
+        let [role] = fixed.as_slice() else {
+            return Err("legacy fact keys support only one fixed component".into());
+        };
         let token = (role.metric, Some(role.role.clone()));
         let dtype = history_type(store, &key, &role.dtype, &token)?;
         parts.insert(role.index, (token, Vec::new(), dtype.identity()));
@@ -371,7 +416,7 @@ fn fixed_role(role: &row_key::FixedRole, dtype: &Type) -> Result<FixedFactRole> 
     };
     Ok(FixedFactRole {
         index: role.index,
-        ty: carrier(ty).into(),
+        ty: ty.slot_type().into(),
         nullable,
         value,
     })
@@ -557,20 +602,6 @@ fn fact_contract(
     }))
 }
 
-fn carrier(ty: PhysicalType) -> &'static str {
-    match ty {
-        PhysicalType::Bool => "bool",
-        PhysicalType::Int => "int",
-        PhysicalType::Decimal => "decimal",
-        PhysicalType::Double => "double",
-        PhysicalType::Text => "text",
-        PhysicalType::Date => "date",
-        PhysicalType::Timestamp => "timestamp",
-        PhysicalType::Time => "time",
-        PhysicalType::Variant => "variant",
-    }
-}
-
 struct Physical {
     column: Column,
     cell: CellId,
@@ -581,7 +612,7 @@ impl Physical {
     fn slot(&self, formula: String) -> Slot {
         Slot {
             name: self.column.name.clone(),
-            ty: carrier(self.ty).into(),
+            ty: self.ty.slot_type().into(),
             nullable: self.column.nullable,
             formula,
         }
@@ -637,13 +668,8 @@ impl Table {
         if matches!(writer.representation.fill, Fill::Unmanaged) {
             return Ok(physical);
         }
-        let identifier = |name: &str| {
-            if dialect == "sqlite" {
-                name.to_ascii_lowercase()
-            } else {
-                name.to_owned()
-            }
-        };
+        let profile = SchemaProfile::try_from(dialect)?;
+        let identifier = |name: &str| profile.identifier(name);
         let columns = bindings::physical_columns(store, &writer.representation)?
             .into_iter()
             .map(|(name, cell)| (identifier(&name), cell))
@@ -814,13 +840,24 @@ impl Table {
 
     pub fn resolve(&self, store: &Store) -> Result<Target> {
         let rep = &self.representation;
+        // A state is addressed by its family, full ID and revision. Adding
+        // a branch changes the accepted payload, not the identity of the
+        // already published states or their structural projections.
+        let history = if matches!(rep.fill, Fill::Changes(_)) {
+            bindings::history::contract(store, rep)?
+        } else {
+            None
+        };
         let (mode, input, on_schema_change, every, contract) = match &rep.fill {
             Fill::Changes(changes) => (
                 Mode::Ingest,
                 Some(changes.input.clone()),
                 changes.on_schema_change,
                 None,
-                transitions(changes, None)?,
+                match &history {
+                    Some(history) => digest(history)?,
+                    None => transitions(changes, None)?,
+                },
             ),
             Fill::Refresh(refresh) => (
                 match refresh.mode {
@@ -841,7 +878,15 @@ impl Table {
             return Err("materialized domain is not a set".into());
         };
         let mut fetch = store.fetch();
-        let domain = source::for_cell(&root, &mut fetch)?.id().to_string();
+        let population = crate::refresh::states::population(root, &mut fetch)?;
+        let (domain, projections) = match &history {
+            Some(history) => (
+                digest(&("history", &history.identity))?,
+                Some(bindings::history::fingerprints(store, rep)?),
+            ),
+            None if population.is_some() => (root.to_string(), None),
+            None => (source::for_cell(&root, &mut fetch)?.id().to_string(), None),
+        };
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
         let single_row = if row_key::unit_domain(&dtype)? {
             Some(if row_key::requires_unit(store, &root)? {
@@ -874,20 +919,34 @@ impl Table {
             // their inputs. Looking through aliases is safe on the exact
             // population only. Never hash a display projection or source site.
             let logical = values::stored_key(cell, &mut fetch)?;
-            let formula = if let Some(part) = row_key.parts.iter().find(|p| &p.column == name) {
+            let formula = if let Some(projections) = &projections {
+                projections
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("{}.{} has no history projection", rep.name, name))?
+            } else if let Some(part) = row_key.parts.iter().find(|p| &p.column == name) {
                 // For a projected key, the value *is* the fact (or its role).
                 // A change to the defining filter changes membership without
                 // changing what the key means on the common rows.
-                let path = row_key::projection(&dtype, &cell, &null, &mut fetch)?;
-                let metric = path.is_none().then_some(logical);
-                digest(&(
-                    row_key.rule.name(),
-                    &part.role,
-                    &part.role_name,
-                    part.dtype.identity(),
-                    path,
-                    metric,
-                ))?
+                let structural = match &population {
+                    Some(domain) => crate::refresh::states::key_path(cell, domain, &mut fetch)?
+                        .map(|path| (&domain.family, domain.id.identity(), path)),
+                    None => None,
+                };
+                if let Some(role) = structural {
+                    digest(&("history key", role, part.dtype.identity()))?
+                } else {
+                    let path = row_key::projection(&dtype, &cell, &null, &mut fetch)?;
+                    let metric = path.is_none().then_some(logical);
+                    digest(&(
+                        row_key.rule.name(),
+                        &part.role,
+                        &part.role_name,
+                        part.dtype.identity(),
+                        path,
+                        metric,
+                    ))?
+                }
             } else {
                 logical.to_string()
             };
@@ -898,7 +957,11 @@ impl Table {
         if !equations.is_empty() {
             return Err(format!("{} contains a non-column equation", rep.name).into());
         }
-        let fact = fact_contract(store, rep, &expressions)?;
+        let fact = if history.is_none() {
+            fact_contract(store, rep, &expressions)?
+        } else {
+            None
+        };
         let key_proof = if mode != Mode::Ingest && single_row.is_none() {
             direct_key_proof(store, root, &row_key, &slots)?
         } else {
@@ -911,9 +974,10 @@ impl Table {
             // computations with no table reads to fingerprint.
             // Versioned sources start with V2 even before their first
             // Number column. Adding one cannot create legacy observations.
-            refresh_semantics: (mode != Mode::Ingest || fact.is_some())
+            refresh_semantics: (mode != Mode::Ingest || fact.is_some() || history.is_some())
                 .then_some(RefreshSemantics::V2),
             fact,
+            history,
             address: self.address.clone(),
             catalogs: BTreeMap::new(),
             key,
@@ -957,15 +1021,21 @@ fn existing_refresh_input_fingerprint_survives_the_storage_format_change() -> Re
         let key = BindingCell::named("shop.Items", slot);
         let cell = store.cell_put(&CellFormula {
             operation: Operation::Dimension {
-                declaration: NominalDeclKey { namespace: "shop".into(), name: slot.into() },
+                declaration: NominalDeclKey {
+                    namespace: "shop".into(),
+                    name: slot.into(),
+                },
             },
             inputs: vec![],
         })?;
-        store.cell_put_name(&key.0, &CellName {
-            cell,
-            source: None,
-            metadata: NameMetadata::fixture("shop", None, None),
-        })?;
+        store.cell_put_name(
+            &key.0,
+            &CellName {
+                cell,
+                source: None,
+                metadata: NameMetadata::fixture("shop", None, None),
+            },
+        )?;
         Ok(key)
     };
     let rep = Representation {
@@ -982,7 +1052,10 @@ fn existing_refresh_input_fingerprint_survives_the_storage_format_change() -> Re
         optional: false,
         max_lag: Some(15),
         fill: Fill::Changes(Changes {
-            input: Address { database: "db".into(), table: "delta".into() },
+            input: Address {
+                database: "db".into(),
+                table: "delta".into(),
+            },
             on_schema_change: SchemaPolicy::Stop,
             allow_delete: false,
             mutable: BTreeMap::from([("amount".into(), Mutation::Any)]),

@@ -78,8 +78,7 @@ impl RefreshReads {
 }
 
 /// Exclude the address itself, aliases of that scan and any physical
-/// implementation reached through it. Uppercase matches ReadConstraint's
-/// conservative case-insensitive exclusion across component splits.
+/// implementation reached through it, using the printer's physical profile.
 pub(super) struct Independent {
     max_lag: Option<u64>,
     pub(super) dialect: Dialect,
@@ -95,25 +94,20 @@ impl Independent {
         }
         // A request-local traversal, as for CTE dependency ordering.
         // No physical edges are retained in the semantic store.
+        let key = |scan: &str| reads.dialect.scan_key(scan);
         let mut consumers = BTreeMap::<String, Vec<String>>::new();
         for (output, inputs) in &reads.dependencies {
             for input in inputs {
                 crate::interrupt::planning_charge(1)?;
-                consumers
-                    .entry(input.to_ascii_uppercase())
-                    .or_default()
-                    .push(output.to_ascii_uppercase());
+                consumers.entry(key(input)).or_default().push(key(output));
             }
         }
         for (scan, input) in &reads.pins {
             if let RelationRef::Table(name) = input {
-                consumers
-                    .entry(name.to_ascii_uppercase())
-                    .or_default()
-                    .push(scan.to_ascii_uppercase());
+                consumers.entry(key(name)).or_default().push(key(scan));
             }
         }
-        let mut pending = vec![reads.target.to_ascii_uppercase()];
+        let mut pending = vec![key(&reads.target)];
         let mut denied = BTreeSet::new();
         while let Some(scan) = pending.pop() {
             crate::interrupt::planning_charge(1)?;
@@ -132,7 +126,7 @@ impl Independent {
     }
 
     fn allows(&self, scan: &str) -> bool {
-        !self.denied.contains(&scan.to_ascii_uppercase())
+        !self.denied.contains(&self.dialect.scan_key(scan))
     }
 
     fn available(&self, scan: &str) -> bool {
@@ -149,6 +143,7 @@ impl Independent {
     fn attempt<'a>(&'a self, store: &'a Store) -> Attempt<'a> {
         let mut attempt = Attempt::direct(store);
         attempt.request.max_lag = self.max_lag;
+        attempt.request.dialect = self.dialect;
         attempt.independent = Some(self);
         attempt
     }
@@ -315,8 +310,12 @@ pub(crate) fn include_when_arguments(
     let slots = columns(store, &table.selection.cell(store)?)?;
     let mut fetch = store.fetch();
     let mut arguments = BTreeSet::new();
+    let mut projections = Vec::new();
     for (name, id) in &slots {
         if demand.contains(name) {
+            for input in crate::refresh::states::condition_inputs(*id, &mut fetch)? {
+                projections.push(crate::semantic_plan::subject::term(&input, &mut fetch)?);
+            }
             if let Some(field) = fact::conditional_field(*id, &mut fetch)? {
                 if let Some(predicate) = fetch.cell(&field)?.formula.source_when() {
                     arguments.extend(when_fields(predicate, &mut fetch)?);
@@ -324,9 +323,12 @@ pub(crate) fn include_when_arguments(
             }
         }
     }
-    if !arguments.is_empty() {
+    if !arguments.is_empty() || !projections.is_empty() {
         for (name, id) in slots {
-            if fact::direct_field(id, &mut fetch)?.is_some_and(|field| arguments.contains(&field)) {
+            if fact::direct_field(id, &mut fetch)?.is_some_and(|field| arguments.contains(&field))
+                || !projections.is_empty()
+                    && projections.contains(&crate::semantic_plan::subject::term(&id, &mut fetch)?)
+            {
                 demand.insert(name);
             }
         }

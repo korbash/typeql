@@ -21,7 +21,9 @@ struct Column {
 }
 
 // serde_json's ordinary map decoder silently keeps the last duplicate.
-fn unique<T: serde::de::DeserializeOwned>(json: &str) -> serde_json::Result<BTreeMap<String, T>> {
+pub(super) fn unique<T: serde::de::DeserializeOwned>(
+    json: &str,
+) -> serde_json::Result<BTreeMap<String, T>> {
     struct Fields<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
         type Value = BTreeMap<String, T>;
@@ -100,6 +102,29 @@ pub(super) fn versioned(db: &Connection, registry: &Address) -> Result<bool> {
     Ok(versioned)
 }
 
+pub(super) fn check_layout(
+    layout: &str,
+    physical: &Physical,
+    source: &str,
+    version: u64,
+) -> Result<()> {
+    let layout = unique::<Column>(layout).map_err(|_| "registry: invalid SCHEMAS layout")?;
+    if layout.len() != physical.layout.len()
+        || !layout.iter().all(|(name, col)| {
+            physical
+                .layout
+                .get(name)
+                .is_some_and(|actual| actual.ty == col.ty && actual.nullable == col.nullable)
+        })
+    {
+        return Err(format!(
+            "registry: physical layout differs from SCHEMAS for {source} version {version}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Read selected descriptions in one pass. NOCASE also detects aliases, but
 /// the supplier's ordinary BINARY primary key cannot serve a NOCASE lookup
 /// per version. Pass one typed set rather than generating a parameter list.
@@ -152,21 +177,12 @@ pub(super) fn load(
             std::collections::btree_map::Entry::Vacant(e) => e.insert(inspect(db, &address)?),
         };
         let invalid = "registry: invalid SCHEMAS layout";
-        let layout = unique::<Column>(&row.get::<_, String>(4).map_err(|_| invalid)?)
-            .map_err(|_| invalid)?;
-        if layout.len() != physical.layout.len()
-            || !layout.iter().all(|(name, col)| {
-                physical
-                    .layout
-                    .get(name)
-                    .is_some_and(|actual| actual.ty == col.ty && actual.nullable == col.nullable)
-            })
-        {
-            return Err(format!(
-                "registry: physical layout differs from SCHEMAS for {source} version {version}"
-            )
-            .into());
-        }
+        check_layout(
+            &row.get::<_, String>(4).map_err(|_| invalid)?,
+            physical,
+            &source,
+            version,
+        )?;
         let invalid = "registry: invalid SCHEMAS column mapping";
         let fields = unique::<Field>(&row.get::<_, String>(3).map_err(|_| invalid)?)
             .map_err(|_| invalid)?

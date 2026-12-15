@@ -22,24 +22,27 @@ If your service supplies data to TypeQL, see the
 for staging rows, validating a delivery, publishing it in `BATCHES`
 and retrying after a failure.
 
-The [SQLite refresh walkthrough](docs/materialization-refresh-guide.md) shows
-how to ingest snapshots and deltas, preview a plan and inspect the resulting
-changes by buyer. Before upgrading an existing deployment, see the
-[SDK migration steps](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk)
+Follow the [SQLite history walkthrough](docs/materialization-refresh-history.md)
+to ingest a snapshot and deltas, inspect a deletion, check late and repeated
+states against the raw data, and recover a receipt. The
+[operations walkthrough](docs/materialization-refresh-guide.md) uses the
+earlier protocol. See the [migration steps](docs/fact-contracts.md#миграция)
+before switching an existing database to revisions.
+For existing SDK installations, see the [upgrade procedure](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk)
 and [release check](docs/materialization-refresh-guide.md#проверка-и-открытие-релиза).
 See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
 
-**Snowflake refresh status.** The CLI currently requests SQLite plans even
-when Explorer connects to Snowflake. The SDK can generate Snowflake refresh
-SQL, but its refresh executor and end-to-end tests currently use SQLite.
-See the [Snowflake refresh plan](docs/materialization-refresh-snowflake.md)
-for the connector boundary and the tests required before rollout.
+**Snowflake refresh.** Select `--dialect snowflake` explicitly. The default is
+SQLite, independently of Explorer settings. See the
+[adapter setup](docs/materialization-refresh-snowflake-adapter.md).
+[End-to-end verification on Snowflake](docs/materialization-refresh-snowflake.md#4-сквозная-проверка-на-snowflake)
+remains open. Running translated SQL on SQLite only checks the emulation.
 
 ### Primary facts and their history
 
-**Target design.** Declare the payload once on each live variant of the
+Declare the payload once on each live variant of the
 [primary history](docs/fact-contracts.md). Each batch part names its variant.
 Use the same object name in three namespaces by convention. The compiler
 uses the expressions and their types. The namespace names are freely chosen.
@@ -52,22 +55,19 @@ uses the expressions and their types. The namespace names are freely chosen.
 
 Choose the greatest revision per key across **all** variants before excluding
 `Deleted`. A numeric revision needs no row timestamp. Ordinary derived dimensions
-need no history. The [Lua example](docs/fact-contracts.md#как-объявить-свойства),
-[new input format](docs/materialization-refresh.md#2-приём-данных)
-and [migration](docs/fact-contracts.md#миграция) are specifications for
-implementation. `tq.history` and `:current()` are planned API.
+need no history. Each state retains the first batch that supplied its key
+and revision. A different payload at the same revision blocks ingestion even
+if the latest state would be unchanged.
 
-**Current SDK.** The [executable examples](docs/fact-contracts.md#примеры-прежнего-протокола)
-still use the operations protocol. An external fact source requires a stable key and
-direct bindings for `version` and `ingested_at`. Each update supplies a
-positive integer version. The executor records the first accepted batch's
-publication time for each key, including keys later deleted and restored.
-See the [current upgrade guide](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk) before switching
-an existing database. Set [`changes.on_schema_change`](docs/materialization-refresh-guide.md#подтверждение-смены-схемы)
-to `"stop"` to review each change of input format. The default `"compatible"`
-automatically accepts a format change once compatibility is established.
-Use `typeql refresh` with `--plan`, `--run` and `--scope` to preview the
-decision without publishing data.
+See the [Lua declarations](docs/fact-contracts.md#как-объявить-свойства),
+[input format](docs/materialization-refresh.md#2-приём-данных),
+[worked SQL example](docs/materialization-refresh-example.md) and
+[implementation plan](docs/materialization-refresh-plan.md).
+Set [`changes.on_schema_change`](docs/fact-contracts.md#политика-смены-входной-схемы)
+to `"stop"` to review format changes for each variant. Both `"stop"` and
+the default `"compatible"` require proof of compatibility. Use
+`typeql refresh` with `--plan`, `--run` and `--scope` to preview a decision
+without publishing data.
 
 ## Structure
 
@@ -477,8 +477,8 @@ typeql --web
 
 Use `typeql test` in a project with a `spec/` suite. In this SDK run
 `make test` or `typeql-check spec.sql_suite` from the repository root
-with the development binaries available. The [SQLite walkthrough](docs/materialization-refresh-guide.md)
-creates a separate project for `typeql refresh dwh.BUYER_TOTALS --plan`.
+with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
+creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
 Inspection addresses a saved file's returned dimension or a namespace-qualified
 name. Use a returned filtered dimension to inspect a subset. The legacy

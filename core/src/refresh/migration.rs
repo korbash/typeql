@@ -1,5 +1,6 @@
 //! Plan against the last committed receipt. There is deliberately no local
 //! history of model edits, attempted migrations or attempted refreshes here.
+mod history;
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
     Action, Address, BatchKind, Definition, Discovery, Migration, Mode, ReadEquation,
@@ -101,6 +102,13 @@ pub(super) fn decide_with_baseline(
             plan.select(
                 Action::MigrationRequired,
                 "publication key, physical address or writer changed; migrate the target explicitly",
+            );
+            return Ok(plan);
+        }
+        if old.history.is_some() != definition.history.is_some() {
+            plan.select(
+                Action::MigrationRequired,
+                "cannot switch delivery protocols in place: preserve the old receipts, verify the final delivery boundary and import an independent archive with authoritative revisions and Deleted states",
             );
             return Ok(plan);
         }
@@ -254,6 +262,10 @@ fn compare(
         ));
     }
     migration.membership = old.domain != new.domain || recheck;
+    if let (Some(a), Some(b)) = (&old.history, &new.history) {
+        history::compare(plan, old, a, new, b);
+        return;
+    }
     let contract_on_old_columns = baseline.map_or(&new.contract, |b| &b.transitions);
     migration.transitions = &old.contract != contract_on_old_columns;
     if catalog_changed {
@@ -320,6 +332,8 @@ fn ingest(
             Action::MigrationRequired,
             "--reset requires a previous publication and a new raw input address",
         );
+    } else if new.history.is_some() {
+        history::ingest(plan, old, new, input, reset, moved, new_snapshot);
     } else if reset && new_snapshot {
         if new.fact.is_some() {
             if old.is_some_and(|d| new.can_transfer_fact_history(d)) {

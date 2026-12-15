@@ -577,7 +577,7 @@ fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
 
 #[test]
 fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
-    for mismatch in ["older", "newer", "codec", "engine"] {
+    for mismatch in ["named-79", "older", "newer", "semantics", "codec", "engine"] {
         let path = path();
         {
             let db = Store::open(&path).unwrap();
@@ -590,13 +590,21 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
                 let mut project: Project =
                     decode(meta.get("project").unwrap().unwrap().value()).unwrap();
                 match mismatch {
+                    "named-79" => project.schema_version = 79,
                     "older" => project.schema_version = SCHEMA_VERSION - 1,
                     "newer" => project.schema_version = SCHEMA_VERSION + 1,
+                    "semantics" => {
+                        project.codec_hash = project.codec_hash.replace(
+                            &format!("-semantics-{SEMANTICS_VERSION}"),
+                            &format!("-semantics-{}", SEMANTICS_VERSION - 1),
+                        );
+                        assert_ne!(project.codec_hash, codec_hash());
+                    }
                     "codec" => project.codec_hash = "other-storage-codec".into(),
                     _ => project.engine_hash = "other-engine".into(),
                 }
                 // Schema 79 persisted named fields. No old graph payload may be decoded.
-                let bytes = if mismatch == "older" {
+                let bytes = if mismatch == "named-79" {
                     rmp_serde::to_vec_named(&project).unwrap()
                 } else {
                     encode(&project).unwrap()

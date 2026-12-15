@@ -6,10 +6,10 @@ use typeql_core::read_model::{
     ExplorerRequest, ExportSite, InspectSelector, InspectTarget, Reference, SavedSource,
     SchemaTable,
 };
-use typeql_core::statistics::{AcceptanceContext, StatisticsManifest};
 use typeql_core::statistics::verification::{
     VerificationHistory, VerificationManifest, VerificationRequest,
 };
+use typeql_core::statistics::{AcceptanceContext, HistoryInput, StatisticsManifest};
 use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -136,11 +136,26 @@ pub(crate) fn manifest_digest(manifest: &StatisticsManifest) -> Result<[u8; 32],
     Ok(Sha256::digest(bytes).into())
 }
 
+pub(crate) fn statistics_manifest(
+    model: &typeql_core::PublishedModel,
+    scope: typeql_core::statistics::AccessScope,
+    slice: Option<String>,
+    registries: &[HistoryInput],
+) -> Result<StatisticsManifest, RequestFailure> {
+    if registries.is_empty() {
+        Ok(model.statistics_manifest(scope, slice)?)
+    } else {
+        Ok(model.history_statistics_manifest(scope, slice, registries)?)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StatisticsInput {
     pub scope: typeql_core::statistics::AccessScope,
     pub slice: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registries: Vec<HistoryInput>,
     pub max_age: Option<u64>,
     pub run: typeql_core::statistics::CompletedRun,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +169,12 @@ impl StatisticsInput {
     ) -> Result<(StatisticsManifest, AcceptanceContext), RequestFailure> {
         // Check the job results on the recorded slice and the caller's
         // access scope. Eligibility for reuse depends on today's context.
-        let manifest = model.statistics_manifest(self.scope.clone(), self.run.slice.clone())?;
+        let manifest = statistics_manifest(
+            model,
+            self.scope.clone(),
+            self.run.slice.clone(),
+            &self.registries,
+        )?;
         let mut context = verification_context(self.scope.clone(), self.slice.clone())?;
         context.max_age = self.max_age;
         Ok((manifest, context))
@@ -194,12 +214,15 @@ pub(crate) enum SavedRequest {
         base_only: bool,
     },
     RefreshRelease {
+        dialect: String,
         scope: typeql_protocol::refresh::AccessScope,
         snapshot: Option<Box<typeql_protocol::refresh::ReleaseSnapshot>>,
     },
     StatisticsManifest {
         scope: typeql_core::statistics::AccessScope,
         slice: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        registries: Vec<HistoryInput>,
     },
     StatisticsReport(Box<StatisticsInput>),
     VerificationManifest {

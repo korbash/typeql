@@ -5,6 +5,9 @@ use rusqlite::types::Value;
 use std::collections::BTreeMap;
 use typeql_protocol::refresh::Action;
 
+#[path = "revisioned/reset.rs"]
+mod reset;
+
 const SOURCE: &str = r#"
 local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")

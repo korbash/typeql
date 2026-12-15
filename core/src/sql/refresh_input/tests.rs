@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::validate_batches as interval;
 
-fn column(name: &str, ty: P, nullable: bool) -> Column {
+pub(super) fn column(name: &str, ty: P, nullable: bool) -> Column {
     Column {
         name: name.into(),
         nullable,
@@ -15,7 +15,7 @@ fn column(name: &str, ty: P, nullable: bool) -> Column {
     }
 }
 
-fn batch(kind: BatchKind, rows: u64) -> Batch {
+pub(super) fn batch(kind: BatchKind, rows: u64) -> Batch {
     Batch {
         batch_id: 2,
         kind,
@@ -44,7 +44,7 @@ fn ingest(
     )
 }
 
-fn contract() -> Changes {
+pub(super) fn contract() -> Changes {
     let graph = BTreeMap::from([
         (
             "pending".into(),
@@ -116,12 +116,12 @@ fn versioned_delivery_uses_the_mapped_stage_even_without_fact_metadata() -> Resu
     Ok(())
 }
 
-fn scalar(db: &Connection, sql: &str) -> i64 {
+pub(super) fn scalar(db: &Connection, sql: &str) -> i64 {
     db.query_row(sql, [], |row| row.get(0))
         .unwrap_or_else(|e| panic!("{e}\n{sql}"))
 }
 
-fn query(db: &Connection, jobs: &[Job]) -> std::result::Result<(), String> {
+pub(super) fn query(db: &Connection, jobs: &[Job]) -> std::result::Result<(), String> {
     for job in jobs {
         match &job.role {
             JobRole::Check => {

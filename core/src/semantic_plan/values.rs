@@ -582,13 +582,23 @@ pub(crate) fn reads_conditional(cell: &CellId, fetch: &mut dyn ReadCells) -> Res
     Ok(ConditionalRead::derive(cell, fetch)?.0)
 }
 
+impl CellFormula {
+    pub(super) fn conditional_result(&self) -> bool {
+        self.source_when().is_some()
+            || matches!(
+                self.operation,
+                crate::storage::cell_operation::Operation::HistoryProjection(_)
+            )
+    }
+}
+
 impl ValueProperty for ConditionalRead {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
         &cell.conditional_read
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
-        if cell.formula.source_when().is_some() {
+        if cell.formula.conditional_result() {
             return Ok(Self(true));
         }
         if let Value::Metric(plan) = &cell.result.value {

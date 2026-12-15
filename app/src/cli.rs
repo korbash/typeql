@@ -16,7 +16,7 @@ mod statistics;
 pub use refresh::REFRESH_USAGE;
 
 pub const DATA_TESTS_COMMAND: &str = "data-tests";
-pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE) --history FILE --scope FILE --slice ID";
+pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID [--history-inputs FILE]]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE) --history FILE --scope FILE --slice ID";
 
 fn list_data_tests(model: &crate::model_builder::ModelBuilder) -> Result<Value> {
     let tests = model
@@ -291,7 +291,7 @@ fn execute_sql(
     serde_json::from_value(result).map_err(|error| error.to_string().into())
 }
 
-pub const SQL_USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh] [--explain-cost] [--budget-ms N] [--statistics FILE --scope FILE [--slice ID] [--max-age Nm|Nh]]";
+pub const SQL_USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh] [--explain-cost] [--budget-ms N] [--statistics FILE --scope FILE [--slice ID [--history-inputs FILE]] [--max-age Nm|Nh]]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum SqlOutput {
@@ -717,6 +717,8 @@ mod tests {
             "scope.json",
             "--slice",
             "v2",
+            "--history-inputs",
+            "inputs.json",
             "--budget-ms",
             "100",
             "--max-age",
@@ -730,6 +732,9 @@ mod tests {
         for options in [
             "--statistics run.json",
             "--statistics run.json --scope --slice v2",
+            "--history-inputs inputs.json",
+            "--statistics run.json --scope s --history-inputs inputs.json",
+            "--statistics run.json --scope s --slice x --history-inputs a --history-inputs b",
             "--scope scope.json",
             "--max-age 5m",
             "--slice v2",

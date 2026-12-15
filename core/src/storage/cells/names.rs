@@ -1097,6 +1097,35 @@ impl Store {
         self.cell_put_name(key, value)
     }
 
+    /// There is one registry per family, even when separate modules publish
+    /// different histories in the same metric namespace. Keep each module's
+    /// claim on the same field so that withdrawing one restores the other.
+    pub(crate) fn put_batch_role(&self, key: &NameKey, value: &Name) -> Result<()> {
+        if let Some(previous) = self.cell_get_name(key)?.filter(|n| n.cell == value.cell) {
+            if owner(&previous) == owner(value) {
+                self.capture_name(key, value);
+                return Ok(());
+            }
+            if owner(&previous) < owner(value) {
+                return self.cell_park(key, value, None, false);
+            }
+            self.cell_park(key, &previous, None, false)?;
+            self.cell_delete_name(key)?;
+        }
+        self.cell_put_name(key, value)
+    }
+
+    pub(in crate::storage) fn withdraw_batch_role(
+        &self,
+        key: &NameKey,
+        module: &str,
+        cell: &CellId,
+    ) -> Result<()> {
+        self.cell_remove_candidate(key, module, cell)?;
+        let parked = Self::parked_key(key, module);
+        self.cell_remove_candidate(&parked, module, cell)
+    }
+
     /// The candidate of `module` for `key`: the one it holds, or the one it
     /// parked behind another module's publication.
     pub(crate) fn cell_own_candidate(&self, key: &NameKey, module: &str) -> Result<Option<Name>> {

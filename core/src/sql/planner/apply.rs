@@ -363,6 +363,9 @@ impl Planner<'_> {
             }
             _ => {}
         }
+        if let Some(value) = self.batch_field(&cell.formula, fact)? {
+            return Ok(value);
+        }
         // The rows where the fact was read or found hold the function's
         // population.
         if let Access::Fact {
@@ -399,6 +402,16 @@ impl Planner<'_> {
         // bases) has no rows to find the fact in: the function reads the fact
         // itself, and its parts find their own rows.
         if self.attempt.recovery(population)?.is_none() {
+            if source.nominal_domain().is_some() && self.derived_history(&plan.source)? {
+                return self.derived_metric(
+                    function,
+                    fact,
+                    &cell.formula,
+                    &plan.source,
+                    population,
+                    None,
+                );
+            }
             if source.filter().is_some() {
                 // The rows of the fact enumerate a set that filters narrow to
                 // the function's population: it is read on those rows where
@@ -1106,7 +1119,11 @@ impl Planner<'_> {
         if name == crate::model::FACT_IDENTITY && current.binding(&key).is_some() {
             return self.fact_of(&key, rows);
         }
+        if let Some(value) = self.history_field(formula, &key, name, rows)? {
+            return Ok(value);
+        }
         match current.binding(&key).cloned() {
+            Some(Binding::Projection(projection)) => self.project_state(&projection, name, rows),
             Some(Binding::Read { binding }) => {
                 Ok(Value::plain(self.column(&binding, &current, name)?))
             }
@@ -1148,6 +1165,18 @@ impl Planner<'_> {
                 unsupported(format!("property {name}, which is not stored for this set"))
             }
         }
+    }
+
+    pub(super) fn batch_component(
+        &mut self,
+        bound: &RecoveredBinding,
+        column: &str,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let Some((decoded, on)) = self.recorded_field(bound, column, rows)? else {
+            return unsupported(format!("missing history binding for {column}"));
+        };
+        on.decode(self, &decoded)
     }
 
     /// A recovered property read on `rows`: a reference into a filtered

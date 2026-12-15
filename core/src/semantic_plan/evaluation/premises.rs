@@ -684,7 +684,7 @@ impl FilterAssumptions {
 
     /// A probe reads every field at the same fact. An exclusion on
     /// the whole tuple never excludes either individual component.
-    pub(super) fn key_range(&self, term: &Term, dtype: Type) -> Result<Type> {
+    pub(crate) fn key_range(&self, term: &Term, dtype: Type) -> Result<Type> {
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let mut dtype = self.narrow(term, dtype, |_| false)?;
         if let Term::Tuple(fields) = term {

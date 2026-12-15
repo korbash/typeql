@@ -41,6 +41,29 @@ pub(super) fn exists(db: &Connection, database: &str, name: &str) -> Result<bool
     )?)
 }
 
+// A legacy table can have this suffix. Reserve only the actual catalogue
+// of a managed history, including retired histories with retained heads.
+pub(super) fn is_batch_table(db: &Connection, address: &Address) -> Result<bool> {
+    let name = address.table.to_ascii_lowercase();
+    let Some(owner) = name.strip_suffix(BATCHES_SUFFIX) else {
+        return Ok(false);
+    };
+    if !exists(db, &address.database, "_tq_heads")? {
+        return Ok(false);
+    }
+    let schema = quote(&address.database);
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM {schema}._tq_heads h
+             LEFT JOIN {schema}._tq_runs r USING(plan_id)
+             WHERE h.address=? COLLATE NOCASE
+               AND (r.receipt IS NULL OR json_type(r.receipt,'$.definition.history')='object'))"
+        ),
+        [owner],
+        |r| r.get(0),
+    )?)
+}
+
 fn has_first_schema(db: &Connection, database: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_tq_batches', ?)
@@ -129,6 +152,9 @@ pub(super) fn checked_head(
     if !exists(db, &address.database, "_tq_heads")? {
         return Ok(None);
     }
+    if is_batch_table(db, address)? {
+        return Err("refresh: reserved history batch registry".into());
+    }
     let sql = format!(
         "SELECT h.address, h.target, h.plan_id, r.plan, r.receipt
          FROM {schema}._tq_heads h LEFT JOIN {schema}._tq_runs r USING(plan_id)
@@ -161,6 +187,7 @@ pub(super) fn checked_head(
     }
     drop(rows);
     history::verify(db, &receipt.definition, scope)?;
+    states::verify(db, &receipt)?;
     Ok(Some((plan, receipt)))
 }
 
@@ -189,6 +216,19 @@ pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Re
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
     let a = &d.address;
     let schema = quote(&a.database);
+    if d.history.is_some()
+        && (exists(db, &a.database, &a.batches().table)?
+            || (exists(db, &a.database, "_tq_state_evidence")?
+                && db.query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM {schema}._tq_state_evidence WHERE target=?)"
+                    ),
+                    [&d.target],
+                    |r| r.get::<_, bool>(0),
+                )?))
+    {
+        return Ok(false);
+    }
     Ok(!exists(db, &a.database, &format!("{}_CHANGES", a.table))?
         && (!exists(db, &a.database, "_tq_publications")?
             || !db.query_row(
@@ -236,18 +276,14 @@ pub(super) fn check_raw_position(
     Ok(())
 }
 
-/// Stream the shared ledger in lockstep with the registry scan. Even an
-/// initial load may have to check the history of a much older consumer.
-pub(super) fn raw_prefix(
+fn raw_ledger(
     db: &Connection,
     d: &Definition,
-    settings: &Settings,
     generation: &str,
-    window: discovery::Window,
-) -> Result<discovery::Prefix> {
-    let scope = &settings.scope;
+    after: u64,
+) -> Result<Option<String>> {
     if !exists(db, &d.address.database, "_tq_batches")? {
-        return discovery::discover(db, &settings.registry, d, &mut std::iter::empty(), window);
+        return Ok(None);
     }
     // The ledger retains one record per accepting target. Compare the union
     // of prefixes for this scope and raw generation, including a different
@@ -255,7 +291,7 @@ pub(super) fn raw_prefix(
     let schema = quote(&d.address.database);
     // Resetting A -> B -> A cannot reuse A's original snapshot as the
     // start of another generation. A different target may still read A.
-    if window.after == 0
+    if after == 0
         && db.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM {schema}._tq_batches WHERE target=? AND generation=?)"
@@ -274,7 +310,7 @@ pub(super) fn raw_prefix(
         "NULL"
     };
     // Read each head receipt once, independently of its history length.
-    let ledger = format!(
+    Ok(Some(format!(
         "WITH consumers AS MATERIALIZED (
            SELECT h.target FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
            WHERE json_extract(r.receipt,'$.scope.connection')=?2
@@ -284,7 +320,60 @@ pub(super) fn raw_prefix(
          SELECT b.batch_id,b.batch,{first} AS origin FROM {schema}._tq_batches b
          JOIN consumers USING(target)
          WHERE b.generation=?1"
-    );
+    )))
+}
+
+/// A state consumer already compared its own entire prefix to the saved
+/// manifests. Compare new summaries to any faster consumer of this source.
+pub(super) fn check_shared_states(
+    db: &Connection,
+    d: &Definition,
+    scope: &AccessScope,
+    interval: &Interval,
+    available_through: Option<u64>,
+    recheck: bool,
+) -> Result<()> {
+    let after = interval.from.as_ref().map_or(0, |p| p.version);
+    let end = &interval.to;
+    let Some(ledger) = raw_ledger(db, d, &end.generation, after)? else {
+        return Ok(());
+    };
+    let mut statement = db.prepare(&format!(
+        "SELECT DISTINCT batch_id,batch FROM ({ledger} AND b.batch_id>?5
+         AND (b.batch_id<=?6 OR (?7 IS NOT NULL AND b.batch_id>?7)))"
+    ))?;
+    let mut rows = statement.query(params![
+        end.generation,
+        scope.connection,
+        scope.role,
+        scope.policy,
+        after,
+        end.version,
+        (!recheck).then_some(available_through.unwrap_or(end.version))
+    ])?;
+    while let Some(row) = rows.next()? {
+        let id: u64 = row.get(0)?;
+        let saved: Batch = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        if interval.batches.get(usize::try_from(id - after - 1)?) != Some(&saved) {
+            return Err(format!("registry: missing or modified shared state batch {id}").into());
+        }
+    }
+    Ok(())
+}
+
+/// Stream the shared ledger in lockstep with the registry scan. Even an
+/// initial load may have to check the history of a much older consumer.
+pub(super) fn raw_prefix(
+    db: &Connection,
+    d: &Definition,
+    settings: &Settings,
+    generation: &str,
+    window: discovery::Window,
+) -> Result<discovery::Prefix> {
+    let scope = &settings.scope;
+    let Some(ledger) = raw_ledger(db, d, generation, window.after)? else {
+        return discovery::discover(db, &settings.registry, d, &mut std::iter::empty(), window);
+    };
     let sql = format!(
         "SELECT DISTINCT batch_id,batch,origin FROM ({ledger} AND b.batch_id<=?5) ORDER BY batch_id"
     );
@@ -442,7 +531,9 @@ pub(super) fn save(
     }
     // Verify can adopt the exact registered form of an existing direct
     // stream. Record the mode even when no new batch or version was written.
-    if let Some(source) = &d.input {
+    if d.history.is_some() {
+        states::save(db, r)?;
+    } else if let Some(source) = &d.input {
         let first = first_schema.ok_or("refresh: missing input schema pin")?;
         let changed = db.execute(
             &format!(
@@ -551,7 +642,20 @@ pub(super) fn prepare(
     let schema = quote(&d.address.database);
     let current = table(&d.address);
     let log = journal(d);
-    let old = if action == Action::Reset {
+    let old = if action == Action::Reset && d.history.is_some() {
+        // Retain every existing state, timestamp and first-batch reference.
+        // Only the publication counter and change log start a new generation.
+        let prior = previous.ok_or("refresh: reset requires previous generation")?;
+        let archive = quote(&format!(
+            "_tq_archive_{}_changes",
+            prior.publication.generation
+        ));
+        db.execute_batch(&format!(
+            "CREATE TABLE {schema}.{archive} AS SELECT * FROM {log};
+             DELETE FROM {log};"
+        ))?;
+        Some(&prior.definition)
+    } else if action == Action::Reset {
         let prior = previous.ok_or("refresh: reset requires previous generation")?;
         let archive = format!("_tq_archive_{}", prior.publication.generation);
         // A modern SQLite RENAME also rewrites views, triggers and foreign
@@ -675,7 +779,7 @@ pub(super) fn prepare(
     // of independent properties in the new fact layout.
     // Derived targets still use the previous layout for comparison.
     let fields = slots(
-        if d.fact.is_some() {
+        if d.fact.is_some() || d.history.is_some() {
             d
         } else {
             old.unwrap_or(d)

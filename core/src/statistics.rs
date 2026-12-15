@@ -12,13 +12,24 @@ pub mod cost;
 mod evidence;
 pub use evidence::*;
 pub mod search;
-pub mod verification;
 #[cfg(test)]
 mod tests;
+pub mod verification;
 
 pub const FORMAT_VERSION: u32 = 1;
 
 pub use typeql_protocol::refresh::AccessScope;
+
+/// The exact source prefix and independently recomputed physical digests,
+/// keyed first by delivery number and then by branch (0 for Deleted).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryInput {
+    pub source: typeql_protocol::refresh::Position,
+    pub registry: typeql_protocol::refresh::HistoryRegistry,
+    #[serde(default)]
+    pub observed: BTreeMap<u64, BTreeMap<u64, String>>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -113,6 +124,11 @@ pub enum CheckKind {
     Freshness,
     ReferenceConsistency,
     FactVersion,
+    HistoryState,
+    HistoryPart,
+    HistoryConflict,
+    HistoryBatch,
+    Current,
     When,
 }
 
@@ -454,7 +470,10 @@ pub(crate) struct QueryStatistics<'a> {
 
 impl<'a> QueryStatistics<'a> {
     pub(crate) fn new(options: &'a PlanningOptions) -> Self {
-        Self { options, inputs: Default::default() }
+        Self {
+            options,
+            inputs: Default::default(),
+        }
     }
 
     pub(crate) fn read(&self, key: &ObservationKey) -> Option<&Observation> {
@@ -476,7 +495,10 @@ impl<'a> QueryStatistics<'a> {
 pub(crate) struct ObservedInputs(BTreeMap<ObservationKey, Option<Observation>>);
 
 impl ObservedInputs {
-    pub(crate) fn valid(&self, options: Option<&PlanningOptions>) -> Result<bool, crate::CoreError> {
+    pub(crate) fn valid(
+        &self,
+        options: Option<&PlanningOptions>,
+    ) -> Result<bool, crate::CoreError> {
         for (key, previous) in &self.0 {
             crate::interrupt::poll()?;
             if options.and_then(|options| options.observation(key)) != previous.as_ref() {

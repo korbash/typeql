@@ -205,6 +205,15 @@ fn prove(
     let declared = || Invertibility::new(InvertibilityRule::Declared, im::vector![*metric]);
     match &formula.operation {
         Operation::SourceField { unique, .. } => return Ok(unique.then(declared)),
+        Operation::HistoryProjection(_) => return Ok(plan.unique.then(declared)),
+        Operation::Product {
+            named: true,
+            fields,
+        } if fields.len() == 2 => {
+            if crate::history::is_state_key(formula, fetch)? {
+                return Ok(Some(declared()));
+            }
+        }
         Operation::Formula { unique: true } => return Ok(Some(declared())),
         _ => {}
     }

@@ -147,7 +147,7 @@ fn inputs(select: &Select) -> HashMap<String, Option<String>> {
         .filter_map(|from| {
             let (default, cte) = match &from.relation {
                 RelationRef::Cte(name) => (name.clone(), Some(name.clone())),
-                RelationRef::Table(table) => (table.clone(), None),
+                RelationRef::Table(table) | RelationRef::Batches(table) => (table.clone(), None),
                 RelationRef::Flatten(_) => (from.alias.clone()?, None),
             };
             Some((from.alias.clone().unwrap_or(default), cte))
@@ -430,6 +430,10 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
                 RelationRef::Table(table) => (
                     table.rsplit('.').next().unwrap_or(table).trim_matches('"').to_lowercase(),
                     table.clone(),
+                ),
+                RelationRef::Batches(owner) => (
+                    "batches".to_owned(),
+                    format!("{owner}{}", typeql_protocol::refresh::BATCHES_SUFFIX),
                 ),
                 RelationRef::Flatten(_) => {
                     taken.extend(from.alias.as_ref().map(|alias| alias.to_lowercase()));

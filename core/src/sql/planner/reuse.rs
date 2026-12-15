@@ -1,7 +1,8 @@
 //! Retain only complete, printable plans of published models. Logical
 //! selection and display resolution have already run in this reader. The
 //! projection key records their answers, not the file that asked for them.
-//! Planning rules, dialect and parameter encoding are fixed by this binary.
+//! Each dialect has its own planning rules and printer. The logical roots
+//! remain shared across profiles.
 //! Parameter declarations (including descriptions) are formula inputs.
 //! No entry or node identity is persisted or shared between model owners.
 use super::{CompiledQuery, DisplayFormulas, QueryContext, Result, Store, View};
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 #[cfg_attr(test, derive(Clone))]
 struct Projection {
     root: CellId,
+    dialect: relation::Dialect,
     columns: Vec<(String, Option<CellId>)>,
     row: Option<(CellId, bool)>,
     display: Vec<(TypeId, CellId, bool)>,
@@ -35,6 +37,7 @@ impl Projection {
         display.sort_unstable();
         Self {
             root: *view.root,
+            dialect: query.dialect,
             columns: view.columns.to_vec(),
             row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
             display,
@@ -56,7 +59,7 @@ pub(super) struct Plan {
 impl Plan {
     fn print(&self) -> Result<CompiledQuery> {
         Ok(CompiledQuery {
-            dialect: "snowflake".into(),
+            dialect: self.relation.dialect().as_str().into(),
             sql: self.relation.print()?,
             parameters: self.parameters.clone(),
             result_columns: self.result_columns.clone(),
@@ -594,6 +597,52 @@ mod tests {
         assert!(!valid(&[("winner", 5), ("loser", 1)]));
         assert!(!valid(&[("winner", 5), ("loser", 10), ("missing", 0)]));
         assert!(!valid(&[("loser", 10)]));
+    }
+
+    #[test]
+    fn switching_profiles_rebuilds_only_the_physical_plan() {
+        use relation::Dialect::{Snowflake, Sqlite};
+        let (model, root, metric) = model();
+        let counters = WorkCounters::default();
+        let _guard = counters.enter();
+        model
+            .with_reader(|store| {
+                for dialect in [Snowflake, Sqlite, Snowflake, Sqlite] {
+                    let mut temporary = LocalCells::new();
+                    let (id, _) = model.plans.projection_cell(
+                        store,
+                        &mut crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?,
+                        &mut temporary,
+                        CellFormula::application(root, metric),
+                    )?;
+                    let view = View {
+                        root: &root,
+                        columns: &[("value".to_owned(), Some(id))],
+                        places: &[None],
+                        population_place: None,
+                        diagnostic_path: None,
+                    };
+                    let request = QueryContext {
+                        dialect,
+                        ..QueryContext::projection(store, None, None)
+                    };
+                    let result = compile(
+                        request,
+                        &model.plans,
+                        &view,
+                        Ok(Default::default()),
+                        temporary,
+                    )
+                    .map_err(super::super::Failure::into_error)?;
+                    assert_eq!(result.dialect, dialect.as_str());
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(counters.count(WorkKind::SqlPlanStores), 2);
+        assert_eq!(counters.count(WorkKind::SqlPlanHits), 2);
+        assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 1);
+        assert_eq!(model.plans.0.lock().unwrap().roots.len(), 1);
     }
 
     #[test]

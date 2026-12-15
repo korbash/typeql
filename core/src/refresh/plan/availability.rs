@@ -4,7 +4,9 @@
 use super::{address, migration, Fill, Planner, Result, Tables};
 use crate::storage::Store;
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{AppliedInput, Discovery, InputIssue, Position};
+use typeql_protocol::refresh::{
+    AppliedInput, Discovery, InputIssue, Lineage, Position, SchemaProfile,
+};
 
 impl Planner<'_> {
     /// The protocol checks that publications describe exactly the supplied
@@ -54,17 +56,14 @@ impl Planner<'_> {
                 }
             }
         }
-        if dialect == "sqlite"
-            && !typeql_protocol::refresh::SqliteLineage::default().compatible(
-                &self.target.definition.address,
-                &state.intervals,
-                None,
-            )
-        {
+        if !Lineage::new(SchemaProfile::try_from(dialect)?).compatible(
+            &self.target.definition.address,
+            &state.intervals,
+            None,
+        ) {
             issue.get_or_insert((
                 InputIssue::InconsistentLineage,
-                "SQLite inputs may alias a table or select different numeric representatives"
-                    .into(),
+                "inputs pin inconsistent physical snapshots or numeric representatives".into(),
             ));
         }
         Ok(issue)

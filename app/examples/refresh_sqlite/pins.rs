@@ -24,6 +24,11 @@ pub(super) fn discover(
         if r.definition.input != d.input && !plan.request.reset {
             return Err("refresh: change of raw input requires explicit reset".into());
         }
+        if d.history.is_some() != r.definition.history.is_some() {
+            return Err(
+                "refresh: switching delivery protocols requires a verified history archive".into(),
+            );
+        }
     } else {
         if storage::exists(db, &d.address.database, &d.address.table)?
             || storage::exists(
@@ -31,6 +36,7 @@ pub(super) fn discover(
                 &d.address.database,
                 &format!("{}_CHANGES", d.address.table),
             )?
+            || (d.history.is_some() && !storage::uninitialized(db, d)?)
         {
             return Err("refresh: unmanaged destination or reserved journal already exists".into());
         }
@@ -48,6 +54,7 @@ pub(super) fn discover(
     let mut intervals = Vec::new();
     let mut available_through = None;
     let mut schemas = None;
+    let mut history = None;
     let mut first_schema = None;
     let mut checks = Vec::new();
     let mut active_checks = 0_usize;
@@ -60,13 +67,17 @@ pub(super) fn discover(
             .cloned();
         if d.input.as_ref() == Some(a) {
             let raw = raw(db, plan, settings, a, from, time)?;
-            if let Some(prior) = applied.as_ref().filter(|_| !plan.request.reset) {
+            if let Some(prior) = applied
+                .as_ref()
+                .filter(|_| !plan.request.reset && d.history.is_none())
+            {
                 storage::check_raw_position(db, prior, &raw.interval, raw.registry.as_ref())?;
             }
             intervals.push(raw.interval);
             available_through = raw.available_through;
             schemas = raw.registry;
-            first_schema = Some(raw.first_schema);
+            first_schema = raw.first_schema;
+            history = raw.history;
             continue;
         }
         let name = a.table.to_ascii_lowercase();
@@ -135,7 +146,7 @@ pub(super) fn discover(
 
     // One SQLite database represents a single consumer scope. Within its
     // transaction every direct read must agree with each recorded ancestor.
-    if !SqliteLineage::default().compatible(&d.address, &intervals, None) {
+    if !Lineage::new(SchemaProfile::Sqlite).compatible(&d.address, &intervals, None) {
         return Err(InputIssue::InconsistentLineage.into());
     }
     // A single published cut covers its ancestors. Separate cuts, including
@@ -170,11 +181,43 @@ pub(super) fn discover(
     // Both discovery and execution check the actual old and new definitions.
     // The static discovery plan does not yet know its migration decision.
     let pin = match (previous.as_ref(), d.input.as_ref(), intervals.as_slice()) {
+        (Some(old), Some(_), [_]) if plan.request.reset && d.history.is_some() => {
+            let [position] = old.positions.as_slice() else {
+                return Err("refresh: missing previous source boundary".into());
+            };
+            // A new initial snapshot cannot bypass pending deliveries on
+            // the old source. Validate the entire accepted prefix there too.
+            if !position
+                .address
+                .database
+                .eq_ignore_ascii_case(&settings.registry.database)
+            {
+                return Err(
+                    "refresh: cannot verify previous source in a different database".into(),
+                );
+            }
+            let prefix = discovery::states::discover(
+                db,
+                &settings.registry,
+                &old.definition,
+                discovery::Window {
+                    after: position.version,
+                    through: position.version,
+                    recheck: false,
+                },
+            )?;
+            if prefix.available_through.is_some() {
+                return Err("refresh: accept pending batches before switching the source".into());
+            }
+            transition_pin(db, settings, &position.address, position, pin)?
+        }
         (Some(old), Some(source), [raw])
             if old.definition.input == d.input
                 && (old.definition.contract != d.contract
                     || old.definition.fact != d.fact
-                    || (d.fact.is_some() && old.definition.slots != d.slots))
+                    || old.definition.history != d.history
+                    || ((d.fact.is_some() || d.history.is_some())
+                        && old.definition.slots != d.slots))
                 && raw.from.as_ref() == Some(&raw.to) =>
         {
             transition_pin(db, settings, source, &raw.to, pin)?
@@ -182,7 +225,7 @@ pub(super) fn discover(
         _ => pin,
     };
     let mut discovery = Discovery {
-        version: VERSION,
+        version: plan.version,
         plan_id: plan.plan_id.clone(),
         scope: settings.scope.clone(),
         capabilities: Capabilities {
@@ -197,10 +240,14 @@ pub(super) fn discover(
         intervals,
         available_through,
         schemas,
+        history,
     };
     schema_approvals::bind(settings, plan, &mut discovery)?;
     if let Some(schema) = &first_schema {
         discovery.pin = fingerprint(&(&discovery.pin, &discovery.schemas, schema));
+    }
+    if let Some(registry) = &discovery.history {
+        discovery.pin = fingerprint(&(&discovery.pin, registry));
     }
     Ok((discovery, first_schema))
 }
@@ -236,7 +283,8 @@ struct Raw {
     interval: Interval,
     available_through: Option<u64>,
     registry: Option<SchemaRegistry>,
-    first_schema: discovery::FirstSchema,
+    first_schema: Option<discovery::FirstSchema>,
+    history: Option<HistoryRegistry>,
 }
 
 fn raw(
@@ -273,33 +321,66 @@ fn raw(
         through,
         recheck: selected.is_some(),
     };
-    let prefix = storage::raw_prefix(db, &plan.definition, settings, &generation, window)?;
-    let available_through = bound.map_or(prefix.available_through, |d| d.available_through);
+    let (mut registry, mut first_schema, mut history) = (None, None, None);
+    let (batches, published_at, nanos, available) = if plan.definition.history.is_some() {
+        let prefix = discovery::states::discover(db, &settings.registry, &plan.definition, window)?;
+        let batches = prefix.registry.summaries(address)?;
+        history = Some(prefix.registry);
+        (
+            batches,
+            prefix.published_at,
+            prefix.published_at_nanos,
+            prefix.available_through,
+        )
+    } else {
+        let prefix = storage::raw_prefix(db, &plan.definition, settings, &generation, window)?;
+        registry = prefix.schemas;
+        first_schema = Some(prefix.first_schema);
+        (
+            prefix.batches,
+            prefix.published_at,
+            prefix.published_at_nanos,
+            prefix.available_through,
+        )
+    };
+    let available_through = bound.map_or(available, |d| d.available_through);
     let to = Position {
         address: address.clone(),
         generation,
-        version: prefix.through,
+        version: batches.last().map_or(lower, |b| b.batch_id),
     };
+    let interval = Interval {
+        from,
+        to,
+        volume: None,
+        publications: vec![],
+        definition: None,
+        ancestors: vec![],
+        history: true,
+        breaking: batches.iter().any(|b| b.breaking),
+        // The pinned discovery time has second precision. A fractional
+        // publication in that second may still be in the future.
+        lag: time
+            .checked_sub(published_at)
+            .filter(|seconds| *seconds != 0 || nanos == 0),
+        batches,
+    };
+    if history.is_some() {
+        storage::check_shared_states(
+            db,
+            &plan.definition,
+            &settings.scope,
+            &interval,
+            available,
+            selected.is_some(),
+        )?;
+    }
     Ok(Raw {
-        interval: Interval {
-            from,
-            to,
-            volume: None,
-            publications: vec![],
-            definition: None,
-            ancestors: vec![],
-            history: true,
-            breaking: prefix.batches.iter().any(|b| b.breaking),
-            // The pinned discovery time has second precision. A fractional
-            // publication in that second may still be in the future.
-            lag: time
-                .checked_sub(prefix.published_at)
-                .filter(|seconds| *seconds != 0 || prefix.published_at_nanos == 0),
-            batches: prefix.batches,
-        },
+        interval,
         available_through,
-        registry: prefix.schemas,
-        first_schema: prefix.first_schema,
+        registry,
+        first_schema,
+        history,
     })
 }
 
@@ -359,7 +440,7 @@ pub(super) fn collect_applied_inputs(
         let saved: RefreshReceipt = serde_json::from_str(&json).map_err(|_| unavailable)?;
         if saved.publication != *position
             || saved.scope != r.scope
-            || saved.version != VERSION
+            || saved.validate_history_evidence().is_err()
             || saved.definition.target != target
             || position.address.table != table
         {

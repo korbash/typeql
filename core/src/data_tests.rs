@@ -22,6 +22,7 @@ pub(crate) mod equations;
 mod evidence;
 #[cfg(test)]
 pub(crate) mod failures;
+mod history;
 mod scoped;
 
 type Result<T> = std::result::Result<T, CoreError>;
@@ -828,6 +829,8 @@ fn table_tests(
     }
     if let Some(batch) = batch {
         crate::sql::data_tests::summaries(store, &relation, queries, batch)?;
+    } else {
+        history::list(store, &relation, tests)?;
     }
     Ok(())
 }

@@ -1,0 +1,209 @@
+//! The run log is append-only. A verification is the latest acknowledgement,
+//! but only a writing run can prove a particular publication.
+use super::*;
+use std::rc::Rc;
+
+pub(super) struct Run {
+    pub plan: RefreshPlan,
+    pub receipt: RefreshReceipt,
+    pub hash: String,
+    rev: u64,
+}
+
+impl Run {
+    pub(super) fn decode(
+        scope: &AccessScope,
+        database: &str,
+        row: &[Option<String>],
+    ) -> Result<Self> {
+        let [Some(rev), Some(target), Some(address), Some(generation), Some(version), Some(id), Some(plan), Some(receipt), Some(written), Some(hash)] =
+            row
+        else {
+            return Err("refresh: incomplete Snowflake run archive".into());
+        };
+        let plan: RefreshPlan = serde_json::from_str(plan)?;
+        let receipt: RefreshReceipt = serde_json::from_str(receipt)?;
+        let p = &receipt.publication;
+        if plan.plan_id != *id
+            || plan.request.dialect != "snowflake"
+            || plan.definition.target != *target
+            || receipt.scope != *scope
+            || SchemaProfile::Snowflake.resolved_key(&p.address, database) != *address
+            || p.generation != *generation
+            || p.version != version.parse::<u64>()?
+            || written
+                != if plan.action == Action::Verify {
+                    "0"
+                } else {
+                    "1"
+                }
+            || hash.len() != 64
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("refresh: inconsistent Snowflake run archive or scope".into());
+        }
+        receipt.validate_history_evidence()?;
+        plan.accept(&receipt)?;
+        Ok(Self {
+            plan,
+            receipt,
+            hash: hash.clone(),
+            rev: rev.parse()?,
+        })
+    }
+
+    pub fn bound(&self) -> &Discovery {
+        self.plan
+            .request
+            .discovery
+            .as_ref()
+            .expect("accepted run is bound")
+    }
+
+    pub fn proof(&self) -> AppliedInput {
+        let r = &self.receipt;
+        AppliedInput {
+            publication: r.publication.clone(),
+            definition: r.definition.clone(),
+            positions: r.positions.clone(),
+            read_equations: r.read_equations.clone(),
+            order_independent: r.order_independent,
+        }
+    }
+}
+
+fn runs(db: &Db, predicate: &str) -> Result<Vec<Run>> {
+    db.query(&format!(
+        "SELECT REV, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
+                WRITTEN::INTEGER, STATE_HASH
+         FROM _TQ_RUNS WHERE {predicate} ORDER BY REV"
+    ))?
+    .iter()
+    .map(|row| Run::decode(&db.scope, &db.database, row))
+    .collect()
+}
+
+pub(in super::super) fn replay(
+    db: &Db,
+    lookup: &RecoveryRequest,
+) -> Result<Option<(RefreshPlan, RefreshReceipt)>> {
+    if lookup.dialect != "snowflake" || db.scope != lookup.scope {
+        return Err("refresh: wrong recovery dialect or scope".into());
+    }
+    let mut found = runs(db, &format!("PLAN_ID = {}", lit(&lookup.plan_id)))?;
+    let Some(run) = found.pop() else {
+        return Ok(None);
+    };
+    if !found.is_empty() {
+        return Err("refresh: ambiguous archived plan ID".into());
+    }
+    lookup.accept(&run.plan, &run.receipt)?;
+    Ok(Some((run.plan, run.receipt)))
+}
+
+fn exact(db: &Db, p: &Position) -> Result<Run> {
+    let mut found = runs(
+        db,
+        &format!(
+            "WRITTEN AND ADDRESS = {} AND GENERATION = {} AND VERSION = {}",
+            lit(&key(db, &p.address)),
+            lit(&p.generation),
+            p.version,
+        ),
+    )?;
+    let run = found
+        .pop()
+        .ok_or("refresh: missing archived input publication")?;
+    if !found.is_empty() || run.receipt.publication != *p || run.plan.action == Action::Verify {
+        return Err("refresh: conflicting archived input publication".into());
+    }
+    Ok(run)
+}
+
+pub(in super::super) fn prior_input(db: &Db, position: &Position) -> Result<Definition> {
+    Ok(exact(db, position)?.receipt.definition)
+}
+
+pub(super) struct Archive {
+    pub head: Rc<Run>,
+    pub writes: Vec<Rc<Run>>,
+}
+
+impl Archive {
+    pub fn read(db: &Db, address: &Address, target: Option<&str>) -> Result<Option<Self>> {
+        let mut predicate = format!("ADDRESS = {}", lit(&key(db, address)));
+        if let Some(name) = target {
+            predicate.push_str(&format!(" OR TARGET = {}", lit(name)));
+        }
+        let mut previous: Option<Rc<Run>> = None;
+        let mut writes = Vec::new();
+        let mut positions = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for run in runs(db, &predicate)?.into_iter().map(Rc::new) {
+            let receipt = &run.receipt;
+            if receipt.definition.address != *address
+                || target.is_some_and(|t| t != receipt.definition.target)
+                || run.bound().previous.as_ref() != previous.as_ref().map(|r| &r.receipt)
+                || previous.as_ref().is_some_and(|r| r.rev >= run.rev)
+                || !ids.insert(run.plan.plan_id.clone())
+                || (run.plan.action != Action::Verify
+                    && !positions.insert(receipt.publication.clone()))
+            {
+                return Err("refresh: moved target, duplicate or broken publication chain".into());
+            }
+            if run.plan.action != Action::Verify {
+                writes.push(run.clone());
+            }
+            previous = Some(run);
+        }
+        let Some(head) = previous else {
+            return Ok(None);
+        };
+        let written = writes.last().ok_or("refresh: missing writing run")?;
+        if head.proof() != written.proof() || head.hash != written.hash {
+            return Err("refresh: verification changed its publication".into());
+        }
+        Ok(Some(Self { head, writes }))
+    }
+
+    /// The driving plan already lists the exact (possibly lagging) managed
+    /// ancestors. Re-read each writing run, never substitute its current head.
+    pub fn proofs(&self, db: &Db, evidence: &mut BTreeMap<Position, AppliedInput>) -> Result<()> {
+        let root = self.writes.last().expect("verified archive");
+        for expected in root.bound().intervals.iter().flat_map(|i| &i.publications) {
+            let p = &expected.publication;
+            if !evidence.contains_key(p) {
+                evidence.insert(p.clone(), exact(db, p)?.proof());
+            }
+            if &evidence[p] != expected {
+                return Err("refresh: input evidence differs from its writing run".into());
+            }
+        }
+        let proof = root.proof();
+        if evidence
+            .insert(proof.publication.clone(), proof.clone())
+            .is_some_and(|old| old != proof)
+        {
+            return Err("refresh: conflicting root publication".into());
+        }
+        Ok(())
+    }
+
+    pub fn batches(&self, input: &Address) -> Result<BTreeMap<u64, Batch>> {
+        let mut batches = BTreeMap::new();
+        for run in &self.writes {
+            if run.plan.definition.input.as_ref() != Some(input) {
+                continue;
+            }
+            for b in run.bound().intervals.iter().flat_map(|i| &i.batches) {
+                if batches
+                    .insert(b.batch_id, b.clone())
+                    .is_some_and(|old| old != *b)
+                {
+                    return Err("refresh: incompatible archived delivery".into());
+                }
+            }
+        }
+        Ok(batches)
+    }
+}

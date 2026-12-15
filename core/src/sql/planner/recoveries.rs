@@ -213,12 +213,13 @@ impl QueryRecoveries {
         // Its logical computation is still an alternative.
         let compute = if let Some((_, record)) = eligible.first() {
             let target = record.target.cell(store)?;
-            crate::semantic_plan::source::for_cell(&target, &mut store.fetch())?
-                .nominal_domain()
-                .is_none_or(|domain| {
-                    use crate::semantic_plan::{identity::BuiltinKind, Type};
-                    *domain == Type::builtin(BuiltinKind::Unit)
-                })
+            super::history::can_compute(target, &mut store.fetch())?
+                || crate::semantic_plan::source::for_cell(&target, &mut store.fetch())?
+                    .nominal_domain()
+                    .is_none_or(|domain| {
+                        use crate::semantic_plan::{identity::BuiltinKind, Type};
+                        *domain == Type::builtin(BuiltinKind::Unit)
+                    })
         } else {
             false
         };

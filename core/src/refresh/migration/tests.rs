@@ -1,3 +1,4 @@
+mod revisioned;
 use super::*;
 use typeql_protocol::refresh::{
     AccessScope, Batch, Capabilities, Counters, Interval, Position, RefreshSemantics, Slot, VERSION,
@@ -31,6 +32,7 @@ fn target() -> Definition {
     Definition {
         target: "dwh.TOTALS".into(),
         fact: None,
+        history: None,
         refresh_semantics: None,
         catalogs: Default::default(),
         address: address("TOTALS"),
@@ -129,6 +131,7 @@ fn applied(old: &Definition) -> Discovery {
     Discovery {
         version: VERSION,
         schemas: None,
+        history: None,
         available_through: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
@@ -141,6 +144,7 @@ fn applied(old: &Definition) -> Discovery {
         },
         now: 4601,
         previous: Some(RefreshReceipt {
+            history: None,
             version: VERSION,
             plan_id: "applied".into(),
             scope,

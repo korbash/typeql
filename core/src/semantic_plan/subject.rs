@@ -436,7 +436,10 @@ fn term_node(
     depth: usize,
 ) -> Result<Term> {
     let formula = &entry.formula;
-    if matches!(formula.operation, Operation::SourceField { .. }) {
+    if matches!(
+        formula.operation,
+        Operation::SourceField { .. } | Operation::HistoryProjection(_)
+    ) {
         return Ok(Term::Leaf(*cell));
     }
     let inputs = cells(formula);

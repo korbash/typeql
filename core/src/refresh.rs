@@ -2,10 +2,12 @@
 //! execution state belong to the semantic model.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-pub use typeql_protocol::refresh::{Address, SchemaPolicy};
+pub use typeql_protocol::refresh::{Address, HistoryContract, SchemaPolicy};
 
 pub mod migration;
 mod plan;
+pub(crate) use plan::history_definition;
+pub(crate) mod states;
 pub mod transitions;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -76,6 +76,10 @@ sha2 = "0.10"
 name = "typeql-lsp"
 path = "src/main.rs"
 
+[[bin]]
+name = "typeql-refresh-snowflake"
+path = "src/bin/typeql-refresh-snowflake.rs"
+
 [features]
 sql-check = ["dep:rusqlite", "dep:sqlparser"]
 

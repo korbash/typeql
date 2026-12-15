@@ -1,6 +1,7 @@
 use super::*;
 
 mod approvals;
+mod states;
 
 // Exercise the real two-process boundary (a new SQLite connection per call).
 // SQL here is a small independent fixture for the transport of typed patches.
@@ -82,6 +83,7 @@ impl Fixture {
                 on_schema_change: SchemaPolicy::Compatible,
                 refresh_semantics: None,
                 fact: None,
+                history: None,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
                 fixed_key_role: None,
@@ -100,6 +102,7 @@ impl Fixture {
             action: Action::Ingest,
             read_strategy: ReadStrategy::Automatic,
             input_issue: None,
+            potential_aliases: vec![],
             schema_changes: vec![],
             reads: vec![input],
             check_reads: vec![],
@@ -206,6 +209,14 @@ fn crash_replay_and_timestamp_preservation() -> Result<()> {
         scope: offline.scope.clone(),
         dialect: "sqlite".into(),
     };
+    assert_eq!(
+        AdapterResponse::Recovered {
+            plan: Box::new(first.clone()),
+            receipt: r.clone()
+        },
+        offline.run(AdapterRequest::Recover(lookup.clone()))?
+    );
+    lookup.version = HISTORY_VERSION;
     assert_eq!(
         AdapterResponse::Recovered {
             plan: Box::new(first.clone()),

@@ -210,6 +210,7 @@ pub(crate) fn compile(
 mod tests {
     use super::*;
     use crate::sql::relation::{JoinClause, Lookup};
+    use typeql_protocol::refresh::SchemaProfile;
 
     #[test]
     fn one_address_does_not_prove_a_direct_read() {
@@ -243,7 +244,7 @@ mod tests {
             let tables = reference_scans(
                 &[],
                 &Query::union(vec![measures.query(), extra.query()], true),
-                &ReadConstraint::Excluding("db.summary".into()),
+                &ReadConstraint::Excluding("db.summary".into(), SchemaProfile::Snowflake),
             )
             .unwrap();
             assert_eq!(
@@ -277,7 +278,7 @@ mod tests {
             let result = reference_scans(
                 &[("decoded".into(), hidden)],
                 &output.query(),
-                &ReadConstraint::Excluding("db.summary".into()),
+                &ReadConstraint::Excluding("db.summary".into(), SchemaProfile::Sqlite),
             );
             assert!(matches!(result, Err(CoreError::UnavailableReference(_))));
         });

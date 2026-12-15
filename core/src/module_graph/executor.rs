@@ -7,10 +7,54 @@ use crate::storage::DiagnosticSubject;
 fn reselect(
     evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
     formula: &CellFormula,
-    mut names: impl crate::semantic_plan::evaluation::ReadNames,
+    mut names: impl crate::semantic_plan::evaluation::ReadNames + Copy,
     mut fetch: impl crate::storage::ReadCells,
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
+
+    if matches!(formula.operation, Operation::SourceField { .. }) {
+        let marker = match formula.inputs.last() {
+            Some(CellInput::Name(key)) => Some(key.clone()),
+            _ => None,
+        };
+        let target = formula.source_declared_type().ok_or("missing field type")?;
+        if let Some((key, wrapper)) = Graph::field_reference(target, marker.clone(), &mut fetch)? {
+            let mut selected = formula.clone();
+            if let Some(cell) = Graph::history_identity_type(&key, &mut names, &mut fetch)? {
+                selected.inputs[1] = CellInput::Cell(Graph::wrap_field_type(cell, wrapper)?);
+                if marker.is_none() {
+                    selected.inputs.push(CellInput::Name(key));
+                }
+            } else if marker.is_some() {
+                selected.inputs.pop();
+                let lookup = CellFormula {
+                    operation: Operation::NamedValue {
+                        key: key.clone(),
+                        condition: None,
+                    },
+                    inputs: vec![CellInput::Name(key)],
+                };
+                let lookup = evaluator
+                    .select_decision(
+                        &lookup,
+                        names,
+                        &mut fetch as &mut dyn crate::storage::ReadCells,
+                    )?
+                    .formula;
+                let named = complete_with(lookup, Some(evaluator))?;
+                selected.inputs[1] = CellInput::Cell(Graph::wrap_field_type(named, wrapper)?);
+            }
+            // The receiver may also have changed. Recompute the declaration
+            // domain just as for every other source field.
+            return Ok(evaluator.select_decision(&selected, names, fetch)?.formula);
+        }
+    }
+
+    if matches!(formula.operation, Operation::OneOf | Operation::History) {
+        let mut selected = formula.clone();
+        Graph::select_history_schema(&mut selected, &mut fetch)?;
+        return Ok(selected);
+    }
 
     if let (
         Operation::ImplementationWriter(binding),
@@ -153,57 +197,73 @@ impl Graph {
                 }
             }
             let mut case_repairs = Vec::new();
-            let wave = crate::semantic_plan::Type::with_proof_memo(|| c.store.cell_substitute(
-                BTreeMap::new(),
-                &changed,
-                |formula, wave| {
-                    let names = c.store.names();
-                    if let Some(wave) = wave {
-                        // Cached visits describe the stored graph. Selection
-                        // against the in-flight substitutions needs fresh visits.
-                        reselect(&mut cell_evaluator()?, formula, names, wave.view(&c.store))
-                    } else {
-                        reselect(&mut evaluator.borrow_mut(), formula, names, c.store.fetch())
-                    }
-                },
-                |mut formula, previous| {
-                    if let Operation::ImplementationRecovery { binding, recovery } =
-                        &formula.operation
-                    {
-                        self.affected_recoveries.insert(recovery.name(binding));
-                    }
-                    let repairs = if matches!(formula.operation, Operation::Case) {
-                        Self::scope_case_values(&mut formula.inputs, None)?
-                    } else {
-                        BTreeSet::new()
-                    };
-                    let id = complete_with(formula, Some(&mut evaluator.borrow_mut()))?;
-                    if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
-                        if matches!(c.store.require_cell(&id)?.result.value, crate::semantic_plan::values::Value::Error(_)) {
-                            return Ok(id);
+            let wave = crate::semantic_plan::Type::with_proof_memo(|| {
+                c.store.cell_substitute(
+                    BTreeMap::new(),
+                    &changed,
+                    |formula, wave| {
+                        let names = c.store.names();
+                        if let Some(wave) = wave {
+                            // Cached visits describe the stored graph. Selection
+                            // against the in-flight substitutions needs fresh visits.
+                            reselect(&mut cell_evaluator()?, formula, names, wave.view(&c.store))
+                        } else {
+                            reselect(&mut evaluator.borrow_mut(), formula, names, c.store.fetch())
                         }
-                        // The case and the branch diagnostics share an owner
-                        // even when a qualified lookup has no FileScope input.
-                        let mut paths = BTreeSet::new();
-                        for user in c.store.cell_users(previous)? {
-                            let crate::storage::CellUser::Name { key, .. } = user else {
-                                continue;
-                            };
-                            if let Some(binding) = c.store.cell_get_name(&key)?
-                                .filter(|binding| binding.cell == *previous)
-                            {
-                                if let Some(site) = binding.metadata.diagnostic() {
-                                    paths.insert(c.store.canonical_file_path(&site.location.path));
+                    },
+                    |mut formula, previous| {
+                        if matches!(formula.operation, Operation::PreparedFields(_)) {
+                            Self::refresh_history_descriptor(&mut formula)?;
+                        }
+                        if let Operation::ImplementationRecovery { binding, recovery } =
+                            &formula.operation
+                        {
+                            self.affected_recoveries.insert(recovery.name(binding));
+                        }
+                        let repairs = if matches!(formula.operation, Operation::Case) {
+                            Self::scope_case_values(&mut formula.inputs, None)?
+                        } else {
+                            BTreeSet::new()
+                        };
+                        let history = matches!(formula.operation, Operation::History);
+                        let id = complete_with(formula, Some(&mut evaluator.borrow_mut()))?;
+                        if history && self.error_message(&id)?.is_none() {
+                            Self::history_projections(id)?;
+                        }
+                        if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
+                            if matches!(
+                                c.store.require_cell(&id)?.result.value,
+                                crate::semantic_plan::values::Value::Error(_)
+                            ) {
+                                return Ok(id);
+                            }
+                            // The case and the branch diagnostics share an owner
+                            // even when a qualified lookup has no FileScope input.
+                            let mut paths = BTreeSet::new();
+                            for user in c.store.cell_users(previous)? {
+                                let crate::storage::CellUser::Name { key, .. } = user else {
+                                    continue;
+                                };
+                                if let Some(binding) = c
+                                    .store
+                                    .cell_get_name(&key)?
+                                    .filter(|binding| binding.cell == *previous)
+                                {
+                                    if let Some(site) = binding.metadata.diagnostic() {
+                                        paths.insert(
+                                            c.store.canonical_file_path(&site.location.path),
+                                        );
+                                    }
                                 }
                             }
+                            if !paths.is_empty() {
+                                case_repairs.push((id, repairs, paths));
+                            }
                         }
-                        if !paths.is_empty() {
-                            case_repairs.push((id, repairs, paths));
-                        }
-                    }
-                    Ok(id)
-                },
-            ))?;
+                        Ok(id)
+                    },
+                )
+            })?;
             if !case_repairs.is_empty() {
                 let mut repaired = BTreeMap::<CellId, BTreeSet<String>>::new();
                 for (case, repairs, paths) in case_repairs {

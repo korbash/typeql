@@ -140,6 +140,7 @@ fn main() {
     }
     if matches!(&arguments[1..], [cmd, flag] if cmd == "refresh" && flag == "--help") {
         println!("{}", typeql_lsp::cli::REFRESH_USAGE);
+        println!("  --dialect  Use sqlite (default) or snowflake for planning, execution and verification.");
         println!("  --plan     Show a JSON plan without writing. Add --run and --scope to discover input versions.");
         println!("  --run      Start the consumer adapter. Apply the plan unless a read-only mode is selected.");
         println!(

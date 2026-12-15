@@ -70,6 +70,10 @@ impl Graph {
             return Err("image requires a scalar metric".into());
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        if crate::context::with(|c| crate::history::domain(image, &mut c.store.fetch()))?.is_some()
+        {
+            return self.prepare_history_image(site, image, names);
+        }
         let fields = dtype.product_layout(&null)?;
         let paths = match (names, fields.as_deref()) {
             (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") =>
@@ -299,7 +303,7 @@ impl Graph {
     }
 }
 
-fn descriptor(domain: CellId, mut fields: Vec<(String, CellId)>) -> CellFormula {
+pub(super) fn descriptor(domain: CellId, mut fields: Vec<(String, CellId)>) -> CellFormula {
     fields.sort_by(|(a, _), (b, _)| a.cmp(b));
     CellFormula {
         operation: Operation::PreparedFields(fields.iter().map(|(name, _)| name.clone()).collect()),
