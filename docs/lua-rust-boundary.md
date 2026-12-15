@@ -6,7 +6,7 @@ Lua sends the predicate in `D:declare("f", T, {when = P})` as an input.
 Rust uses it to infer the property's type on each receiver while retaining
 the original name and declaration domain ([semantics §2.4](semantics.md#24-условное-базовое-свойство)).
 
-This guide maps [architecture §§4–7](architecture.md) to the implementation.
+This guide maps [architecture §§4–7](architecture.md#4-lua-и-граница-с-rust) to the implementation.
 The [architecture review](architecture-review-plan.md) tracks checks for the
 invariants below.
 
@@ -34,11 +34,14 @@ invariants below.
 ## What crosses the boundary
 
 Each [saved module](../lua/typeql/lsp/session.lua) runs in its own
-[environment](../lua/typeql/lsp/sandbox.lua) with global `tq`. Ordinary Lua
+[environment](../lua/typeql/lsp/sandbox.lua) with global `tq` and private
+copies of the allowed standard library tables. Model code has no `require`,
+`io` or `os`. Its inputs are the saved sources. Ordinary Lua
 values can drive loops and branches. Metric values, inferred types and
 semantic checks stay symbolic. Express dependent choices with TypeQL
 `case` or `choose`. Using symbolic objects in Lua conditions, logical
-operations or loop controls violates [semantics §3.3](semantics.md).
+operations or loop controls violates
+[semantics §3.3](semantics.md#33-условия-typeql-и-выполнение-lua).
 Automatic diagnosis of these uses is deferred.
 
 | Lua adapter | Information sent to Rust | Rust responsibility |
@@ -48,12 +51,19 @@ Automatic diagnosis of these uses is deferred.
 | [Exported functions](../lua/typeql/runtime/definitions.lua) | Callable descriptors, reads, calls, arguments and results | Track execution dependencies and validate reuse of [whole-call outputs](../core/src/storage/calls.rs). |
 | [Tables](../lua/typeql/table.lua) | Row declarations, binding equations and publication requests | Check [physical contracts](../core/src/cell_evaluation/contracts.rs) against completed logical results. Planning selects an implementation at query time. |
 
-Model files have no `require`. A provider publishes a Lua function in a
-namespace. A consumer can get the namespace with `tq.use`. Importing it
-changes metric visibility. Reading or calling the exported function creates
-an execution dependency on its provider. If a function is unavailable, the
-builder can defer the caller until the provider is available. See
-[architecture §4.3](architecture.md) for missing exports and cycles.
+A provider publishes a Lua function in a namespace. A consumer can get
+the namespace explicitly with `tq.namespace` or import metrics with a
+top-level `tq.use`. Creating a namespace, publishing an object or calling
+`tq.set_default_namespace` leaves metric visibility unchanged. The import
+options affect metric names only. For example, a prefix leaves the name
+of an exported function intact.
+
+An import by itself creates no execution dependency. Reading or calling
+an exported function creates one on its provider. If the function is
+unavailable, the builder can defer the caller until the provider is
+available. See [architecture §4.3](architecture.md#43-модули-и-вызовы-между-модулями)
+for missing exports and cycles. See [Lua values](lua-values.md) for the
+distinction between an omitted field and an explicit null argument.
 
 ### Reusing exported calls
 
@@ -103,6 +113,19 @@ iterators implemented in C have no such guarantee.
   logical identity. [SQL generation](sql-generation.md) describes the
   direction of these dependencies. M1–M3 remain the default. Row-cost
   search requires [explicit selection](data-validation.md).
+
+### Model revisions and source revisions
+
+A model revision identifies a published graph built from saved code.
+In the [target contract for primary facts](fact-contracts.md), a source
+revision orders states of one key. A late delivery can add a state to
+`history.User` without changing `shop.User`. The identity set
+`identity.User` includes keys whose latest state is `Deleted`.
+
+The history contract and `:current()` are planned. The user declares
+the history branches and references in Lua. Selecting the latest state
+and inferring its live fields belong to TypeQL. A Lua module never reads
+batches to decide which fields to declare.
 
 ## Navigation
 
