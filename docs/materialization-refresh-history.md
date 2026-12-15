@@ -86,8 +86,8 @@ local states = H:materialized_as {
     database = "dwh", table = "DEAL_HISTORY",
     changes = {input = {database = "raw", table = "DEALS"}},
 }
-states.ID = H.id
-states.REV = H.revision
+states.id = H.id
+states.revision = H.revision
 states.VERSION = H.version
 states.GENERATION = H.batch.generation
 states.BATCH_ID = H.batch.id
@@ -119,13 +119,16 @@ jq -e '.plan.request.discovery == null and .receipt == null' static.json
 
 Без исполнителя `--plan` работает с сохранённой моделью. Границы поставок
 пока неизвестны. В модели нет номера батча у текущей сделки. Первая
-поставка определяется отдельно для каждой пары `(ID, REV)`.
+поставка определяется отдельно для каждой пары `(id, revision)`.
 
 ## Форматы и первый снимок
 
 Входные таблицы отличаются набором обязательных колонок. Общие роли
-`_batch_id` и `REV` читаются по имени. В `columns` помещаем только
-отображение ключа и полей ветви. Для `Deleted` достаточно ключа.
+`_batch_id` и `revision` читаются по имени. В `columns` помещаем
+тождественное отображение `"id":"id"` и поля ветви. Для `Deleted`
+достаточно этого отображения. Физические колонки `id` и `revision`
+с таким же регистром обязательны также в `DEAL_HISTORY`. У `KNOWN_DEALS`
+и `DEALS` остаётся собственный ключ `ID`.
 Описание `layout` снимаем один раз при регистрации [формата](materialization-refresh.md#формат-и-порядок).
 
 ```sh
@@ -138,18 +141,18 @@ CREATE TABLE BATCHES(
     kind TEXT, breaking INTEGER, published_at INTEGER, parts TEXT,
     rows INTEGER, content_hash TEXT, PRIMARY KEY(source, batch_id, version));
 CREATE TABLE DEALS_V1(
-    _batch_id INTEGER NOT NULL, ID INTEGER NOT NULL, REV INTEGER NOT NULL,
+    _batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
     AMOUNT INTEGER NOT NULL);
 CREATE TABLE DEALS_V2(
-    _batch_id INTEGER NOT NULL, ID INTEGER NOT NULL, REV INTEGER NOT NULL,
+    _batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
     AMOUNT INTEGER NOT NULL, DISCOUNT INTEGER NOT NULL);
 CREATE TABLE DEALS_DELETED(
-    _batch_id INTEGER NOT NULL, ID INTEGER NOT NULL, REV INTEGER NOT NULL);
+    _batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL);
 
 WITH formats(num, tag, physical, fields) AS (VALUES
-    (11, 1, 'DEALS_V1', '{"ID":"ID","AMOUNT":"AMOUNT"}'),
-    (12, 2, 'DEALS_V2', '{"ID":"ID","AMOUNT":"AMOUNT","DISCOUNT":"DISCOUNT"}'),
-    (40, 0, 'DEALS_DELETED', '{"ID":"ID"}')
+    (11, 1, 'DEALS_V1', '{"id":"id","AMOUNT":"AMOUNT"}'),
+    (12, 2, 'DEALS_V2', '{"id":"id","AMOUNT":"AMOUNT","DISCOUNT":"DISCOUNT"}'),
+    (40, 0, 'DEALS_DELETED', '{"id":"id"}')
 )
 INSERT INTO SCHEMAS
 SELECT 'raw.DEALS', num, tag, physical,
@@ -163,7 +166,7 @@ SQL
 В каждой части примера ноль или одна строка из целых чисел.
 Для [расчёта `content_hash`](materialization-refresh.md#хэш-строк-батча)
 передаём значения в порядке сортировки имён колонок по байтам.
-У V1 это `AMOUNT, ID, REV, _batch_id`. Для каждой ячейки хэшируем
+У V1 это `AMOUNT, _batch_id, id, revision`. Для каждой ячейки хэшируем
 десятичную запись числа, затем префикс `INTEGER:` вместе с полученным
 отпечатком. Все отпечатки передаём шестнадцатеричным текстом без
 перевода строки. Три последних вызова `sha256_hex` дают отпечатки
@@ -187,8 +190,8 @@ part_hash() {
 }
 
 empty=$(part_hash)
-first=$(part_hash 100 17 10 1)
-test "$first" = 602764a899a2fd6ba18289ebabcb4d7f506762a73913389dccc233ca3ceaef62
+first=$(part_hash 100 1 17 10)
+test "$first" = c0ebf890ac045574dd9ccb03ffebf26a785689e3020a70cd4e628664c9a17619
 sqlite3 -bail raw.db <<SQL
 BEGIN;
 INSERT INTO DEALS_V1 VALUES (1,17,10,100);
@@ -220,25 +223,25 @@ jq -e '.plan.request.discovery != null and .receipt == null' preview.json
 ```sh
 cat > expected.sql <<'SQL'
 CREATE TEMP VIEW states AS
-WITH incoming(id, rev, version, amount, discount, batch) AS (
-    SELECT ID, REV, 1, AMOUNT, NULL, _batch_id FROM DEALS_V1
-    UNION ALL SELECT ID, REV, 2, AMOUNT, DISCOUNT, _batch_id FROM DEALS_V2
-    UNION ALL SELECT ID, REV, NULL, NULL, NULL, _batch_id FROM DEALS_DELETED
+WITH incoming(id, revision, version, amount, discount, batch) AS (
+    SELECT id, revision, 1, AMOUNT, NULL, _batch_id FROM DEALS_V1
+    UNION ALL SELECT id, revision, 2, AMOUNT, DISCOUNT, _batch_id FROM DEALS_V2
+    UNION ALL SELECT id, revision, NULL, NULL, NULL, _batch_id FROM DEALS_DELETED
 )
-SELECT id, rev, version, amount, discount, min(batch) AS first_batch
-FROM incoming GROUP BY id, rev, version, amount, discount;
+SELECT id, revision, version, amount, discount, min(batch) AS first_batch
+FROM incoming GROUP BY id, revision, version, amount, discount;
 
-SELECT 'history', * FROM states ORDER BY id, rev;
+SELECT 'history', * FROM states ORDER BY id, revision;
 SELECT DISTINCT 'identity', id FROM states ORDER BY id;
-WITH latest AS (SELECT id, max(rev) AS rev FROM states GROUP BY id)
+WITH latest AS (SELECT id, max(revision) AS revision FROM states GROUP BY id)
 SELECT 'shop', id, version, amount, discount
-FROM states JOIN latest USING (id, rev)
+FROM states JOIN latest USING (id, revision)
 WHERE version IS NOT NULL ORDER BY id;
 SQL
 
 cat > actual.sql <<'SQL'
-SELECT 'history', ID, REV, VERSION, AMOUNT, DISCOUNT, BATCH_ID
-FROM DEAL_HISTORY ORDER BY ID, REV;
+SELECT 'history', id, revision, VERSION, AMOUNT, DISCOUNT, BATCH_ID
+FROM DEAL_HISTORY ORDER BY id, revision;
 SELECT 'identity', ID FROM KNOWN_DEALS ORDER BY ID;
 SELECT 'shop', ID, VERSION, AMOUNT, DISCOUNT FROM DEALS ORDER BY ID;
 SQL
@@ -271,18 +274,18 @@ shop|17|1|100|NULL
 
 Каждая следующая поставка состоит из одной части. Запишем новую
 строку и манифест вместе. У V2 порядок колонок для хэша начинается
-с `AMOUNT, DISCOUNT`. У удаления остаются только `ID, REV, _batch_id`.
+с `AMOUNT, DISCOUNT`. У удаления остаются только `_batch_id, id, revision`.
 
 ```sh
 deliver_delta() {
-    local batch=$1 version=$2 rev=$3 row digest
+    local batch=$1 version=$2 revision=$3 row digest
     case "$version" in
-        0) row="DEALS_DELETED VALUES ($batch,17,$rev)"
-           digest=$(part_hash 17 "$rev" "$batch") ;;
-        1) row="DEALS_V1 VALUES ($batch,17,$rev,100)"
-           digest=$(part_hash 100 17 "$rev" "$batch") ;;
-        2) row="DEALS_V2 VALUES ($batch,17,$rev,100,$4)"
-           digest=$(part_hash 100 "$4" 17 "$rev" "$batch") ;;
+        0) row="DEALS_DELETED VALUES ($batch,17,$revision)"
+           digest=$(part_hash "$batch" 17 "$revision") ;;
+        1) row="DEALS_V1 VALUES ($batch,17,$revision,100)"
+           digest=$(part_hash 100 "$batch" 17 "$revision") ;;
+        2) row="DEALS_V2 VALUES ($batch,17,$revision,100,$4)"
+           digest=$(part_hash 100 "$4" "$batch" 17 "$revision") ;;
         *) return 1 ;;
     esac
     sqlite3 -bail raw.db <<SQL

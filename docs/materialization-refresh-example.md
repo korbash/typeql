@@ -62,7 +62,7 @@
 
 `history` объединяет проекции трёх ветвей на нужные для отчёта поля.
 Предполагаем, что при приёме уже проверены ссылки, типы и однозначность
-состояния для пары `(id, rev)`. Каждая пара хранится один раз. `batch_id`
+состояния для пары `(id, revision)`. Каждая пара хранится один раз. `batch_id`
 обозначает первую поставку состояния.
 
 Для каждого среза `latest` выбирает максимальную ревизию по всем ветвям.
@@ -73,7 +73,7 @@
 
 ```sql
 WITH
-v1(batch_id, id, rev, buyer_id, amount, status) AS (
+v1(batch_id, id, revision, buyer_id, amount, status) AS (
   VALUES (1,17,1,7,100,'pending'), (1,18,1,7,40,'paid'),
          (1,19,1,8,50,'paid'), (1,20,1,9,60,'paid'),
          (1,21,1,10,5,'cancelled'), (1,22,1,11,20,'paid'),
@@ -82,26 +82,26 @@ v1(batch_id, id, rev, buyer_id, amount, status) AS (
          (2,20,2,9,70,'paid'), (2,21,2,10,9,'cancelled'),
          (2,22,2,11,30,'paid'), (2,23,2,11,30,'paid')
 ),
-v2(batch_id, id, rev, buyer_id, amount, status) AS (
+v2(batch_id, id, revision, buyer_id, amount, status) AS (
   VALUES (2,24,1,12,NULL,'paid')
 ),
-deleted(batch_id, id, rev) AS (SELECT NULL, NULL, NULL WHERE 0),
-history(batch_id, id, rev, branch, buyer_id, amount, status) AS (
-  SELECT batch_id, id, rev, 'V1', buyer_id, amount, status FROM v1
+deleted(batch_id, id, revision) AS (SELECT NULL, NULL, NULL WHERE 0),
+history(batch_id, id, revision, branch, buyer_id, amount, status) AS (
+  SELECT batch_id, id, revision, 'V1', buyer_id, amount, status FROM v1
   UNION ALL
-  SELECT batch_id, id, rev, 'V2', buyer_id, amount, status FROM v2
+  SELECT batch_id, id, revision, 'V2', buyer_id, amount, status FROM v2
   UNION ALL
-  SELECT batch_id, id, rev, 'Deleted', NULL, NULL, NULL FROM deleted
+  SELECT batch_id, id, revision, 'Deleted', NULL, NULL, NULL FROM deleted
 ),
 cuts(cut) AS (VALUES (1), (2)),
 latest AS (
-  SELECT c.cut, h.id, MAX(h.rev) AS rev
+  SELECT c.cut, h.id, MAX(h.revision) AS revision
   FROM cuts c JOIN history h ON h.batch_id <= c.cut
   GROUP BY c.cut, h.id
 ),
 live AS (
   SELECT l.cut, h.id, h.buyer_id, h.amount, h.status
-  FROM latest l JOIN history h ON h.id = l.id AND h.rev = l.rev
+  FROM latest l JOIN history h ON h.id = l.id AND h.revision = l.revision
   WHERE h.branch <> 'Deleted'
 ),
 old_deals AS (SELECT * FROM live WHERE cut = 1),
@@ -216,7 +216,7 @@ update|12|NULL|NULL|NULL|1
 
 ## Следующая поставка исправляет покупателя
 
-Пришла новая ревизия сделки 17 в V1 с `REV = 3`. Покупатель изменился
+Пришла новая ревизия сделки 17 в V1 с `revision = 3`. Покупатель изменился
 с 7 на 9. Оба ключа принадлежат `identity.User`. Изменение ссылки обычной
 новой ревизией затрагивает прежнюю и новую группы.
 

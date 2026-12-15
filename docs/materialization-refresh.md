@@ -48,14 +48,17 @@
 
 ### Источник
 
-Два блока `lua target` в этом разделе образуют один файл. Пример использует
+Входные таблицы всех версий, включая `Deleted`, и сами таблицы истории
+обязательно содержат `id` и `revision` с точным регистром, обе без NULL.
+У производных срезов и агрегатов сохраняются их собственные ключи.
+Два блока `lua history` в этом разделе образуют один файл. Пример использует
 те же пространства имён, что и [контракт фактов](fact-contracts.md#три-пространства-имён).
 Добавлено `dwh` для физических таблиц. Это соглашение, имена можно менять.
 Для сверки [двух срезов](materialization-refresh-example.md) у V1 и V2
 одинаковые поля. В [примере со скидкой](fact-contracts.md#как-объявить-свойства)
 у живых вариантов разные схемы.
 
-```lua target
+```lua history
 local history = tq.namespace("history")
 local identity = tq.namespace("identity")
 local shop = tq.namespace("shop")
@@ -86,8 +89,8 @@ local users = U:materialized_as {
     database = "dwh", table = "USER_HISTORY",
     changes = {input = {database = "raw", table = "USERS"}},
 }
-users.ID = U.id
-users.REV = U.revision
+users.id = U.id
+users.revision = U.revision
 users.VERSION = U.version
 users.GENERATION = U.batch.generation
 users.BATCH_ID = U.batch.id
@@ -99,8 +102,8 @@ local states = H:materialized_as {
     database = "dwh", table = "DEAL_HISTORY",
     changes = {input = {database = "raw", table = "DEALS"}},
 }
-states.ID = H.id
-states.REV = H.revision
+states.id = H.id
+states.revision = H.revision
 states.VERSION = H.version
 states.GENERATION = H.batch.generation
 states.BATCH_ID = H.batch.id
@@ -124,13 +127,14 @@ dwh.DEALS = current
 
 `changes.input` задаёт очередь внешнего источника. У каждой полной
 истории один писатель. Обычный адрес `dwh.DEAL_HISTORY` перечисляет
-все принятые состояния, в том числе удалённые. Привязка `REV` определяет
-одинаковое имя сырой колонки на всех ветвях. `VERSION` заполняется из
+все принятые состояния, в том числе удалённые. Две прямые привязки
+`states.id = H.id` и `states.revision = H.revision` используют фиксированные
+физические имена на всех ветвях. `VERSION` заполняется из
 метки ветви, для `Deleted` в проекции это `NULL`. Ссылку на батч
 исполнитель восстанавливает из источника, поколения и номера первой
 принятой поставки. Реестр сохраняет время и остальные поля батча.
 
-У `history.Deal` ключ строки `(ID, REV)`, у `shop.Deal` — `ID`.
+У `history.Deal` ключ строки `(id, revision)`, у `shop.Deal` — `ID` в примере.
 Общий адрес истории может открывать объединение строгих разделов.
 `BUYER_ID` восстанавливает `identity.User` по всем принятым состояниям
 пользователя. Для создания ссылки не нужна материализация `shop.User`.
@@ -141,7 +145,7 @@ dwh.DEALS = current
 
 ### Производная таблица
 
-```lua target
+```lua history
 local Paid = Deal:filter(Deal.status:eq("paid"))
 local key = Paid.buyer.id
 local Buyers = key:image{"buyer_id"}
@@ -241,7 +245,7 @@ BATCHES(source, batch_id, version, schema_version, kind, breaking,
 | `rows`, `content_hash` | Число физических строк до свёртки и [хэш всех строк части](#хэш-строк-батча). Оба поля обязательны даже для пустой части |
 
 В каждой входной таблице есть служебная ссылка `_batch_id` на поставку,
-ключ факта и колонка ревизии из привязки истории. Остальные колонки определяет
+колонки `id NOT NULL` и `revision NOT NULL`. Остальные колонки определяет
 раскладка версии. У `Deleted` полезных полей нет. Нет `_op`, `_seq`,
 обязательного времени строки или пользовательской колонки с номером версии.
 Ревизия задаёт порядок только внутри ключа. Пропуски в её значениях допустимы.
@@ -250,9 +254,10 @@ BATCHES(source, batch_id, version, schema_version, kind, breaking,
 `layout` перечисляет все физические колонки, служебные и неиспользуемые
 включительно, с типом [профиля](../protocol/src/refresh/schema/profile.rs)
 и допустимостью `NULL`. `columns` сопоставляет ключ и поля варианта
-с именами входа, например `"ID":"DEAL_ID"`. Фиксированные роли ключа
-восстанавливаются по доказанному фильтру. Подстановка произвольных констант
-вместо обязательных колонок запрещена. Ревизия читается по имени из Lua.
+с именами входа. Для ключа обязательно тождественное отображение
+`"id":"id"`. Колонки `revision` и `_batch_id` читаются по точным именам.
+Переименовать `id` и `revision` в `columns` нельзя. Для нагрузки, например,
+допустимо `"AMOUNT":"PRICE"`. Подстановка констант вместо колонок запрещена.
 Технические колонки нельзя выдавать за поля нагрузки. Проверить коллизии
 имён по профилю, отсутствие потерь при преобразовании, обязательность и
 точность ключей, ревизий, ссылок и значений. Текстовая сериализация метаданных
@@ -272,9 +277,9 @@ BATCHES(source, batch_id, version, schema_version, kind, breaking,
 | 2 | delta | [0,2] | 2 | 12 | DEALS_V2 | 1 |
 
 ```text
-DEALS_V1       (_batch_id, ID, REV, BUYER_ID, AMOUNT)           (1, 17, 10, 7, 100)
-DEALS_V2       (_batch_id, ID, REV, BUYER_ID, AMOUNT, DISCOUNT) (2, 17, 15, 7, 100, 5)
-DEALS_DELETED  (_batch_id, ID, REV)                             (2, 17, 20)
+DEALS_V1       (_batch_id, id, revision, BUYER_ID, AMOUNT)           (1, 17, 10, 7, 100)
+DEALS_V2       (_batch_id, id, revision, BUYER_ID, AMOUNT, DISCOUNT) (2, 17, 15, 7, 100, 5)
+DEALS_DELETED  (_batch_id, id, revision)                             (2, 17, 20)
 ```
 
 После второй поставки `history.Deal` содержит три состояния, включая V2.
@@ -349,34 +354,34 @@ content_hash     = H(concat([H(concat(block)) для block в blocks]))
 
 #### Контрольный пример
 
-Возьмём `R` из `DEALS_DELETED` выше. В порядке имён `ID, REV, _batch_id`
-это целые `17, 20, 2`. Пусть `S` в том же порядке содержит `19, 21, 2`.
+Возьмём `R` из `DEALS_DELETED` выше. В порядке имён `_batch_id, id, revision`
+это целые `2, 17, 20`. Пусть `S` в том же порядке содержит `2, 19, 21`.
 Промежуточный `row(R)` равен
-`d34a3bb993ea832f1bf6d732d0ca15dfb2dc19f44160b205e733f275ff9efcb2`,
+`4bef4119b9f77578dc4ed8e6eeb978446aabe6ee9ee67c155a7c51a48682050c`,
 а хэш блока из одной такой строки равен
-`b97400d39b04768d08a8b7078667eb27b12a192bac8fee0c71e7a86a681e9170`.
+`809587f82f1faf5d1fa6c686dbfdf28c6505b350259a3f951a87e1fc0698647a`.
 
 | Строки одной части | `rows` | `content_hash` |
 |---|---:|---|
 | Пустая часть | 0 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
-| R | 1 | `8f11689d1f3e606636d9c68f009cbf3754272e113d0672badd47a719bb68d3cd` |
-| R с заменой REV на 21 | 1 | `30a4ca91edb19eb36f1356a4f92c7e5ff0bee0f98e6689b29632de3f38c9e7f4` |
-| R, S или S, R | 2 | `0e85d1b77a8b7d8b25cc6a10282fc0e83d3dd4e1fcdbb702ff97e53d124b35ba` |
-| R, R, S | 3 | `e1133933eb3cbf4fdc9790fd078d934255df0099a606cbc256d5b80d09b389f2` |
-| 4096 повторов R | 4096 | `4cc88d1b5cb24c14c44df3e75b102c3a478b5ed23b2e6bb8955be68d65b825e1` |
-| 4097 повторов R | 4097 | `097baa5171ca214128502ad64b851c386086269fb9316924f69a2dd4458ac482` |
+| R | 1 | `e4a101c9bfeb7461c92516b368dc0ad15f5eccad3787d5999b6f2d6b06c7d87c` |
+| R с заменой revision на 21 | 1 | `2aa6ad0f0cd1e375c9086ddf8008596229915bb19ca957ef0d41d6582f1bf5b0` |
+| R, S или S, R | 2 | `108b2957fccfb258a4e1bff750f2b92f0f2b3cff4e88627a62ac0050f86501c1` |
+| R, R, S | 3 | `7f3f1d372c6ca89fc58e68fd82b1b116304d13f079de84d8954d650f18c7708d` |
+| 4096 повторов R | 4096 | `29339ab642260b2ae896fed232817552f0e69c8007de3b6ae28f09b5f1ebc9e2` |
+| 4097 повторов R | 4097 | `cea4828424178b615e755543513c3e63671a9fdbc634738b45cdcfc1ca378e60` |
 
 Для проверки текста возьмите по одной строке в части другого формата.
-Порядок колонок при вычислении хэша — `ID, NOTE, REV, _batch_id`.
+Порядок колонок при вычислении хэша — `NOTE, _batch_id, id, revision`.
 Метка `NOTE` — `TEXT`, у остальных колонок — `INTEGER`. Каждая строка
 таблицы ниже задаёт отдельный расчёт.
 
-| ID | NOTE | REV | _batch_id | `content_hash` |
+| id | NOTE | revision | _batch_id | `content_hash` |
 |---:|---|---:|---:|---|
-| 17 | `ёж` (UTF-8 `d1 91 d0 b6`) | 10 | 7 | `062029fccc4ebcdcace87fcf974cdc068e09a246746d44a11ec8880c54800c8c` |
-| 18 | SQL `NULL` | 20 | 7 | `c498677605e74adf2f325fd5f2e753f5c3c459a6329945c1ea98f962525028f0` |
-| 18 | Пустая строка | 20 | 7 | `5b7f5fb4163c86bcdc8fbd1bcd92ada24dc16085030e798cd8e41a5c0d78f118` |
-| -1 | `a`, нулевой байт, `b` | 9007199254740993 | 7 | `df6631686c7bb1dc3d7b6deba280f20b6a1ff4f459cc2b2454369dba7d5215e6` |
+| 17 | `ёж` (UTF-8 `d1 91 d0 b6`) | 10 | 7 | `a2e9a0cbc03ce1ecc3d8153987f43a65a906184b58614029d94697eff1c6b413` |
+| 18 | SQL `NULL` | 20 | 7 | `e065a69dde2992444ec60045fa183a09199f7cc9805f28eb003d7d4f52395c10` |
+| 18 | Пустая строка | 20 | 7 | `6ce1451435526a2129a57fb8b288f3b7f25eb495f723b8eed00f8c846fd5726b` |
+| -1 | `a`, нулевой байт, `b` | 9007199254740993 | 7 | `6540128d9bc0ad575e92357f96e993033f8f0a3038de627a4d99bff89e16e1b0` |
 
 #### Границы проверки
 
@@ -491,23 +496,23 @@ content_hash     = H(concat([H(concat(block)) для block в blocks]))
 ### Проверка выбора актуального состояния
 
 В этом исполнимом примере SQLite ключи и ревизии целые. Вход уже прошёл
-проверки конфликтов и повторов. Для каждой пары `(id, rev)` осталась одна
+проверки конфликтов и повторов. Для каждой пары `(id, revision)` осталась одна
 строка. Номер версии задаёт ветвь чтения. Проекция `NULL` существует
 только в запросе.
 
 ```sql
 WITH
-v1(id, rev, amount) AS (VALUES (17,10,100), (18,25,90)),
-v2(id, rev, amount, discount) AS (VALUES (17,18,100,0), (19,11,80,5)),
-deleted(id, rev) AS (VALUES (17,20), (18,20)),
-history(id, rev, version, amount, discount) AS (
-    SELECT id, rev, 1, amount, NULL FROM v1
-    UNION ALL SELECT id, rev, 2, amount, discount FROM v2
-    UNION ALL SELECT id, rev, 0, NULL, NULL FROM deleted
+v1(id, revision, amount) AS (VALUES (17,10,100), (18,25,90)),
+v2(id, revision, amount, discount) AS (VALUES (17,18,100,0), (19,11,80,5)),
+deleted(id, revision) AS (VALUES (17,20), (18,20)),
+history(id, revision, version, amount, discount) AS (
+    SELECT id, revision, 1, amount, NULL FROM v1
+    UNION ALL SELECT id, revision, 2, amount, discount FROM v2
+    UNION ALL SELECT id, revision, 0, NULL, NULL FROM deleted
 ),
-latest AS (SELECT id, MAX(rev) AS rev FROM history GROUP BY id)
-SELECT h.id, h.rev, h.version, h.amount, h.discount
-FROM history h JOIN latest l ON h.id = l.id AND h.rev = l.rev
+latest AS (SELECT id, MAX(revision) AS revision FROM history GROUP BY id)
+SELECT h.id, h.revision, h.version, h.amount, h.discount
+FROM history h JOIN latest l ON h.id = l.id AND h.revision = l.revision
 WHERE h.version > 0
 ORDER BY h.id
 ```
@@ -1116,7 +1121,7 @@ Bad(C,1) = (Bad(C,0) ∖ Bad(C,0)|K) ∪ Check(C, State₁, K)
 Этот раздел нужен для воспроизведения [руководства SQLite](materialization-refresh-guide.md)
 и [замеров](materialization-refresh-benchmarks.md) до внедрения ревизий.
 [Тестовый код](../app/examples/support/refresh.rs) читает два блока `lua`
-ниже. Пример с историей в §1 помечен `lua target`.
+ниже. Пример с историей в §1 помечен `lua history`.
 
 В протоколе операций одна запись `BATCHES` задаёт одну поставку.
 [Правила видимости и подготовки](materialization-refresh-producer.md#что-видно-до-публикации)
@@ -1209,3 +1214,101 @@ totals.TOTAL    = shop.PayingBuyers.total
 totals.DEALS    = shop.PayingBuyers.deals
 dwh.BUYER_TOTALS = totals
 ```
+
+## Прежняя раскладка тестовых данных SDK
+
+<details>
+<summary>Совместимость с проверками SDK, использующими имена ID и REV</summary>
+
+Эти два блока `lua target` читают существующие тесты SQLite и Snowflake.
+Они воспроизводят формат до фиксации имён. Для новых входов и таблиц
+истории используйте [контракт §1](#1-контракт-lua). Переход старой
+тестовой базы на него требует одновременного изменения её DDL,
+отображений и проверок в коде SDK.
+
+```lua target
+local history = tq.namespace("history")
+local identity = tq.namespace("identity")
+local shop = tq.namespace("shop")
+local dwh = tq.namespace("dwh")
+tq.set_default_namespace(shop)
+tq.use(shop)
+
+local UserState = tq.history{id = tq.Integer, revision = tq.Integer}
+local UserV1 = UserState(1)
+UserV1:declare("name", tq.String)
+history.User = tq.one_of{UserV1, UserState("deleted")}
+identity.User = history.User.key:image()
+shop.User = history.User:current()
+
+local DealState = tq.history{id = tq.Integer, revision = tq.Integer}
+local V1, V2 = DealState(1), DealState(2)
+for _, V in ipairs{V1, V2} do
+    V:declare("buyer", identity.User)
+    V:declare("amount", tq.Number | nil)
+    V:declare("status", tq.String)
+end
+history.Deal = tq.one_of{V1, V2, DealState("deleted")}
+identity.Deal = history.Deal.key:image()
+shop.Deal = history.Deal:current()
+
+local U = history.User
+local users = U:materialized_as {
+    database = "dwh", table = "USER_HISTORY",
+    changes = {input = {database = "raw", table = "USERS"}},
+}
+users.ID = U.id
+users.REV = U.revision
+users.VERSION = U.version
+users.GENERATION = U.batch.generation
+users.BATCH_ID = U.batch.id
+users.NAME = U.name
+dwh.USER_HISTORY = users
+
+local H = history.Deal
+local states = H:materialized_as {
+    database = "dwh", table = "DEAL_HISTORY",
+    changes = {input = {database = "raw", table = "DEALS"}},
+}
+states.ID = H.id
+states.REV = H.revision
+states.VERSION = H.version
+states.GENERATION = H.batch.generation
+states.BATCH_ID = H.batch.id
+states.BUYER_ID = H.buyer.id
+states.AMOUNT = H.amount
+states.STATUS = H.status
+dwh.DEAL_HISTORY = states
+
+local Deal = shop.Deal
+local current = Deal:materialized_as {
+    database = "dwh", table = "DEALS",
+    refresh = {mode = "incremental"},
+}
+current.ID = Deal.id
+current.VERSION = Deal.version
+current.BUYER_ID = Deal.buyer.id
+current.AMOUNT = Deal.amount
+current.STATUS = Deal.status
+dwh.DEALS = current
+```
+
+```lua target
+local Paid = Deal:filter(Deal.status:eq("paid"))
+local key = Paid.buyer.id
+local Buyers = key:image{"buyer_id"}
+Buyers.total = Paid.amount:sum{by = key}
+Buyers.deals = Paid:count{by = key}
+shop.PayingBuyers = Buyers
+
+local totals = shop.PayingBuyers:materialized_as {
+    database = "dwh", table = "BUYER_TOTALS",
+    refresh = {mode = "incremental", every = tq.hours(1)},
+}
+totals.BUYER_ID = shop.PayingBuyers.buyer_id
+totals.TOTAL    = shop.PayingBuyers.total
+totals.DEALS    = shop.PayingBuyers.deals
+dwh.BUYER_TOTALS = totals
+```
+
+</details>
