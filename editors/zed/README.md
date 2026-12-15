@@ -1,11 +1,34 @@
 # Zed extension
 
-Build SDK release artifacts with `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed`
-from the SDK root (install Rust target wasm32-wasip2 first). Install this directory
-as a development extension. Open any independent consumer with typeql.json.
+From the source SDK root, install the WebAssembly target and build both the
+release executables and the extension.
 
-The extension chooses bin/typeql[.exe] under the descriptor's library, local
-library override, or installed typeql on PATH. It starts --stdio with the same
-project/library roots as the CLI. No shared parent or source Cargo target path
-is required. Updating matching binaries on disk does not require automated
-interaction with Zed's UI.
+```sh
+rustup target add wasm32-wasip2
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- zed
+```
+
+For a build with an embedded revision, prepare the Angular assets first.
+See the [build instructions](../../README.md#build-from-source).
+The packaged SDK already includes `extension.toml` and `extension.wasm`.
+
+In Zed, run `zed: install dev extension` and select `editors/zed`. Open the
+consumer directory containing `typeql.json` as the project. Set Lua's
+`language_servers` to `["typeql-lsp"]` in `.zed/settings.json` as in the
+[SDK settings](../../.zed/settings.json).
+
+The [extension](src/lib.rs) follows `project` redirects and resolves the
+library using the [shared descriptor rules](../../app/src/descriptor.rs).
+The first available choice wins.
+
+1. `library` in `typeql.local.json`, then `library` in `typeql.json`.
+2. The resolved project itself if it contains the SDK Lua runtime.
+3. `TYPEQL_LIBRARY_ROOT` from the worktree shell.
+4. The SDK containing `bin/typeql` on the worktree's `PATH`.
+
+A relative library path is resolved from the final project directory. With
+no selection the extension looks in that directory. It starts the selected
+`bin/typeql` (`bin/typeql.exe` on Windows) with `--stdio` and passes
+`TYPEQL_ROOT` and `TYPEQL_LIBRARY_ROOT`. Run `typeql doctor` in the same project
+with the same SDK on `PATH` to check both roots and the active pin.
+See [consumer configuration](../../README.md#consumer-configuration).

@@ -1,23 +1,44 @@
 # Snowflake conformance
 
-Most models use finite `tq.catalog` inputs. The command below runs `typeql check`,
-compiles the model through Explorer, executes the saved generation on Snowflake,
-and compares its columns and rows with `cases.json`. Row order can vary.
-Repeated rows, exact numeric values and nanosecond-precision instants are compared.
-Case entries can supply execution `parameters` and reuse a model by name.
+This suite checks analytical queries on a real Snowflake connection. The
+[runner](../../tools/typeql-dev/src/snowflake.rs) creates a temporary
+consumer, runs `typeql check`, compiles each saved model with Explorer
+and executes the matching generation. It compares column names and the
+multiset of rows with [cases.json](cases.json), including exact numeric
+values and nanosecond-precision instants. Case entries can supply
+`parameters`, reuse a `model` or select `match_columns_by_name`.
+[Refresh publication and recovery](../../docs/materialization-refresh-snowflake.md)
+have separate acceptance criteria.
+
+## Run from the source checkout
+
+[Build the SDK and Explorer assets](../../README.md#build-from-source)
+from the revision under test. The runner uses that checkout's `bin/typeql`,
+`bin/typeql-check`, models and `curl` on `PATH`. Export `SNOWFLAKE_ACCOUNT`,
+`SNOWFLAKE_USER`, `SNOWFLAKE_DATABASE` and `SNOWFLAKE_PRIVATE_KEY` to the
+calling process. Keep credentials outside the SDK and its fixtures.
+
+Replace `REVISION` with the full lowercase 40-character commit ID. Omit
+the argument only when `bin/typeql --sdk-revision` prints an embedded
+revision. An explicit revision must match the embedded one when present.
+An unversioned development build relies on the caller to identify the
+exact sources. The standalone SDK package omits the runner and fixtures.
 
 ```sh
 cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION
 ```
 
-Build the SDK first. Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`,
-`SNOWFLAKE_DATABASE`, and `SNOWFLAKE_PRIVATE_KEY` in the caller's environment.
-For a development build, save the SDK sources, build from that snapshot and
-supply its full commit ID as `REVISION`. An installed SDK supplies its embedded
-revision, so omit `REVISION` when running against that SDK. Append case
-names to run specific models. Results and failures are recorded in the
-[revision-specific journals](../../target/snowflake-conformance/),
-`target/snowflake-conformance/REVISION.log`.
+Append exact case names for a subset, for example
+
+```sh
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION 07b_native_timestamp 51_year_to_number
+```
+
+The runner appends results and failures to
+`target/snowflake-conformance/REVISION.log`. It prints the actual path before
+executing the cases. This opt-in suite runs separately from the merge gate.
+
+## Cases
 
 The numbered models are synthetic examples from the Snowflake audit. The
 `probe_*` models use the synthetic inputs from the SQLite audit. Their table
@@ -46,12 +67,17 @@ Case 32 compares the native spelling of numeric text only on rows whose
 `w` identifies the numeric branch. The string branch includes `"007"`
 and compares its text exactly.
 
-Case 51 checks `Year:to_number()`: `2026-01-01` yields `2026`,
-`1999-01-01` yields `1999`, and a missing year stays `null`.
-The operation extracts the calendar year rather than parsing the date as a number.
+Case 51 checks that `Year:to_number()` extracts the calendar year.
+`2026-01-01` yields `2026`, `1999-01-01` yields `1999`, and a missing
+year stays `null`.
 
 Case 52 checks compact JSON display of named, positional and nested tuples,
 including null components, quote/backslash escaping, Unit, Bool, dates,
 mixed scalar branches, reference roles with and without `_value`, and facts
 whose identity is a tuple.
 The same scalar printer is exercised by the SQLite conformance adapter.
+
+Cases [90](models/90_lateral_alias_chain.lua) and
+[91](models/91_lateral_alias_filter.lua) reuse expressions across projections
+and filters. [Case 92](models/92_simplified_predicates.lua) checks nullable
+predicates after simplification, including a `null` result for `settled`.
