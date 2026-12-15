@@ -6,12 +6,20 @@ JSON file or contacting a warehouse.
 
 ```sh
 typeql sql paid.lua --explain
+typeql sql paid.lua --explain-cost --json
 typeql sql paid.lua --max-lag 15m
 typeql sql id.lua --max-lag 5m
 ```
 
+The first command explains the default M1–M3 plan. The second opts into
+[row-cost search](../../../../docs/materialization-planning.md#экспериментальный-поиск-по-строкам)
+without supplying observations. To run checks and pass a validated snapshot
+to `typeql sql`, follow the [CLI walkthrough](../../../../docs/data-validation.md#пример-с-оплаченными-сделками).
+
 [model.lua](model.lua) publishes three tables in `dwh`. Each report uses its
-own file namespace for its output fields on `shop.Paid`.
+own file namespace for its output fields on `shop.Paid`. These are ordinary
+storage bindings. The inputs describe two independent verification runs,
+with no revision or publication order between the files.
 
 | Source | Maximum lag | What the report can read |
 | --- | --- | --- |
@@ -64,7 +72,8 @@ the required key and field checks pass. This check does not evaluate the
 | `DEALS` | 8 physical rows, one NULL ID, one repeated key (6), false receipt flag for paid deal 1, missing buyer 99 for deal 4 |
 | `EVENTS_WIDE` | Deal 5 missing, extra deal 7, wrong country for deal 1 and wrong status for deal 2 |
 
-The dirty input still gives 4 keyed rows with paid status. The failed key
+The dirty input has 5 paid rows, including one with a NULL ID. That leaves
+4 keyed rows with paid status, just as on the clean input. The failed key
 checks prevent using that number as a logical fact count. Compare countries
 only where the buyer lookup is valid. Even the clean and dirty event lists have equal
 sizes after filtering by kind, so check individual keys as well.
@@ -76,6 +85,7 @@ small SQLite inputs. With 1,000,000 deals, 100,000 users and 1,500,000 events,
 a scan and filter of events costs 3,000,000 row operations. The lookup path
 costs 2,200,000 plus the estimated paid population. An observed 20,000 paid
 deals favors the lookup at 2,220,000. Without that observation the full
-1,000,000-deal bound gives 3,200,000 and favors the wide scan. These are
-comparison targets for a cost planner. The commands above compile one plan
-per request.
+1,000,000-deal bound gives 3,200,000 and favors the wide scan. The
+[planner regression](../../../src/model_builder/callable_rebuild_tests/cost_selection.rs)
+uses synthetic observations to exercise this change in plan. The counts
+from these small SQLite inputs cannot reproduce the million-row workload.
