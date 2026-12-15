@@ -22,6 +22,12 @@ If your service supplies data to TypeQL, see the
 for staging rows, validating a delivery, publishing it in `BATCHES`
 and retrying after a failure.
 
+The planned [TypeQL Server](docs/typeql-server.md) will manage releases
+from `main`, validate physical data and publish batches on behalf of loaders.
+See the [proposed HTTP contract](docs/typeql-server-batches.md) and
+[implementation plan](docs/typeql-server-plan.md). The current standalone
+SDK still expects the supplier to publish batches.
+
 Follow the [SQLite history walkthrough](docs/materialization-refresh-history.md)
 to ingest a snapshot and deltas, inspect a deletion, check late and repeated
 states against the raw data, and recover a receipt. The
