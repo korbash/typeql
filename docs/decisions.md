@@ -2,43 +2,37 @@
 
 ## Keep the development orchestrator independent of the app (2026-11-02)
 
-Keep `tools/typeql-dev` as a standalone Cargo package: placing its binary in
-app makes Cargo compile the app library and core before the gate can start.
-The separate package and lockfile keep that startup independent of app changes.
-Share frontend fingerprint and asset validation through `tools/frontend-assets`
-instead of depending on the app library or copying its freshness logic.
-App, core and protocol retain their existing manifests, lockfiles and target
-paths; this decision does not introduce a shared Cargo workspace.
+[TypeQL's development runner](../tools/typeql-dev/Cargo.toml) has its own Cargo
+package and lockfile. An app binary would force Cargo to compile the app library
+and core before the gate could start. Both the runner and the app use
+[frontend-assets](../tools/frontend-assets) for fingerprints and asset validation.
+App, core and protocol keep separate manifests, lockfiles and target paths.
 
-The app `typeql-dev` binary remains a compatibility proxy until all external
-launchers use `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- <command>`.
-The shared merge service reads its gate configuration at startup; changing
-`gates.json` takes effect after an explicitly authorized service restart.
+Run `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- <command>` from the
+SDK root. The transitional app proxy is gone. See [verification](merge-gate.md)
+for the scope of `gate` and `check` and [the local SDK store](../README.md#local-sdk-store)
+for publishing a matching build.
 
 ## Remove `require` from user Lua (2026-12-04)
 
-Historical rationale and rollout notes follow. The current [Lua/Rust boundary](lua-rust-boundary.md)
-records execution dependencies for both reads and calls of exported functions.
-A save records pending changes for the next request or explicit rebuild.
+During [consolidation](consolidation-plan.md), entrypoint reachability through
+`require` caused stale duplicate exports after switching modules, exponential
+version hashing on shared dependencies and stale reads through shared mutable
+tables. Metric visibility already followed separate rules. The SDK now separates
+three concerns.
 
-User model files stop using `require`. Its two remaining roles are replaced:
+- **Project membership.** Each saved Lua file under the project root is a
+  module, excluding service directories and the installed SDK. User code has
+  global `tq`. The sandbox omits `require`.
+- **Sharing code.** Publish a factory or helper as a namespace object. Both
+  reading and calling an exported function create execution dependencies on
+  its provider. The builder tracks these dependencies across rebuilds.
+- **Metric visibility.** File-level `tq.use(ns, options)` imports metrics
+  and returns the namespace. Its options only affect metric resolution.
+  Namespace objects remain accessible directly by their published names.
+  Mutual metric imports alone create no execution dependency.
 
-- **Which files form the project.** Every Lua file under the project root is a
-  module of the project. Execution order between files carries no meaning.
-- **Sharing Lua code.** A factory or helper function is published in a namespace
-  like any other object and obtained with `tq.use`; a call of an exported function
-  is the only execution dependency between files.
-
-`tq` is a global name in user files; `require("typeql")` is not needed.
-
-Why: metric import already ignores `require` (semantics: it loads Lua code, it does
-not import metrics). What `require` still decided — reachability from the
-entrypoint, execution order, retiring publications of unreached modules — is the
-source of the rebuild defects found in step 8 (stale "duplicate export" after
-switching modules, exponential version hashing on shared dependencies, stale
-results through a mutable table shared by two modules). With independent files a
-module's version is its own code plus the exported functions it calls, a save
-re-executes the changed file, and files have no channel for shared mutable state.
-
-The migration covers the probe corpus, the examples and consumer models; its
-place among the stages of `sql-generation-plan.md` is to be agreed.
+A save records pending work. The next request or an explicit `rebuild` triggers
+the necessary module executions and recomputes affected cells. The builder
+replaces a module's declarations atomically. See [the Lua/Rust boundary](lua-rust-boundary.md#from-a-save-to-a-read)
+for the execution and recovery rules.
