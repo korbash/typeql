@@ -32,12 +32,20 @@ SQL, but its refresh executor and end-to-end tests currently use SQLite.
 See the [Snowflake refresh plan](docs/materialization-refresh-snowflake.md)
 for the connector boundary and the tests required before rollout.
 
-**Upgrading an external fact source with `changes`** requires a stable key and
+**Target source contract.** [Fact versions and revisions](docs/fact-contracts.md)
+define one key and one revision order across physical versions, including
+`Deleted`. Each batch part names its version. The current state is the highest
+revision per key across all parts. A numeric revision needs no row timestamp.
+The [new input format](docs/materialization-refresh.md#2-приём-данных)
+and [migration](docs/fact-contracts.md#миграция) are specified for implementation.
+
+**Current SDK.** The [executable examples](docs/fact-contracts.md#примеры-прежнего-протокола)
+still use the operations protocol. An external fact source requires a stable key and
 direct bindings for `version` and `ingested_at`. Each update supplies a
 positive integer version. The executor records the first accepted batch's
 publication time for each key, including keys later deleted and restored.
-See the [migration rules](docs/fact-contracts.md#миграция) before switching
-an existing database. Set [`changes.on_schema_change`](docs/fact-contracts.md#политика-смены-входной-схемы)
+See the [current upgrade guide](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk) before switching
+an existing database. Set [`changes.on_schema_change`](docs/materialization-refresh-guide.md#подтверждение-смены-схемы)
 to `"stop"` to review each change of input format. The default `"compatible"`
 automatically accepts a format change once compatibility is established.
 Use `typeql refresh` with `--plan`, `--run` and `--scope` to preview the
