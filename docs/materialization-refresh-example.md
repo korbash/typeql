@@ -1,23 +1,24 @@
 # От изменений сделок до записи итогов по покупателям
 
-Разбор [контракта Lua и алгоритма обновления](materialization-refresh.md) на двух
-срезах. Один покупатель в результате означает, что у него есть хотя бы одна
-оплаченная сделка. `TOTAL` — сумма непустых сумм. `DEALS` — количество оплаченных
-сделок, включая сделки с пустой суммой. Задание исполнителю — обновить
-`dwh.BUYER_TOTALS` инкрементально.
+В [целевой модели](fact-contracts.md) из истории `history.Deal` получаем
+актуальные сделки `shop.Deal`. Для каждого покупателя хотя бы с одной
+оплаченной сделкой в `dwh.BUYER_TOTALS` храним сумму непустых значений
+`TOTAL` и количество оплаченных сделок `DEALS`, включая сделки с пустой
+суммой. Семь новых состояний изменят четыре строки этой таблицы.
+
+[Запрос SQLite](#запрос-для-проверки) можно выполнить без сборки SDK.
+Он показывает, как получить обе стороны [инкрементального расчёта](materialization-refresh.md).
+[Руководство для действующего SDK](materialization-refresh-guide.md#дельта-и-предварительный-план)
+воспроизводит те же видимые срезы через протокол операций `_op` и `_seq`.
 
 ## Что изменилось
 
-Пусть снимок содержит сделки 17–23 версии 1 с `REV = 1` и явные
-пустые части V2 и `Deleted`. Дельта без `breaking` содержит две части.
-В V1 у сделок 17, 19–23 `REV = 2`, покупатель сохранён. Новый формат
-этой таблицы переименовал `ID` в `DEAL_ID` с точным отображением в
-`SCHEMAS`. В части V2 появилась сделка 24 с `REV = 1`.
-Её версия известна из таблицы и подтверждена в `BATCHES`. Отсутствие
-сделки 18 в дельте сохраняет её состояние. `∅` обозначает отсутствие факта.
-
-[Руководство для действующего SDK](materialization-refresh-guide.md#дельта-и-предварительный-план)
-воспроизводит те же видимые срезы через прежний протокол операций.
+В первой поставке у сделок 17–23 версия V1 и ревизия 1. Во второй
+пришли новые состояния сделок 17 и 19–23 в V1 с ревизией 2, а также
+первая ревизия сделки 24 в V2. В обеих версиях `buyer` указывает на
+`identity.User`. Для простоты у покупателя один целочисленный ключ
+`BUYER_ID`. Сделка 18 по-прежнему присутствует в `shop.Deal`, хотя
+во второй поставке её нет. `∅` обозначает отсутствие факта на срезе.
 
 | ID | BUYER_ID | До | После |
 |---:|---:|---|---|
@@ -59,34 +60,52 @@
 
 ## Запрос для проверки
 
-Это исполнимый пример на SQLite с `IS DISTINCT FROM`. Он показывает реляционные
-операции над одним скалярным ключом. В промышленном плане вместо `VALUES` будут
-закреплённые версии таблиц, а `old_totals` читается из прежней цели.
-`ops` — внутренняя разница видимых срезов после проверки и выбора
-актуальной ревизии для каждого ключа. Операции `update` и `delete`
-выводятся движком. Здесь меры независимы от ревизии и версии.
-В тесте `old_totals` получен полным запросом для
-независимого воспроизведения исходного состояния.
+`history` объединяет проекции трёх ветвей на нужные для отчёта поля.
+Предполагаем, что при приёме уже проверены ссылки, типы и однозначность
+состояния для пары `(id, rev)`. Каждая пара хранится один раз. `batch_id`
+обозначает первую поставку состояния.
+
+Для каждого среза `latest` выбирает максимальную ревизию по всем ветвям.
+Только затем `live` исключает `Deleted`. Если применить `status = 'paid'`
+до выбора максимума, в итогах останется возвращённая сделка 19.
+В примере старые итоги вычисляются из начальных сделок. В плане обновления
+их можно прочитать из уже опубликованной таблицы.
 
 ```sql
 WITH
-old_deals(id, buyer_id, amount, status) AS (
-  VALUES (17,7,100,'pending'), (18,7,40,'paid'), (19,8,50,'paid'),
-         (20,9,60,'paid'), (21,10,5,'cancelled'),
-         (22,11,20,'paid'), (23,11,40,'paid')
+v1(batch_id, id, rev, buyer_id, amount, status) AS (
+  VALUES (1,17,1,7,100,'pending'), (1,18,1,7,40,'paid'),
+         (1,19,1,8,50,'paid'), (1,20,1,9,60,'paid'),
+         (1,21,1,10,5,'cancelled'), (1,22,1,11,20,'paid'),
+         (1,23,1,11,40,'paid'),
+         (2,17,2,7,100,'paid'), (2,19,2,8,50,'refunded'),
+         (2,20,2,9,70,'paid'), (2,21,2,10,9,'cancelled'),
+         (2,22,2,11,30,'paid'), (2,23,2,11,30,'paid')
 ),
-ops(op, id, buyer_id, amount, status) AS (
-  VALUES ('update',17,7,100,'paid'), ('update',19,8,50,'refunded'),
-         ('update',20,9,70,'paid'), ('update',21,10,9,'cancelled'),
-         ('update',22,11,30,'paid'), ('update',23,11,30,'paid'),
-         ('update',24,12,NULL,'paid')
+v2(batch_id, id, rev, buyer_id, amount, status) AS (
+  VALUES (2,24,1,12,NULL,'paid')
 ),
-new_deals AS (
-  SELECT d.* FROM old_deals d
-  WHERE NOT EXISTS (SELECT 1 FROM ops x WHERE x.id = d.id)
+deleted(batch_id, id, rev) AS (SELECT NULL, NULL, NULL WHERE 0),
+history(batch_id, id, rev, branch, buyer_id, amount, status) AS (
+  SELECT batch_id, id, rev, 'V1', buyer_id, amount, status FROM v1
   UNION ALL
-  SELECT id, buyer_id, amount, status FROM ops WHERE op = 'update'
+  SELECT batch_id, id, rev, 'V2', buyer_id, amount, status FROM v2
+  UNION ALL
+  SELECT batch_id, id, rev, 'Deleted', NULL, NULL, NULL FROM deleted
 ),
+cuts(cut) AS (VALUES (1), (2)),
+latest AS (
+  SELECT c.cut, h.id, MAX(h.rev) AS rev
+  FROM cuts c JOIN history h ON h.batch_id <= c.cut
+  GROUP BY c.cut, h.id
+),
+live AS (
+  SELECT l.cut, h.id, h.buyer_id, h.amount, h.status
+  FROM latest l JOIN history h ON h.id = l.id AND h.rev = l.rev
+  WHERE h.branch <> 'Deleted'
+),
+old_deals AS (SELECT * FROM live WHERE cut = 1),
+new_deals AS (SELECT * FROM live WHERE cut = 2),
 old_totals AS (
   SELECT buyer_id, SUM(amount) AS total, COUNT(*) AS deals
   FROM old_deals WHERE status = 'paid' AND buyer_id IS NOT NULL
@@ -95,11 +114,12 @@ old_totals AS (
 -- Для изменённых ID получить вклад в группу с обеих сторон.
 pairs AS (
   SELECT x.id,
-         CASE WHEN d.status = 'paid' THEN d.buyer_id END AS k0,
-         CASE WHEN x.op = 'update' AND x.status = 'paid'
-              THEN x.buyer_id END AS k1,
-         d.amount AS v0, x.amount AS v1
-  FROM ops x LEFT JOIN old_deals d ON d.id = x.id
+         CASE WHEN o.status = 'paid' THEN o.buyer_id END AS k0,
+         CASE WHEN n.status = 'paid' THEN n.buyer_id END AS k1,
+         o.amount AS v0, n.amount AS v1
+  FROM (SELECT DISTINCT id FROM history WHERE batch_id = 2) x
+  LEFT JOIN old_deals o ON o.id = x.id
+  LEFT JOIN new_deals n ON n.id = x.id
 ),
 sides AS (
   SELECT k0 AS buyer_id, k0, k1, v0, v1 FROM pairs
@@ -149,14 +169,16 @@ patch AS (
 SELECT * FROM patch ORDER BY buyer_id
 ```
 
-Для запуска из корня репозитория в памяти SQLite
+Выполните из корня репозитория. Нужен SQLite с поддержкой `IS DISTINCT FROM`.
 
 ```sh
 awk '/^```sql$/ {p=1; next} /^```$/ {p=0} p' docs/materialization-refresh-example.md |
   sqlite3 -bail -header -nullvalue NULL :memory:
 ```
 
-Ожидаемая разница
+В результате `update` означает запись новой строки или замену прежней,
+`delete` — удаление строки итогов. Эти команды возникают при сравнении
+срезов, во входных строках их нет.
 
 ```text
 op|buyer_id|old_total|new_total|old_deals_count|new_deals_count
@@ -194,8 +216,9 @@ update|12|NULL|NULL|NULL|1
 
 ## Следующая поставка исправляет покупателя
 
-При обычной дельте замена `BUYER_ID` у 17 с 7 на 9 нарушила бы неизменность.
-В дельте V1 с `REV = 3` и `breaking = true` она допустима. Из одной сделки получаем две группы
+Пришла новая ревизия сделки 17 в V1 с `REV = 3`. Покупатель изменился
+с 7 на 9. Оба ключа принадлежат `identity.User`. Изменение ссылки обычной
+новой ревизией затрагивает прежнюю и новую группы.
 
 ```text
 17    before = (7, 100, paid)     after = (9, 100, paid)
@@ -205,10 +228,14 @@ update|12|NULL|NULL|NULL|1
 
 Обе группы сохранились. Сумма по всем покупателям осталась прежней. Если
 следующая материализация хранит только эту общую сумму, после её сравнения
-журнал пуст, а позиция по `BUYER_TOTALS` продвинута. Замена этой же дельты
-полным подтверждённым снимком с тем же новым состоянием и `breaking = true`
-даст тот же итог. В обоих случаях у сделки 17 сохраняется V1
-и максимальной становится ревизия 3. Снимок для такого сравнения должен
-содержать все версии, включая пустую часть `Deleted`.
+журнал пуст, а позиция по `BUYER_TOTALS` продвинута.
+
+Если затем придёт `Deleted` с ревизией 5, у покупателя 9 останется одна
+сделка на 70. Поздняя живая ревизия 4 дополнит `history.Deal`, но в
+`shop.Deal` сделка 17 не вернётся. Повторно менять итоги не потребуется.
+
+В [действующем SDK](materialization-refresh-guide.md#повтор-и-смена-определения)
+для примера с неизменяемым `BUYER_ID` исправление по-прежнему требует
+новой поставки с `breaking = 1`.
 
 [Вернуться к архитектуре](materialization-refresh.md) · [План реализации](materialization-refresh-plan.md)

@@ -1,18 +1,32 @@
 # Измерение обновления итогов покупателей
 
-[Программа на Rust](../app/examples/measure_refresh.rs) использует два фрагмента
-Lua из [действующего SDK](materialization-refresh.md#действующий-протокол-sdk), команду `refresh`
-и тестовый исполнитель SQLite. Запуск из корня SDK в отдельной рабочей копии
+[Программа на Rust](../app/examples/measure_refresh.rs) сравнивает два
+режима `refresh` на одинаковых входах SQLite. Она использует
+[исполнимый пример SDK](materialization-refresh.md#действующий-протокол-sdk)
+с `_op` и `_seq`. [Таблицы результатов](#результаты-sqlite-от-13-декабря-2026-года)
+относятся к более ранним сборкам. Скорость приёма [истории по ревизиям](fact-contracts.md)
+здесь не измерялась.
+
+Запускайте из корня SDK в отдельной рабочей копии. Для последней проверки
+числа результатов и медиан нужен `jq`.
 
 ```sh
-cargo build --manifest-path app/Cargo.toml --release \
+unset TYPEQL_STORE_FILE TYPEQL_REFRESH_SCHEMA_APPROVALS
+cargo build --locked --manifest-path app/Cargo.toml --release \
   --bin typeql-lsp --example refresh_sqlite --example measure_refresh
 app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl
+jq -se '
+  select(length == 30) | group_by([.case, .target.action]) |
+  select(length == 10 and all(.[]; length == 3)) |
+  map({case: .[0].case, mode: .[0].target.action,
+       median_wall_us: (map(.target.wall_us) | sort | .[1])})' \
+  app/target/measure-refresh.jsonl
 ```
 
-Команда рассчитана на стандартное расположение `app/target`. При другом
-`CARGO_TARGET_DIR` запустить пример из его каталога `release/examples` рядом
-с `refresh_sqlite`. Все три программы должны быть собраны из одной ревизии.
+Команды рассчитаны на стандартное расположение `app/target`. При другом
+`CARGO_TARGET_DIR` замените этот путь и для исполняемого файла, и для
+результата. Пример ищет `refresh_sqlite` рядом с собой, а `typeql-lsp`
+на уровень выше. Все три программы должны быть собраны из одной ревизии.
 Генератор отдельно проверяется командой
 `cargo test --manifest-path app/Cargo.toml --example measure_refresh`.
 
@@ -23,9 +37,10 @@ app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl
 деления её ID на 101. Поставка № 2 увеличивает каждую изменяемую сумму на 1.
 Время начальной загрузки и подготовки данных в замер не входит.
 
-Замеры относятся к прежнему протоколу. Поставщик использует [реестр из шести полей](materialization-refresh.md#действующий-протокол-sdk)
-с одним точным форматом на источник. Время проверки перехода между
-[схемами](materialization-refresh.md#смена-входной-схемы) здесь не измеряется.
+[Генератор входов](../app/examples/support/refresh.rs) создаёт `BATCHES`
+из шести полей с одним точным форматом на источник. Время проверки
+[смены схемы](materialization-refresh-guide.md#подтверждение-смены-схемы)
+здесь не измеряется.
 Во всех снимках и дельтах `VERSION = 1`.
 Время первого поступления каждой сделки определяется снимком № 1 с
 `published_at = 1700000001`. В сырой строке `INGESTED_AT` нет.
@@ -39,7 +54,7 @@ app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl
 | Snapshot | Снимок | 10 000 | 1 | 1 | 100 |
 
 В `Skew` у каждого из остальных 99 покупателей по 10 сделок. В опытах с
-изменением одной сделки всегда меняется ID 1. `Small` и `Snapshot` дают
+изменением одной сделки всегда меняется сумма у сделки с ID 1. `Small` и `Snapshot` дают
 одинаковые исходные и конечные состояния.
 
 Приём `dwh.DEALS` измеряется один раз на пару запусков. После приёма программа
@@ -73,7 +88,7 @@ app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl
   строк журнала и суммы `dbstat.payload` по его таблице. Байты не включают
   свободное место страниц, отдельные индексы и WAL.
 
-Вне измеряемого интервала программа повторяет SQL плана на сохранённой копии
+Вне измеряемого интервала программа [повторяет SQL плана](../app/examples/support/refresh_replay.rs) на сохранённой копии
 с новым состоянием сделок и прежними итогами. Для нижней границы берётся
 начальный снимок. В отдельном соединении SQLite функции `SUM` и `COUNT`
 подсчитывают каждый вызов шага агрегата. Число выходных строк каждого задания
@@ -82,7 +97,7 @@ app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl
 где меняются только суммы. Полный расчёт должен подать по 10 000 строк
 на каждый агрегат.
 
-После каждого запуска проверяются мощность и обе разности между итогами и
+После каждого запуска сверяются число строк и обе разности между итогами и
 независимой группировкой `DEALS`. Также проверяются версия и время первого
 поступления всех 10 000 сделок. При повторе SQL исходное время берётся из
 реестра снимка. Проверки выполняются вне измеряемого интервала.
