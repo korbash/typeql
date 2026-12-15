@@ -17,6 +17,11 @@ and [SQL plan](docs/sql-generation-plan.md). The [migration plan](docs/migration
 [engine design proposal](docs/engine-design.md) and [rollout](docs/engine-rollout.md)
 include earlier design stages and their test scenarios.
 
+If your service supplies data to TypeQL, see the
+[batch publication contract](docs/materialization-refresh-producer.md)
+for staging rows, validating a delivery, publishing it in `BATCHES`
+and retrying after a failure.
+
 The [SQLite refresh walkthrough](docs/materialization-refresh-guide.md) shows
 how to ingest snapshots and deltas, preview a plan and inspect the resulting
 changes by buyer. Before upgrading an existing deployment, see the
