@@ -595,7 +595,13 @@ fn schema_or_engine_mismatch_drops_old_key_types_without_decoding_rows() {
                     "codec" => project.codec_hash = "other-storage-codec".into(),
                     _ => project.engine_hash = "other-engine".into(),
                 }
-                meta.insert("project", encode(&project).unwrap().as_slice())
+                // Schema 79 persisted named fields. No old graph payload may be decoded.
+                let bytes = if mismatch == "older" {
+                    rmp_serde::to_vec_named(&project).unwrap()
+                } else {
+                    encode(&project).unwrap()
+                };
+                meta.insert("project", bytes.as_slice())
                     .unwrap();
             }
             tx.delete_table(CELLS).unwrap();
@@ -1043,7 +1049,7 @@ fn manifest_discards_failed_work_and_checks_cancellation() -> Result<()> {
     // Type classification can read the SDK directly through ReadCells,
     // without going through a table or an exact name.
     let mut changed = db.published()?;
-    changed.index.sdk_types.insert(
+    changed.roots.index.sdk_types.insert(
         "Number".into(),
         crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool),
     );
@@ -1074,4 +1080,204 @@ impl Store {
         }
         Ok(None)
     }
+}
+
+#[test]
+fn nested_diagnostic_metadata_uses_slots_and_keeps_its_public_shape() -> Result<()> {
+    let location = DeclarationLocation { path: "item.lua".into(), line: 42 };
+    let mut site = DiagnosticSite::from(location.clone());
+    site.related.push(RelatedLocation { location, name: Some("origin".into()) });
+    let metadata = NameMetadata::new(
+        NameOwner::from_module("items"),
+        NameProvenance::CallResult {
+            declaration: Some(Box::new(NameProvenance::Diagnostic {
+                site,
+                subject: DiagnosticSubject::Unnamed,
+            })),
+        },
+    );
+    let entry = Name { cell: CellId::fixture("item"), source: None, metadata };
+    let bytes = codec::candidate(&entry)?;
+    for key in ["declared_by", "phase", "related", "location", "path", "line"] {
+        assert!(!bytes.windows(key.len()).any(|part| part == key.as_bytes()));
+    }
+    let decoded = codec::read_candidate(&bytes)?;
+    assert_eq!(decoded.metadata, entry.metadata);
+    assert_eq!(crate::canonical::key(&decoded.report())?, crate::canonical::key(&entry.report())?);
+    Ok(())
+}
+
+fn assert_binary_ids(record: &[u8], id: CellId, count: usize) {
+    let binary = [&[0xc4, 32][..], id.as_bytes()].concat();
+    let matches = record
+        .windows(binary.len())
+        .filter(|part| *part == binary.as_slice());
+    assert_eq!(matches.count(), count);
+    let hex = id.to_string();
+    assert!(!record.windows(hex.len()).any(|part| part == hex.as_bytes()));
+}
+
+#[test]
+fn only_typed_record_ids_use_binary_messagepack() -> Result<()> {
+    let id = CellId::fixture("shop.Item");
+    let hex = id.to_string();
+    let named = [&[0xd9, 64][..], hex.as_bytes()].concat();
+    assert_eq!(crate::canonical::key(&id)?, named);
+    assert_eq!(rmp_serde::to_vec(&id).unwrap(), named);
+    assert_eq!(rmp_serde::from_slice::<CellId>(&named).unwrap(), id);
+    assert_eq!(encode(&hex)?, named);
+
+    use std::collections::BTreeMap;
+    let text_key = BTreeMap::from([(hex.clone(), id)]);
+    assert_eq!(
+        decode::<BTreeMap<String, CellId>>(&encode(&text_key)?)?,
+        text_key
+    );
+
+    let ids = BTreeMap::from([(id, id)]);
+    let row = encode(&ids)?;
+    assert_binary_ids(&row, id, 2);
+    assert_eq!(decode::<BTreeMap<CellId, CellId>>(&row)?, ids);
+    let json = serde_json::to_string(&ids).unwrap();
+    assert_eq!(json, format!(r#"{{"{hex}":"{hex}"}}"#));
+    assert_eq!(
+        serde_json::from_str::<BTreeMap<CellId, CellId>>(&json).unwrap(),
+        ids
+    );
+    assert!(decode::<CellId>(&[0xc4, 1, 0]).is_err());
+    assert!(serde_json::from_str::<CellId>(&format!(r#""{}""#, "0".repeat(32))).is_err());
+
+    for key in [
+        NameKey::metric("shop", "id", id),
+        NameKey::Project(ProjectName::MemberRead {
+            module: "shop".into(),
+            path: "item.lua".into(),
+            field: 1,
+            cell: id,
+            member_path: None,
+        }),
+    ] {
+        let row = key.storage_key()?;
+        assert_binary_ids(&row, id, 1);
+        assert_eq!(NameKey::read_storage_key(&row)?, key);
+        assert!(crate::canonical::key(&key)?
+            .windows(named.len())
+            .any(|part| part == named.as_slice()));
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_formula_and_result_keep_input_order_roles_and_type_hash() -> Result<()> {
+    use crate::formula::{Expression, ExpressionKind, Metadata, ProductField, ValueShape};
+    use crate::semantic_plan::{
+        identity::BuiltinKind,
+        values::{Completed, SetPlan, Source, StaticType, Value},
+        Expr, Type,
+    };
+    let left = CellId::fixture("buyer");
+    let right = CellId::fixture("seller");
+    let formula = Formula {
+        operation: operation::Operation::Composition(vec!["buyer".into(), "seller".into(), "again".into()]),
+        inputs: vec![Input::Cell(left), Input::Cell(right), Input::Cell(left)],
+    };
+    let bytes = codec::formula(&formula)?;
+    let reloaded = codec::read_formula(&bytes)?;
+    assert_eq!(formula, reloaded);
+    assert_eq!(formula.id()?, reloaded.id()?);
+
+    let roles = vec!["buyer".into(), "seller".into()];
+    let source = Source::Product {
+        parts: vec![(Source::Input(left), 1), (Source::Input(right), 1)],
+        roles: roles.clone(),
+    };
+    let predicate = Expr::Node(Box::new(Expression {
+        kind: ExpressionKind::NullCheck { value: Expr::Input(left) },
+        meta: Metadata {
+            negated: true,
+            product_field: Some(ProductField { position: 1, keyed: true }),
+            shape: Some(ValueShape::Roles(roles)),
+            ..Default::default()
+        },
+    }));
+    let dtype = Type::builtin(BuiltinKind::Number).product(&Type::builtin(BuiltinKind::String));
+    let completed = Completed::new(
+        Value::Set {
+            plan: SetPlan::Static(dtype.clone()),
+            source: Some(Source::Filter { input: Box::new(source), predicate, proof: None }),
+        },
+        StaticType::Set(dtype),
+    )?;
+    let row = codec::result(&completed)?;
+    assert_binary_ids(&row, left, 2); // Source::Input and nested Expr::Input
+    assert_binary_ids(&row, right, 1);
+    let decoded = codec::read_result(&row)?;
+    assert_eq!(decoded.type_hash, completed.type_hash);
+    assert_eq!(crate::canonical::key(&decoded)?, crate::canonical::key(&completed)?);
+    assert_eq!(codec::result(&decoded)?, row);
+    Ok(())
+}
+
+
+#[test]
+fn defined_and_null_filters_recover_disjointness_after_graph_reload() -> Result<()> {
+    use crate::formula::{Expression, ExpressionKind, Metadata};
+    use crate::semantic_plan::{
+        domains::Domain, evaluation::Evaluator, identity::BuiltinKind,
+        values::{Completed, MetricPlan, MetricType, SetPlan, Source, StaticType, Value},
+        Expr, Type,
+    };
+    let db = Store::memory()?;
+    let domain = Type::builtin(BuiltinKind::Number);
+    let source = Source::Nominal { domain: domain.clone() };
+    let result = domain.union(&Type::builtin(BuiltinKind::Null))?;
+    let subject = db.save_cell(
+        Formula { operation: operation::Operation::Formula { unique: false }, inputs: vec![] },
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: source.clone(),
+                expression: Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Field { plan: source.clone(), name: "amount".into() },
+                })),
+                properties: crate::metric_properties::Properties { nullable: true },
+                unique: false,
+            }),
+            StaticType::Metric(MetricType { domain: domain.clone(), result }),
+        )?,
+    )?;
+    let filter = |negated| -> Result<CellId> {
+        let predicate = Expr::Node(Box::new(Expression {
+            meta: Metadata { negated, ..Default::default() },
+            kind: ExpressionKind::NullCheck { value: Expr::Input(subject) },
+        }));
+        let proof = Evaluator::filter_bound(&predicate, &mut db.fetch())?;
+        assert!(proof.is_some());
+        db.save_cell(
+            Formula {
+                operation: operation::Operation::fixture("presence".into(), negated.into()),
+                inputs: vec![Input::Cell(subject)],
+            },
+            Completed::new(
+                Value::Set {
+                    plan: SetPlan::Static(domain.clone()),
+                    source: Some(Source::Filter { input: Box::new(source.clone()), predicate, proof }),
+                },
+                StaticType::Set(domain.clone()),
+            )?,
+        )
+    };
+    let (defined, null) = (filter(true)?, filter(false)?);
+    let disjoint = || {
+        let left = Domain::dimension_cell(&defined, &mut db.fetch())?.unwrap();
+        let right = Domain::dimension_cell(&null, &mut db.fetch())?.unwrap();
+        left.disjoint(&right)
+    };
+    assert!(disjoint()?);
+    // FilterBound is never persisted. The read must recover it from the
+    // subject and polarity of the stored expression.
+    db.load_cells()?;
+    assert!(disjoint()?);
+    Ok(())
 }

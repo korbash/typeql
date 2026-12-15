@@ -43,7 +43,7 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
             "padding".repeat(40000),
             r#"
 
-local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);ns.Item:with_namespace(ns):declare('number_field',tq.Number)
+local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String,{doc='Saved field documentation'});ns.Item:with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
 file.Item=ns.Item
@@ -111,7 +111,9 @@ return true
         );
         // Unsaved editor text, even larger than Linux's per-string exec limit,
         // is ignored: the next hover still answers from the saved file.
-        let unsaved = model.replace("tq.String", "tq.Number");
+        let unsaved = model
+            .replace("tq.String", "tq.Number")
+            .replace("Saved field documentation", "Client-only documentation");
         send(
             json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":typeql_lsp::platform::file_uri(&root.join("demo/model.lua")),"languageId":"lua","version":1,"text":unsaved}}}),
         );
@@ -414,6 +416,9 @@ return true
                 "durable={durable}: {reply}; {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            let contents = reply["result"]["contents"]["value"].as_str().unwrap();
+            assert!(contents.contains("Saved field documentation"), "{reply}");
+            assert!(!contents.contains("Client-only documentation"), "{reply}");
         }
         if check_completion {
             let completion = replies.iter().find(|r| r["id"] == 4).unwrap();

@@ -1,4 +1,5 @@
 //! Temporal method construction and provider-only saved substitutions.
+use super::provider_writes::{changed_reads, counters, reads};
 use super::*;
 fn provider(offset: u64, unit: &str, value_type: &str) -> String {
     format!("\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input:with_namespace(core):declare('base',{value_type})\ncore.Input:with_namespace(core):declare('start',tq.Time)\ncore.Input:with_namespace(core):declare('number',tq.Number)\ncore.Input:with_namespace(core):declare('text',tq.String |nil)\ncore.Input:with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input:with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input:with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
@@ -15,22 +16,6 @@ fn provider_only(model: &Model, report: &Value) {
     );
     assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
-}
-fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64) {
-    for (field, expected) in [
-        ("modules_executed", modules),
-        ("new_cells", cells),
-        ("writes", writes),
-        ("deleted_cells", deleted),
-        ("factory_calls", 0),
-        ("constructor_calls", 0),
-    ] {
-        assert_eq!(
-            report["attempt"][field], expected,
-            "{field}: {}",
-            report["attempt"]
-        );
-    }
 }
 #[test]
 fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hover_without_consumer_lua(
@@ -140,28 +125,132 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
         latest["result"]["type_hash"],
         old_latest["result"]["type_hash"]
     );
-    // The consumer also declares `core` (tq.namespace): its parked
-    // namespace entry adds one Name, one names.users and one cells.users row.
-    // Reading the source member adds one callable observation in names.users.
+    // Each read has a Name, a cells.users edge, a region and one index
+    // entry. Replacing it removes all four rows and inserts four more.
+    // Updating the consumer's export keys also writes its module record.
+    let reports = [&first, &body, &unit, &failed, &repaired, &typed];
+    let [cold, value, epoch, invalid, repair, type_edit] = reports.map(|report| {
+        reads(
+            report,
+            "demo.consumer",
+            CONSUMER,
+            &[
+                ("value", 5),
+                ("start", 1),
+                ("epoch", 1),
+                ("text", 1),
+                ("duration", 1),
+            ],
+        )
+    });
+    changed_reads(&cold, &value, &["value"]);
+    changed_reads(&value, &epoch, &["epoch"]);
+    changed_reads(&epoch, &invalid, &["epoch"]);
+    let mut diagnostics: Vec<_> = failed["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "diagnostic")
+        .map(|row| row[0]["value"]["module"].as_str().unwrap())
+        .collect();
+    diagnostics.sort_unstable();
     assert_eq!(
-        first["attempt"]["write_tables"],
-        json!({
-            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 178,
-            "files": 24, "meta": 2, "modules": 3, "names": 69, "names.users": 59,
-            "regions": 16, "regions.by_file": 23, "scopes": 3
-        })
+        diagnostics,
+        ["demo.consumer", "demo.provider", "demo.provider"]
     );
-    // A value/type edit replaces value plus day/month/diff/zone/latest (six);
-    // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
-    // their Cell/Name ownership edges and current presentation metadata.
-    // The cold build no longer loads the separate dimensions/schema Lua module.
-    // Parked `core` of the consumer: +3 rows; re-executed declarations no
-    // longer rewrite Names for a new run-local node (review 8, H).
-    // NonZeroNumber is registered on the cold build; text targets are literals.
-    counters(&first, 3, 121, 647, 0);
-    counters(&body, 1, 21, 250, 21);
-    counters(&unit, 1, 7, 95, 7);
-    counters(&failed, 1, 7, 101, 7);
-    counters(&repaired, 1, 7, 101, 7);
-    counters(&typed, 1, 24, 305, 23);
+    assert_eq!(repair, epoch);
+    changed_reads(&repair, &type_edit, &["value"]);
+
+    // Replacing Time with Hour | nil shifts all provider reads by two
+    // tokens. Only base changes cell. Five otherwise unchanged public Names
+    // also move their publication anchors past the two new tokens.
+    let provider_reads = |report: &Value, source: &str| {
+        reads(
+            report,
+            "demo.provider",
+            source,
+            &[("base", 1), ("duration", 1), ("number", 1)],
+        )
+    };
+    let original = provider_reads(&first, &first_provider);
+    for report in [&body, &unit, &failed, &repaired] {
+        // Offset and unit edits change literal values only.
+        assert_eq!(provider_reads(report, &first_provider), original);
+    }
+    let shifted = provider_reads(&typed, &provider(2, "second", "tq.Hour |nil"));
+    for (field, rows) in original {
+        let (token, cell) = &rows[0];
+        let (next_token, next_cell) = &shifted[&field][0];
+        assert_eq!(*next_token, token + 2, "{field}");
+        assert_eq!(cell != next_cell, field == "base", "{field}");
+    }
+    for field in ["start", "number", "text", "duration", "epoch"] {
+        assert_eq!(
+            named(&repaired, "core", field),
+            named(&typed, "core", field)
+        );
+    }
+
+    counters(
+        &first,
+        3,
+        121,
+        688,
+        0,
+        json!({
+            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 190,
+            "files": 24, "meta": 2, "modules": 3, "names": 81, "names.users": 59,
+            "regions": 28, "regions.by_file": 28, "scopes": 3
+        }),
+    );
+    counters(
+        &body,
+        1,
+        21,
+        291,
+        21,
+        json!({
+            "cells.formulas": 42, "cells.refcount": 42, "cells.results": 42, "cells.users": 96,
+            "files": 1, "meta": 2, "modules": 2, "names": 22, "names.users": 22,
+            "regions": 10, "regions.by_file": 10
+        }),
+    );
+    counters(
+        &unit,
+        1,
+        7,
+        104,
+        7,
+        json!({
+            "cells.formulas": 14, "cells.refcount": 14, "cells.results": 14, "cells.users": 32,
+            "files": 1, "meta": 2, "modules": 2, "names": 6, "names.users": 14,
+            "regions": 3, "regions.by_file": 2
+        }),
+    );
+    for report in [&failed, &repaired] {
+        counters(
+            report,
+            1,
+            7,
+            110,
+            7,
+            json!({
+                "cells.formulas": 14, "cells.refcount": 14, "cells.results": 14, "cells.users": 35,
+                "files": 1, "meta": 2, "modules": 2, "names": 9, "names.users": 14,
+                "regions": 3, "regions.by_file": 2
+            }),
+        );
+    }
+    counters(
+        &typed,
+        1,
+        24,
+        375,
+        23,
+        json!({
+            "cells.formulas": 47, "cells.refcount": 50, "cells.results": 47, "cells.users": 118,
+            "files": 1, "meta": 2, "modules": 2, "names": 35, "names.users": 34,
+            "regions": 23, "regions.by_file": 16
+        }),
+    );
 }

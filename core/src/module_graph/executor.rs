@@ -2,6 +2,27 @@
 use super::*;
 use crate::storage::DiagnosticSubject;
 
+/// A changes claim is keyed by the fact root of the current writer. Rebind
+/// it against the same view that the ordinary name selector sees in this wave.
+fn reselect(
+    evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+    formula: &CellFormula,
+    mut names: impl crate::semantic_plan::evaluation::ReadNames,
+    mut fetch: impl crate::storage::ReadCells,
+) -> Result<CellFormula> {
+    use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
+
+    if let (
+        Operation::ImplementationWriter(binding),
+        [CellInput::Cell(writer), CellInput::Cell(domain), CellInput::Name(CellNameKey::Project(ProjectName::ArrivalOwner(_))), ..],
+    ) = (&formula.operation, formula.inputs.as_slice())
+    {
+        let root = fact::owner_key(*writer, &mut fetch)?;
+        return bindings::arrival_claim(binding, *writer, *domain, root, |key| names.bindings(key));
+    }
+    Ok(evaluator.select_decision(formula, names, fetch)?.formula)
+}
+
 pub(crate) fn advance_saved_wave() -> Result<()> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
@@ -27,10 +48,11 @@ pub(crate) fn stage_saved_bindings() -> Result<()> {
         let aliases = c.store.cell_reselect_aliases(
             &changed,
             &mut |formula| {
-                evaluator.borrow_mut().select(
+                reselect(
+                    &mut evaluator.borrow_mut(),
                     formula,
-                    |key| c.store.cell_selector_bindings(key),
-                    crate::storage::CURRENT_CELLS,
+                    c.store.names(),
+                    c.store.fetch(),
                 )
             },
             &mut |formula| complete_with(formula, Some(&mut evaluator.borrow_mut())),
@@ -135,13 +157,13 @@ impl Graph {
                 BTreeMap::new(),
                 &changed,
                 |formula, wave| {
-                    let name = |key: &crate::storage::CellNameKey| c.store.cell_selector_bindings(key);
+                    let names = c.store.names();
                     if let Some(wave) = wave {
                         // Cached visits describe the stored graph. Selection
                         // against the in-flight substitutions needs fresh visits.
-                        cell_evaluator()?.select(formula, name, wave.view(&c.store))
+                        reselect(&mut cell_evaluator()?, formula, names, wave.view(&c.store))
                     } else {
-                        evaluator.borrow_mut().select(formula, name, crate::storage::CURRENT_CELLS)
+                        reselect(&mut evaluator.borrow_mut(), formula, names, c.store.fetch())
                     }
                 },
                 |mut formula, previous| {

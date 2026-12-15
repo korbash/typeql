@@ -22,6 +22,9 @@ function M.symbol(name,definition,on_call)
   return symbol({name=name,definition=definition},on_call)
 end
 function M.qualified(original) return symbol(state(original)) end
+function M.detached(original)
+  return symbol(state(original),debug.getmetatable(original).__call)
+end
 function M.is(value) return type(value)=='table' and states[value]~=nil end
 local function builtin_definition()
   local path,line=file_location(nil,true)

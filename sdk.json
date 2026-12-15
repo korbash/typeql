@@ -1,1 +1,1 @@
-{"name":"typeql","version":"0.3.0","abi":24,"lua":"5.4.8 (embedded)","runtime":"bin/typeql","development":true,"configuration":{"execution":{"statement_timeout_seconds":120,"wait_timeout_seconds":180,"request_timeout_seconds":10,"attempts":3,"max_rows":2000}}}
+{"name":"typeql","version":"0.3.0","abi":25,"lua":"5.4.8 (embedded)","runtime":"bin/typeql","development":true,"configuration":{"execution":{"statement_timeout_seconds":120,"wait_timeout_seconds":180,"request_timeout_seconds":10,"attempts":3,"max_rows":2000}}}

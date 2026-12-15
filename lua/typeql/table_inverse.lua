@@ -9,8 +9,13 @@ local M={}
 local function declarations() return require('typeql.runtime.declarations') end
 function M.install(Table)
   local chains=setmetatable({}, {__mode='k'})
-  local function rows_of(table_value,state,conditions)
-    local rows=setmetatable({},{
+  local bind_rows
+  local function rows_of(table_value,conditions)
+    return Table.row_view({},{owner=table_value,conditions=conditions},bind_rows)
+  end
+  bind_rows=function(rows,view)
+    local table_value,conditions=view.owner,view.conditions
+    setmetatable(rows,{
       __index=function(_,name)
         if name=='filter' then
           return function(_,condition,...)
@@ -20,10 +25,10 @@ function M.install(Table)
             local next={}
             for i,known in ipairs(conditions) do next[i]=known end
             next[#next+1]=condition
-            return rows_of(table_value,state,next)
+            return rows_of(table_value,next)
           end
         end
-        if type(name)=='string' and state.by_name[name] then return Table.column(table_value,name) end
+        if type(name)=='string' and Table.state(table_value).by_name[name] then return Table.column(table_value,name) end
         return declarations().invalid('rows.'..tostring(name)..': у таблицы нет колонки '..tostring(name))
       end,
       __newindex=function() error('rows are read-only',2) end,
@@ -43,7 +48,7 @@ function M.install(Table)
     if state.row_inverse~=nil then
       return declarations().invalid('t:with_inverse задаётся для таблицы один раз; несколько условий записываются цепочкой rows:filter(a):filter(b)')
     end
-    local result=inverse(rows_of(table_value,state,{}))
+    local result=inverse(rows_of(table_value,{}))
     local conditions=chains[result]
     if conditions==nil then
       state.row_inverse=declarations().invalid('t:with_inverse должна вернуть rows:filter(...)')

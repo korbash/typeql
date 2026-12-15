@@ -191,25 +191,7 @@ impl Graph {
             UnpublishedDimension => {
                 Err("local dimension must be exported before its references can be resolved".into())
             }
-            LocalDimension { arguments, parent } => match (arguments, parent) {
-                (1, Some(parent)) => self.complete_expression(
-                    site,
-                    name,
-                    CellFormula {
-                        operation: Operation::Dimension {
-                            declaration: crate::semantic_plan::identity::NominalDeclKey {
-                                namespace: String::new(),
-                                name: site.reference.clone(),
-                            },
-                        },
-                        inputs: vec![CellInput::Cell(self.syntax_cell(parent)?)],
-                    },
-                ),
-                (1, None) => {
-                    Err("dimension parent must be a built-in or declared base dimension".into())
-                }
-                _ => Err("tq.dimension expects zero arguments or one base dimension".into()),
-            },
+            LocalDimension { arguments, parent } => self.check_local_parent(site, arguments, parent),
             NamedProduct { fields } => self.named_product(site, &fields),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
             UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),

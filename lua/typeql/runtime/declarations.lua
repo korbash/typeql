@@ -19,22 +19,71 @@ local function emit_member(member)
     return member.record
   end
 end
-local function remember(value,ref) symbols[value]=ref end
+-- The slot orders private module outputs. It never leaves this unit.
+local symbol_count=0
+local function remember(value,ref)
+  symbol_count=symbol_count+1
+  symbols[value]={ref=ref,slot=symbol_count}
+end
+local function symbol(value) return symbols[value] and symbols[value].ref end
 -- Longest chain of symbolic records ending at each reference (see chain).
 local chain_depths={}
+-- Addresses and user strings have the same wire representation. Mark the
+-- former at construction, before measuring the immutable transport record.
+local address_marker={}
+local address_fields=setmetatable({}, {__mode='k'})
+local function record_address(ref)
+  if type(ref)=='string' then return {[address_marker]=ref} end
+  return ref
+end
+local function record_reference(value,slot)
+  return record_address(M.reference(value,slot))
+end
+-- Only actual Lua objects can own persistent metadata. Lua string keys
+-- would keep every transport address alive even in a weak-key table.
+local captures=setmetatable({}, {__mode='k'})
+local prototypes=setmetatable({}, {__mode='k'})
+local capture_depths=setmetatable({}, {__mode='k'})
+function M.copy_capture(source,target)
+  captures[target]=captures[source]
+  if captures[target] then remember(target) end
+end
+function M.reference_counts()
+  local function count(t)
+    local n=0
+    for _ in pairs(t) do n=n+1 end
+    return n
+  end
+  return {chain_depths=count(chain_depths),address_fields=count(address_fields),
+    symbols=count(symbols),revisions=count(revisions),
+    captures=count(captures),capture_depths=count(capture_depths),prototypes=count(prototypes)}
+end
 local generation=N.reference_generation()
 local nominals
-local view_ordinals={}
+function M.finish_unit()
+  symbol_count=0
+  symbols=setmetatable({}, {__mode='k'})
+  revisions=setmetatable({}, {__mode='k'})
+  products=setmetatable({}, {__mode='k'})
+  members=setmetatable({}, {__mode='k'})
+  unbound=setmetatable({}, {__mode='k'})
+  address_fields=setmetatable({}, {__mode='k'})
+  chain_depths={};pending_members={};nominals=nil
+  M.discard_pending()
+end
 function M.begin_request()
   seed_builtins=true
-  view_ordinals={}
   nominals=nil
   pending_members={}
   members=setmetatable({}, {__mode='k'})
   local current=N.reference_generation()
   if current~=generation then
-    generation=current;symbols=setmetatable({}, {__mode='k'});revisions=setmetatable({}, {__mode='k'});chain_depths={}
-    products=setmetatable({}, {__mode='k'})
+    generation=current
+    M.finish_unit()
+    captures=setmetatable({}, {__mode='k'})
+    prototypes=setmetatable({}, {__mode='k'})
+    capture_depths=setmetatable({}, {__mode='k'})
+    return true
   end
 end
 local token=N.node_reference
@@ -63,16 +112,25 @@ end
 local function measure(value,seen,where,chain)
   local known=seen[value]
   if known then return known[1],known[2] end
-  local bytes,deepest=header,0
+  local bytes,deepest=header,chain and capture_depths[value] or 0
+  local addresses=address_fields[value]
   for key,child in next,value do
     if type(key)=='string' then bytes=bytes+header+#key end
+    local ref=type(child)=='table' and rawget(child,address_marker)
+    if ref then
+      -- Keep the field mark for remeasurement and shared argument tables.
+      if not addresses then addresses={};address_fields[value]=addresses end
+      addresses[key]=true
+      value[key]=ref
+      child=ref
+    end
     local kind,depth=type(child),0
     if kind=='table' then
       local b,d=measure(child,seen,where,chain)
       bytes=bytes+b;depth=d
     elseif kind=='string' then
       bytes=bytes+header+#child
-      if chain then
+      if chain and addresses and addresses[key] then
         depth=chain_depths[child] or chain_depths[child:match('^(.*):%a+$') or ''] or 0
       end
     else
@@ -98,14 +156,15 @@ local function emit_record(record)
   if #records>=48 then M.flush() end
 end
 local function nominal_channel()
-  if not nominals then nominals=N.nominal_references(emit_record) end
+  if not nominals then nominals=N.nominal_references(emit_record,address_fields) end
   return nominals
 end
+local function prepared(record)
+  sizes[record]=sizes[record] or measure(record,{},record.location)
+  return record
+end
 local function append(record)
-  if nominals then
-    sizes[record]=sizes[record] or measure(record,{},record.location)
-    nominals.append(record)
-  else emit_record(record) end
+  if nominals then nominals.append(prepared(record)) else emit_record(record) end
 end
 function M.begin_nominals() return nominal_channel().begin_scope() end
 function M.finish_nominals(scope) if nominals then nominals.finish_scope(scope) end end
@@ -116,16 +175,93 @@ function M.begin_reads()
   pending_members={}
   return previous
 end
-function M.finish_reads(previous)
-  for _,member in ipairs(pending_members) do
-    if member.operands then
+local function emit_reads(first)
+  for i=first,#pending_members do
+    local member=pending_members[i]
+    if member.kind=='unused_read' then
+      -- Snapshot the check. A capture can still use the proxy afterwards.
+      if member.input then
+        append{kind='unused_read',input=record_address(member.input),location=member.location}
+      end
+    elseif member.operands then
       if not member.consumed then emit_product(member) end
     elseif not member.called then
       local record=emit_member(member)
-      if record then append(record) end
+      if record then
+        -- Only an unread proxy reaches its first emission here. A read
+        -- consumed by an expression can be narrowed in that expression.
+        append(record)
+        if record.kind=='member' then
+          append{kind='unused_read',input=record_address(record.ref),location=record.location}
+        end
+      end
     end
   end
+end
+function M.finish_reads(previous)
+  emit_reads(1)
   pending_members=previous or {}
+end
+function M.memo_checkpoint(slots)
+  local checkpoint=nominal_channel().memo_checkpoint()
+  -- Argument slots restore the original Lua object. They cannot replay a
+  -- change to its prepared fields. Views share their receiver's revision.
+  if next(slots) then
+    local D=require('typeql.dimensions.core')
+    local before={}
+    for input in pairs(slots) do
+      local receiver=D.qualified_receiver(input) or input
+      if D.is(receiver) then before[receiver]=revisions[receiver] or false end
+    end
+    checkpoint.revisions=before
+  end
+  checkpoint.read=#pending_members+1
+  checkpoint.other_reads=pending_members.other_reads
+  pending_members.other_reads=nil
+  return checkpoint
+end
+function M.finish_memo(checkpoint)
+  -- Keep caller-side method proxies deferred until the caller uses them.
+  emit_reads(checkpoint.read)
+  for i=#pending_members,checkpoint.read,-1 do pending_members[i]=nil end
+  pending_members.other_reads=checkpoint.other_reads
+  if not nominals.finish_memo(checkpoint) then return false end
+  if checkpoint.revisions then
+    -- Check this frame's arguments even if a nested call did the writing.
+    for receiver,before in pairs(checkpoint.revisions) do
+      if (revisions[receiver] or false)~=before then return false end
+    end
+  end
+  return true
+end
+function M.awaiting_publication(ref)
+  return nominals and nominals.waiting_for(ref)
+end
+-- Carry the original site of an unused metric across the call boundary.
+function M.returned_read_site(value)
+  local member=members[value]
+  if member and member.check then return member.check.location end
+  if member and not member.emitted and member.record.kind=='member' then
+    return member.record.location
+  end
+end
+local function defer_read(value,site,input)
+  local member=members[value] or {emitted=true,dot=true}
+  member.check={kind='unused_read',input=input,location=site}
+  members[value]=member
+  pending_members[#pending_members+1]=member.check
+end
+function M.defer_returned_read(value,site)
+  defer_read(value,site,M.reference(value))
+end
+-- A memo argument can be ignored, used in a formula, or returned unchanged.
+-- Count actual uses on the proxy so nested calls need no separate observer.
+function M.metric_uses(value)
+  value=require('typeql.dimensions.core').qualified_receiver(value) or value
+  local member=members[value] or {emitted=true,dot=true}
+  members[value]=member
+  member.uses=member.uses or 0
+  return member.uses
 end
 function M.cancel_reads(previous) pending_members=previous end
 function M.flush()
@@ -142,11 +278,22 @@ function M.output_reference(value)
   if unbound[value] then unbound[value].referenced=true end
   return M.reference(value)
 end
-function M.reference(value,slot)
+function M.reference(value,slot,memo_argument)
   if value==nil then return nil end
   value=require("typeql.dimensions.core").qualified_receiver(value) or value
+  local member=members[value]
+  if member and not memo_argument then
+    if member.uses then member.uses=member.uses+1 end
+    if member.check then
+      -- Release consumed operands without moving a nested memo checkpoint.
+      member.check.input=nil
+      member.check.location=nil
+      member.check=nil
+    end
+  end
   local revision=revisions[value]
   if revision then return revision..(slot and ':'..slot or '') end
+  if captures[value] then return captures[value] end
   local D=require('typeql.dimensions.core')
   local S=D.sets
   if D.is_expr(value) then
@@ -160,21 +307,62 @@ function M.reference(value,slot)
     local cell=rawget(S.state(value),'cell_reference')
     if cell then return {['$typeql_cell']=cell} end
   end
-  local member=members[value]
   if member then
     local record=emit_member(member)
-    if record then append(record) end
+    if record then
+      append(record)
+      if memo_argument and record.kind=='member' then
+        defer_read(value,record.location,record.ref)
+      end
+    end
   end
   local product=products[value]
   if product then emit_product(product) end
-  local symbol=symbols[value]
-  if symbol then return symbol..(slot and ':'..slot or '') end
+  local address=symbol(value)
+  if address then return address..(slot and ':'..slot or '') end
   if S.is(value) then
     local syntax=S.syntax(value)
     if syntax and (slot=='type' or not require('typeql.dimensions.core').stored_owner(value)) then return syntax end
   end
   local where=location()
   error(where.path..':'..where.line..': expected a symbolic TypeQL reference',0)
+end
+-- Find escapes before finalizing deferred products and nominal declarations.
+-- Exchange only the leaves still using this execution's temporary addresses.
+function M.prepare_captures(exports)
+  if symbol_count==0 or not next(exports) then return end
+  local values,seen={},{}
+  require('typeql.lsp.callable_environment').visit_symbols(exports,function(value)
+    local entry=symbols[value]
+    if entry and not seen[value] then
+      seen[value]=true
+      local nominal=unbound[value]
+      if nominal then
+        -- Merely closing over a declaration is not a semantic read. The
+        -- caller can publish its own copy, with the original parent.
+        prototypes[value]=nominal.prototype
+        return nominal.prototype.args[1]
+      end
+      values[#values+1]={value=value,input=M.output_reference(value),slot=entry.slot}
+    end
+  end)
+  table.sort(values,function(a,b) return a.slot<b.slot end)
+  return values
+end
+function M.save_captures(values)
+  if not values then return end
+  for start=1,#values,128 do
+    local references=J.array()
+    for i=start,math.min(start+127,#values) do
+      references[#references+1]=values[i].input
+    end
+    local saved=N.request{operation='storage',method='capture_references',references=references,offset=start-1}
+    for i,input in ipairs(saved) do
+      local entry=values[start+i-1]
+      captures[entry.value]=input
+      capture_depths[input]=chain_depths[entry.input] or capture_depths[entry.input]
+    end
+  end
 end
 function M.returned_dimension(input,on_call)
   local D=require('typeql.dimensions.core')
@@ -185,6 +373,7 @@ function M.returned_dimension(input,on_call)
   local state=D.sets.state(value)
   state.name_reference=input.Name
   state.cell_reference=input.Cell
+  if input.Cell then remember(value) end
   D.symbol_dimension(value,{})
   return value
 end
@@ -196,6 +385,7 @@ function M.returned_object(shape,input)
   local value=D.symbol_expression()
   local state=D.state(value)
   state.name_reference=input.Name;state.cell_reference=input.Cell
+  if input.Cell then remember(value) end
   return value
 end
 -- Static SDK declarations and their size belong to the loaded SDK. Only
@@ -259,8 +449,8 @@ local function export_table(namespace,ns,name,value,where,destination)
   local valid_name=name and name:match('^[%a_][%w_]*$')~=nil
   if state.failed then
     -- The table already reported its cause; the object forwards it.
-    append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
-      name=name,location=location(where),value=M.reference(state.failed)}
+    append{kind='export',ref=token(),namespace=record_address(destination or assert(symbol(namespace))),
+      name=name,location=location(where),anchor=where.anchor,value=record_reference(state.failed)}
     return valid_name
   end
   local previous=state.published and T.published_name(state)
@@ -269,9 +459,9 @@ local function export_table(namespace,ns,name,value,where,destination)
   end
   local columns,inputs=J.array(),snapshot()
   for i,column in ipairs(state.columns) do columns[i]=table_column(column,inputs) end
-  append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
-    name=name,location=location(where),
-    table={domain=require('typeql.dimensions.core').is(state.domain) and M.reference(state.domain) or nil,
+  append{kind='export',ref=token(),namespace=record_address(destination or assert(symbol(namespace))),
+    name=name,location=location(where),anchor=where.anchor,
+    table={domain=require('typeql.dimensions.core').is(state.domain) and record_reference(state.domain) or nil,
       storage=state.storage~=nil and argument(state.storage,inputs) or nil,
       catalog=state.catalog~=nil and argument(state.catalog,inputs) or nil,
       columns=columns,row=row_types(state.row,inputs),row_inverse=row_inverse(state.row_inverse,inputs),
@@ -295,39 +485,45 @@ function M.export(namespace,name,value,where,destination)
   local callable=ns and ns.name and valid_name and is_function
     and require('typeql.runtime.definitions').declare_namespace_function(ns.name,name,value) or nil
   local missing_source=is_function and not callable
-  append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
+  append{kind='export',ref=token(),namespace=record_address(destination or assert(symbol(namespace))),
     name=name,invalid=not valid,callable=callable,callable_without_source=missing_source,
-    value=valid_name and valid and type(value)~='function' and M.reference(value) or nil,
-    construction=dimension_location(value),location=location(where),
-    qualified=D.qualified_receiver(value)~=nil,base_reference=base}
+    value=valid_name and valid and type(value)~='function' and record_reference(value) or nil,
+    construction=dimension_location(value),location=location(where),anchor=where.anchor,
+    qualified=D.qualified_receiver(value)~=nil,base_reference=record_address(base)}
   if base then revisions[value]=nil end
   return valid_name and valid and not missing_source
 end
 
-function M.virtual_dimension(...)
+local function virtual_dimension(where,args)
   local D=require('typeql.dimensions.core')
-  local args=table.pack(...)
-  local ref=token();local where=D.scope.location();local value=D.sets.symbol('',where)
+  local ref=token();local value=D.sets.symbol('',where)
   remember(value,ref);D.symbol_dimension(value,{})
-  local declaration={ref=ref,location=location(where)}
+  local declaration={ref=ref,location=location(where),prototype={where=where,args=args}}
   declaration.bind=function(namespace,name,export_location)
     D.sets.state(value).name=name
     local parent=args[1]
     append{kind='dimension',ref=ref,namespace=namespace,name=name,arguments=args.n,
-      parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,
-      parent_location=dimension_location(parent),location=location(export_location)}
+      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,
+      parent_location=dimension_location(parent),location=location(export_location),anchor=export_location.anchor}
   end
-  -- An unpublished subset declaration still validates its parent (§4.1).
-  if args.n>0 then
-    declaration.unpublished=function()
-      local parent=args[1]
-      return {kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
-        parent=args.n==1 and D.is(parent) and M.reference(parent,'type') or nil,location=location(where)}
-    end
+  -- A local subset can refer to an earlier unpublished root (§4.1).
+  -- Send the zero-argument form too, without assigning a nominal key.
+  declaration.unpublished=function()
+    local parent=args[1]
+    return prepared{kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
+      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,location=location(where)}
   end
   unbound[value]=declaration
   nominal_channel().hold(declaration)
   return value
+end
+function M.virtual_dimension(...)
+  local D=require('typeql.dimensions.core')
+  return virtual_dimension(D.scope.location(),table.pack(...))
+end
+function M.detached_nominal(value,clone)
+  local prototype=prototypes[value]
+  if prototype then return virtual_dimension(prototype.where,clone(prototype.args)) end
 end
 function M.bind_virtual(value,namespace,name,where)
   local declaration=unbound[value];if not declaration then return end
@@ -336,7 +532,8 @@ function M.bind_virtual(value,namespace,name,where)
 end
 function M.field_destination(namespace,fields,where)
   local ref=token()
-  append{kind="sdk",name="with_fields_in",ref=ref,namespace=symbols[namespace],fields=symbols[fields],location=location(where)}
+  append{kind="sdk",name="with_fields_in",ref=ref,namespace=record_address(symbol(namespace)),
+    fields=record_address(symbol(fields)),location=location(where)}
   return ref
 end
 function M.namespace_include(namespace,view,where)
@@ -350,15 +547,12 @@ file_scope_context=function()
 end
 function M.default_namespace(path,top_level,namespace)
   append{kind="default_namespace",ref=token(),path=path,top_level=top_level,
-    namespace=symbols[namespace],location=location()}
+    namespace=record_address(symbol(namespace)),location=location()}
 end
 -- A namespace view is validated once, where it is created (semantics §7.3).
 function M.namespace_view(view,consumer,where)
-  local at=location(where)
-  -- Each module executes once per request, so the ordinal is deterministic.
-  local key=tostring(require('typeql.runtime.definitions').executing_module())..'\0'..at.path..':'..at.line
-  view_ordinals[key]=(view_ordinals[key] or 0)+1
-  append{kind='namespace_view',view=view,consumer=consumer,ordinal=view_ordinals[key],location=at}
+  local ordinal=require('typeql.runtime.definitions').next_view_ordinal()
+  append{kind='namespace_view',view=view,consumer=consumer,ordinal=ordinal,location=location(where)}
 end
 function M.file_scope(path,imports)
   -- The next use appends to imports. A queued record must keep its size.
@@ -391,6 +585,14 @@ local function node(kind,fields,dimension_label,on_call)
   remember(value,ref);append(fields)
   return value
 end
+-- A final metric expression needs the same check as an unused dot read.
+-- Only keep its address and source site until a consumer takes it, including
+-- a case arm or publication. Internal constructor steps use node directly.
+local function expression(kind,fields,dimension)
+  local value=node(kind,fields,dimension and 'Result')
+  if not dimension then defer_read(value,fields.location,fields.ref) end
+  return value
+end
 function M.text(value)
   if type(value)=='string' and utf8.len(value,1,-1,false) then return value end
 end
@@ -412,9 +614,11 @@ argument=function(value,state,depth)
   end
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
-  if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
+  if D.sets.is(value) then
+    return {reference=D.stored_owner(value) and record_reference(value),dimension=record_reference(value,'type')}
+  end
   if D.is(value) then
-    return {reference=M.reference(value)}
+    return {reference=record_reference(value)}
   end
   if D.is_value(value) then
     local fact=D.fact_state(value)
@@ -422,7 +626,7 @@ argument=function(value,state,depth)
     -- A restored fact can wrap a table shared with an untyped argument.
     -- Annotate only this use, keeping the entries immutable and shared.
     if scalar.kind=='table' then scalar={kind='table',entries=scalar.entries} end
-    scalar.dtype=not fact.unit and M.reference(fact.type,'type') or nil
+    scalar.dtype=not fact.unit and record_reference(fact.type,'type') or nil
     return scalar
   end
   if state then charge(state,header) end
@@ -440,9 +644,14 @@ argument=function(value,state,depth)
     -- Each nested argument consumes two transport levels. Leave room for the packet.
     if state.active[value] then state.cycles=state.cycles+1;return {kind='unsupported'} end
     if depth==60 then return {kind='unsupported'} end
-    -- util.is_plain also accepts a protected registry name that user
-    -- code can imitate. Its __pairs can mutate any earlier snapshot.
-    if getmetatable(value)=='TypeQL registry' then state.dynamic=true end
+    -- Keep snapshots conservative for imitations of a protected registry.
+    -- Only a real iterator requires streaming. Inspect its slot without
+    -- invoking user __index or treating the mask itself as an iterator.
+    local custom=false
+    if getmetatable(value)=='TypeQL registry' then
+      state.dynamic=true
+      custom=rawget(debug.getmetatable(value),'__pairs')~=nil
+    end
     local level=state[depth]
     if not level then level={};state[depth]=level end
     local cached=not state.dynamic and level[value]
@@ -454,14 +663,44 @@ argument=function(value,state,depth)
     charge(state,4*header) -- kind, "table", entries and the entries object
     state.active[value]=true
     local entries=J.object()
-    local other=0
+    local indices,names
+    local prefix,other=0,0
+    -- Walking a child can emit a deferred member. Visit ordinary fields in
+    -- numeric then string order, charging keys before retaining them. Dense
+    -- arrays stream directly. A custom iterator must see each child consumed
+    -- before it advances and potentially mutates the yielded value.
     for name,child in pairs(value) do
       charge(state,header)
-      local key
-      if M.text(name) then charge(state,#name);key='s:'..name
-      elseif math.type(name)=='integer' and name>0 then key='n:'..name
+      local key,deferred
+      if math.type(name)=='integer' and name>0 then
+        key='n:'..name
+        if name==prefix+1 then prefix=name
+        elseif not custom then
+          indices=indices or {}
+          indices[#indices+1]=name
+          deferred=true
+        end
+      elseif M.text(name) then
+        charge(state,#name);key='s:'..name
+        if not custom then
+          names=names or {}
+          names[#names+1]=key
+          deferred=true
+        end
       else other=other+1;key='x:'..other end
-      entries[key]=argument(child,state,depth+1)
+      if deferred then entries[key]=child
+      else entries[key]=argument(child,state,depth+1) end
+    end
+    if indices then
+      table.sort(indices)
+      for _,index in ipairs(indices) do
+        local key='n:'..index
+        entries[key]=argument(entries[key],state,depth+1)
+      end
+    end
+    if names then
+      table.sort(names)
+      for _,key in ipairs(names) do entries[key]=argument(entries[key],state,depth+1) end
     end
     state.active[value]=nil
     local syntax={kind='table',entries=entries}
@@ -483,20 +722,22 @@ function M.declare(domain,name,returns,options,namespace,site,qualified)
   local value=D.symbol_declaration{domain=domain,name=name}
   local ref=token();remember(value,ref)
   append{kind='field',ref=ref,namespace=publication_namespace(namespace),qualified=qualified,
-    access_path=site.scope.path,domain=M.reference(domain),name=M.text(name) or '',
-    returns=D.sets.is(returns) and M.reference(returns,'type') or nil,
-    domain_location=dimension_location(domain),location=site.location,options=argument(options)}
+    access_path=site.scope.path,domain=record_reference(domain),name=M.text(name) or '',
+    returns=D.sets.is(returns) and record_reference(returns,'type') or nil,
+    domain_location=dimension_location(domain),location=site.location,anchor=site.anchor,options=argument(options)}
   return value
 end
-function M.publish_metric(domain,name,value,namespace,path,qualified)
+function M.publish_metric(domain,name,value,namespace,path,qualified,site)
   local D=require('typeql.dimensions.core')
   local expression=D.expression(value)
   local ref=token()
+  local receiver=M.reference(domain)
   append{kind='formula',ref=ref,namespace=publication_namespace(namespace),qualified=qualified,
-    access_path=path,domain=M.reference(domain),name=M.text(name) or '',
-    formula={reference=M.reference(expression)},location=location(),
+    access_path=path,domain=record_address(receiver),name=M.text(name) or '',
+    formula={reference=record_reference(expression)},location=location(site),anchor=site and site.anchor,
     construction=dimension_location(domain)}
   revisions[domain]=ref..':receiver'
+  chain_depths[revisions[domain]]=chain_depths[receiver] or capture_depths[receiver]
 end
 function M.unknown_api(key)
   return node('sdk',{name='unknown_api',member=M.text(key) or '<invalid key>'},'Invalid API',function(self) return self end)
@@ -521,7 +762,7 @@ function M.value(dtype,value)
 end
 -- row.COL of a table storing `domain`: the value of physical column COL.
 function M.row_column(domain,name,dtype,optional)
-  return node('sdk',{name='row_column',domain=M.reference(domain),column=name,
+  return node('sdk',{name='row_column',domain=record_reference(domain),column=name,
     dimension=dtype~=nil and argument(dtype) or nil,optional=optional or nil})
 end
 function M.duration(unit,value)
@@ -555,7 +796,7 @@ function M.require_storage(target,site,...)
   if count==0 then options={} end
   local inputs=snapshot()
   inputs.table_references=require('typeql.table').state
-  append{kind='sdk',name='require_storage',ref=token(),target=M.reference(target),
+  append{kind='sdk',name='require_storage',ref=token(),target=record_reference(target),
     target_scope=qualified_scope(target,site.scope.path),location=site.location,
     options=count>1 and {kind='unsupported'} or argument(options,inputs)}
   return target
@@ -567,12 +808,12 @@ function M.with_inverse(value,site,dimension,inverse,extra)
   if type(inverse)~='function' or extra>0 then
     return M.invalid('expr:with_inverse ожидает одну функцию function(v) return ... end',site.location)
   end
-  local parameter=node('call',{callee=M.reference(value),method='inverse_value',arguments=J.array(),location=site.location})
+  local parameter=node('call',{callee=record_reference(value),method='inverse_value',arguments=J.array(),location=site.location})
   local body=inverse(parameter)
   if body==nil then
     return M.invalid('expr:with_inverse: функция вернула nil; она должна вернуть выражение для входа формулы',site.location)
   end
-  return node('call',{callee=M.reference(value),method='with_inverse',arguments=J.array{argument(body)},location=site.location})
+  return expression('call',{callee=record_reference(value),method='with_inverse',arguments=J.array{argument(body)},location=site.location})
 end
 local function arguments(args)
   local values,state=J.array(),snapshot()
@@ -646,7 +887,7 @@ function M.index(receiver,index)
   if not (D.is(receiver) or D.is_value(receiver)) then return receiver[index] end
   if math.type(index)~='integer' then return M.invalid('a tuple position requires an integer literal') end
   local input=D.is_value(receiver) and D.expression(receiver) or receiver
-  return node('sdk',{name='position',receiver=M.reference(input),index=index})
+  return node('sdk',{name='position',receiver=record_reference(input),index=index})
 end
 function M.named_product(fields)
   return node('sdk',{name='named_product',fields=argument(fields)},'Result')
@@ -654,7 +895,7 @@ end
 function M.image(value,site,dimension,...)
   local args=table.pack(...)
   local names=args.n>0 and argument(args[1]) or nil
-  local image=node('sdk',{name='image',value=M.reference(value),
+  local image=node('sdk',{name='image',value=record_reference(value),
     names=names,argument_count=args.n,
     location=site.location},dimension and 'Result')
   return image
@@ -697,13 +938,13 @@ function M.member(receiver,name,namespace)
   local context=file_scope_context()
   if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views end
   local input=D.is_value(receiver) and D.expression(receiver) or receiver
-  return defer(receiver,{kind='member',receiver=M.reference(input),name=name,scope=context})
+  return defer(receiver,{kind='member',receiver=record_reference(input),name=name,scope=context})
 end
 function M.binary(left,right,operator)
-  return node('binary',{left=argument(left),right=argument(right),operator=operator})
+  return expression('binary',{left=argument(left),right=argument(right),operator=operator})
 end
 function M.unary(value,operator)
-  return node('unary',{value=argument(value),operator=operator})
+  return expression('unary',{value=argument(value),operator=operator})
 end
 function M.set_operation(operator,left,right)
   return node('sdk',{name='set_operation',operator=operator,left=argument(left),right=argument(right)},'Result')
@@ -716,11 +957,59 @@ function M.length(kind) return node('sdk',{name='length',symbol_kind=kind}) end
 function M.unsupported_operator(operator)
   return node('sdk',{name='unsupported_operator',operator=operator})
 end
+-- These transient receivers belong to a single syntactic write. Keeping the
+-- site on the Lua stack makes nested RHS calls, errors and simultaneous writes
+-- independent. Ordinary Lua objects keep their own identity and metamethods.
+function M.write_site(receiver,anchor,line)
+  if type(receiver)~='table' then return receiver end
+  local D=require('typeql.dimensions.core')
+  local publish=D.is(receiver) and D.publish or require('typeql.namespaces').publisher(receiver)
+  if not publish then return receiver end
+  local where=D.scope.location('access')
+  where.anchor=anchor;where.line=line
+  return setmetatable({}, {__newindex=function(_,name,value)
+    return publish(receiver,name,value,where)
+  end})
+end
+function M.declare_site(receiver,anchor,line)
+  if not require('typeql.dimensions.core').is(receiver) then return receiver end
+  local method=receiver.declare
+  local member=members[method]
+  if not member then return receiver end
+  member.anchor=anchor
+  member.record.location.line=line
+  return {declare=function(_,...) return method(receiver,...) end}
+end
 -- Only a syntactic dot read can escape into a later call with the same
 -- receiver. Keep the original value, including ordinary Lua functions.
-function M.dot_read(value)
+function M.dot_read(value,field,repeatable)
   local member=members[value]
-  if member then member.dot=true end
+  if member and not member.dot then
+    member.dot=true
+    -- A later read of this same value through an ordinary Lua table is not
+    -- another TypeQL lookup. Keep the token of the original read.
+    if not member.emitted and member.record.kind=='member' then
+      member.record.field=field
+      sizes[member.record]=nil -- Defer measured the record before the marker.
+      return value
+    end
+  end
+  -- The same function or loop can see a metric on one execution and an
+  -- ordinary table or namespace on another. Emit at most once per token per
+  -- read scope, including each memoized factory invocation.
+  if repeatable and field then
+    local path=require('typeql.dimensions.scope').location('access').path
+    if path~='<runtime>' then
+      local seen=pending_members.other_reads or {}
+      pending_members.other_reads=seen
+      local fields=seen[path] or {}
+      seen[path]=fields
+      if not fields[field] then
+        fields[field]=true
+        append{kind='other_read',path=path,field=field}
+      end
+    end
+  end
   return value
 end
 function M.call(value,...)
@@ -730,15 +1019,16 @@ function M.call(value,...)
     if not member.dot and rawequal(args[1],member.receiver) then
       member.called=true
       if member.invoke then return member.invoke(table.unpack(args,1,args.n)) end
+      if member.anchor then member.record.anchor=member.anchor end
       return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))
     end
   end
   local inputs=arguments(args)
-  return node('call',{callee=M.reference(value),arguments=inputs})
+  return expression('call',{callee=record_reference(value),arguments=inputs})
 end
 function M.builtin(value,site,values,dimension)
   local inputs=arguments(values)
-  return node('call',{callee=M.reference(value),method=site.name,arguments=inputs,
-    location=site.location},dimension and 'Result')
+  return expression('call',{callee=record_reference(value),method=site.name,arguments=inputs,
+    location=site.location},dimension)
 end
 return M

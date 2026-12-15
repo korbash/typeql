@@ -65,6 +65,10 @@ pub(in crate::storage) struct Draft {
 }
 
 impl Store {
+    fn draft(&self) -> Option<std::cell::Ref<'_, Draft>> {
+        std::cell::Ref::filter_map(self.rebuilding()?.name_draft.borrow(), Option::as_ref).ok()
+    }
+
     pub(in crate::storage) fn load_names(&self) -> Result<()> {
         let names = read!(self, tx, {
             let mut names = NameIndex::default();
@@ -197,8 +201,14 @@ impl Store {
         }
     }
 
-    pub(crate) fn swap_draft_visits(&self, visits: &mut crate::semantic_plan::evaluation::CycleVisits) {
-        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+    pub(crate) fn swap_draft_visits(
+        &self,
+        visits: &mut crate::semantic_plan::evaluation::CycleVisits,
+    ) {
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        if let Some(draft) = wave.name_draft.borrow_mut().as_mut() {
             std::mem::swap(&mut draft.cycle_visits, visits);
         }
     }
@@ -206,11 +216,15 @@ impl Store {
     // Only the cycle checker reuses reachability during a request. Its
     // searches watch exact keys and ranges, including unsuccessful reads.
     pub(crate) fn cycle_epoch(&self) -> u64 {
-        self.name_revisions.borrow().epoch
+        self.rebuilding()
+            .map_or(0, |wave| wave.name_revisions.borrow().epoch)
     }
 
     pub(crate) fn watch_cycle_name(&self, key: &NameKey) -> u64 {
-        let mut revisions = self.name_revisions.borrow_mut();
+        let Some(wave) = self.rebuilding() else {
+            return 0;
+        };
+        let mut revisions = wave.name_revisions.borrow_mut();
         if let Some(revision) = revisions.watched.get(key) {
             return *revision;
         }
@@ -222,7 +236,10 @@ impl Store {
     fn names_changed(&self, key: &NameKey) {
         // A diagnostic is not a candidate or an alias in the name graph.
         if !matches!(key, NameKey::Diagnostic { .. }) {
-            let mut revisions = self.name_revisions.borrow_mut();
+            let Some(wave) = self.rebuilding() else {
+                return;
+            };
+            let mut revisions = wave.name_revisions.borrow_mut();
             if revisions.watched.is_empty() {
                 return;
             }
@@ -282,15 +299,21 @@ impl Store {
     }
 
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
-        self.saved_name_owner.borrow().clone()
+        self.rebuilding()?.saved_name_owner.borrow().clone()
     }
 
     pub(crate) fn cell_declaration_retiring(&self, module: &str, key: &NameKey) -> bool {
         self.cell_name_in_replacement(module, key)
     }
 
+    pub(in crate::storage) fn cell_emitted_in_draft(&self, module: &str, key: &NameKey) -> bool {
+        self.draft().is_some_and(|draft| {
+            draft.exports.get(module).is_some_and(|keys| keys.contains(key))
+        })
+    }
+
     fn cell_name_in_replacement(&self, module: &str, key: &NameKey) -> bool {
-        self.name_draft.borrow().as_ref().is_some_and(|draft| {
+        self.draft().as_ref().is_some_and(|draft| {
             draft
                 .retiring
                 .iter()
@@ -423,16 +446,16 @@ impl Store {
     }
 
     pub(crate) fn saved_names_begin(&self, module: &str) -> Result<()> {
-        if self.name_draft.borrow().is_some() {
+        if self.draft().is_some() {
             return Err("name publication already active".into());
         }
-        *self.name_draft.borrow_mut() = Some(Draft {
+        *self.writer()?.name_draft.borrow_mut() = Some(Draft {
             depth: 1,
             wave: true,
             ..Default::default()
         });
-        *self.saved_name_owner.borrow_mut() = Some((module.into(), true));
-        self.module_files.borrow_mut().clear();
+        *self.writer()?.saved_name_owner.borrow_mut() = Some((module.into(), true));
+        self.writer()?.module_files.borrow_mut().clear();
         Ok(())
     }
 
@@ -443,7 +466,7 @@ impl Store {
         replace: bool,
     ) -> Result<()> {
         let replace_errors = {
-            let mut current = self.name_draft.borrow_mut();
+            let mut current = self.writer()?.name_draft.borrow_mut();
             if let Some(draft) = current.as_mut().filter(|draft| draft.wave && replace) {
                 let first = !draft.modules_replaced.contains(module)
                     && !draft.factories_replaced.contains(module);
@@ -462,14 +485,14 @@ impl Store {
                 self.clear_namespace_callables(module)?;
             }
             let keys = self.cell_module_export_keys(module)?;
-            if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 draft.exports.entry(module.into()).or_default();
             }
             for key in keys {
                 if self.cell_get_name(&key)?.is_some_and(|value| {
                     owner(&value) == module && value.metadata.is_factory() == factory
                 }) {
-                    if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+                    if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                         draft
                             .exports
                             .get_mut(module)
@@ -492,7 +515,7 @@ impl Store {
                 self.clear_module_diagnostics(module)?;
             }
         }
-        *self.saved_name_owner.borrow_mut() = Some((module.into(), factory));
+        *self.writer()?.saved_name_owner.borrow_mut() = Some((module.into(), factory));
         Ok(())
     }
 
@@ -502,6 +525,7 @@ impl Store {
         factory: bool,
     ) -> Result<Vec<NameKey>> {
         let keys = self
+            .writer()?
             .name_draft
             .borrow_mut()
             .as_mut()
@@ -511,7 +535,7 @@ impl Store {
             self.remove_owned_name(key, module, Some(factory))?;
         }
         let mut changed = keys;
-        if let Some(draft) = self.name_draft.borrow().as_ref() {
+        if let Some(draft) = self.draft().as_ref() {
             changed.extend(draft.exports.get(module).into_iter().flatten().cloned());
         }
         Ok(changed.into_iter().collect())
@@ -555,7 +579,7 @@ impl Store {
             .module_export_names(module)?
             .into_iter()
             .collect::<BTreeSet<_>>();
-        if let Some(draft) = self.name_draft.borrow().as_ref() {
+        if let Some(draft) = self.draft().as_ref() {
             keys.extend(draft.exports.get(module).into_iter().flatten().cloned());
         }
         Ok(keys)
@@ -577,7 +601,7 @@ impl Store {
 
     /// Publish staged rows into the same outer writer transaction.
     pub(crate) fn cell_sync_draft_roots(&self) -> Result<()> {
-        let mut current = self.name_draft.borrow_mut();
+        let mut current = self.writer()?.name_draft.borrow_mut();
         let Some(draft) = current.as_mut() else {
             return Ok(());
         };
@@ -593,7 +617,7 @@ impl Store {
     }
 
     pub(super) fn cell_sync_wave_roots(&self, keys: &BTreeSet<NameKey>) -> Result<()> {
-        let current = self.name_draft.borrow();
+        let current = self.draft();
         let Some(draft) = current.as_ref() else {
             return Ok(());
         };
@@ -606,7 +630,7 @@ impl Store {
     }
 
     pub(crate) fn take_cell_name_changes(&self) -> Result<BTreeSet<NameKey>> {
-        let mut current = self.name_draft.borrow_mut();
+        let mut current = self.writer()?.name_draft.borrow_mut();
         let Some(draft) = current.as_mut() else {
             return Ok(BTreeSet::new());
         };
@@ -623,25 +647,24 @@ impl Store {
     }
 
     pub(crate) fn saved_names_end(&self) {
-        self.saved_name_owner.borrow_mut().take();
+        if let Some(wave) = self.rebuilding() {
+            wave.saved_name_owner.take();
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn cell_names_begin(&self) {
-        let mut current = self.name_draft.borrow_mut();
+        let mut current = self.writer().unwrap().name_draft.borrow_mut();
         current.get_or_insert_with(Draft::default).depth += 1;
     }
 
     pub(crate) fn cell_names_outermost(&self) -> bool {
-        self.name_draft
-            .borrow()
-            .as_ref()
-            .is_some_and(|draft| draft.depth == 1)
+        self.draft().as_ref().is_some_and(|draft| draft.depth == 1)
     }
 
     pub(crate) fn cell_names_prepare(&self) -> Result<()> {
         let (unfinished, missing_factories, retiring_calls) = {
-            let current = self.name_draft.borrow();
+            let current = self.draft();
             let draft = current.as_ref().ok_or("no name publication")?;
             if draft.depth != 1 {
                 return Ok(());
@@ -693,7 +716,7 @@ impl Store {
     pub(crate) fn cell_names_finish(&self) -> Result<()> {
         self.cell_names_prepare()?;
         let draft = {
-            let mut current = self.name_draft.borrow_mut();
+            let mut current = self.writer()?.name_draft.borrow_mut();
             let draft = current.as_mut().ok_or("no name publication")?;
             draft.depth -= 1;
             if draft.depth != 0 {
@@ -776,7 +799,7 @@ impl Store {
             &name.metadata,
             DiagnosticSubject::Name(address.clone()),
         )?;
-        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
             self.stage_name(draft, address.clone(), Some(name.clone()))?;
         }
         self.stage_contract(&address, key, binding)
@@ -840,14 +863,12 @@ impl Store {
         population: &str,
         failed: bool,
     ) -> Result<Vec<(String, super::super::bindings::Recovery)>> {
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            reads.population(population);
-        }
+        self.observe_read(|reads| reads.population(population));
         let mut eligible = Vec::new();
         let selector = (population.into(), failed);
         let candidates = {
             let revision = self.revision_index.borrow();
-            let current = self.name_draft.borrow();
+            let current = self.draft();
             let draft = current.as_ref().map(|draft| &draft.names);
             revision
                 .names
@@ -879,7 +900,7 @@ impl Store {
 
     /// Save `binding` under `key` with the Name at `address`.
     fn stage_contract(&self, address: &NameKey, key: &str, binding: PhysicalBinding) -> Result<()> {
-        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
             draft.changes.insert(address.clone());
             draft.bindings.insert(key.into(), binding);
             return Ok(());
@@ -893,8 +914,7 @@ impl Store {
             return Ok(None);
         };
         if let Some(binding) = self
-            .name_draft
-            .borrow()
+            .draft()
             .as_ref()
             .and_then(|draft| draft.bindings.get(&key))
         {
@@ -907,7 +927,7 @@ impl Store {
         &self,
         key: &str,
     ) -> Option<Option<PhysicalBinding>> {
-        let current = self.name_draft.borrow();
+        let current = self.draft();
         let draft = current.as_ref()?;
         let address = NameKey::Project(ProjectName::Binding(key.into()));
         match draft.names.get(&address)? {
@@ -970,6 +990,7 @@ impl Store {
         }
         let factory = value.metadata.is_factory();
         let replace = self
+            .writer()?
             .name_draft
             .borrow_mut()
             .as_mut()
@@ -1016,7 +1037,7 @@ impl Store {
         }
         self.capture_name(key, &value);
         if !key.builtin() && !matches!(key, NameKey::Diagnostic { .. }) {
-            if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 draft
                     .exports
                     .entry(owner(&value).into())
@@ -1053,6 +1074,17 @@ impl Store {
     /// on which modules executed (architecture §3.4, §6.3).
     pub(crate) fn cell_put_shared_name(&self, key: &NameKey, value: &Name) -> Result<()> {
         if let Some(previous) = self.cell_get_name(key)? {
+            // Each memo records the namespace it declares, even when its
+            // caller already did. Keep the module's first declaration site.
+            if matches!(key, NameKey::Project(ProjectName::Namespace(_)))
+                && (owner(&previous) == owner(value)
+                    || self
+                        .cell_get_name(&Self::parked_key(key, owner(value)))?
+                        .is_some())
+            {
+                self.capture_name(key, value);
+                return Ok(());
+            }
             if owner(&previous) != owner(value)
                 && !self.cell_declaration_retiring(owner(&previous), key)
             {
@@ -1107,7 +1139,7 @@ impl Store {
     ) -> Result<()> {
         let module = owner(value).to_owned();
         let parked = Self::parked_key(key, &module);
-        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
             if let Some(keys) = draft
                 .retiring
                 .get_mut(&(module.clone(), value.metadata.is_factory()))
@@ -1189,7 +1221,7 @@ impl Store {
         if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) =
             (contract, key.as_ref())
         {
-            if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 self.stage_name(draft, (**key).clone(), Some(value.clone()))?;
             }
             self.stage_contract(key, binding, contract)?;
@@ -1237,11 +1269,11 @@ impl Store {
     }
 
     fn set_name(&self, key: &NameKey, value: Option<Name>) -> Result<()> {
-        if canonical_key(&self.cell_stored_name(key)?)? == canonical_key(&value)? {
+        if crate::canonical::key(&self.cell_stored_name(key)?)? == crate::canonical::key(&value)? {
             return Ok(());
         }
         if !key.builtin() {
-            if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 draft.changes.insert(key.clone());
                 if value.is_none() {
                     if let NameKey::Project(ProjectName::Binding(binding)) = key {
@@ -1276,6 +1308,25 @@ impl Store {
         // A saved local descriptor is addressed by its source site and cell.
         // It follows a replacement just as a publication follows its domain;
         // retaining the old cell in the address differs from a cold build.
+        if let NameKey::Project(ProjectName::MemberRead {
+            module, path, field, member_path, ..
+        }) = key
+        {
+            return Ok(NameKey::Project(ProjectName::MemberRead {
+                module: module.clone(),
+                path: path.clone(),
+                field: *field,
+                cell: *cell,
+                member_path: member_path.clone(),
+            }));
+        }
+        if let NameKey::LocalValidation { module, site, .. } = key {
+            return Ok(NameKey::LocalValidation {
+                module: module.clone(),
+                site: site.clone(),
+                check: *cell,
+            });
+        }
         if let NameKey::Project(ProjectName::LocalDimension { path, reference }) = key {
             let (site, _) = reference.rsplit_once(':').ok_or_else(|| {
                 crate::CoreError::Internal("local dimension name without its saved site".into())
@@ -1362,7 +1413,10 @@ impl Store {
                     if owner(&holder) == owner(&candidate)
                         && !matches!(
                             &target,
-                            NameKey::Project(ProjectName::LocalDimension { .. })
+                            NameKey::Project(
+                                ProjectName::LocalDimension { .. } | ProjectName::MemberRead { .. }
+                            )
+                            | NameKey::LocalValidation { .. }
                         ) =>
                 {
                     self.cell_park_duplicate(&target, &candidate, &holder)?
@@ -1397,7 +1451,7 @@ impl Store {
 
     fn store_name(&self, key: &NameKey, value: Option<&Name>) -> Result<()> {
         let previous = self.cell_saved_name(key)?;
-        if canonical_key(&previous)? == canonical_key(&value)? {
+        if crate::canonical::key(&previous)? == crate::canonical::key(&value)? {
             return Ok(());
         }
         let recovery = value
@@ -1412,6 +1466,17 @@ impl Store {
         }
         if let (None, Some(name)) = (value, parked_contract(key)) {
             self.physical_remove(&name)?;
+        }
+        if let NameKey::Project(ProjectName::MemberRead {
+            module, path, field, ..
+        }) = key
+        {
+            self.store_member_region(key, module, path, *field, value.is_some())?;
+        }
+        if let NameKey::Project(ProjectName::LocalDimension { .. }) = key {
+            // The outgoing token belongs to the previous source, before
+            // position mapping can mark an old anchor unresolved.
+            self.update_prepared_region(key, self.saved_name(key).as_ref(), value)?;
         }
         if key.public_export() {
             if let Some(old) =
@@ -1665,6 +1730,7 @@ impl Store {
                 && matches!(
                     formula.operation,
                     operation::Operation::Dimension { .. }
+                        | operation::Operation::CheckDimensionParent
                         | operation::Operation::SourceField { .. }
                 )
             {
@@ -1801,7 +1867,7 @@ impl Store {
         let key = format!(
             "{}:{:x}",
             cell.to_string(),
-            Sha256::digest(canonical_key(&diagnostic)?)
+            Sha256::digest(crate::canonical::key(&diagnostic)?)
         );
         let address = NameKey::Diagnostic {
             module: metadata.owner().to_owned(),
@@ -1872,13 +1938,36 @@ impl Store {
 
     pub(crate) fn cell_error_message(&self, binding: &Name) -> Result<String> {
         match self.require_result(&binding.cell)?.value {
-            crate::semantic_plan::values::Value::Error(cause) => Ok(cause.into_message()),
+            crate::semantic_plan::values::Value::Error(cause) => {
+                let message = cause.into_message();
+                if let (
+                    Some(DiagnosticSubject::Name(NameKey::Project(ProjectName::DefaultNamespace(path)))),
+                    Some(first),
+                ) = (
+                    binding.metadata.diagnostic_subject(),
+                    binding.metadata.diagnostic().and_then(|site| site.related.first()),
+                ) {
+                    return Ok(format!(
+                        "the default namespace of {path} is already set at line {}; {message}",
+                        first.location.line
+                    ));
+                }
+                Ok(message)
+            }
             _ => Err("error name without an error result".into()),
         }
     }
 
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>> {
         let names = self.cell_diagnostic_names(None)?;
+        self.cell_errors_from(path, &names)
+    }
+
+    pub(crate) fn cell_errors_from(
+        &self,
+        path: Option<&str>,
+        names: &[(NameKey, Name)],
+    ) -> Result<Vec<CellDiagnostic>> {
         let waits = names.iter().filter_map(|(_, binding)| {
             let DiagnosticSubject::ExportWait { namespace, name } =
                 binding.metadata.diagnostic_subject()?
@@ -1912,35 +2001,38 @@ impl Store {
         // originates. Dependent expression sites carry the same Error value.
         // A published name keeps its own diagnostic for an error of its own
         // formula; a name on a domain failed in the same file does not.
-        let mut reported = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut reported = BTreeMap::<&str, BTreeSet<_>>::new();
         // A failed module reports its own cause; readers of its publications
-        // in any file inherit it without a diagnostic of their own.
+        // in any file inherit it. Keep those origins once across all files.
         let mut failures = BTreeSet::new();
-        for (_, binding) in &names {
+        for (_, binding) in names {
             if let Some(site) = binding.metadata.diagnostic() {
                 if belongs_to_aborted_attempt(binding, site) {
                     continue;
                 }
-                reported
-                    .entry(site.location.path.clone())
-                    .or_default()
-                    .insert(binding.cell);
                 if site.code == Some(DiagnosticCode::ModuleFailure) {
                     failures.insert(binding.cell);
+                } else if path.is_none_or(|path| site.location.path == path) {
+                    reported
+                        .entry(site.location.path.as_str())
+                        .or_default()
+                        .insert(binding.cell);
                 }
             }
         }
-        for cells in reported.values_mut() {
-            cells.extend(failures.iter().copied());
-        }
+        #[cfg(test)]
+        crate::interrupt::count_work_units(
+            crate::interrupt::WorkKind::DiagnosticOrigins,
+            (failures.len() + reported.values().map(BTreeSet::len).sum::<usize>()) as u64,
+        );
         let mut shown = Vec::new();
         // Unnamed lookups shown in each file.
         let mut shown_lookups = BTreeMap::<_, BTreeSet<_>>::new();
-        for (_, binding) in &names {
-            let Some(site) = binding.metadata.diagnostic().cloned() else {
+        for (_, binding) in names {
+            let Some(site) = binding.metadata.diagnostic() else {
                 continue;
             };
-            if belongs_to_aborted_attempt(binding, &site)
+            if belongs_to_aborted_attempt(binding, site)
                 || path.is_some_and(|path| site.location.path != path)
             {
                 continue;
@@ -1955,11 +2047,13 @@ impl Store {
             let named = !table
                 && matches!(
                     binding.metadata.diagnostic_subject(),
-                    Some(DiagnosticSubject::Name(_))
+                    Some(DiagnosticSubject::Name(key)) if !matches!(key, NameKey::LocalValidation { .. })
                 );
+            let local = reported.get(site.location.path.as_str());
             if (!named || self.cell_domain_failed(&binding.cell)?)
-                && self
-                    .cell_inherits_reported_error(&binding.cell, &reported[&site.location.path])?
+                && self.cell_inherits_error_matching(&binding.cell, |input| {
+                    failures.contains(input) || local.is_some_and(|cells| cells.contains(input))
+                })?
             {
                 continue;
             }
@@ -1969,7 +2063,7 @@ impl Store {
                     .or_default()
                     .insert(binding.cell);
             }
-            shown.push((named, site, binding));
+            shown.push((named, site.clone(), binding));
         }
         let mut diagnostics = BTreeSet::new();
         let mut showed_waits = false;
@@ -2058,6 +2152,14 @@ impl Store {
         cell: &CellId,
         reported: &BTreeSet<CellId>,
     ) -> Result<bool> {
+        self.cell_inherits_error_matching(cell, |input| reported.contains(input))
+    }
+
+    fn cell_inherits_error_matching(
+        &self,
+        cell: &CellId,
+        reported: impl Fn(&CellId) -> bool,
+    ) -> Result<bool> {
         use crate::semantic_plan::values::Value;
         let Value::Error(cause) = self.require_result(cell)?.value else {
             return Ok(false);
@@ -2068,7 +2170,7 @@ impl Store {
             if !seen.insert(input) {
                 continue;
             }
-            if input != *cell && reported.contains(&input) {
+            if input != *cell && reported(&input) {
                 return Ok(true);
             }
             let Some(formula) = self.formula(&input)? else {
@@ -2169,8 +2271,7 @@ impl Store {
                         .names
                         .has_other_roots(&prefix, roots)
                         || self
-                            .name_draft
-                            .borrow()
+                            .draft()
                             .as_ref()
                             .is_some_and(|draft| draft.names.has_other_roots(&prefix, roots)))
                     && !self.raw_names(&prefix, None, None).is_empty();
@@ -2209,7 +2310,7 @@ impl Store {
         };
         let prefix = NameKey::metric_prefix(namespace, name);
         let base = self.revision_index.borrow();
-        let draft = self.name_draft.borrow();
+        let draft = self.draft();
         let visible = [
             base.names.buckets(&prefix),
             draft
@@ -2279,7 +2380,7 @@ impl Store {
         &self,
         key: &NameKey,
     ) -> Option<crate::semantic_plan::evaluation::NameBinding> {
-        let draft = self.name_draft.borrow();
+        let draft = self.draft();
         let name = draft
             .as_ref()
             .and_then(|draft| draft.names.get(key))
@@ -2319,7 +2420,10 @@ impl Store {
     pub(crate) fn take_catalog_changes(
         &self,
     ) -> BTreeMap<Option<NominalDeclKey>, BTreeSet<String>> {
-        self.name_draft
+        let Some(wave) = self.rebuilding() else {
+            return BTreeMap::new();
+        };
+        wave.name_draft
             .borrow_mut()
             .as_mut()
             .map(|draft| std::mem::take(&mut draft.catalog_changes))
@@ -2327,9 +2431,7 @@ impl Store {
     }
 
     pub(crate) fn catalog_bindings(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            reads.catalog(NameKey::BINDING_PREFIX, roots);
-        }
+        self.observe_read(|reads| reads.catalog(NameKey::BINDING_PREFIX, roots));
         self.raw_names(NameKey::BINDING_PREFIX, Some(roots), None)
             .into_iter()
             .filter(|(_, entry)| table_publication(entry))
@@ -2337,9 +2439,7 @@ impl Store {
     }
 
     pub(crate) fn catalog_requests(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            reads.catalog(&[7], roots);
-        }
+        self.observe_read(|reads| reads.catalog(&[7], roots));
         self.raw_names(&[7], Some(roots), None)
     }
 
@@ -2361,7 +2461,7 @@ impl Store {
                 (None, _) => Box::new(rows.with_prefix(prefix)),
             }
         }
-        let draft = self.name_draft.borrow();
+        let draft = self.draft();
         let draft = draft.as_ref();
         let revision = self.revision_index.borrow();
         gather(&revision.names, prefix, root, namespace)
@@ -2414,9 +2514,7 @@ impl Store {
     /// replacing and has not declared again in this execution is not
     /// current: the re-executed module reads what a cold build would.
     pub(crate) fn cell_get_name(&self, key: &NameKey) -> Result<Option<Name>> {
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            reads.name(key);
-        }
+        self.observe_read(|reads| reads.name(key));
         Ok(self
             .cell_stored_name(key)?
             .filter(|value| !self.cell_declaration_retiring(owner(value), key)))
@@ -2424,12 +2522,7 @@ impl Store {
 
     pub(crate) fn cell_stored_name(&self, key: &NameKey) -> Result<Option<Name>> {
         if !key.builtin() {
-            if let Some(value) = self
-                .name_draft
-                .borrow()
-                .as_ref()
-                .and_then(|draft| draft.names.get(key))
-            {
+            if let Some(value) = self.draft().as_ref().and_then(|draft| draft.names.get(key)) {
                 return Ok(value.clone());
             }
         }

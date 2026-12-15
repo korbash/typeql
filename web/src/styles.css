@@ -937,16 +937,21 @@ h1 {
 .inspection-sidebar .semantic-section p { font-size:11px }
 .inspection-sidebar .scope-group { margin:10px 0 }
 .computation-code { border:1px solid #dfe7ef; border-radius:9px; background:#fff; overflow:hidden; margin-bottom:20px }
-.code-heading { display:flex; justify-content:space-between; padding:12px 16px; border-bottom:1px solid #edf1f5; color:#8a9bad }
+.code-heading { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 16px; border-bottom:1px solid #edf1f5; color:#8a9bad }
 .code-heading h2 { margin:0; font-size:12px; font-weight:600; color:#5d7388 }
-.code-heading>span { font-size:11px }
+.code-heading .view-tabs { flex-shrink:1; flex-wrap:wrap }
+.code-heading .view-tabs button { padding:6px 9px; color:#5d7388 }
+.code-heading .view-tabs .selected { color:#2476b5 }
+.code-heading>span { margin-left:auto; font-size:11px }
 .lua-source { margin:0; padding:16px; max-height:380px; overflow:auto; white-space:pre; tab-size:2; font:12px/1.8 ui-monospace,SFMono-Regular,monospace; color:#354e66; background:#fbfcfe }
+.formula-source { white-space:pre-wrap; overflow-wrap:anywhere }
+.formula-note,.computation-code .metric-dependencies { margin:0; padding:10px 16px; font-size:12px; color:#65768a }
+.computation-code .metric-dependencies { border-top:1px solid #edf1f5; overflow-wrap:anywhere }
 .lua-keyword { color:#8951a4; font-weight:500 }
 .lua-string { color:#38816b }
 .lua-comment { color:#8896a3; font-style:italic }
 .lua-number { color:#b36b34 }
 .lua-call { color:#2d79ad }
-.code-location { padding:9px 16px; color:#8595a5; border-top:1px solid #edf1f5; font:10px/1.6 ui-monospace,monospace; overflow-wrap:anywhere }
 .inspection-main .metric-list { margin-top:0; overflow:visible }
 .inspection-main .metric-list-heading,.inspection-main .metric-entry-heading { grid-template-columns:minmax(100px,1fr) minmax(100px,1fr) minmax(120px,1.3fr); gap:12px }
 .metric-code-content .lua-source { margin:8px 0 }

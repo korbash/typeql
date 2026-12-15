@@ -4,7 +4,7 @@ use crate::{
     engine_host::Host,
     saved::{self, CliRequest, SavedReply, SavedRequest},
     worker::Worker,
-    workspace::Workspace,
+    workspace::{SourceStamps, Workspace},
 };
 use serde_json::{json, Value};
 use std::{
@@ -16,18 +16,20 @@ use std::{
     },
     thread::JoinHandle,
 };
-use typeql_protocol::inputs::Stamp;
 
-type SourceStamps = BTreeMap<PathBuf, Option<Stamp>>;
-
-fn source_stamps(workspace: &Workspace) -> SourceStamps {
-    workspace
-        .model_sources()
-        .into_iter()
-        .map(|path| {
-            let stamp = Stamp::at(&path);
-            (path, stamp)
+fn changed_sources(
+    previous: &SourceStamps,
+    current: &SourceStamps,
+    trust_matching_stamps: bool,
+) -> Vec<PathBuf> {
+    previous
+        .iter()
+        .filter_map(|(path, stamp)| {
+            (!trust_matching_stamps || stamp.is_none() || current.get(path) != Some(stamp))
+                .then_some(path)
         })
+        .chain(current.keys().filter(|path| !previous.contains_key(*path)))
+        .cloned()
         .collect()
 }
 
@@ -56,12 +58,18 @@ struct Status {
     report: Value,
     operations: VecDeque<SavedOperation>,
     active_operation: Option<Arc<AtomicBool>>,
+    #[cfg(test)]
+    before_view_checks: Option<Box<dyn FnOnce() + Send>>,
 }
 type Answer = Arc<Mutex<Option<Result<SavedReply, RequestFailure>>>>;
+enum QueuedRequest {
+    Saved(SavedRequest),
+    CheckReport,
+}
 /// Queries are answered on the builder thread after the rebuild they waited
 /// for (architecture §6.4): one queue per workspace, one Lua executor.
 struct SavedOperation {
-    request: SavedRequest,
+    request: QueuedRequest,
     cancel: Arc<AtomicBool>,
     answer: Answer,
 }
@@ -79,7 +87,7 @@ struct Shared {
     #[cfg(test)]
     panic_before_rebuild: AtomicBool,
     #[cfg(test)]
-    recording: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    recording: Mutex<Option<std::sync::mpsc::Sender<Vec<PathBuf>>>>,
 }
 
 impl Shared {
@@ -88,13 +96,20 @@ impl Shared {
         files: &typeql_core::SavedFiles,
         paths: &[PathBuf],
     ) -> Result<(), RequestFailure> {
+        self.recording_saves(|| self.journal_saved(files, paths))
+    }
+
+    fn recording_saves(
+        &self,
+        record: impl FnOnce() -> Result<(), RequestFailure>,
+    ) -> Result<(), RequestFailure> {
         let _parse_work = self.parse_work.enter();
         {
             let mut status = self.status.lock().unwrap();
             status.generation += 1;
             status.recording_saves += 1;
         }
-        let result = self.journal_saved(files, paths);
+        let result = record();
         let mut status = self.status.lock().unwrap();
         status.recording_saves -= 1;
         self.wake.notify_all();
@@ -108,7 +123,7 @@ impl Shared {
     ) -> Result<(), RequestFailure> {
         #[cfg(test)]
         if let Some(started) = self.recording.lock().unwrap().take() {
-            started.send(()).unwrap();
+            started.send(paths.to_vec()).unwrap();
         }
         loop {
             let snapshot = self.pending.lock().unwrap().clone();
@@ -240,7 +255,7 @@ impl ModelBuilder {
         let _parse_work = shared.parse_work.enter();
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
-        let sources = source_stamps(&workspace);
+        let sources = workspace.source_stamps();
         let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
         paths.extend(tracked_inputs(
             &workspace,
@@ -320,13 +335,10 @@ impl ModelBuilder {
     }
     fn observe_saved_sources(&self) {
         let mut previous = self.source_stamps.lock().unwrap();
-        let current = source_stamps(&self.workspace);
-        let changed = previous
-            .iter()
-            .filter_map(|(path, stamp)| (current.get(path) != Some(stamp)).then_some(path))
-            .chain(current.keys().filter(|path| !previous.contains_key(*path)))
-            .cloned()
-            .collect::<Vec<_>>();
+        let current = self.workspace.source_stamps();
+        // The request barrier compares metadata only (§6.3). A failed stat
+        // cannot confirm that a listed file is still the accepted version.
+        let changed = changed_sources(&previous, &current, true);
         if !changed.is_empty() {
             // A request made after a save must select the next attempt even
             // if the watcher has not observed that save yet.
@@ -415,6 +427,13 @@ impl ModelBuilder {
             }
             self.wait(|| cancel())?;
         }
+        self.enqueue(QueuedRequest::Saved(request), cancel)
+    }
+    fn enqueue(
+        &self,
+        request: QueuedRequest,
+        cancel: impl Fn() -> bool,
+    ) -> Result<SavedReply, RequestFailure> {
         let answer = Answer::default();
         let flag = Arc::new(AtomicBool::new(false));
         let mut status = self.shared.status.lock().unwrap();
@@ -454,8 +473,13 @@ impl ModelBuilder {
         }
         self.wait(cancel)?;
         let _parse_work = self.shared.parse_work.enter();
-        let mut report = self.report()?;
-        report["errors"] = self.diagnostics()?;
+        let files = self
+            .host
+            .saved_files()
+            .ok_or("Saved model is unavailable")?;
+        let model = self.host.published()?;
+        let mut report = Self::publication_report(&self.shared, &files, &model)?;
+        report["errors"] = saved::wire(model.diagnostics(None)?)?;
         Ok(report)
     }
     pub(crate) fn check(&self, cancel: impl Fn() -> bool) -> Result<Value, RequestFailure> {
@@ -463,13 +487,7 @@ impl ModelBuilder {
             return remote.call_until("check", Value::Null, cancel);
         }
         self.wait(&cancel)?;
-        let _parse_work = self.shared.parse_work.enter();
-        let mut report = self.report()?;
-        let SavedReply::Checked(errors) = self.execute_saved(SavedRequest::Check, cancel)? else {
-            return Err("Invalid checked diagnostics reply".into());
-        };
-        report["errors"] = errors;
-        Ok(report)
+        Ok(self.enqueue(QueuedRequest::CheckReport, cancel)?.wire()?)
     }
     pub(crate) fn rebuild_errors(
         &self,
@@ -483,7 +501,10 @@ impl ModelBuilder {
     }
     fn diagnostics(&self) -> Result<Value, RequestFailure> {
         // Keep this publication scoped to the open model during shutdown.
-        let _files = self.host.saved_files().ok_or("Saved model is unavailable")?;
+        let _files = self
+            .host
+            .saved_files()
+            .ok_or("Saved model is unavailable")?;
         Ok(saved::wire(
             self.host
                 .published()?
@@ -496,36 +517,55 @@ impl ModelBuilder {
             return remote.call("report", Value::Null);
         }
         let _parse_work = self.shared.parse_work.enter();
+        let files = self
+            .host
+            .saved_files()
+            .ok_or("Saved model is unavailable")?;
+        Self::publication_report(&self.shared, &files, &self.host.published()?)
+    }
+    fn publication_report(
+        shared: &Shared,
+        files: &typeql_core::SavedFiles,
+        published: &typeql_core::PublishedModel,
+    ) -> Result<Value, String> {
         let (building, builds, attempt) = {
-            let status = self.shared.status.lock().unwrap();
+            let status = shared.status.lock().unwrap();
             (
                 status.running.is_some(),
                 status.builds,
                 status.report.clone(),
             )
         };
-        let files = self.host.saved_files().ok_or("Saved model is unavailable")?;
-        let published = self.host.published()?;
         let names = published.names().map_err(|error| error.to_string())?;
         let names = names
             .iter()
             .map(|(namespace, name, binding)| (namespace, name, binding.report()))
             .collect::<Vec<_>>();
         Ok(
-            json!({"revision":published.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":building,"builds":builds,"attempt":attempt,"parse_work":self.shared.parse_work.count(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
+            json!({"revision":published.revision().map_err(|e|e.to_string())?,"pending":files.pending().map_err(|e|e.to_string())?,"building":building,"builds":builds,"attempt":attempt,"parse_work":shared.parse_work.count(),"cells":published.cells().map_err(|error|error.to_string())?,"names":names}),
         )
     }
     pub fn did_save(&self, path: &Path) -> Result<(), RequestFailure> {
         self.record_saved(vec![path.to_path_buf()])
     }
-    /// Record reported and known paths plus discoveries in one transaction.
+    /// Record reported paths, discovered changes and tracked non-model inputs.
     /// This only records saved bytes for a subsequent request.
     pub fn did_change_files(&self, paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
         if let Some(remote) = &self.remote {
             remote.call_until("saved", json!({"paths":paths,"discover":true}), || false)?;
             return Ok(());
         }
-        let _parse_work = self.shared.parse_work.enter();
+        // Only Unix Stamp includes the file identity and ctime. Where a
+        // same-size edit with restored mtime can go unnoticed, retain the
+        // full byte comparison on a watched-files notification.
+        self.rediscover(paths, cfg!(unix))
+    }
+
+    fn rediscover(
+        &self,
+        paths: Vec<PathBuf>,
+        has_file_identity: bool,
+    ) -> Result<(), RequestFailure> {
         let mut paths: BTreeSet<_> = paths
             .into_iter()
             .filter(|path| self.workspace.accepts_saved_document(path))
@@ -534,10 +574,32 @@ impl ModelBuilder {
             .host
             .saved_files()
             .ok_or("missing saved file controller")?;
-        paths.extend(tracked_inputs(&self.workspace, files.paths()?));
-        paths.extend(self.workspace.model_sources());
-        self.shared
-            .record_saved(&files, &paths.into_iter().collect::<Vec<_>>())
+        let tracked = tracked_inputs(&self.workspace, files.paths()?);
+        let mut previous = self.source_stamps.lock().unwrap();
+        let current = self.workspace.source_stamps();
+        let changed = changed_sources(&previous, &current, has_file_identity);
+        paths.extend(tracked.filter(|path| !current.contains_key(path)));
+        paths.extend(changed.iter().cloned());
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.shared.recording_saves(|| {
+            // Make the new inventory visible only once requests will wait for
+            // this save. Don't hold the inventory lock while waiting for redb.
+            *previous = current;
+            drop(previous);
+            let paths = paths.into_iter().collect::<Vec<_>>();
+            let result = self.shared.journal_saved(&files, &paths);
+            if result.is_err() {
+                self.shared
+                    .status
+                    .lock()
+                    .unwrap()
+                    .changed_sources
+                    .extend(changed);
+            }
+            result
+        })
     }
     pub(crate) fn record_saved(&self, mut paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
         paths.retain(|path| self.workspace.accepts_saved_document(path));
@@ -586,7 +648,10 @@ impl ModelBuilder {
                 .ok_or("Invalid saved inputs".into());
         }
         let _parse_work = self.shared.parse_work.enter();
-        let files = self.host.saved_files().ok_or("Saved model is unavailable")?;
+        let files = self
+            .host
+            .saved_files()
+            .ok_or("Saved model is unavailable")?;
         Ok(json!([
             files.revision().map_err(|e| e.to_string())?,
             files.pending().map_err(|e| e.to_string())?
@@ -631,7 +696,27 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                 if !task.cancel.load(Ordering::Acquire) {
                     let result = match saved::catch_request_panic("Saved request", || {
                         worker.set_cancellation(task.cancel.clone());
-                        worker.query_saved(&workspace, task.request)
+                        match task.request {
+                            QueuedRequest::Saved(request) => {
+                                worker.query_saved(&workspace, request)
+                            }
+                            QueuedRequest::CheckReport => {
+                                // Keep the report and view checks on the same publication.
+                                let model = host.published()?;
+                                let mut report =
+                                    ModelBuilder::publication_report(&shared, &files, &model)?;
+                                #[cfg(test)]
+                                {
+                                    let hook =
+                                        shared.status.lock().unwrap().before_view_checks.take();
+                                    if let Some(hook) = hook {
+                                        hook();
+                                    }
+                                }
+                                report["errors"] = saved::wire(model.checked_diagnostics(None)?)?;
+                                Ok(SavedReply::Checked(report))
+                            }
+                        }
                     }) {
                         Ok(result) => result,
                         Err(error) => {
@@ -806,6 +891,181 @@ pub(crate) mod tests {
         let recovered = fixture.model.rebuild(|| false).unwrap();
         assert_eq!(recovered["attempt"]["status"], "success");
         assert!(recovered["pending"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn check_uses_one_request_barrier_for_the_report_and_diagnostics() {
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let before = model.check(|| false).unwrap();
+        assert_eq!(before["errors"], json!([]));
+        assert_eq!(model.shared.status.lock().unwrap().completed, 1);
+
+        std::fs::write(fixture.root.join("project.lua"), "error('new failure')").unwrap();
+        let checked = model.check(|| false).unwrap();
+        assert_ne!(before["revision"], checked["revision"]);
+        assert!(checked["errors"].to_string().contains("new failure"));
+        assert_eq!(checked["attempt"]["revision"], checked["revision"]);
+        let status = model.shared.status.lock().unwrap();
+        assert_eq!(status.completed, 2);
+        assert_eq!(status.report, checked["attempt"]);
+    }
+
+    #[test]
+    fn a_save_during_check_is_published_for_the_next_request() {
+        use std::{sync::mpsc, time::Duration};
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let before = model.rebuild(|| false).unwrap();
+        let (pinned, ready) = mpsc::channel();
+        let (resume, released) = mpsc::channel();
+        model.shared.status.lock().unwrap().before_view_checks = Some(Box::new(move || {
+            pinned.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let check = || {
+            let model = model.clone();
+            std::thread::spawn(move || model.check(|| false).unwrap())
+        };
+        let first = check();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::fs::write(fixture.root.join("project.lua"), "error('second revision')").unwrap();
+        model.did_change_files(Vec::new()).unwrap();
+        let pending = model.report().unwrap();
+        assert_eq!(pending["revision"], before["revision"]);
+        assert!(!pending["pending"].as_object().unwrap().is_empty());
+
+        let second = check();
+        let (status, _) = model
+            .shared
+            .wake
+            .wait_timeout_while(
+                model.shared.status.lock().unwrap(),
+                Duration::from_secs(10),
+                |status| status.demanded <= status.completed,
+            )
+            .unwrap();
+        assert!(status.demanded > status.completed);
+        drop(status);
+        resume.send(()).unwrap();
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(first["revision"], before["revision"]);
+        assert_eq!(first["errors"], json!([]));
+        assert_ne!(second["revision"], before["revision"]);
+        assert!(second["errors"].to_string().contains("second revision"));
+        assert_eq!(second["attempt"]["revision"], second["revision"]);
+        assert!(second["pending"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_stamps_cannot_establish_unchanged_sources() {
+        let path = PathBuf::from("unknown.lua");
+        let unknown = SourceStamps::from([(path.clone(), None)]);
+        assert_eq!(changed_sources(&unknown, &unknown, true), [path]);
+    }
+
+    #[test]
+    fn watched_changes_rediscover_edits_hidden_by_weak_metadata() {
+        use std::fs;
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let path = fixture.root.join("unreported.lua");
+        let reported = fixture.root.join("project.lua");
+        fs::write(&path, "error('before')").unwrap();
+        let before = model.check(|| false).unwrap();
+        assert!(before["errors"].to_string().contains("before"));
+        let stamp = fs::metadata(&path).unwrap();
+        fs::write(&path, "error('after!')").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp.modified().unwrap())
+            .unwrap();
+        let edited = fs::metadata(&path).unwrap();
+        assert_eq!(stamp.len(), edited.len());
+        assert_eq!(stamp.modified().unwrap(), edited.modified().unwrap());
+        if cfg!(unix) {
+            // Simulate the same metadata collision on hosts that also track ctime.
+            *model.source_stamps.lock().unwrap() = model.workspace.source_stamps();
+            model.rediscover(vec![reported], false).unwrap();
+        } else {
+            model.did_change_files(vec![reported]).unwrap();
+        }
+        let pending = model.report().unwrap();
+        assert!(pending["pending"].get(path.to_str().unwrap()).is_some());
+        let after = model.check(|| false).unwrap();
+        assert_ne!(before["revision"], after["revision"]);
+        assert!(after["errors"].to_string().contains("after!"));
+        assert!(!after["errors"].to_string().contains("before"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watched_changes_hash_only_reported_or_changed_modules() {
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let path = |name| fixture.root.join(name);
+        for name in ["reported.lua", "changed.lua", "removed.lua"] {
+            std::fs::write(path(name), "return true").unwrap();
+        }
+        model.wait(|| false).unwrap();
+        let before = model.report().unwrap();
+        std::fs::remove_file(path("removed.lua")).unwrap();
+        std::fs::write(path("changed.lua"), "return tq.Unit").unwrap();
+        std::fs::write(path("added.lua"), "return true").unwrap();
+
+        let (send, received) = std::sync::mpsc::channel();
+        *model.shared.recording.lock().unwrap() = Some(send);
+        model.did_change_files(vec![path("reported.lua")]).unwrap();
+        let recorded = received
+            .try_recv()
+            .unwrap()
+            .into_iter()
+            .filter(|file| model.workspace.module_name(file).is_some())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            recorded,
+            BTreeSet::from([
+                path("added.lua"),
+                path("changed.lua"),
+                path("removed.lua"),
+                path("reported.lua")
+            ])
+        );
+        let pending = model.report().unwrap();
+        assert_eq!(pending["revision"], before["revision"]);
+        assert_eq!(pending["parse_work"], before["parse_work"]);
+        for name in ["added.lua", "changed.lua", "removed.lua"] {
+            assert!(pending["pending"]
+                .get(path(name).to_str().unwrap())
+                .is_some());
+        }
+
+        let (send, received) = std::sync::mpsc::channel();
+        *model.shared.recording.lock().unwrap() = Some(send);
+        let built = model.rebuild(|| false).unwrap();
+        assert!(
+            received.try_recv().is_err(),
+            "journaled the same save twice"
+        );
+        assert_eq!(built["errors"], json!([]));
+        assert!(built["pending"].as_object().unwrap().is_empty());
+        assert_ne!(built["revision"], before["revision"]);
+    }
+
+    #[test]
+    fn failed_rediscovery_still_retries_unreported_changes() {
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        model.wait(|| false).unwrap();
+        std::fs::write(fixture.root.join("other.lua"), "return true").unwrap();
+        let invalid = fixture.root.join("invalid\0file");
+        assert!(model.did_change_files(vec![invalid]).is_err());
+        let built = model.rebuild(|| false).unwrap();
+        assert_eq!(built["attempt"]["modules"], json!(["other"]));
+        assert!(built["pending"].as_object().unwrap().is_empty());
     }
 
     #[test]

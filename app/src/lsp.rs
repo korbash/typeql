@@ -449,6 +449,7 @@ fn serve_inner<W: Write + Send + 'static>(
                                 operation,
                                 uri,
                                 position,
+                                None,
                                 configured_explorer(&job_root).as_ref(),
                             )
                         }

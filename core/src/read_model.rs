@@ -16,25 +16,24 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
+mod accesses;
+pub use accesses::SourceAccess;
 mod description;
 pub use description::*;
+mod formula;
 mod metrics;
 use metrics::metric_packet;
 pub(crate) use metrics::selection_binding;
 
 #[derive(Clone)]
 pub struct PublishedModel {
-    pub(crate) cells: crate::storage::CellGraph,
-    pub(crate) index: crate::storage::RevisionIndex,
-    pub(crate) database: Arc<redb::Database>,
-    pub(crate) snapshot: Arc<redb::ReadTransaction>,
-    pub(crate) plans: Arc<crate::sql::planner::Plans>,
-    pub(crate) publication: Arc<()>,
+    pub(crate) revision: crate::storage::PublishedRevision,
+    pub(crate) plans: Arc<crate::sql::planner::PlanCache>,
     pub(crate) statistics: Arc<std::sync::Mutex<Option<crate::data_tests::batch::Batch>>>,
-    pub(crate) configuration: Option<(String, String)>,
 }
 mod request;
 pub use crate::dimension_display::{CompiledProjection, Projection};
+pub use crate::explorer::model::FormulaView;
 pub use crate::sql::CompiledQuery;
 pub use crate::storage::{CellName, CellNameKey, CellUser};
 pub use request::*;
@@ -123,8 +122,17 @@ pub(crate) fn saved_name_key(
 }
 
 impl PublishedModel {
+    /// Number of live formula cells in this revision, including anonymous inputs.
+    pub fn live_cell_count(&self) -> usize {
+        self.revision.live_cell_count()
+    }
+
+    pub(crate) fn reader(&self) -> Result<std::rc::Rc<Store>, CoreError> {
+        Store::reader(&self.revision)
+    }
+
     pub fn revision(&self) -> Result<u64, CoreError> {
-        Store::reader(self)?.saved_revision()
+        self.reader()?.saved_revision()
     }
 
     pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
@@ -146,21 +154,17 @@ impl PublishedModel {
         request: ExplorerRequest,
         options: Option<crate::statistics::PlanningOptions>,
     ) -> Result<ExplorerOutput, CoreError> {
-        let (max_lag, cost) = match &request {
-            ExplorerRequest::Compile(request) => (request.max_lag, options),
-            _ => (None, None),
-        };
-        self.with_reader_options(max_lag, cost, |store, engine| match request {
-            ExplorerRequest::Open(request) => open_saved(store, engine, request)
+        self.with_reader(|store| match request {
+            ExplorerRequest::Open(request) => open_saved(store, &self.plans, request)
                 .map(Box::new)
                 .map(ExplorerOutput::Document),
             ExplorerRequest::Display(request) => {
-                crate::dimension_display::read(store, engine, request)
+                crate::dimension_display::read(store, &self.plans, request)
                     .map(Box::new)
                     .map(ExplorerOutput::Dimension)
             }
             ExplorerRequest::Compile(request) => {
-                crate::dimension_display::compile(store, engine, request)
+                crate::dimension_display::compile(store, &self.plans, request, options.as_ref())
                     .map(Box::new)
                     .map(ExplorerOutput::Compiled)
             }
@@ -169,52 +173,28 @@ impl PublishedModel {
 
     pub(crate) fn with_reader<T>(
         &self,
-        read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
+        read: impl FnOnce(&Store) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        self.with_reader_options(None, None, read)
-    }
-
-    pub(crate) fn with_reader_options<T>(
-        &self,
-        max_lag: Option<u64>,
-        cost: Option<crate::statistics::PlanningOptions>,
-        read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
-    ) -> Result<T, CoreError> {
-        let store = Store::reader_with_cost(self, max_lag, cost)?;
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
-        engine.with(|| read(&store, &engine))
+        let store = self.reader()?;
+        read(&store)
     }
 
     pub fn diagnostics(&self, path: Option<&str>) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
-        Store::reader(self)?.cell_errors(path)
+        self.reader()?.cell_errors(path)
     }
 
     pub fn checked_diagnostics(
         &self,
         path: Option<&str>,
     ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
-        self.with_reader(|store, engine| {
-            let mut diagnostics = store.cell_errors(path)?;
-            let diagnosed = store
-                .cell_diagnostic_names(None)?
-                .into_iter()
-                .filter(|(_, name)| name.metadata.diagnostic().is_some())
-                .map(|(_, name)| name.cell)
-                .collect();
-            let files = match path {
-                Some(path) => vec![path.to_owned()],
-                None => store.returned_view_paths()?,
+        self.with_reader(|store| {
+            let Some(path) = path else {
+                return checked_diagnostics(store, &self.plans, None);
             };
-            for file in files {
-                if let Some(diagnostic) =
-                    crate::dimension_display::check_returned(store, engine, &file, &diagnosed)?
-                {
-                    diagnostics.push(diagnostic);
-                }
-            }
-            Ok(diagnostics)
+            let Some(file) = store.saved_source(path)? else {
+                return store.cell_errors(Some(path));
+            };
+            checked_diagnostics(store, &self.plans, Some(&file))
         })
     }
 
@@ -222,39 +202,43 @@ impl PublishedModel {
         &self,
         path: &str,
     ) -> Result<(SavedSource, Vec<SavedDiagnostic>), CoreError> {
-        let store = Store::reader(self)?;
-        let source = store.saved_source(path)?;
-        let errors = if source.model {
-            // Diagnostic locations still reside in Name metadata. Keep the
-            // original metadata presentation for rebuild and inspect.
-            self.checked_diagnostics(Some(path))?
-                .into_iter()
-                .map(|row| SavedDiagnostic {
-                    range: row.site.range,
-                    line: row.site.location.line as usize,
-                    message: row.message,
-                    related: row.site.related.into_iter().map(|related| {
-                        (related.location, related.name)
-                    }).collect(),
-                })
-                .collect()
-        } else {
-            source
-                .syntax
-                .iter()
-                .map(|syntax| SavedDiagnostic {
-                    message: syntax.message.clone(),
-                    line: syntax.line,
-                    range: Some(syntax.range.clone()),
-                    related: Vec::new(),
-                })
-                .collect()
-        };
-        Ok((source, errors))
+        self.with_reader(|store| {
+            let file = store
+                .saved_source(path)?
+                .ok_or("saved source is not recorded")?;
+            let errors = if file.source.model {
+                checked_diagnostics(store, &self.plans, Some(&file))?
+                    .into_iter()
+                    .map(|row| SavedDiagnostic {
+                        range: row.site.range,
+                        line: row.site.location.line as usize,
+                        message: row.message,
+                        related: row
+                            .site
+                            .related
+                            .into_iter()
+                            .map(|related| (related.location, related.name))
+                            .collect(),
+                    })
+                    .collect()
+            } else {
+                file.source
+                    .syntax
+                    .iter()
+                    .map(|syntax| SavedDiagnostic {
+                        message: syntax.message.clone(),
+                        line: syntax.line,
+                        range: Some(syntax.range.clone()),
+                        related: Vec::new(),
+                    })
+                    .collect()
+            };
+            Ok((file.source, errors))
+        })
     }
 
     pub fn inspect(&self, target: InspectTarget) -> Result<Inspection, CoreError> {
-        let store = Store::reader(self)?;
+        let store = self.reader()?;
         let (rows, name) = match target {
             InspectTarget::Cell { cell } => {
                 let Ok(id) = cell.parse() else {
@@ -311,7 +295,7 @@ impl PublishedModel {
     }
 
     pub fn names(&self) -> Result<Vec<(InventoryScope, String, CellName)>, CoreError> {
-        Ok(Store::reader(self)?
+        Ok(self.reader()?
             .cell_names()?
             .into_iter()
             .map(|(key, binding)| {
@@ -329,7 +313,7 @@ impl PublishedModel {
     }
 
     pub fn cells(&self) -> Result<CellInventory, CoreError> {
-        let store = Store::reader(self)?;
+        let store = self.reader()?;
         let mut cells = CellInventory::new();
         for (key, binding) in store.cell_names()? {
             let Some((scope, name)) = inventory_member(&key) else {
@@ -351,13 +335,13 @@ impl PublishedModel {
     }
 
     pub fn schema(&self) -> Result<Vec<SchemaTable>, CoreError> {
-        self.with_reader(|store, _| inspect_schema(store))
+        self.with_reader(inspect_schema)
     }
 
     /// Generate SQL for each published table without executing it or
     /// consulting the ordinary query plan cache.
     pub fn data_tests(&self) -> Result<Vec<crate::data_tests::DataTest>, CoreError> {
-        self.with_reader(|store, _| crate::data_tests::data_tests(store))
+        self.with_reader(crate::data_tests::data_tests)
     }
 
     /// Reuse compiled checks across readers of this immutable publication.
@@ -372,25 +356,51 @@ impl PublishedModel {
             .lock()
             .map_err(|_| CoreError::Internal("statistics template lock poisoned".into()))?;
         if memo.is_none() {
-            *memo =
-                Some(self.with_reader(|store, _| crate::data_tests::batch::Batch::build(store))?);
+            *memo = Some(self.with_reader(crate::data_tests::batch::Batch::build)?);
         }
         Ok(memo.as_ref().unwrap().manifest(scope, slice))
     }
 
     pub fn inspect_model(&self, selector: InspectSelector) -> Result<ModelInspection, CoreError> {
-        self.with_reader(|store, engine| inspect_model(store, engine, selector))
+        self.with_reader(|store| inspect_model(store, &self.plans, selector))
     }
 
     pub fn expression(
         &self,
         request: ExpressionRead,
     ) -> Result<Option<ExpressionView>, CoreError> {
-        self.with_reader(|store, engine| {
+        self.expression_at(request, None)
+    }
+
+    pub fn expression_at(
+        &self,
+        request: ExpressionRead,
+        access: Option<SourceAccess>,
+    ) -> Result<Option<ExpressionView>, CoreError> {
+        self.with_reader(|store| {
             if store.module_unavailable(&request.path)? {
                 return Ok(None);
             }
-            match read_expression(store, engine, &request) {
+            if let Some(access) = &access {
+                if request.declaration.is_some() {
+                    if !store.current_access(&request.path, &access.source_hash)? {
+                        return Ok(None);
+                    }
+                } else {
+                    let Some(reads) =
+                        store.member_reads(&request.path, access.field, &access.source_hash)?
+                    else {
+                        return Ok(None);
+                    };
+                    if let Some(cell) = reads.first() {
+                        if access.receiver {
+                            return accesses::receiver_view(store, &request, *cell);
+                        }
+                        return accesses::member_view(store, &request.path, cell);
+                    }
+                }
+            }
+            match read_expression(store, &request, access.map(|site| site.field)) {
                 Err(CoreError::UnavailableReference(_)) => Ok(None),
                 result => result,
             }
@@ -398,9 +408,39 @@ impl PublishedModel {
     }
 }
 
+fn checked_diagnostics(
+    store: &Store,
+    plans: &crate::sql::planner::PlanCache,
+    file: Option<&crate::storage::SavedDocument>,
+) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
+    let names = store.cell_diagnostic_names(None)?;
+    let mut diagnostics = store.cell_errors_from(file.map(|file| file.path.as_str()), &names)?;
+    let diagnosed = names
+        .into_iter()
+        .filter(|(_, name)| name.metadata.diagnostic().is_some())
+        .map(|(_, name)| name.cell)
+        .collect();
+    let mut check = |view: &crate::storage::ReturnedView| -> Result<(), CoreError> {
+        if let Some(diagnostic) =
+            crate::dimension_display::check_returned(store, plans, view, &diagnosed)?
+        {
+            diagnostics.push(diagnostic);
+        }
+        Ok(())
+    };
+    if let Some(file) = file {
+        if let Some(view) = &file.returned {
+            check(view)?;
+        }
+    } else {
+        store.visit_returned_views(check)?;
+    }
+    Ok(diagnostics)
+}
+
 fn inspect_model(
     store: &Store,
-    engine: &crate::Engine,
+    plans: &crate::sql::planner::PlanCache,
     selector: InspectSelector,
 ) -> Result<ModelInspection, CoreError> {
     use crate::lua_boundary::DisplayScope;
@@ -408,7 +448,7 @@ fn inspect_model(
     let mut scope = DisplayScope::default();
     let cell = match selector {
         InspectSelector::File { path } => {
-            crate::dimension_display::returned_dimension(store, &path, &mut scope)?
+            crate::dimension_display::returned_dimension(store, &path, &mut scope)?.0
         }
         InspectSelector::Name { namespace, name } => {
             let mut bindings = store
@@ -428,12 +468,11 @@ fn inspect_model(
                 .definition()
                 .map_or("", |location| location.path.as_str());
             if matches!(completed.r#type, StaticType::Metric(_)) {
-                let types = TypePresentation::current(engine, store, path)?;
+                let types = TypePresentation::current(store.names(), path)?;
                 let descriptor =
                     binding_descriptor(&key, &binding.cell, &name, &binding.metadata, Some(path));
                 let packet = metric_packet(
                     store,
-                    engine,
                     &types,
                     &binding.cell,
                     &name,
@@ -448,7 +487,7 @@ fn inspect_model(
             binding.cell
         }
     };
-    let view = crate::dimension_display::project(store, engine, &cell, &scope)?;
+    let view = crate::dimension_display::project(store, plans, &cell, &scope)?;
     Ok(ModelInspection::Dimension(Box::new(view)))
 }
 
@@ -819,7 +858,7 @@ fn schema_fields(
 /// physical bindings, expression evaluation or persistent inspection cells.
 fn open_saved(
     store: &Store,
-    engine: &crate::Engine,
+    plans: &crate::sql::planner::PlanCache,
     request: SavedOpen,
 ) -> Result<crate::explorer::ExplorerDocument, CoreError> {
     use crate::explorer::model::{Definition, Document, Link, LinkKind};
@@ -845,15 +884,14 @@ fn open_saved(
         _ => return Err("Сохранённое имя не является метрикой или множеством.".into()),
     };
     let presentation = TypePresentation::current(
-        engine,
-        store,
+        store.names(),
         candidate
             .metadata
             .definition()
             .map_or("", |location| location.path.as_str()),
     )?;
     let type_link = |dtype: &crate::semantic_plan::Type| -> Result<Link, CoreError> {
-        let form = presentation.owned(engine, store, dtype)?;
+        let form = presentation.with_definitions(dtype)?;
         Ok(Link {
             name: form.name,
             kind: Some(LinkKind::Dimension),
@@ -901,7 +939,7 @@ fn open_saved(
                 .map(|location| location.path.clone()),
             ..Default::default()
         };
-        let display = crate::dimension_display::project(store, engine, &candidate.cell, &scope)?;
+        let display = crate::dimension_display::project(store, plans, &candidate.cell, &scope)?;
         doc.metrics = display
             .columns
             .iter()
@@ -913,6 +951,7 @@ fn open_saved(
                     link: Link {
                         name,
                         semantic_id: Some(column.cell.to_string()),
+                        saved: binding.saved_address(),
                         kind: Some(LinkKind::Metric),
                         definition: binding.definition.clone().map(Definition::from),
                         namespace: Some(binding.namespace.clone()),
@@ -937,6 +976,11 @@ fn open_saved(
             })
             .collect::<Result<Vec<_>, CoreError>>()?;
     }
+    let view = options
+        .as_ref()
+        .map(|options| options.formula_view)
+        .unwrap_or_default();
+    formula::present(store, &candidate, &address.namespace, view, &mut doc)?;
     crate::explorer::open(doc, &address.url(), &version, document_url, options)
 }
 /// A table published in a namespace (architecture §3.10 `tables`).
@@ -1027,8 +1071,8 @@ fn namespace_address(
 
 fn read_expression(
     store: &Store,
-    engine: &crate::Engine,
     request: &ExpressionRead,
+    token: Option<usize>,
 ) -> Result<Option<ExpressionView>, CoreError> {
     let ExpressionRead {
         path,
@@ -1048,8 +1092,7 @@ fn read_expression(
         return Ok(None);
     }
 
-    let types = TypePresentation::current(engine, store, path)?;
-    let mut namespace = None;
+    let types = TypePresentation::current(store.names(), path)?;
     match reference {
         Some(Reference::Literal(literal)) => {
             use crate::{
@@ -1063,7 +1106,7 @@ fn read_expression(
                 Datum::Null => BuiltinKind::Null,
                 _ => return Ok(None),
             };
-            let form = types.owned(engine, store, &Type::builtin(kind))?;
+            let form = types.with_definitions(&Type::builtin(kind))?;
             return Ok(Some(ExpressionView::Fact {
                 name: expression.clone(),
                 r#type: form,
@@ -1083,7 +1126,6 @@ fn read_expression(
         }) => {
             return metrics::read_table(
                 store,
-                engine,
                 &types,
                 metrics::TableRows::Reference(domain),
                 path,
@@ -1112,47 +1154,24 @@ fn read_expression(
             | Reference::Member { .. }
             | Reference::LocalDimension { .. }
             | Reference::Qualified { .. }),
-        ) => {
-            return metrics::read_reference(store, engine, &types, reference, path, expression)
+        ) if declaration.is_none() => {
+            return metrics::read_reference(store, &types, reference, path, expression)
                 .map(Some);
-        }
-        Some(Reference::Namespace {
-            qualification: Some(qualification),
-            ..
-        }) => {
-            namespace = namespace_address(store, path, qualification)?;
-            if namespace.is_none() {
-                return Ok(None);
-            }
         }
         _ => {}
     }
     let (key, cell) = if let Some(ExportSite { name, line }) = declaration {
-        // Positions identify a published export for editor presentation only.
-        let mut matches = std::collections::BTreeSet::new();
-        for key in store.source_export_names(path)? {
-            if let Some(binding) = store.cell_get_name(&key)? {
-                let Some(location) = binding.metadata.definition() else {
-                    continue;
-                };
-                if key.public_export()
-                    && key.member().is_some_and(|(_, actual)| actual == name)
-                    && location.line == *line as u64 + 1
-                    && store.canonical_file_path(&location.path) == store.canonical_file_path(path)
-                {
-                    matches.insert((key.clone(), binding.cell));
-                }
-            }
-        }
-        if matches.len() != 1 {
+        let Some((key, binding)) = store.declaration_at(path, *line as u64 + 1, token, name)? else {
             return Ok(None);
+        };
+        if matches!(key, Key::Project(ProjectName::LocalDimension { .. })) {
+            return accesses::prepared_view(store, &types, path, name, &binding);
         }
-        matches.into_iter().next().unwrap()
+        (key, binding.cell)
     } else {
         let Some(Reference::Namespace {
             namespace: reference,
-            members,
-            ..
+            object,
         }) = reference
         else {
             return Ok(None);
@@ -1168,7 +1187,7 @@ fn read_expression(
         {
             return Ok(None);
         }
-        let Some((name, rest)) = members.split_first() else {
+        let Some(name) = object else {
             let mut entries = Vec::new();
             if sdk {
                 for callable in sdk_callables {
@@ -1179,7 +1198,7 @@ fn read_expression(
                     });
                 }
             }
-            for name in engine.namespace_names(&address, Vec::new())? {
+            for name in store.names().namespace_names(&address, Vec::new())? {
                 if sdk && !sdk_exports.contains(&name) {
                     continue;
                 }
@@ -1191,7 +1210,7 @@ fn read_expression(
                 let (kind, type_label) = match completed.r#type {
                     StaticType::Metric(dtype) => (
                         NamespaceMemberKind::Expression,
-                        Some(types.owned(engine, store, &dtype.result)?.name),
+                        Some(types.with_definitions(&dtype.result)?.name),
                     ),
                     StaticType::Set(_) if sdk && name == "String" => (
                         NamespaceMemberKind::Dimension,
@@ -1227,7 +1246,7 @@ fn read_expression(
         if sdk && !sdk_exports.contains(name) {
             return Ok(None);
         }
-        if sdk && rest.is_empty() {
+        if sdk {
             if let Some(callable) = sdk_callables.iter().find(|callable| callable.name == *name) {
                 return Ok(Some(ExpressionView::Function(FunctionView {
                     name: name.clone(),
@@ -1251,21 +1270,8 @@ fn read_expression(
             .find(|(table, _)| table == name)
         {
             let domain = table.domain(store)?;
-            if !rest.is_empty() {
-                return metrics::read_chain(
-                    store,
-                    engine,
-                    &types,
-                    &domain,
-                    rest,
-                    path,
-                    namespace.as_deref(),
-                )
-                .map(Some);
-            }
             return metrics::read_table(
                 store,
-                engine,
                 &types,
                 metrics::TableRows::Cell(domain),
                 path,
@@ -1276,18 +1282,6 @@ fn read_expression(
         let Some(candidate) = store.cell_get_name(&Key::object(&address, name))? else {
             return Ok(None);
         };
-        if !rest.is_empty() {
-            return metrics::read_chain(
-                store,
-                engine,
-                &types,
-                &candidate.cell,
-                rest,
-                path,
-                namespace.as_deref(),
-            )
-            .map(Some);
-        }
         (Key::object(&address, name), candidate.cell.clone())
     };
     let (_, exported_name) = key.member().ok_or("expected a namespace member")?;
@@ -1324,13 +1318,11 @@ fn read_expression(
     }
     let scope = crate::lua_boundary::DisplayScope {
         path: Some(path.into()),
-        namespace,
         ..Default::default()
     };
     let reference_name = parts.last().copied().unwrap_or(exported_name);
     metrics::cell_packet(
         store,
-        engine,
         &types,
         &cell,
         reference_name,
@@ -1350,6 +1342,18 @@ pub struct BindingView {
     pub imported_in: Option<String>,
     pub definition: Option<DeclarationLocation>,
     pub description: Option<String>,
+}
+
+impl BindingView {
+    pub fn saved_address(&self) -> Option<typeql_protocol::protocol::SavedAddress> {
+        let address = typeql_protocol::protocol::SavedAddress {
+            cell: self.cell.clone(),
+            namespace: self.namespace.clone(),
+            name: self.exported_name.clone(),
+            domain: self.domain.clone(),
+        };
+        address.validate().ok().map(|()| address)
+    }
 }
 
 pub(crate) fn binding_descriptor(
@@ -1384,23 +1388,22 @@ pub struct PresentedType {
 
 /// One transient inventory per pinned request, from current file Scope and Names.
 /// Lua locals and declaration source names never supply visible aliases.
-#[derive(Default)]
-pub(crate) struct TypePresentation {
+pub(crate) struct TypePresentation<'a> {
+    names: crate::storage::NameReader<'a>,
     aliases: Vec<crate::type_presentation::Alias>,
     definitions: Vec<Option<DeclarationLocation>>,
 }
-impl TypePresentation {
+impl<'a> TypePresentation<'a> {
     pub(crate) fn current(
-        engine: &crate::Engine,
-        _store: &Store,
+        names: crate::storage::NameReader<'a>,
         path: &str,
     ) -> Result<Self, CoreError> {
-        engine.with(|| Self::active(path))
-    }
-    pub(crate) fn active(path: &str) -> Result<Self, CoreError> {
-        let rows =
-            crate::context::with(|context| context.module_graph.borrow().visible_types(path))?;
-        let mut types = Self::default();
+        let rows = names.visible_types(path)?;
+        let mut types = Self {
+            names,
+            aliases: Vec::with_capacity(rows.len()),
+            definitions: Vec::with_capacity(rows.len()),
+        };
         for (name, dtype, definition) in rows {
             types.definitions.push(definition);
             types.aliases.push(crate::type_presentation::Alias {
@@ -1412,59 +1415,13 @@ impl TypePresentation {
         crate::type_presentation::sort_aliases(&mut types.aliases);
         Ok(types)
     }
-    pub(crate) fn owned(
-        &self,
-        _engine: &crate::Engine,
-        store: &Store,
-        dtype: &crate::semantic_plan::Type,
-    ) -> Result<PresentedType, CoreError> {
-        self.with_definitions(store, dtype)
-    }
     pub(crate) fn with_definitions(
         &self,
-        store: &Store,
         dtype: &crate::semantic_plan::Type,
     ) -> Result<PresentedType, CoreError> {
-        use crate::semantic_plan::{identity::BaseIdentity, values::StaticType, Type};
-        // Definition fallback only: visible alias spelling is still chosen by
-        // describe from the exact saved file Scope. No global alias search.
-        let named_definition = |namespace: &str,
-                                name: &str|
-         -> Result<Option<DeclarationLocation>, CoreError> {
-            let Some(binding) = store.cell_get_name(&Key::object(namespace, name))? else {
-                return Ok(None);
-            };
-            let StaticType::Set(actual) = store.require_result(&binding.cell)?.r#type else {
-                return Ok(None);
-            };
-            if &actual != dtype {
-                return Ok(None);
-            }
-            Ok(binding.metadata.definition().cloned())
-        };
-        let definition = match dtype {
-            Type::Base(BaseIdentity::Builtin(kind)) => named_definition("@sdk", kind.name())?,
-            Type::Base(BaseIdentity::Declared(declaration))
-            | Type::OpaqueSubset { declaration, .. } => {
-                named_definition(&declaration.namespace, &declaration.name)?
-            }
-            Type::Set(_) => {
-                let mut definition = None;
-                for (_, binding) in store.cell_namespace_members(&"@sdk".into())? {
-                    if let StaticType::Set(candidate) = store.require_result(&binding.cell)?.r#type
-                    {
-                        if &candidate == dtype {
-                            definition = binding.metadata.definition().cloned();
-                            break;
-                        }
-                    }
-                }
-                definition
-            }
-            _ => None,
-        };
-        self.describe_type(dtype, definition.as_ref())
+        self.describe_type(dtype, self.names.type_definition(dtype)?.as_ref())
     }
+
     pub(crate) fn describe_type(
         &self,
         dtype: &crate::semantic_plan::Type,
@@ -1501,9 +1458,7 @@ mod saved_explorer_tests {
     #[test]
     fn saved_metric_links_distinguish_domains_and_never_fall_back_after_removal() {
         let store = Store::memory().unwrap();
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
+        let engine = crate::Engine::for_store(store.clone());
         let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let cell = store
@@ -1612,11 +1567,8 @@ mod saved_explorer_tests {
             owner.0.command(crate::Transaction::Begin).unwrap();
             owner.0.command(crate::Transaction::Commit).unwrap();
         });
-        let reader = Store::reader(&owner.published().unwrap()).unwrap();
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            reader.clone(),
-        )));
-        engine.with(|| {
+        let reader = owner.published().unwrap().reader().unwrap();
+        {
             let before = reader.stats();
             for version in ["0", "1"] {
                 let document = crate::explorer::model::Document {
@@ -1645,14 +1597,12 @@ mod saved_explorer_tests {
             assert_eq!(before.object_writes, after.object_writes);
             assert_eq!(before.record_write_bytes, after.record_write_bytes);
             assert_eq!(before.cells_created, after.cells_created);
-        });
+        }
     }
     #[test]
     fn saved_explorer_reads_logical_result_and_exact_current_name_without_bindings() {
         let store = Store::memory().unwrap();
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
+        let engine = crate::Engine::for_store(store.clone());
         let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
             let formula = CellFormula {

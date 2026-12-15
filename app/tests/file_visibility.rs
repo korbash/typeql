@@ -1216,7 +1216,7 @@ fn selected_binding_provenance_uses_saved_import_alias_and_current_name_metadata
         let builtin_uri =
             typeql_lsp::platform::file_uri(&sdk.join("lua/typeql/dimensions/builtins.lua"));
         let string = format!("[`String`]({builtin_uri}#L4)");
-        let header=format!("**metric:** {string}\n\n**Domain:** [`Input`]({provider_uri}#L{}) → {string}\n\nDeclared at [`{name}`]({provider_uri}#L{}){expected}\n\n",line-2,line+1);
+        let header=format!("**metric:** {string}\n\n**Domain:** [`Input`]({provider_uri}#L{}) → {string}\n\nDeclared at [`{name}`]({provider_uri}#L{}){expected}\n\n**TypeQL**\n\n    Input:with_namespace(metrics).score\n\n",line-2,line+1);
         assert_eq!(hover.split("**Functions**").next().unwrap(), header);
         assert_eq!(
             editor_at(
@@ -1590,6 +1590,8 @@ fn saved_ast_arithmetic_and_method_results_use_current_cells_without_lua_or_writ
     assert_eq!(unchanged["attempt"]["new_cells"], 0);
 }
 
+#[path = "support/provider_writes.rs"]
+mod provider_writes;
 #[path = "support/aggregates.rs"]
 mod aggregates;
 #[path = "support/dates.rs"]

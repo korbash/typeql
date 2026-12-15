@@ -60,10 +60,20 @@ pub(crate) fn evaluate_request(
     operation: EditorOperation,
     uri: &str,
     position: Position,
+    expected_source_hash: Option<&str>,
     explorer: Option<&Explorer>,
 ) -> Result<Value, RequestFailure> {
     let path = locator_path(root, uri)?;
     let source = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    // Check the bytes used by both EditorRead and local definition lookup.
+    if expected_source_hash
+        .is_some_and(|hash| hash != crate::web::settings::hash(source.as_bytes()))
+    {
+        return Err(RequestFailure::new(
+            FailureReason::InputsChanged,
+            "The saved file changed while the editor request was queued",
+        ));
+    }
     let (request, local_definition) = match operation {
         EditorOperation::Completion => {
             let Some(syntax) = syntax::completion(&source, position)? else {
@@ -78,19 +88,8 @@ pub(crate) fn evaluate_request(
             let Some(syntax) = syntax::hover(&source, position)? else {
                 return Ok(operation.empty());
             };
-            let definition = if matches!(operation, EditorOperation::Definition)
-                && syntax.role == syntax::HoverRole::Identifier
-            {
-                syntax
-                    .bindings
-                    .iter()
-                    .rev()
-                    .find(|binding| binding.name == syntax.identifier.name)
-                    .and_then(|binding| source.get(..binding.declaration_start_offset))
-                    .map(|prefix| Position {
-                        line: prefix.bytes().filter(|b| *b == b'\n').count(),
-                        character: prefix.rsplit('\n').next().unwrap().encode_utf16().count(),
-                    })
+            let definition = if matches!(operation, EditorOperation::Definition) {
+                syntax::local_definition(&source, &syntax)
             } else {
                 None
             };

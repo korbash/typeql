@@ -148,13 +148,29 @@ impl File {
     }
 }
 
+/// Relative to the selected library's lua directory. A checkout can
+/// contain both the SDK and ordinary model modules under this directory.
+pub fn sdk_path(relative: &Path) -> bool {
+    relative.starts_with("typeql") || relative == Path::new("typeql.lua")
+}
+
+/// Only the SDK is precompiled and retained for the life of a Lua worker.
+/// Prune other directories before visiting their files.
+pub fn sdk_sources(library: &Path) -> Result<Vec<PathBuf>, String> {
+    let lua = library.join("lua");
+    let mut files = Vec::new();
+    inventory(&lua, &lua, 1, &mut files, true)?;
+    Ok(files.into_iter().map(|(_, _, path)| path).collect())
+}
+
 fn inventory(
     path: &Path,
     base: &Path,
     group: u8,
     entries: &mut Vec<(u8, PathBuf, PathBuf)>,
+    sdk_only: bool,
 ) -> Result<(), String> {
-    if !path.is_dir() {
+    if !sdk_only && !path.is_dir() {
         return Ok(());
     }
     let mut children = fs::read_dir(path)
@@ -172,9 +188,12 @@ fn inventory(
             continue;
         }
         let child = entry.path();
+        if sdk_only && !sdk_path(child.strip_prefix(base).map_err(|e| e.to_string())?) {
+            continue;
+        }
         let kind = entry.file_type().map_err(|e| e.to_string())?;
         if kind.is_dir() {
-            inventory(&child, base, group, entries)?;
+            inventory(&child, base, group, entries, sdk_only)?;
         } else if kind.is_file() && child.extension().is_some_and(|ext| ext == "lua") {
             entries.push((
                 group,
@@ -191,10 +210,10 @@ fn inventory(
 
 fn paths(root: &Path, library: Option<&Path>) -> Result<Vec<(u8, PathBuf, PathBuf)>, String> {
     let mut result = Vec::new();
-    inventory(root, root, 0, &mut result)?;
+    inventory(root, root, 0, &mut result, false)?;
     if let Some(library) = library {
         let lua = library.join("lua");
-        inventory(&lua, &lua, 1, &mut result)?;
+        inventory(&lua, &lua, 1, &mut result, false)?;
     }
     Ok(result)
 }
@@ -359,10 +378,11 @@ impl Snapshot {
         let mut layout = Sha256::new();
         layout.update(b"typeql-resolution-layout-v1");
         for (group, relative, path) in entries {
+            let sdk = group == 1 && sdk_path(&relative);
             let relative = relative.to_string_lossy();
             // A consumer can use the SDK checkout itself as its library. Its
             // own lua/ modules must not turn every edit into an SDK reset.
-            if group == 1 && (relative.starts_with("typeql/") || relative == "typeql.lua") {
+            if sdk {
                 layout.update((relative.len() as u64).to_le_bytes());
                 layout.update(relative.as_bytes());
                 layout.update(
@@ -447,6 +467,25 @@ mod tests {
             "input scan cancelled"
         );
     }
+    #[test]
+    fn sdk_sources_require_the_library_and_skip_neighboring_project_files() {
+        let fixture = Fixture::new();
+        let sdk = fixture.0.join("sdk");
+        assert!(sdk_sources(&fixture.0.join("missing")).is_err());
+        let entry = sdk.join("lua/typeql.lua");
+        let nested = sdk.join("lua/typeql/runtime/worker.lua");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::create_dir_all(sdk.join("lua/typeql_extra")).unwrap();
+        fs::write(sdk.join("lua/typeql_extra/model.lua"), "return 3").unwrap();
+        fs::write(&entry, "return 4").unwrap();
+        fs::write(&nested, "return 5").unwrap();
+        let sources = sdk_sources(&sdk)
+            .unwrap()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(sources, BTreeSet::from([entry, nested]));
+    }
+
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {

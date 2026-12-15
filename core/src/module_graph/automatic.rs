@@ -379,7 +379,7 @@ fn automatic_selection(
         // Preserve prepared fields of a local image as in an unqualified read.
         qualified: false,
     };
-    let decision = cell_evaluator()?.select_declaration(&CellFormula {
+    let decision = select_declaration(&CellFormula {
         operation: Operation::Interface(cell_operation::Interface::new(access)),
         inputs: vec![CellInput::Cell(target), CellInput::Cell(scope)],
     })?;

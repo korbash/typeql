@@ -36,7 +36,8 @@ impl Cells<'_> {
         if self.local.contains_key(&id) || self.store.cell(&id).is_some() {
             return Ok(id);
         }
-        let value = self.evaluator.evaluate(
+        let value = crate::cell_evaluation::evaluate(
+            &mut self.evaluator,
             &formula,
             CellOverlay {
                 store: self.store,
@@ -265,7 +266,7 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
                 )
             })
             .collect::<Vec<_>>();
-        let signature = CellId::digest(&crate::storage::canonical_key(&(direct, alternatives))?);
+        let signature = CellId::digest(&crate::canonical::key(&(direct, alternatives))?);
         let metric = first
             .path
             .last()
@@ -454,7 +455,7 @@ fn cells_for(store: &Store) -> Result<Cells<'_>> {
     Ok(Cells {
         store,
         local: BTreeMap::new(),
-        evaluator: crate::module_graph::cell_evaluator()?,
+        evaluator: Evaluator::new(&store.sdk_types())?,
     })
 }
 

@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 24;
+pub const ABI: u64 = 25;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 mod source_files;
@@ -459,9 +459,8 @@ impl Vm {
         let library = std::env::var("TYPEQL_LIBRARY_ROOT")
             .map_err(external)?
             .replace('\\', "/");
-        let sdk_root =
-            std::path::absolute(Path::new(&library).join("lua/typeql")).map_err(external)?;
-        let sources = Rc::new(Sources::new(&lua, sdk_root)?);
+        let library_lua = std::path::absolute(Path::new(&library).join("lua")).map_err(external)?;
+        let sources = Rc::new(Sources::new(&lua, library_lua)?);
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
         module.set("max_formula_depth", typeql_core::MAX_FORMULA_DEPTH)?;
@@ -538,6 +537,14 @@ impl Vm {
         )?;
         install_execution_budget(&lua, &module, sources.clone(), memory_limit)?;
         sdk_syntax::install(&lua, &module, sources.clone())?;
+        let files = sources.clone();
+        module.set(
+            "capture_callable",
+            lua.create_function(move |_, function: Function| {
+                let info = function.info();
+                Ok(info.what != "C" && !files.is_sdk_source(info.source.as_deref()))
+            })?,
+        )?;
         module.set(
             "clone_callable",
             lua.create_function(|lua, function: Function| {
@@ -726,8 +733,7 @@ impl Vm {
             lua.load("io.stdout=io.stderr;io.output(io.stderr);print=function(...) local v={};for i=1,select('#',...) do v[i]=tostring(select(i,...)) end;io.stderr:write(table.concat(v,'\\t'),'\\n') end").exec()?;
         }
         // Compile the SDK before a request arrives, without running declarations.
-        let mut files = Vec::new();
-        lua_files(&PathBuf::from(library).join("lua"), &mut files).map_err(external)?;
+        let files = crate::inputs::sdk_sources(Path::new(&library)).map_err(external)?;
         let compiled = lua.create_table()?;
         for path in files {
             let name = crate::platform::normalized(&path);
@@ -854,22 +860,24 @@ impl Vm {
             let message = error.to_string();
             json!({"ok":false,"error":message,"cause":message,"code":code})
         });
+        if response["ok"] == true && message["builder"] == true {
+            match message["operation"].as_str() {
+                Some("forget_module") => {
+                    if let Some(path) = message["request"]["path"].as_str() {
+                        self.sources.forget_module(path);
+                    }
+                }
+                Some("reference_stats") => {
+                    response["result"]["source_files"] = json!(self.sources.registered_files());
+                }
+                _ => {}
+            }
+        }
         response["transport"] =
             serde_json::to_value(self.transport.borrow().totals.since(&before)).unwrap();
         response["transport"]["wall_ns"] = json!(start.elapsed().as_nanos() as u64);
         response
     }
-}
-fn lua_files(path: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            lua_files(&entry.path(), files)?;
-        } else if entry.path().extension().is_some_and(|s| s == "lua") {
-            files.push(entry.path());
-        }
-    }
-    Ok(())
 }
 pub fn check_files(files: &[String]) -> Result<i32, String> {
     let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };

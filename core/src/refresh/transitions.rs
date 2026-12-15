@@ -15,7 +15,7 @@ use crate::{
     },
     storage::{
         bindings::{constraints::scan, fact, infer_row_key, Representation, Storage},
-        canonical_key, CellId, CellOverlay, LocalCells, ReadCells, Store,
+        CellId, CellOverlay, LocalCells, ReadCells, Store,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,7 +229,7 @@ impl<'a> Analysis<'a> {
                 &mut analysis.cells,
             )?;
             let version =
-                CellId::digest(&canonical_key(&(&rep.storage, domain, &members, contract))?);
+                CellId::digest(&crate::canonical::key(&(&rep.storage, domain, &members, contract))?);
             let reason = Reason::Contract {
                 table: rep.name.clone(),
                 version,

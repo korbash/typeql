@@ -101,6 +101,14 @@ pub struct Tokens {
     pub documentation: std::collections::BTreeMap<usize, String>,
 }
 impl Tokens {
+    /// A token's position within the saved Lua syntax survives whitespace and
+    /// comment edits, including edits made while a factory closure stays live.
+    pub fn token_at_start(&self, byte: usize) -> Option<usize> {
+        self.spans
+            .binary_search_by_key(&byte, |&(start, _)| start)
+            .ok()
+    }
+
     pub fn parse(source: &str) -> Option<Self> {
         Self::parse_mode(source, false)
     }

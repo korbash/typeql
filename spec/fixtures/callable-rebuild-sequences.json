@@ -729,6 +729,20 @@
       "pf.lua": "local K = 4\ntq.namespace(\"fx\").mk = function() return function(x) return x * K end end\n"
     }
   ],
+  "l02_nested_result_reused_by_outer_call": [
+    {
+      "base.lua": "local n=tq.namespace('nb')\nn.B=tq.dimension()\nlocal d=n.B:with_namespace(n)\nd:declare('id',tq.Integer,{inverse=true})\nlocal t=tq.catalog{schema=n.B,rows={{ID=1}}}\nt.ID=d.id\nn.T=t\n",
+      "inner.lua": "local n=tq.use('nb')\ntq.namespace('inner').get=function() return n.B.id+1 end\n",
+      "outer.lua": "local inner=tq.use('inner')\ntq.namespace('outer').get=function(k) return inner.get()+k end\n",
+      "project.lua": "local n=tq.use('nb')\nlocal outer=tq.use('outer')\nn.B:with_namespace(n).answer=outer.get(1)\nreturn n.B\n"
+    },
+    {
+      "project.lua": "local n=tq.use('nb')\nlocal outer=tq.use('outer')\nn.B:with_namespace(n).answer=outer.get(1)\nlocal unrelated=1\nreturn n.B\n"
+    },
+    {
+      "project.lua": "local n=tq.use('nb')\nlocal outer=tq.use('outer')\nn.B:with_namespace(n).answer=outer.get(2)\nreturn n.B\n"
+    }
+  ],
   "l03_closure_of_closure": [
     {
       "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",

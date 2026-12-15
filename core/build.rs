@@ -53,8 +53,11 @@ fn main() {
         "src/storage/bindings.rs",
         "src/refresh.rs",
         "src/storage/cells.rs",
+        "src/storage/modules.rs",
+        "src/storage/record.rs",
         "src/storage/name_metadata.rs",
         "../protocol/src/lua_recovery.rs",
+        "../protocol/src/lua_module_policy.rs",
         "../protocol/src/refresh/address.rs",
         "src/storage/cells/codec.rs",
         "src/storage/cells/name_key.rs",
@@ -62,7 +65,7 @@ fn main() {
         "src/error.rs",
         "src/scope.rs",
         "src/lua_boundary.rs",
-        "src/semantic_plan/saved/selection.rs",
+        "src/semantic_plan/evaluation/selection.rs",
         "src/storage/source.rs",
         "src/metric_properties.rs",
         "src/storage/calls.rs",
@@ -71,11 +74,8 @@ fn main() {
         "src/semantic_plan/types.rs",
         "src/semantic_plan/identity.rs",
         "src/semantic_plan/values.rs",
-        "src/semantic_plan/saved.rs",
         "src/model.rs",
-        "src/types.rs",
         "src/sets.rs",
-        "src/plan.rs",
         "src/formula.rs",
     ] {
         let Ok(source) = std::fs::read_to_string(path) else {
@@ -88,6 +88,16 @@ fn main() {
         let mut serialized = false;
         let mut attributes = Vec::new();
         while at < tokens.len() {
+            // These declarations also determine the numeric field positions
+            // of a flattened expression. Their fields live in the macro input.
+            if path == "src/formula.rs"
+                && matches!(&tokens[at], proc_macro2::TokenTree::Ident(id) if id == "metadata" || id == "expression_kinds")
+                && matches!(tokens.get(at + 1), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char() == '!')
+            {
+                schema.extend(tokens[at..at + 3].iter().cloned());
+                at += 3;
+                continue;
+            }
             if matches!(&tokens[at],proc_macro2::TokenTree::Punct(p) if p.as_char()=='#') {
                 if let Some(proc_macro2::TokenTree::Group(group)) = tokens.get(at + 1) {
                     if group.delimiter() == proc_macro2::Delimiter::Bracket {

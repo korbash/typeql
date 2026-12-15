@@ -12,7 +12,7 @@ impl PublishedModel {
         scope: AccessScope,
         snapshot: Option<&ReleaseSnapshot>,
     ) -> Result<ReleaseRequest> {
-        self.with_reader(|store, _| {
+        self.with_reader(|store| {
             let tables = Tables::collect(store, None)?;
             let mut targets = BTreeMap::new();
             let mut writers = BTreeMap::new();

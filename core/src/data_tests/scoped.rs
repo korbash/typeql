@@ -40,7 +40,7 @@ impl PublishedModel {
         {
             return Ok((full, BTreeSet::new()));
         }
-        self.with_reader(|store, _| compile(store, full, sources, eligible))
+        self.with_reader(|store| compile(store, full, sources, eligible))
     }
 }
 

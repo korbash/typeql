@@ -156,6 +156,11 @@ fn transition_fingerprint_separates_new_mutability_from_changes_to_old_columns()
         .into(),
     };
     assert!(d.fact.is_some());
+    // The v1 publication of this table predates the compact redb codec.
+    assert_eq!(
+        d.contract,
+        "d68efe9019383502e89f42c8b445e1bdaddf2b90a3b246012e9d65dd12c0deb0"
+    );
     assert_ne!(definition::transitions(&changes, None)?, d.contract);
     assert_eq!(definition::transitions(&changes, Some(&d))?, d.contract);
     changes.allow_delete = true;
@@ -735,7 +740,7 @@ fn ordinary_binding_swap_disqualifies_a_stored_copy_but_keeps_bases_available() 
     input.to.address = copy.definition.address.clone();
     applied(input, &copy, vec![orders.clone()]);
     let check = |model: &PublishedModel| {
-        model.with_reader_options(None, None, |store, _| {
+        model.with_reader(|store| {
             let tables = Tables::load(store, "orders.ledger")?;
             let table = tables.target("orders.ledger")?;
             Planner {

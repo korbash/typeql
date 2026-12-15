@@ -149,6 +149,9 @@
     "InspectionLink": {
       "type": "object",
       "properties": {
+        "saved": {
+          "$ref": "#/$defs/SavedAddress"
+        },
         "namespace": {
           "type": "string"
         },
@@ -989,6 +992,16 @@
         "formula": {
           "type": "object",
           "properties": {
+            "truncated": {
+              "anyOf": [
+                {
+                  "const": false
+                },
+                {
+                  "const": true
+                }
+              ]
+            },
             "code": {
               "type": "string"
             },
@@ -2497,6 +2510,19 @@
     "ViewOptions": {
       "type": "object",
       "properties": {
+        "formulaView": {
+          "anyOf": [
+            {
+              "const": "compact"
+            },
+            {
+              "const": "expanded"
+            },
+            {
+              "const": "source"
+            }
+          ]
+        },
         "focus": {
           "type": "string"
         },

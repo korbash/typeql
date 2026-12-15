@@ -240,7 +240,7 @@ impl Value {
     pub fn can_name_part(&self, part: Option<&super::scope::Part>) -> bool {
         match (self.possible_parts(), part) {
             (Some(known), Some(super::scope::Part { population: Some(population), .. })) =>
-                known.iter().any(|key| !population.excluded.contains(key)),
+                known.iter().any(|key| !population.excludes(key)),
             _ => true,
         }
     }
@@ -600,6 +600,14 @@ impl Planner<'_> {
     }
 
     pub(super) fn construct_product(&mut self, layout: Layout, fields: Vec<Value>) -> Value {
+        // A computed product can become a UNION input before any declared
+        // result type is visited. Its monomorphic references still need
+        // domain shapes for the typed product layout used by lowering.
+        for field in &fields {
+            if let Access::Fact { base: Some(base), .. } = &field.shape {
+                self.domain_layout(base);
+            }
+        }
         let sql = Sql::value(ValueOp::Product(layout), fields.iter().map(|field| field.sql.clone()));
         Value::product(sql, layout, fields)
     }
@@ -1461,10 +1469,13 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
             search: None,
         })
     };
-    assert!(matches!(QueryRecoveries::plan(super::Request::direct(&store), &mut attempt),
-        Err(Failure::NoStorage { message, .. }) if message == "cyclic recovery through inverse keys"));
+    assert!(
+        matches!(QueryRecoveries::plan(super::QueryContext::direct(&store), &mut attempt),
+        Err(Failure::NoStorage { message, .. }) if message == "cyclic recovery through inverse keys")
+    );
     publish("b_by_id", b, number)?;
-    QueryRecoveries::plan(super::Request::direct(&store), attempt).map_err(Failure::into_error)?;
+    QueryRecoveries::plan(super::QueryContext::direct(&store), attempt)
+        .map_err(Failure::into_error)?;
     assert_eq!(attempts, 3);
     Ok(())
 }

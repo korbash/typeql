@@ -7,7 +7,7 @@ use std::collections::HashSet;
 pub(super) const MODULE_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) struct Sources {
-    sdk_root: PathBuf,
+    library_lua: PathBuf,
     files: RefCell<HashSet<String>>,
     roots: Table,
     executing: RefCell<Option<String>>,
@@ -50,13 +50,13 @@ pub(super) struct StackSite {
 }
 
 impl Sources {
-    pub fn new(lua: &Lua, sdk_root: PathBuf) -> mlua::Result<Self> {
+    pub fn new(lua: &Lua, library_lua: PathBuf) -> mlua::Result<Self> {
         let roots = lua.create_table()?;
         let meta = lua.create_table()?;
         meta.set("__mode", "k")?;
         roots.set_metatable(Some(meta))?;
         Ok(Self {
-            sdk_root,
+            library_lua,
             files: RefCell::new(HashSet::new()),
             roots,
             executing: RefCell::default(),
@@ -83,11 +83,16 @@ impl Sources {
         true
     }
 
+    fn sdk_file(&self, path: &str) -> bool {
+        Path::new(path)
+            .strip_prefix(&self.library_lua)
+            .is_ok_and(crate::inputs::sdk_path)
+    }
+
     /// A project file chunk loaded by a file loader, never an SDK source.
     pub fn is_project_file(&self, path: &str) -> bool {
-        absolute(path).is_ok_and(|path| {
-            self.files.borrow().contains(&path) && !Path::new(&path).starts_with(&self.sdk_root)
-        })
+        absolute(path)
+            .is_ok_and(|path| self.files.borrow().contains(&path) && !self.sdk_file(&path))
     }
 
     pub fn resume(&self, lua: &Lua) {
@@ -110,7 +115,7 @@ impl Sources {
     pub fn is_sdk_source(&self, source: Option<&str>) -> bool {
         source
             .and_then(source_path)
-            .is_some_and(|path| Path::new(&path).starts_with(&self.sdk_root))
+            .is_some_and(|path| self.sdk_file(&path))
     }
 
     pub fn register(&self, path: &str, chunk: &Function) -> mlua::Result<()> {
@@ -123,6 +128,16 @@ impl Sources {
             self.roots.raw_set(chunk.clone(), true)?;
         }
         Ok(())
+    }
+
+    pub fn forget_module(&self, path: &str) {
+        if let Ok(path) = absolute(path) {
+            self.files.borrow_mut().remove(&path);
+        }
+    }
+
+    pub fn registered_files(&self) -> usize {
+        self.files.borrow().len()
     }
 
     pub fn project_chunk(
@@ -152,7 +167,7 @@ impl Sources {
             return Ok((None, lua.create_string(message)?));
         }
         let model = model_environment(lua, &environment)?;
-        let indexed = marked_source(&source, model);
+        let indexed = instrument(&source, model, model);
         let chunk = lua
             .load(indexed.as_ref())
             .set_name(format!("@{path}"))
@@ -167,7 +182,7 @@ impl Sources {
         let info = callable.info();
         let path = source_path(info.source.as_deref()?)?;
         if !self.files.borrow().contains(&path)
-            || Path::new(&path).starts_with(&self.sdk_root)
+            || self.sdk_file(&path)
             || info.what == "main" && !self.is_root(callable)
         {
             return None;
@@ -217,7 +232,7 @@ impl Sources {
                 {
                     return Frame::Dynamic;
                 }
-                if Path::new(&path).starts_with(&self.sdk_root) {
+                if self.sdk_file(&path) {
                     if !sdk_caller || first_sdk.get_or_insert_with(|| path.clone()) == &path {
                         return Frame::Skip;
                     }
@@ -286,9 +301,15 @@ pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 // Mark the result of a dot read. The VM still performs the lookup and
 // every call (including SELF, tail calls and varargs) in its original order.
 fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
+    instrument(source, model, false)
+}
+
+// Only saved model chunks have declaration tokens in the file. A dynamic
+// load() in a model has its own token stream, unrelated to the caller's.
+fn instrument(source: &[u8], model: bool, declarations: bool) -> std::borrow::Cow<'_, [u8]> {
     use std::{borrow::Cow, collections::BTreeMap};
     let dots = model && source.contains(&b'.');
-    if !dots && !source.contains(&b'[') {
+    if !dots && !source.contains(&b'[') && !(declarations && source.contains(&b':')) {
         return Cow::Borrowed(source);
     }
     let mut parser = tree_sitter::Parser::new();
@@ -301,20 +322,52 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
     if tree.root_node().has_error() {
         return Cow::Borrowed(source);
     }
-    enum Read { Dot, Index }
+    // The marker follows the VM's read, so nested dots are attributed by their
+    // own field token even when several identical names occur on one line.
+    let tokens = if dots || declarations {
+        std::str::from_utf8(source)
+            .ok()
+            .and_then(typeql_protocol::lua::Tokens::parse)
+    } else {
+        None
+    };
+    enum Marker {
+        Dot,
+        RepeatableDot,
+        Index,
+        Write,
+        Declare,
+    }
     #[derive(Default)]
     struct Edit {
-        open: Vec<Read>,
-        close: usize,
+        open: Vec<Marker>,
+        site: Option<(usize, usize)>,
+        close: bool,
+        field: Option<usize>,
+        repeatable: bool,
         replace: Option<u8>,
         statement: bool,
     }
     let mut edits = BTreeMap::<usize, Edit>::new();
     let mut declaration_end = 0;
+    let mut repeatable_end = 0;
     let mut statement = None;
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
+        if dots && matches!(
+            node.kind(),
+            "function_declaration" | "function_definition" | "for_statement"
+                | "while_statement" | "repeat_statement"
+        ) {
+            repeatable_end = repeatable_end.max(node.end_byte());
+        }
+        if node.kind() == "label_statement" {
+            // A backward goto can also revisit fields in the current block.
+            if let Some(block) = node.parent() {
+                repeatable_end = repeatable_end.max(block.end_byte());
+            }
+        }
         // A marker starts with '(' and could continue the previous call.
         if matches!(node.kind(), "function_call" | "assignment_statement")
             && node.parent().is_some_and(|p| matches!(p.kind(), "block" | "chunk"))
@@ -326,14 +379,56 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
                 declaration_end = name.end_byte();
             }
         }
+        // Wrap only the receiver. Lua still evaluates the receiver, keys,
+        // arguments and RHS once, including multiple assignment and varargs.
+        if declarations && node.start_byte() >= declaration_end {
+            let site = match node.kind() {
+                "dot_index_expression" | "bracket_index_expression"
+                    if node.parent().is_some_and(|p| p.kind() == "variable_list") =>
+                {
+                    node.child_by_field_name("field")
+                        .map(|field| (Marker::Write, field))
+                }
+                "method_index_expression"
+                    if node.parent().is_some_and(|p| p.kind() == "function_call") =>
+                {
+                    node.child_by_field_name("method")
+                        .filter(|field| &source[field.byte_range()] == b"declare")
+                        .map(|field| (Marker::Declare, field))
+                }
+                _ => None,
+            };
+            if let Some((kind, table, token, line)) = site.and_then(|(kind, field)| {
+                Some((
+                    kind,
+                    node.child_by_field_name("table")?,
+                    tokens.as_ref()?.token_at_start(field.start_byte())?,
+                    field.start_position().row + 1,
+                ))
+            }) {
+                let edit = edits.entry(table.start_byte()).or_default();
+                edit.statement = statement == Some(table.start_byte());
+                edit.open.push(kind);
+                edits.entry(table.end_byte()).or_default().site = Some((token, line));
+            }
+        }
         if dots && node.kind() == "dot_index_expression"
             && node.start_byte() >= declaration_end
             && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
         {
             let edit = edits.entry(node.start_byte()).or_default();
             edit.statement = statement == Some(node.start_byte());
-            edit.open.push(Read::Dot);
-            edits.entry(node.end_byte()).or_default().close += 1;
+            let repeatable = node.start_byte() < repeatable_end;
+            edit.open.push(if repeatable {
+                Marker::RepeatableDot
+            } else {
+                Marker::Dot
+            });
+            let end = edits.entry(node.end_byte()).or_default();
+            end.close = true;
+            end.repeatable = repeatable;
+            end.field = node.child_by_field_name("field")
+                .and_then(|field| tokens.as_ref()?.token_at_start(field.start_byte()));
         }
         if node.kind() == "bracket_index_expression"
             && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
@@ -345,7 +440,7 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
         {
             let edit = edits.entry(node.start_byte()).or_default();
             edit.statement = statement == Some(node.start_byte());
-            edit.open.push(Read::Index);
+            edit.open.push(Marker::Index);
             for child in node.children(&mut node.walk()) {
                 match child.kind() {
                     "[" => edits.entry(child.start_byte()).or_default().replace = Some(b','),
@@ -366,7 +461,22 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
                 let mut previous = 0;
                 for (offset, edit) in edits {
                     output.extend_from_slice(&source[previous..offset]);
-                    output.extend(std::iter::repeat_n(b')', edit.close));
+                    if edit.close {
+                        if let Some(field) = edit.field {
+                            output.push(b',');
+                            output.extend_from_slice(field.to_string().as_bytes());
+                            if edit.repeatable {
+                                output.extend_from_slice(b",true");
+                            }
+                        }
+                        output.push(b')');
+                        if edit.repeatable {
+                            output.push(b')');
+                        }
+                    }
+                    if let Some((token, line)) = edit.site {
+                        output.extend_from_slice(format!(",{token},{line})").as_bytes());
+                    }
                     if edit.statement {
                         output.push(b';');
                     }
@@ -374,8 +484,14 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
                     // _ENV, without an injected local, upvalue or wrapper around the user chunk.
                     for kind in edit.open {
                         output.extend_from_slice(match kind {
-                            Read::Dot => br#"('')['\0typeql.syntax.dot']("#,
-                            Read::Index => br#"('')['\0typeql.syntax.index']("#,
+                            Marker::Dot => br#"('')['\0typeql.syntax.dot']("#,
+                            // Preserve the caller frame at "return u.x" so the
+                            // marker can attest the file even in an exported
+                            // factory. The dot read itself has exactly one value.
+                            Marker::RepeatableDot => br#"(('')['\0typeql.syntax.dot']("#,
+                            Marker::Index => br#"('')['\0typeql.syntax.index']("#,
+                            Marker::Write => br#"('')['\0typeql.syntax.write']("#,
+                            Marker::Declare => br#"('')['\0typeql.syntax.declare']("#,
                         });
                     }
                     previous = offset;
@@ -576,6 +692,8 @@ fn marker_vm() -> Lua {
         util.install_syntax_markers({
             dot_read=function(x) return x end,
             index=function(t,i) return t[i] end,
+            write_site=function(t) return t end,
+            declare_site=function(t) return t end,
         })
     "#).call::<()>(util).unwrap();
     lua
@@ -589,6 +707,23 @@ fn dot_marker_preserves_keyword_boundaries() {
 }
 
 #[test]
+fn repeatable_dot_keeps_the_single_result_of_a_returned_field() {
+    let lua = marker_vm();
+    lua.load(r#"
+        getmetatable(string).__index['\0typeql.syntax.dot']=function(value,field,repeated)
+          assert(math.type(field)=='integer' and repeated)
+          return value,'extra'
+        end
+    "#).exec().unwrap();
+    let source = b"local function pick(u) return u.code end return pick({code=42})";
+    let marked = marked_source(source, true);
+    assert_eq!(
+        lua.load(marked.as_ref()).eval::<(i32, Option<String>)>().unwrap(),
+        (42, None)
+    );
+}
+
+#[test]
 fn dot_read_marks_only_expressions_and_keeps_lua_call_semantics() {
     let source = br#"
 local __tq_read0 = false
@@ -597,6 +732,12 @@ function t.inner:pass(...) return self, ... end
 function t.inner.send(...) return ... end
 local count = 0
 local function receiver() count=count+1 return t.inner end
+function t.inner:declare(...) return self, ... end
+local target,n=receiver():declare(42)
+assert(target==t.inner and n==42)
+receiver().a,receiver()['b']=n,43
+assert(t.inner.a==42 and t.inner.b==43 and count==3)
+count=0
 local function tail(...) return receiver():pass(...) end
 local a,b,c,d=tail(1,nil,3)
 assert(count==1 and a==t.inner and b==1 and c==nil and d==3)
@@ -612,9 +753,13 @@ assert(a.answer==7)
 return t.inner.send(1,2,3)
 "#;
     let lua = marker_vm();
-    let marked = marked_source(source, true);
+    let marked = instrument(source, true, true);
     let text = std::str::from_utf8(&marked).unwrap();
-    assert!(text.contains(r#"local f=('')['\0typeql.syntax.dot'](('')['\0typeql.syntax.dot'](t.inner).pass)"#), "{text}");
+    let tokens = typeql_protocol::lua::Tokens::parse(std::str::from_utf8(source).unwrap()).unwrap();
+    let f = std::str::from_utf8(source).unwrap().find("t.inner.pass").unwrap();
+    let inner = tokens.token_at_start(f + 2).unwrap();
+    let pass = tokens.token_at_start(f + 8).unwrap();
+    assert!(text.contains(&format!(r#"local f=('')['\0typeql.syntax.dot'](('')['\0typeql.syntax.dot'](t.inner,{inner}).pass,{pass})"#)), "{text}");
     assert_eq!(text.lines().count(), std::str::from_utf8(source).unwrap().lines().count());
     assert_eq!(lua.load(text).eval::<(i32,i32,i32)>().unwrap(), (1,2,3));
 }

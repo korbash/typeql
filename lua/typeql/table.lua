@@ -3,6 +3,7 @@
 -- row key and recovery. Lua sends the table once, when a namespace publishes it.
 local M={}
 local tables=setmetatable({}, {__mode='k'})
+local rows=setmetatable({}, {__mode='k'})
 local function declarations() return require('typeql.runtime.declarations') end
 local function D() return require('typeql.dimensions.core') end
 -- Methods called as t:name(...). `with_inverse` is added by its own module.
@@ -29,6 +30,7 @@ end
 -- this table and the object of its current physical row; row.COL is the value
 -- of column COL of that row. Names and types belong to the table; Rust checks
 -- the types. Lua only records the declaration.
+local physical_row
 function M.methods.row(table_value,columns,...)
   local state=tables[table_value]
   if state.failed then return state.failed end
@@ -54,8 +56,17 @@ function M.methods.row(table_value,columns,...)
     row[name]=dtype
   end
   state.row=row
+  return M.row_view({},state,physical_row)
+end
+-- Cross-file invocations share neither the mutable table nor its row cache.
+-- Keep state accessible to the SDK without inspecting SDK closure upvalues.
+function M.row_view(value,state,bind)
+  rows[value]={state=state,bind=bind}
+  return bind(value,state)
+end
+physical_row=function(value,state)
   local reads={}
-  return setmetatable({},{
+  return setmetatable(value,{
     -- Rust decides whether the column is declared (an undeclared one has
     -- no type).
     __index=function(_,name)
@@ -64,7 +75,7 @@ function M.methods.row(table_value,columns,...)
       end
       -- An optional table: Rust widens the column types by nil.
       local optional=require('typeql.util').is_plain(state.storage) and state.storage.optional==true
-      reads[name]=reads[name] or declarations().row_column(state.domain,name,row[name],optional)
+      reads[name]=reads[name] or declarations().row_column(state.domain,name,state.row[name],optional)
       return reads[name]
     end,
     __newindex=function() error('row is read-only',2) end,
@@ -75,6 +86,15 @@ function M.methods.declare()
   return declarations().invalid('declare на таблице недопустим: базовые свойства объявляются в схеме, колонка задаётся формулой t.NAME = ...')
 end
 local mt
+function M.capture_state(value)
+  return tables[value] or rows[value] and rows[value].state
+end
+function M.detached(value,result,clone)
+  local row=rows[value]
+  if row then return M.row_view(result,clone(row.state),row.bind) end
+  tables[result]=clone(tables[value])
+  return setmetatable(result,mt)
+end
 local function new(state)
   local value=setmetatable({},mt)
   state.columns={};state.by_name={}

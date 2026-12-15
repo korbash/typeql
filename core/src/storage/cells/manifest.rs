@@ -5,7 +5,6 @@ use super::*;
 use crate::{
     interrupt::poll,
     semantic_plan::identity::NominalDeclKey,
-    statistics::{Observation, ObservationKey},
     storage::bindings::Contract,
 };
 use std::sync::Mutex;
@@ -16,30 +15,20 @@ pub(in crate::storage) struct Reads {
     populations: BTreeSet<String>,
     bindings: BTreeSet<String>,
     catalogs: BTreeSet<(&'static [u8], Option<NominalDeclKey>)>,
-    // The statistics snapshot can change independently of the model. Compare
-    // these exact inputs on every lookup, including on the same publication.
-    #[serde(skip)]
-    observations: BTreeMap<ObservationKey, Option<Observation>>,
 }
 
 impl Store {
-    pub(crate) fn read_observation(&self, key: &ObservationKey) -> Option<&Observation> {
-        let value = self.query_cost.as_ref()?.observation(key);
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            if !reads.observations.contains_key(key) {
-                reads.observations.insert(key.clone(), value.cloned());
+    pub(in crate::storage) fn observe_read(&self, observe: impl FnOnce(&mut Reads)) {
+        if let Access::Published { reads, .. } = &self.access {
+            if let Some(record) = reads.borrow_mut().as_mut() {
+                observe(record);
             }
         }
-        value
     }
 
-    pub(crate) fn observation(&self, key: &ObservationKey) -> Option<u64> {
-        self.read_observation(key).map(|value| value.value)
-    }
-
-    pub(crate) fn observation_estimated(&self, key: &ObservationKey) -> bool {
-        self.read_observation(key)
-            .is_some_and(|value| value.estimated)
+    /// Nested hits must not skip the outer capture's reads.
+    pub(crate) fn can_reuse_plan(&self) -> bool {
+        matches!(&self.access, Access::Published { reads, .. } if reads.borrow().is_none())
     }
 }
 
@@ -81,15 +70,15 @@ impl Reads {
                 .map(|name| name.cell.0)
         };
         poll()?;
-        digest.update(encode(&("sdk", index.sdk_types.identity()))?);
+        digest.update(crate::canonical::key(&("sdk", index.sdk_types.identity()))?);
         for key in &self.names {
             poll()?;
-            digest.update(encode(&("name", cell(key)))?);
+            digest.update(crate::canonical::key(&("name", cell(key)))?);
         }
         let mut pending = self.bindings.iter().collect::<BTreeSet<_>>();
         for (prefix, root) in &self.catalogs {
             poll()?;
-            digest.update(encode(&("catalog", prefix, root))?);
+            digest.update(crate::canonical::key(&("catalog", prefix, root))?);
             let Some(keys) = index
                 .names
                 .buckets(prefix)
@@ -110,19 +99,19 @@ impl Reads {
                         pending.insert(binding);
                     }
                 }
-                digest.update(encode(&("member", key, entry.cell.0))?);
+                digest.update(crate::canonical::key(&("member", key, entry.cell.0))?);
             }
         }
         for population in &self.populations {
             for failed in [false, true] {
                 poll()?;
-                digest.update(encode(&("range", failed))?);
+                digest.update(crate::canonical::key(&("range", failed))?);
                 for key in index.names.recoveries(&(population.clone(), failed)) {
                     poll()?;
                     let NameKey::Project(ProjectName::Binding(binding)) = key else {
                         unreachable!("only bindings have recovery selectors");
                     };
-                    digest.update(encode(&("candidate", binding))?);
+                    digest.update(crate::canonical::key(&("candidate", binding))?);
                     pending.insert(binding);
                 }
             }
@@ -138,7 +127,7 @@ impl Reads {
             }
             let key = NameKey::Project(ProjectName::Binding(binding.clone()));
             let row = index.physical.get(binding);
-            digest.update(encode(&(
+            digest.update(crate::canonical::key(&(
                 "binding",
                 binding,
                 cell(&key),
@@ -146,7 +135,7 @@ impl Reads {
             ))?);
             for (slot, id) in index.names.binding_inputs(binding) {
                 poll()?;
-                digest.update(encode(&("slot", slot, id.0))?);
+                digest.update(crate::canonical::key(&("slot", slot, id.0))?);
             }
             if let Some(row) = row {
                 if let Contract::Recovery(recovery) = &row.binding.contract {
@@ -168,39 +157,26 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
-    // A nested hit would skip recording its dependencies in the enclosing
-    // manifest. Rebuild under the active recorder without opening a new one.
-    fn reusable_publication(store: &Store) -> Option<&Arc<()>> {
-        if !store.read_only
-            || store.name_draft.borrow().is_some()
-            || store.plan_reads.borrow().is_some()
-        {
-            return None;
-        }
-        store.publication.as_ref()
-    }
-
     pub(crate) fn capture<T, E: From<crate::CoreError>>(
         store: &Store,
         compile: impl FnOnce() -> std::result::Result<T, E>,
     ) -> std::result::Result<(T, Option<Self>), E> {
-        let Some(publication) = Self::reusable_publication(store) else {
+        let Access::Published { token, reads } = &store.access else {
             return compile().map(|plan| (plan, None));
         };
-        struct Recording<'a>(&'a Store);
+        if reads.borrow().is_some() {
+            return compile().map(|plan| (plan, None));
+        }
+        struct Recording<'a>(&'a RefCell<Option<Reads>>);
         impl Drop for Recording<'_> {
             fn drop(&mut self) {
-                self.0.plan_reads.borrow_mut().take();
+                self.0.take();
             }
         }
-        let _recording = Recording(store);
-        *store.plan_reads.borrow_mut() = Some(Reads::default());
+        let _recording = Recording(reads);
+        reads.replace(Some(Reads::default()));
         let plan = compile()?;
-        let mut reads = store
-            .plan_reads
-            .borrow_mut()
-            .take()
-            .expect("recording plan reads");
+        let mut reads = reads.take().expect("recording plan reads");
         // Bound inputs are checked together by binding range. Keep exact
         // point reads that have no corresponding binding lookup.
         reads.names.retain(|key| match key {
@@ -211,26 +187,15 @@ impl Manifest {
         });
         let fingerprint = reads.fingerprint(&store.revision_index.borrow())?;
         let weight = std::mem::size_of::<Self>()
-            + encode(&reads)?.len()
+            + crate::canonical::key(&reads)?.len()
             + 2 * (reads.names.len() * std::mem::size_of::<NameKey>()
                 + (reads.populations.len() + reads.bindings.len()) * std::mem::size_of::<String>());
         let weight = weight
             + 2 * reads.catalogs.len() * std::mem::size_of::<(&[u8], Option<NominalDeclKey>)>();
-        let weight = reads
-            .observations
-            .iter()
-            .fold(weight, |bytes, (key, value)| {
-                bytes
-                    .saturating_add(
-                        2 * std::mem::size_of::<(ObservationKey, Option<Observation>)>(),
-                    )
-                    .saturating_add(key.weight())
-                    .saturating_add(value.as_ref().map_or(0, Observation::weight))
-            });
         Ok((
             plan,
             Some(Self {
-                publication: Mutex::new(publication.clone()),
+                publication: Mutex::new(token.clone()),
                 reads,
                 fingerprint,
                 weight,
@@ -239,21 +204,17 @@ impl Manifest {
     }
 
     pub(crate) fn valid(&self, store: &Store) -> Result<bool> {
-        let Some(publication) = Self::reusable_publication(store) else {
+        let Access::Published {
+            token: publication,
+            reads,
+        } = &store.access
+        else {
             return Ok(false);
         };
-        poll()?;
-        for (key, previous) in &self.reads.observations {
-            poll()?;
-            if store
-                .query_cost
-                .as_ref()
-                .and_then(|options| options.observation(key))
-                != previous.as_ref()
-            {
-                return Ok(false);
-            }
+        if reads.borrow().is_some() {
+            return Ok(false);
         }
+        poll()?;
         if Arc::ptr_eq(&self.publication.lock().unwrap(), publication) {
             return Ok(true);
         }

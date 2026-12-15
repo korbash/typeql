@@ -178,6 +178,56 @@ mod saved_view_tests {
     }
 
     #[test]
+    fn saved_edges_use_the_selected_metric_address_or_have_no_link() {
+        let metric = typeql_protocol::protocol::SavedAddress {
+            namespace: "shop".into(),
+            name: "amount".into(),
+            domain: Some("a".repeat(64)),
+            cell: "b".repeat(64),
+        };
+        let doc = json!({
+            "name": "Deal", "kind": "dimension",
+            "saved": {"namespace": "shop", "name": "Deal", "cell": "a".repeat(64)},
+            "types": [{"name": "Deal"}],
+            "metrics": [
+                {"name": "value", "kind": "metric", "saved": metric, "semanticId": metric.cell,
+                 "types": [{"name": "Number"}]},
+                {"name": "base", "kind": "metric", "saved": metric, "semanticId": metric.cell,
+                 "types": [{"name": "Number"}]},
+                {"name": "other", "kind": "metric", "semanticId": metric.cell,
+                 "saved": {"namespace": "shop", "name": "other", "cell": metric.cell, "domain": metric.domain},
+                 "types": [{"name": "Number"}]},
+                {"name": "local", "kind": "metric", "types": [{"name": "String"}]}
+            ]
+        });
+        let options = serde_json::from_value(json!({"kind": "graph", "order": []})).unwrap();
+        let opened = serde_json::to_value(
+            open(
+                serde_json::from_value(doc).unwrap(),
+                "/c/root",
+                "42",
+                None,
+                Some(options),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let edges = opened["view"]["edges"].as_array().unwrap();
+        let metrics = opened["view"]["scope"]["document"]["metrics"]
+            .as_array()
+            .unwrap();
+        assert_eq!(metrics.len(), 4);
+        assert_eq!(edges.len(), 4);
+        let other = metrics.iter().find(|l| l["name"] == "other").unwrap();
+        assert_eq!(other["saved"]["name"], "other");
+        let named = edges.iter().find(|edge| edge["name"] == "value").unwrap();
+        let local = edges.iter().find(|edge| edge["name"] == "local").unwrap();
+        assert_eq!(named["url"], format!("{}?inspect=1", metric.url()));
+        assert!(node(&opened, &named["target"]).get("url").is_none());
+        assert!(local.get("url").is_none());
+    }
+
+    #[test]
     fn reopen_restores_declaration_focus_and_falls_back_when_removed() {
         let document = json!({
             "name": "Parent", "path": "base.Parent", "kind": "dimension",

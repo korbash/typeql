@@ -93,7 +93,9 @@ pub fn names<K: Eq + std::hash::Hash>(
                 }
             }
             unique.sort_by_key(|a| priority[a.namespace.as_str()]);
-            item.namespace = unique.first().map(|a| a.namespace.clone());
+            if item.saved.is_none() || !unique.is_empty() {
+                item.namespace = unique.first().map(|a| a.namespace.clone());
+            }
             item.display_name = Some(
                 unique
                     .first()
@@ -466,6 +468,9 @@ pub fn filter(
             let items: Vec<_> = items
                 .into_iter()
                 .map(|mut l| {
+                    if l.saved.is_some() {
+                        return l;
+                    }
                     l.exports.extend(l.name_aliases.clone().unwrap_or_default());
                     if let Some(id) = &l.semantic_id {
                         l.exports.extend(
@@ -485,17 +490,16 @@ pub fn filter(
     };
     let documents = |items: &[Document]| {
         let selected = select(items.iter().map(|d| d.link.clone()).collect());
+        let mut documents = HashMap::new();
+        for doc in items {
+            documents.entry(doc.link.identity()).or_insert(doc);
+        }
         selected
             .into_iter()
             .filter_map(|l| {
-                items
-                    .iter()
-                    .find(|d| d.link.identity() == l.identity())
-                    .map(|d| {
-                        let mut d = d.clone();
-                        d.link = l;
-                        d
-                    })
+                let mut doc = (*documents.get(&l.identity())?).clone();
+                doc.link = l;
+                Some(doc)
             })
             .collect::<Vec<_>>()
     };

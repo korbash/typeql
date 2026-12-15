@@ -39,16 +39,9 @@ impl PublishedModel {
     }
 
     fn plan_refresh(&self, request: &RefreshRequest, base_only: bool) -> Result<RefreshPlan> {
-        let tables =
-            self.with_reader_options(None, None, |store, _| Tables::load(store, &request.target))?;
-        let table = tables.target(&request.target)?;
-        let max_lag = match table.representation.fill {
-            Fill::Refresh(_) => table.representation.max_lag,
-            _ => None,
-        };
-        // Use the ordinary M1–M3 freshness filter, including reference
-        // implementations. The two readers share the same redb snapshot.
-        self.with_reader_options(max_lag, None, |store, _| {
+        self.with_reader(|store| {
+            let tables = Tables::load(store, &request.target)?;
+            let table = tables.target(&request.target)?;
             let planner = Planner {
                 store,
                 tables: &tables,

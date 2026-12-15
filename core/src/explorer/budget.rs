@@ -100,6 +100,21 @@ impl Budget {
     fn document(&mut self, doc: &mut Document) {
         self.link(&mut doc.link);
         self.text(&mut doc.type_label);
+        if let Some(formula) = &mut doc.formula {
+            let before = self.omitted;
+            self.text(&mut formula.code);
+            self.vec(&mut formula.dependencies, EDGES);
+            formula.truncated |= self.omitted != before;
+        }
+        // A partial Lua statement is not the declaration's source code.
+        if doc
+            .source_code
+            .as_ref()
+            .is_some_and(|source| source.code.len() > TEXT_BYTES / self.divisor)
+        {
+            doc.source_code = None;
+            self.omitted += 1;
+        }
         for link in self.vec(&mut doc.types, EDGES.max(self.divisor)) {
             self.link(link);
         }

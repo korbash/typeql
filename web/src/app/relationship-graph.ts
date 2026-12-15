@@ -130,7 +130,25 @@ export class RelationshipGraph implements AfterViewInit, OnChanges, OnDestroy {
   shortFile(file: string) { return file.replace(/^.*?lua\//, 'lua/').replace(/^\.\//, ''); }
   selectedEdge() { const value = this.selection(); return value && 'source' in value ? value as GraphEdge : null; }
   selectedType() { const value=this.selection(); return value && !('source' in value) ? value : null; }
-  selectMetric(metric: GraphEdge, record=true) { this.selection.set(metric); this.state.selection.set(metric); if(record && metric.url) this.recordLocation(metric.url); const options=this.state.graphScope();if(options)void this.state.prepare({...options,context:metric.target}).catch(()=>{}); }
+  selectMetric(metric: GraphEdge, record=true) {
+    this.selection.set(metric);
+    this.state.selection.set(metric);
+    if (record && metric.url) this.recordLocation(metric.url);
+    const options = this.state.graphScope();
+    if (!options) return;
+    const version = this.state.prepared()?.version;
+    void this.state.prepare({...options,context:metric.target}).then(view => {
+      if (this.state.prepared() !== view || this.state.selection() !== metric || !this.state.graphScope()) return;
+      // Reuse the returned graph so selection and source positions belong to this revision.
+      if (view.version !== version) return this.refocus(view.focus, false, true, metric);
+    }).catch(error => {
+      if (error?.name !== 'AbortError' && this.state.selection() === metric) {
+        this.selection.set(null);
+        this.state.selection.set(null);
+        this.error.set(error instanceof Error ? error.message : 'Не удалось загрузить связи');
+      }
+    });
+  }
   nodeName(id: string) { return this.nodes.get(id)?.name || id; }
   openCode() { const def = this.selection()?.definition; if (def) this.code.open(def.path, def.line); }
   filterMetrics(value: string) { this.metricQuery.set(value);clearTimeout(this.filterTimer);this.filterTimer=setTimeout(()=>{this.filterTimer=undefined;void this.refocus(this.focusId(),false,false,this.selectedEdge());},150); }

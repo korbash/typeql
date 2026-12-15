@@ -345,14 +345,14 @@ impl Assumption {
     }
 }
 
-/// The facts belong to the population `included` and to none of `excluded`
-/// (population keys of the disjoint parts of one recovery).
+/// The facts belong to `included` and every enclosing union. Each partition
+/// stores all sibling exclusions once and identifies the selected member.
 #[derive(Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) struct PartPopulation {
     pub included: String,
     pub parents: Vec<String>,
     pub domain: Option<Type>,
-    pub excluded: Vec<String>,
+    pub excluded: Vec<(source::Partition, usize)>,
 }
 
 impl PartPopulation {
@@ -373,11 +373,17 @@ impl PartPopulation {
         }
     }
 
+    pub(crate) fn excludes(&self, key: &str) -> bool {
+        self.excluded.iter().any(|(partition, selected)| partition.excludes(*selected, key))
+    }
+
     /// Whether this part decides membership in the population `key`.
     pub(crate) fn contains(&self, key: &str) -> Option<bool> {
-        if key == self.included || self.parents.iter().any(|parent| parent == key) {
+        if key == self.included || self.parents.iter().any(|parent| parent == key)
+            || self.excluded.iter().any(|(partition, selected)| partition.included_parent(*selected, key))
+        {
             Some(true)
-        } else if self.excluded.iter().any(|excluded| excluded == key) {
+        } else if self.excludes(key) {
             Some(false)
         } else {
             None
@@ -458,7 +464,7 @@ impl BranchBounds {
         use sha2::{Digest, Sha256};
         Ok(format!(
             "{:x}",
-            Sha256::digest(crate::storage::canonical_key(&(
+            Sha256::digest(crate::canonical::key(&(
                 // With no population this is only the requested metric, not
                 // a receiver fact. It contributes nothing to the assumption.
                 (!self.populations.is_empty()).then_some(self.receiver),
@@ -1411,8 +1417,8 @@ impl Evaluator {
                         // Type equality alone does not identify a completed
                         // value. Omit only an exactly unchanged input.
                         if formula == &original.formula
-                            && crate::storage::canonical_key(value)?
-                                == crate::storage::canonical_key(&original.result)?
+                            && crate::canonical::key(value)?
+                                == crate::canonical::key(&original.result)?
                         {
                             continue;
                         }
@@ -2851,13 +2857,17 @@ fn part_membership_respects_explicit_keys_and_unknown_populations() -> Result<()
     use crate::semantic_plan::identity::BuiltinKind;
     let number = Type::builtin(BuiltinKind::Number);
     let string = Type::builtin(BuiltinKind::String);
+    let populations = [
+        ResolvedSource::nominal(number.clone()),
+        ResolvedSource::nominal(string.clone()),
+    ];
     let mut part = PartPopulation {
         included: "part".into(),
         parents: vec!["whole".into()],
         domain: Some(number.clone()),
-        excluded: vec!["other".into()],
+        excluded: vec![(source::Partition::new(populations.iter(), false)?, 0)],
     };
-    assert_eq!(part.membership("other", Some(&number))?, Some(false));
+    assert_eq!(part.membership(populations[1].address(), Some(&number))?, Some(false));
     assert_eq!(part.membership("whole", None)?, Some(true));
     assert_eq!(part.membership("filter", None)?, None);
     assert_eq!(part.membership("numbers", Some(&number))?, Some(true));

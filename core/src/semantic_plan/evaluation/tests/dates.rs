@@ -594,12 +594,12 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let r = evaluate(&mut e, &round, &cells);
     result_is(&mut e, &r, &types["Day"], true);
     let Value::Metric(p) = &r.value else { panic!() };
-    let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id: &CellId| {
+    let source = crate::semantic_plan::source::resolve(&p.source, &round, |id: &CellId| {
         Ok(cells[id].clone())
     })
     .unwrap();
     assert!(
-        matches!(source,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{..}))
+        matches!(source.kind(), Kind::Group { input, .. } if input.filter().is_some())
     );
     let plain_max_formula = call(&a, "max", vec![], &[]);
     let plain_max = evaluate(&mut e, &plain_max_formula, &cells);

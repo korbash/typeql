@@ -37,14 +37,12 @@ struct Neighbors {
 }
 
 impl Neighbors {
-    fn current(&self, epoch: Option<u64>) -> bool {
+    fn current(&self, epoch: Option<u64>, names: &dyn ReadNames) -> bool {
         !self.dynamic
             || self.epoch == epoch
-            || crate::context::with(|context| {
-                self.watched
-                    .iter()
-                    .all(|(key, revision)| context.store.watch_cycle_name(key) == *revision)
-            })
+            || self.watched
+                .iter()
+                .all(|(key, revision)| names.watch_cycle_name(key) == *revision)
     }
 }
 
@@ -68,23 +66,6 @@ struct Mark {
     settled: Option<Option<u64>>,
 }
 impl Evaluator {
-    /// Lua declarations use short-lived evaluators against the same draft.
-    /// Share only DFS work on current cells, never an in-flight wave overlay.
-    /// An interrupted search drops its scratch state with the evaluator.
-    pub(crate) fn select_declaration(mut self, formula: &CellFormula) -> Result<Selection> {
-        crate::context::with(|context| {
-            let store = &context.store;
-            store.swap_draft_visits(&mut self.cycle_visits);
-            let decision = self.select_decision(
-                formula,
-                |key| store.cell_selector_bindings(key),
-                store.fetch(),
-            )?;
-            store.swap_draft_visits(&mut self.cycle_visits);
-            Ok(decision)
-        })
-    }
-
     fn cycle_metric(
         &mut self,
         key: &CellNameKey,
@@ -135,13 +116,13 @@ impl Evaluator {
     fn cycle_neighbors(
         &mut self,
         node: &Node,
-        name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        name: &mut dyn ReadNames,
         fetch: &mut dyn crate::storage::ReadCells,
         epoch: Option<u64>,
     ) -> Result<(Arc<[Node]>, bool)> {
         crate::interrupt::count_work(crate::interrupt::WorkKind::NameCycleVisits);
         if let Some(cached) = self.cycle_visits.neighbors.get_mut(node) {
-            if cached.current(epoch) {
+            if cached.current(epoch, name) {
                 cached.epoch = epoch;
                 return Ok((cached.edges.clone(), cached.dynamic));
             }
@@ -153,7 +134,7 @@ impl Evaluator {
                 // The diagnostic shape is independent of the original address:
                 // a non-metric Name can still participate in an alias cycle.
                 watched.insert(binding.clone());
-                let sources = name(binding)?
+                let sources = name.bindings(binding)?
                     .into_iter()
                     .filter(|binding| binding.cell == *cell)
                     .filter_map(|binding| binding.source)
@@ -163,7 +144,7 @@ impl Evaluator {
                 } else {
                     for source in sources {
                         watched.insert(source.clone());
-                        for binding in name(&source)? {
+                        for binding in name.bindings(&source)? {
                             if let Some(node) = self.cycle_metric(&source, &binding.cell, fetch)? {
                                 out.push(node);
                             }
@@ -221,19 +202,13 @@ impl Evaluator {
             // The selector's checked keys are enough to reuse this vertex
             // across changes to unrelated Names. Reachability still uses the
             // current graph, with the same edges for search and diagnostics.
-            let watched = if watched.is_empty() {
-                Vec::new()
-            } else {
-                crate::context::with(|context| {
-                    watched
-                        .into_iter()
-                        .map(|key| {
-                            let revision = context.store.watch_cycle_name(&key);
-                            (key, revision)
-                        })
-                        .collect()
+            let watched = watched
+                .into_iter()
+                .map(|key| {
+                    let revision = name.watch_cycle_name(&key);
+                    (key, revision)
                 })
-            };
+                .collect();
             self.cycle_visits.neighbors.insert(
                 node.clone(),
                 Neighbors { epoch, watched, edges: edges.clone(), dynamic },
@@ -271,7 +246,7 @@ impl Evaluator {
     pub(super) fn name_cycle_condition(
         &mut self,
         selected: &[(CellNameKey, CellId)],
-        name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        name: &mut dyn ReadNames,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<SelectionCondition>> {
         // Tarjan's active component stack outlives individual DFS frames.
@@ -287,7 +262,7 @@ impl Evaluator {
         fn enter(
             evaluator: &mut Evaluator,
             node: Node,
-            name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+            name: &mut dyn ReadNames,
             fetch: &mut dyn crate::storage::ReadCells,
             search: &mut Search,
             epoch: Option<u64>,
@@ -372,9 +347,7 @@ impl Evaluator {
                 roots.insert(node);
             }
         }
-        let epoch = self
-            .rooted_names
-            .map(|_| crate::context::with(|c| c.store.cycle_epoch()));
+        let epoch = name.cycle_epoch();
         self.cycle_visits.run = self.cycle_visits.run.wrapping_add(1);
         let mut search = Search {
             run: self.cycle_visits.run,

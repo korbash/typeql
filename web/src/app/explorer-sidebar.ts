@@ -79,7 +79,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
           <p class="explorer-filter-note">{{ mode() === 'code' ? 'Галочки фильтруют связи и описание; код виден целиком.' : 'Галочки общие для описания и графа. Счётчики у файлов — до фильтрации.' }}</p>
           }
           @if(state.loading()) { <p role="status">Загрузка связей…</p> }
-          @if(state.error()) { <p role="alert">{{state.error()}}</p> }
+          @if(mode() !== 'description' && state.error()) { <p role="alert">{{state.error()}}</p> }
           <nav aria-label="Файлы проекта"><ng-container *ngTemplateOutlet="branch; context: {$implicit: tree(), depth: 0}" /></nav>
           @if(!tree().length) { <p class="explorer-filter-note">Связанных файлов нет. Включите «Все файлы» или найдите файл.</p> }
           @if(!showAll() && hiddenCount()) { <button class="explorer-more" (click)="showAll.set(true)">Другие файлы · {{hiddenCount()}}</button> }

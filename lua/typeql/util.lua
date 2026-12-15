@@ -39,13 +39,15 @@ function M.freeze(values, label, traversable, missing)
 end
 
 -- Only model and --run VMs opt in. Standard string methods and module
--- copies of the string library do not include these two binary keys.
+-- copies of the string library do not include these binary keys.
 local markers_installed=false
 function M.install_syntax_markers(declarations)
   if markers_installed then return end
   setmetatable(string,{__index={
     ['\0typeql.syntax.dot']=declarations.dot_read,
     ['\0typeql.syntax.index']=declarations.index,
+    ['\0typeql.syntax.declare']=declarations.declare_site,
+    ['\0typeql.syntax.write']=declarations.write_site,
   }})
   markers_installed=true
 end

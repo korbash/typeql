@@ -160,14 +160,14 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let Value::Metric(plan) = &filtered_result.value else {
         panic!("metric")
     };
-    let resolved = crate::semantic_plan::values::resolve_source(
+    let resolved = crate::semantic_plan::source::resolve(
         &plan.source,
         &filtered_formula,
         |id: &CellId| Ok(cells[id].clone()),
     )
     .unwrap();
     assert!(
-        matches!(resolved,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{input,..} if matches!(input.as_ref(),Source::Filter{..})))
+        matches!(resolved.kind(), Kind::Group { input, .. } if input.filter().is_some_and(|(first, _)| first.filter().is_some()))
     );
     let changed = constant(&mut cells, &domain, &item, &types["Integer"], 8);
     let changed_formula = call(&changed, &nullable_key, "sum");
@@ -176,8 +176,8 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     assert_ne!(changed_formula.id().unwrap(), formula.id().unwrap());
     let repeated = evaluate(&mut evaluator, &formula, &cells);
     assert_eq!(
-        crate::storage::canonical_key(&result).unwrap(),
-        crate::storage::canonical_key(&repeated).unwrap()
+        crate::canonical::key(&result).unwrap(),
+        crate::canonical::key(&repeated).unwrap()
     );
 }
 
@@ -305,8 +305,8 @@ fn saved_aggregate_family_empty_keys_fact_count_and_original_error_repair() {
     let dependent = call(&primary, "avg", vec![]);
     let failed = evaluate(&mut evaluator, &dependent, &cells);
     assert_eq!(
-        crate::storage::canonical_key(&failed.value).unwrap(),
-        crate::storage::canonical_key(&error.value).unwrap()
+        crate::canonical::key(&failed.value).unwrap(),
+        crate::canonical::key(&error.value).unwrap()
     );
     let repaired = CellFormula {
         inputs: vec![CellInput::Cell(integer.clone())],

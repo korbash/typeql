@@ -192,6 +192,7 @@ struct Catalog {
 
 pub(crate) struct Bounds<'a> {
     store: &'a Store,
+    statistics: Option<&'a super::QueryStatistics<'a>>,
     facts: Constraints,
     measured: BTreeMap<CellId, Limit>,
     sources: BTreeSet<CellId>,
@@ -201,9 +202,13 @@ pub(crate) struct Bounds<'a> {
 }
 
 impl<'a> Bounds<'a> {
-    pub(crate) fn new(store: &'a Store) -> Self {
+    pub(crate) fn new(
+        store: &'a Store,
+        statistics: Option<&'a super::QueryStatistics<'a>>,
+    ) -> Self {
         Self {
             store,
+            statistics,
             facts: Constraints::default(),
             measured: BTreeMap::new(),
             sources: BTreeSet::new(),
@@ -213,18 +218,22 @@ impl<'a> Bounds<'a> {
         }
     }
 
+    pub(crate) fn observation(&self, key: &ObservationKey) -> Option<&super::Observation> {
+        self.statistics?.read(key)
+    }
+
     fn logical(&self, population: &str) -> Limit {
-        Limit::observed(self.store.read_observation(&ObservationKey::Logical {
+        Limit::observed(self.observation(&ObservationKey::Logical {
             population: population.to_owned(),
         }))
     }
 
     fn physical(&self, key: &ObservationKey, population: CellId) -> Limit {
-        let rows = self.store.read_observation(key);
+        let rows = self.observation(key);
         Limit::observed(rows.filter(|r| r.bounds(population)))
     }
 
-    pub(crate) fn estimate_key(&self, population: &str) -> Estimate {
+    fn estimate_key(&self, population: &str) -> Estimate {
         let id = population.parse::<CellId>().ok();
         let direct = id
             .and_then(|id| self.measured.get(&id).copied())
@@ -244,7 +253,11 @@ impl<'a> Bounds<'a> {
         }
     }
 
-    pub(crate) fn estimate(&mut self, cell: &CellId) -> Result<Estimate> {
+    pub(crate) fn estimate(&mut self, cell: &CellId, key: &CellId) -> Result<Estimate> {
+        // A request-local dimension may already have left its overlay.
+        if self.store.cell(cell).is_none() {
+            return Ok(self.estimate_key(&key.to_string()));
+        }
         let domain = match self.store.cell_dimension_domain(cell)? {
             Some(domain) => domain,
             None => Domain::metric_cell(cell, &mut self.store.fetch())?
@@ -540,12 +553,10 @@ mod tests {
     #[test]
     fn physical_upper_bound_and_reuse_depend_on_coverage() -> Result<()> {
         use crate::statistics::{PlanningOptions, StatisticsSnapshot};
-        use crate::storage::Manifest;
+        use crate::statistics::QueryStatistics;
         use std::sync::Arc;
 
-        let owner = Store::memory()?;
-        owner.commit()?;
-        let model = owner.published()?;
+        let store = Store::memory()?;
         let paid = CellId::fixture("paid");
         let key = ObservationKey::Physical {
             database: "db".into(),
@@ -560,26 +571,18 @@ mod tests {
                     .uncovered
                     .insert(paid.to_string());
             }
-            Store::reader_with_cost(
-                &model,
-                None,
-                Some(PlanningOptions {
-                    snapshot,
-                    budget_ms: 100,
-                }),
-            )
+            PlanningOptions { snapshot, budget_ms: 100 }
         };
-        let gap = reader(false)?;
-        let complete = reader(true)?;
-        let (bound, inputs) = Manifest::capture(&gap, || -> Result<_> {
-            Ok(Bounds::new(&gap).physical(&key, paid))
-        })?;
-        assert_eq!(bound.upper, None);
-        assert_eq!(gap.observation(&key), Some(1));
-        assert_eq!(Bounds::new(&complete).physical(&key, paid).upper, Some(1));
-        let inputs = inputs.unwrap();
-        assert!(!inputs.valid(&complete)?);
-        assert!(inputs.valid(&gap)?);
+        let gap = reader(false);
+        let complete = reader(true);
+        let partial = QueryStatistics::new(&gap);
+        let whole = QueryStatistics::new(&complete);
+        assert_eq!(Bounds::new(&store, Some(&partial)).physical(&key, paid).upper, None);
+        assert_eq!(gap.get(&key), Some(1));
+        assert_eq!(Bounds::new(&store, Some(&whole)).physical(&key, paid).upper, Some(1));
+        let inputs = partial.take_inputs();
+        assert!(!inputs.valid(Some(&complete))?);
+        assert!(inputs.valid(Some(&gap))?);
         Ok(())
     }
 
@@ -641,7 +644,7 @@ mod tests {
     #[test]
     fn finite_ranges_include_null_components_and_grand_total() -> Result<()> {
         let store = Store::memory()?;
-        let mut bounds = Bounds::new(&store);
+        let mut bounds = Bounds::new(&store, None);
         let boolean = Type::builtin(BuiltinKind::Bool);
         let nullable = boolean.union(&Type::builtin(BuiltinKind::Null))?;
         let tuple = Type::named_product(&[("a".into(), nullable), ("b".into(), boolean)])?;

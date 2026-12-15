@@ -50,17 +50,28 @@ fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure
         }) => publication.sdk.entries(),
         _ => (Vec::new(), Vec::new()),
     };
-    let view = publication
+    let mut view = publication
         .model
-        .expression(ExpressionRead {
-            path,
-            expression: probe.expression,
-            declaration: probe.declaration,
-            reference: probe.reference,
-            sdk_callables,
-            sdk_exports,
-        })
+        .expression_at(
+            ExpressionRead {
+                path,
+                expression: probe.expression,
+                declaration: probe.declaration,
+                reference: probe.reference,
+                sdk_callables,
+                sdk_exports,
+            },
+            probe.access,
+        )
         .map_err(RequestFailure::from)?;
+    if let (crate::saved::EditorPresentation::Hover { method: false, .. }, Some(view)) =
+        (&presentation, &mut view)
+    {
+        publication
+            .model
+            .present_formula(view)
+            .map_err(RequestFailure::from)?;
+    }
     Ok(view
         .as_ref()
         .and_then(|view| crate::native_lsp::render(&presentation, view, explorer.as_ref()))
@@ -200,11 +211,14 @@ impl Process {
 fn resources(
     workspace: &Workspace,
 ) -> Result<std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>, String> {
-    crate::inputs::stamps(
-        &workspace.library.join("lua"),
-        None,
-        &[workspace.syntax_helper_path()],
-    )
+    Ok(crate::inputs::sdk_sources(&workspace.library)?
+        .into_iter()
+        .chain([workspace.syntax_helper_path()])
+        .map(|path| {
+            let stamp = crate::inputs::Stamp::at(&path);
+            (path, stamp)
+        })
+        .collect())
 }
 pub(crate) fn inherit(command: &mut Command, endpoint: &Endpoint) -> Result<(), String> {
     inherit_mode(command, endpoint, true)
@@ -513,7 +527,19 @@ impl Worker {
                             }
                         }
                     }
-                    ModuleStep::Remove(module) => ModuleCompletion::Removed(module),
+                    ModuleStep::Remove(module) => {
+                        let reply = self.raw(
+                            workspace,
+                            &host,
+                            "forget_module",
+                            json!({"name":module.name,"path":module.path}),
+                            true,
+                        )?;
+                        if let Some(message) = module_result(&reply)? {
+                            return Err(message.into());
+                        }
+                        ModuleCompletion::Removed(module)
+                    }
                     ModuleStep::UnresolvedCall { module, call } =>
                         ModuleCompletion::Unresolved { module, call },
                     ModuleStep::Complete => {
@@ -881,3 +907,5 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod handle_lifetime;

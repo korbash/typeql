@@ -287,6 +287,15 @@ pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {
         .collect()
 }
 
+/// A member or interface always has its receiver, even before a
+/// successful selection (for example, while completing a partial name).
+pub(crate) fn member_receiver(formula: &CellFormula) -> Option<&CellId> {
+    formula.inputs.iter().find_map(|input| match input {
+        CellInput::Cell(cell) => Some(cell),
+        CellInput::Name(_) => None,
+    })
+}
+
 /// `(receiver, selected metric)` of a member: its cell inputs without the
 /// lookup scope, as the evaluator reads them.
 pub(crate) fn member_inputs(

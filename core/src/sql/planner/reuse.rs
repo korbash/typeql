@@ -4,8 +4,9 @@
 //! Planning rules, dialect and parameter encoding are fixed by this binary.
 //! Parameter declarations (including descriptions) are formula inputs.
 //! No entry or node identity is persisted or shared between model owners.
-use super::{CompiledQuery, DisplayFormulas, Result, Store, View};
-use crate::interrupt::{choice_mode, count_work, planning_charge, WorkKind};
+use super::{CompiledQuery, DisplayFormulas, QueryContext, Result, Store, View};
+use crate::interrupt::{count_work, planning_charge, WorkKind};
+use crate::statistics::{ObservedInputs, QueryStatistics};
 use crate::semantic_plan::TypeId;
 use crate::sql::{relation, MaterializationChoice, Parameter, ResultColumn};
 use crate::storage::{CellId, GraphCell, LocalCells, Manifest};
@@ -14,6 +15,7 @@ use std::mem::size_of;
 use std::sync::{Arc, Mutex};
 
 #[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 struct Projection {
     root: CellId,
     columns: Vec<(String, Option<CellId>)>,
@@ -25,7 +27,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(view: &View<'_>, formulas: &DisplayFormulas, store: &Store) -> Self {
+    fn new(view: &View<'_>, formulas: &DisplayFormulas, query: QueryContext<'_>) -> Self {
         let mut display = formulas
             .bindings()
             .map(|(dtype, f)| (dtype.identity(), f.cell, f.explicit))
@@ -36,9 +38,9 @@ impl Projection {
             columns: view.columns.to_vec(),
             row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
             display,
-            choice: choice_mode(),
-            max_lag: store.query_max_lag,
-            cost_search: store.query_cost.is_some(),
+            choice: (query.mode.forced, query.mode.every),
+            max_lag: query.max_lag,
+            cost_search: query.statistics.is_some(),
         }
     }
 }
@@ -67,6 +69,7 @@ impl Plan {
 struct Entry {
     projection: Projection,
     manifest: Manifest,
+    observations: ObservedInputs,
     sdk: TypeId,
     roots: Box<[CellId]>,
     plan: Plan,
@@ -92,9 +95,23 @@ struct Pool {
 }
 
 #[derive(Default)]
-pub(crate) struct Plans(Mutex<Pool>);
+pub(crate) struct PlanCache(Mutex<Pool>);
 
-impl Plans {
+impl PlanCache {
+    /// Retain only the resolved application and display receivers in the
+    /// projection key. Ordinary evaluation never consults this pool.
+    pub(crate) fn projection_cell(
+        &self,
+        store: &Store,
+        evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+        local: &mut LocalCells,
+        formula: crate::storage::CellFormula,
+    ) -> std::result::Result<(CellId, Arc<GraphCell>), crate::CoreError> {
+        store.temporary_with(evaluator, local, formula, |id| {
+            self.root(store.sdk_types().identity(), id)
+        })
+    }
+
     pub(crate) fn root(&self, sdk: TypeId, id: CellId) -> Option<Arc<GraphCell>> {
         self.0
             .lock()
@@ -104,7 +121,11 @@ impl Plans {
             .map(|root| root.cell.clone())
     }
 
-    fn lookup(&self, store: &Store, projection: &Projection) -> Result<Option<Arc<Entry>>> {
+    fn lookup(
+        &self,
+        query: QueryContext<'_>,
+        projection: &Projection,
+    ) -> Result<Option<Arc<Entry>>> {
         let _phase = crate::interrupt::Phase::PlanLookup.enter();
         let candidate = {
             let entries = &mut self.0.lock().unwrap().entries;
@@ -119,7 +140,8 @@ impl Plans {
             entry
         };
         // Validation and printing never run under the owner's lock.
-        if let Some(options) = &store.query_cost {
+        let options = query.statistics.map(|stats| stats.options);
+        if let Some(options) = options {
             let Some(report) = &candidate.plan.search else {
                 return Ok(None);
             };
@@ -130,13 +152,17 @@ impl Plans {
                 return Ok(None);
             }
         }
-        Ok(candidate.manifest.valid(store)?.then_some(candidate))
+        if !candidate.observations.valid(options)? {
+            return Ok(None);
+        }
+        Ok(candidate.manifest.valid(query.store)?.then_some(candidate))
     }
 
     fn insert(
         &self,
         projection: Projection,
         manifest: Manifest,
+        observations: ObservedInputs,
         plan: Plan,
         sdk: TypeId,
         roots: Box<[CellId]>,
@@ -144,7 +170,9 @@ impl Plans {
     ) -> Result<()> {
         // Charge shared roots to each plan independently. Eviction order
         // then cannot leave a surviving plan with unaccounted inputs.
-        let mut weight = plan.weight(&projection).saturating_add(manifest.weight());
+        let mut weight = plan.weight(&projection)
+            .saturating_add(manifest.weight())
+            .saturating_add(observations.weight());
         for id in &roots {
             planning_charge(0)?;
             weight = weight.saturating_add(root_weight(&cells[id]));
@@ -195,6 +223,7 @@ impl Plans {
         pool.entries.push_front(Arc::new(Entry {
             projection,
             manifest,
+            observations,
             sdk,
             roots,
             plan,
@@ -238,25 +267,25 @@ fn root_weight(cell: &GraphCell) -> usize {
 }
 
 pub(super) fn compile(
-    store: &Store,
+    request: QueryContext<'_>,
+    plans: &PlanCache,
     view: &View<'_>,
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     mut temporary: LocalCells,
 ) -> Result<CompiledQuery> {
-    let started = std::time::Instant::now();
+    let store = request.store;
     planning_charge(0)?;
     // Resolution failures must follow the ordinary planner's diagnostic
     // ordering. Never consult a previous plan on an incomplete request.
-    let key = match (&store.publication, &formulas) {
-        (Some(_), Ok(formulas)) => Some(Projection::new(view, formulas, store)),
+    let key = match &formulas {
+        Ok(formulas) if store.can_reuse_plan() => Some(Projection::new(view, formulas, request)),
         _ => None,
     };
     if let Some(key) = &key {
-        let lookup = || store.plans.lookup(store, key);
-        let entry = match &store.query_cost {
-            Some(options) if key.choice == (None, false) => {
-                let deadline = super::search::deadline(started, options.budget_ms);
-                match crate::interrupt::with_search_deadline(deadline, lookup) {
+        let lookup = || plans.lookup(request, key);
+        let entry = match request.statistics {
+            Some(_) if key.choice == (None, false) => {
+                match crate::interrupt::with_search_deadline(request.deadline, lookup) {
                     Err(super::Failure::Error(crate::CoreError::Limit(s)))
                         if s == crate::interrupt::SEARCH_TIMEOUT =>
                     {
@@ -284,7 +313,7 @@ pub(super) fn compile(
         .map(|_| temporary.keys().copied().collect::<Box<[_]>>());
     let build = || {
         relation::with_interning(|| {
-            super::compile_view(store, view, formulas, &mut temporary, started)
+            super::compile_view(request, view, formulas, &mut temporary)
         })
     };
     let (plan, manifest) = if key.is_some() {
@@ -296,9 +325,13 @@ pub(super) fn compile(
     // succeed before admitting anything to the pool.
     let query = plan.print()?;
     if let (Some(key), Some(manifest), Some(roots)) = (key, manifest, roots) {
-        store.plans.insert(
+        plans.insert(
             key,
             manifest,
+            request
+                .statistics
+                .map(QueryStatistics::take_inputs)
+                .unwrap_or_default(),
             plan,
             store.sdk_types().identity(),
             roots,
@@ -383,7 +416,7 @@ mod tests {
                         .map(crate::storage::CellInput::Cell)
                         .collect(),
                 };
-                let value = crate::module_graph::cell_evaluator()
+                let value = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())
                     .unwrap()
                     .evaluate(&formula, store.fetch())
                     .unwrap();
@@ -415,21 +448,44 @@ mod tests {
         metric: CellId,
         name: &str,
     ) -> CompiledQuery {
-        query_with_reader(Store::reader(model).unwrap(), root, metric, name)
+        model
+            .with_reader(|store| {
+                super::super::compile_metrics_for(
+                    store,
+                    &model.plans,
+                    None,
+                    None,
+                    &root,
+                    vec![(name.into(), metric)],
+                )
+            })
+            .unwrap()
     }
 
-    fn query_with_reader(
-        store: std::rc::Rc<Store>,
-        root: CellId,
-        metric: CellId,
-        name: &str,
-    ) -> CompiledQuery {
-        let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
-        reader.with(|| {
-            super::super::compile_metrics(&store, &root, vec![(name.into(), metric)]).unwrap()
-        })
+    #[test]
+    fn cancelled_snapshot_compilation_leaves_no_plan_or_session() {
+        let (model, root, metric) = model();
+        crate::context::without_session(|| {
+            let compile = || {
+                model.with_reader(|store| {
+                    super::super::compile_metrics_for(
+                        store,
+                        &model.plans,
+                        None,
+                        None,
+                        &root,
+                        vec![("value".into(), metric)],
+                    )
+                })
+            };
+            assert!(matches!(
+                crate::interrupt::cancel_after(0, compile),
+                Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED
+            ));
+            assert!(model.plans.0.lock().unwrap().entries.is_empty());
+            let first = compile().unwrap();
+            assert_eq!(compile().unwrap().sql, first.sql);
+        });
     }
 
     #[test]
@@ -447,10 +503,20 @@ mod tests {
                 budget_ms,
                 ..Default::default()
             };
-            let store = Store::reader_with_cost(&model, None, Some(options)).unwrap();
             let counters = WorkCounters::default();
             let _guard = counters.enter();
-            let result = query_with_reader(store, root, metric, "value");
+            let result = model
+                .with_reader(|store| {
+                    super::super::compile_metrics_for(
+                        store,
+                        &model.plans,
+                        None,
+                        Some(&options),
+                        &root,
+                        vec![("value".into(), metric)],
+                    )
+                })
+                .unwrap();
             assert_eq!(counters.count(WorkKind::SqlPlanHits), u64::from(hit));
             assert_eq!(result.sql, ordinary.sql);
             result.search.unwrap()
@@ -477,29 +543,53 @@ mod tests {
     #[test]
     fn reuse_checks_missing_and_losing_observations_on_the_same_publication() {
         use crate::statistics::{ObservationKey, PlanningOptions, StatisticsSnapshot};
-        let (model, _, _) = model();
         let key = |name: &str| ObservationKey::Logical {
             population: name.to_owned(),
         };
-        let reader = |values: &[(&str, u64)]| {
-            let options = PlanningOptions {
-                snapshot: StatisticsSnapshot::fixture(
-                    values.iter().map(|(name, n)| (key(name), *n)),
-                ),
-                budget_ms: 100,
-            };
-            Store::reader_with_cost(&model, None, Some(options)).unwrap()
+        let options = |values: &[(&str, u64)]| PlanningOptions {
+            snapshot: StatisticsSnapshot::fixture(
+                values.iter().map(|(name, n)| (key(name), *n)),
+            ),
+            budget_ms: 100,
         };
-        let original = reader(&[("winner", 5), ("loser", 10)]);
-        let (_, manifest) = Manifest::capture(&original, || {
-            assert_eq!(original.observation(&key("winner")), Some(5));
-            assert_eq!(original.observation(&key("loser")), Some(10));
-            assert_eq!(original.observation(&key("missing")), None);
-            Ok::<_, crate::CoreError>(())
-        })
-        .unwrap();
-        let valid =
-            |values: &[(&str, u64)]| manifest.as_ref().unwrap().valid(&reader(values)).unwrap();
+        let snapshot = options(&[("winner", 5), ("loser", 10)]);
+        let original = QueryStatistics::new(&snapshot);
+        assert_eq!(original.read(&key("winner")).unwrap().value, 5);
+        assert_eq!(original.read(&key("loser")).unwrap().value, 10);
+        assert!(original.read(&key("missing")).is_none());
+        let (model, root, metric) = model();
+        model
+            .with_reader(|store| {
+                super::super::compile_metrics_for(
+                    store,
+                    &model.plans,
+                    None,
+                    Some(&snapshot),
+                    &root,
+                    vec![("value".into(), metric)],
+                )
+            })
+            .unwrap();
+        // Exercise the real cache's fast path for the same publication.
+        // This scalar fixture has no scans, so supply a search's exact inputs.
+        let projection = {
+            let mut pool = model.plans.0.lock().unwrap();
+            let entry = Arc::get_mut(pool.entries.front_mut().unwrap()).unwrap();
+            entry.observations = original.take_inputs();
+            entry.projection.clone()
+        };
+        let store = model.reader().unwrap();
+        let valid = |values: &[(&str, u64)]| {
+            let next = options(values);
+            let observations = QueryStatistics::new(&next);
+            let query = QueryContext::projection(&store, None, Some(&observations));
+            model
+                .plans
+                .lookup(query, &projection)
+                .map_err(super::super::Failure::into_error)
+                .unwrap()
+                .is_some()
+        };
         assert!(valid(&[("winner", 5), ("loser", 10), ("other", 2)]));
         assert!(!valid(&[("winner", 5), ("loser", 1)]));
         assert!(!valid(&[("winner", 5), ("loser", 10), ("missing", 0)]));
@@ -511,16 +601,21 @@ mod tests {
         let (model, root, metric) = model();
         let counters = WorkCounters::default();
         let _guard = counters.enter();
-        for limit in [None, Some(0), Some(60), None, Some(60)] {
-            let store = Store::reader_with_lag(&model, limit).unwrap();
-            let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-                store.clone(),
-            )));
-            reader.with(|| {
-                super::super::compile_metrics(&store, &root, vec![("value".into(), metric)])
-                    .unwrap()
-            });
-        }
+        model
+            .with_reader(|store| {
+                for limit in [None, Some(0), Some(60), None, Some(60)] {
+                    super::super::compile_metrics_for(
+                        store,
+                        &model.plans,
+                        limit,
+                        None,
+                        &root,
+                        vec![("value".into(), metric)],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(counters.count(WorkKind::SqlPlanStores), 3);
         assert_eq!(counters.count(WorkKind::SqlPlanHits), 2);
     }
@@ -636,28 +731,23 @@ mod tests {
         assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 2);
         query(&model, root, metric, "b");
         assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 3);
-        assert!(!model.cells.contains_key(&id));
+        assert!(model.reader().unwrap().cell(&id).is_none());
     }
 
     #[test]
     fn oversized_plan_owns_no_roots_and_does_not_evict() {
         let (model, root, metric) = model();
         query(&model, root, metric, "saved");
-        let reader = Store::reader(&model).unwrap();
-        let staged = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            reader.clone(),
-        )));
+        let reader = model.reader().unwrap();
         let mut temporary = LocalCells::new();
-        let id = staged.with(|| {
-            reader
-                .temporary_cell(
-                    &mut crate::module_graph::cell_evaluator().unwrap(),
-                    &mut temporary,
-                    CellFormula::application(root, metric),
-                )
-                .unwrap()
-                .0
-        });
+        let id = reader
+            .temporary_cell(
+                &mut crate::semantic_plan::evaluation::Evaluator::new(&reader.sdk_types()).unwrap(),
+                &mut temporary,
+                CellFormula::application(root, metric),
+            )
+            .unwrap()
+            .0;
         let columns = [("large".to_owned(), Some(id))];
         let view = View {
             root: &root,
@@ -666,23 +756,20 @@ mod tests {
             population_place: None,
             diagnostic_path: None,
         };
-        let mut key = Projection::new(&view, &DisplayFormulas::default(), &reader);
-        let (plan, manifest) = staged
-            .with(|| {
-                Manifest::capture(&reader, || {
-                    relation::with_interning(|| {
-                        super::super::compile_view(
-                            &reader,
-                            &view,
-                            Ok(Default::default()),
-                            &mut temporary,
-                            std::time::Instant::now(),
-                        )
-                    })
-                })
+        let request = QueryContext::projection(&reader, None, None);
+        let mut key = Projection::new(&view, &DisplayFormulas::default(), request);
+        let (plan, manifest) = Manifest::capture(&reader, || {
+            relation::with_interning(|| {
+                super::super::compile_view(
+                    request,
+                    &view,
+                    Ok(Default::default()),
+                    &mut temporary,
+                )
             })
-            .map_err(super::super::Failure::into_error)
-            .unwrap();
+        })
+        .map_err(super::super::Failure::into_error)
+        .unwrap();
         let sdk = reader.sdk_types().identity();
         let manifest = manifest.unwrap();
         // The plan alone fits. Accounting for its logical inputs puts it over.
@@ -694,7 +781,15 @@ mod tests {
         assert_eq!(plan.weight(&key) + manifest.weight(), MAX_WEIGHT);
         model
             .plans
-            .insert(key, manifest, plan, sdk, Box::new([id]), &temporary)
+            .insert(
+                key,
+                manifest,
+                ObservedInputs::default(),
+                plan,
+                sdk,
+                Box::new([id]),
+                &temporary,
+            )
             .map_err(super::super::Failure::into_error)
             .unwrap();
         let pool = model.plans.0.lock().unwrap();
@@ -706,7 +801,7 @@ mod tests {
     #[test]
     fn published_readers_share_only_the_finished_plan() {
         let (model, root, metric) = model();
-        let snapshot = Arc::downgrade(&model.snapshot);
+        let snapshot = model.revision.weak_snapshot();
         let plans = model.plans.clone();
         let first = query(&model, root, metric, "x");
         let counters = WorkCounters::default().with_timings();
@@ -806,16 +901,12 @@ mod tests {
     #[test]
     fn extra_names_for_one_metric_do_not_repeat_translation() {
         let (model, root, metric) = model();
-        let store = Store::reader(&model).unwrap();
-        let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
+        let store = model.reader().unwrap();
         let translations = |width| {
             let counters = WorkCounters::default();
             let _guard = counters.enter();
             let columns = (0..width).map(|i| (format!("v{i}"), metric)).collect();
-            let query =
-                reader.with(|| super::super::compile_metrics(&store, &root, columns).unwrap());
+            let query = super::super::compile_metrics(&store, &root, columns).unwrap();
             assert_eq!(query.result_columns.len(), width);
             assert_eq!(counters.count(WorkKind::SqlPlanHits), 0);
             counters.count(WorkKind::SqlTranslations)

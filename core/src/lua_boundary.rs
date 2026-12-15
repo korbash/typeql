@@ -9,6 +9,14 @@ pub use crate::storage::{CellId, CellInput, CellNameKey};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum DimensionInput {
+    /// A private module root captured by a Lua closure. Public object
+    /// aliases also retain their name when returned through a memo.
+    Capture {
+        #[serde(rename = "$typeql_capture")]
+        key: CellNameKey,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        published: Option<CellNameKey>,
+    },
     Name {
         #[serde(rename = "$typeql_name")]
         key: CellNameKey,
@@ -98,6 +106,15 @@ pub(crate) enum NameFact {
     Binary(BinaryConstruction),
     Unary(UnaryConstruction),
     Member(MemberConstruction),
+    OtherRead {
+        path: String,
+        field: usize,
+    },
+    /// An emitted dot read left without a consuming TypeQL expression.
+    UnusedRead {
+        input: DimensionInput,
+        location: DeclarationLocation,
+    },
     Call(CallConstruction),
     Sdk(SdkConstruction),
     FileScope {
@@ -143,6 +160,8 @@ pub(crate) struct ExpressionSite {
 pub(crate) struct MemberConstruction {
     #[serde(flatten)]
     pub(crate) site: ExpressionSite,
+    /// Source provenance only. It never enters a cell formula or its inputs.
+    pub(crate) field: Option<usize>,
     pub(crate) receiver: DimensionInput,
     pub(crate) name: String,
     #[serde(default)]
@@ -562,6 +581,7 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) parent: Option<DimensionInput>,
     pub(crate) parent_location: Option<DeclarationLocation>,
     pub(crate) location: DeclarationLocation,
+    pub(crate) anchor: Option<usize>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -584,6 +604,7 @@ pub(crate) struct MetricPublication {
     pub(crate) name: String,
     pub(crate) domain: DimensionInput,
     pub(crate) location: DeclarationLocation,
+    pub(crate) anchor: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -634,6 +655,7 @@ pub(crate) struct ExportDeclaration {
     #[serde(default)]
     pub(crate) callable_without_source: bool,
     pub(crate) location: DeclarationLocation,
+    pub(crate) anchor: Option<usize>,
     pub(crate) construction: Option<DeclarationLocation>,
     pub(crate) base_reference: Option<String>,
     #[serde(default)]
@@ -803,6 +825,7 @@ impl OutputTables {
 pub struct CallFinish {
     pub(crate) key: String,
     pub(crate) results: Vec<MemoValue<DimensionInput>>,
+    pub(crate) consumed: Vec<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -828,6 +851,7 @@ pub enum CallMemo {
         key: String,
         hit: bool,
         outputs: Vec<MemoValue<CellInput>>,
+        consumed: Vec<usize>,
     },
 }
 
@@ -1057,6 +1081,10 @@ pub enum StorageRequest {
         path: String,
     },
     ModuleSave(ModuleSave),
+    CaptureReferences {
+        offset: usize,
+        references: Vec<DimensionInput>,
+    },
     ModuleCallable {
         key: CallableKey,
     },
@@ -1086,6 +1114,7 @@ pub enum GraphRequest {
 #[serde(untagged)]
 pub enum LuaResponse {
     Acknowledged(bool),
+    Captures(Vec<DimensionInput>),
     InputVersions(std::collections::BTreeMap<String, Option<String>>),
     ModuleInfo(ModuleInfo),
     ModuleOutput(ModuleOutput),
@@ -1118,6 +1147,22 @@ impl crate::Engine {
                 StorageRequest::ModuleSave(request) => self
                     .save_module_return(request)
                     .map(LuaResponse::ModuleOutput),
+                StorageRequest::CaptureReferences { offset, references } => self.with(|| {
+                    crate::context::with(|context| {
+                        let graph = context.module_graph.borrow();
+                        context
+                            .store
+                            .capture_references(offset, references, |input| {
+                                match graph.retained_reference(input.clone())? {
+                                    CellInput::Cell(cell) => Ok((cell, None)),
+                                    CellInput::Name(key) => {
+                                        Ok((graph.syntax_cell(input)?, Some(key)))
+                                    }
+                                }
+                            })
+                            .map(LuaResponse::Captures)
+                    })
+                }),
                 StorageRequest::ModuleCallable { key } => {
                     self.module_callable(&key).map(LuaResponse::Callable)
                 }

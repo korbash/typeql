@@ -46,6 +46,9 @@ pub struct EngineInputs {
     pub engine_hash: String,
 }
 mod allocations;
+mod cell_evaluation;
+mod canonical;
+mod contract_fingerprint;
 mod context;
 mod diagnostics;
 mod error;
@@ -68,8 +71,14 @@ pub enum Transaction {
 
 /// An explicitly owned semantic session for Rust embedders. Handles belong to
 /// this engine and its store; independent engines never share hidden state.
-pub struct Engine(std::rc::Rc<context::CoreContext>);
+pub struct Engine(
+    std::rc::Rc<context::CoreContext>,
+    std::sync::Arc<sql::planner::PlanCache>,
+);
 impl Engine {
+    fn for_store(store: std::rc::Rc<storage::Store>) -> Self {
+        Self(std::rc::Rc::new(context::CoreContext::new(store)), Default::default())
+    }
     pub fn saved_files(&self) -> Result<SavedFiles, CoreError> {
         self.0.store.saved_files()
     }
@@ -128,10 +137,7 @@ impl Engine {
         namespace: &str,
         views: Vec<lua_boundary::ViewOptions>,
     ) -> Result<Vec<String>, CoreError> {
-        self.with(|| {
-            let graph = self.0.module_graph.borrow();
-            graph.namespace_names(namespace, views)
-        })
+        self.0.store.names().namespace_names(namespace, views)
     }
     pub fn namespace_callables(&self) -> Result<Vec<lua_boundary::NamespaceCallable>, CoreError> {
         self.0.store.namespace_callables()
@@ -204,20 +210,30 @@ impl Engine {
     ) -> Result<lua_boundary::CallMemo, CoreError> {
         self.with(|| {
             let graph = self.0.module_graph.borrow();
-            self.0
+            let result = self
+                .0
                 .store
-                .start_exported_call(request, |input| graph.returned_reference(input))
+                .start_exported_call(request, |input| graph.returned_reference(input))?;
+            drop(graph);
+            if matches!(result, lua_boundary::CallMemo::Miss { .. }) {
+                self.0.module_graph.borrow_mut().begin_read_scope();
+            }
+            Ok(result)
         })
     }
     pub fn cancel_exported_call(&self, key: &str) -> Result<(), CoreError> {
-        self.0.store.cancel_exported_call(key)
+        self.0.store.cancel_exported_call(key)?;
+        // A non-memoizable result still contributes to the caller's reads.
+        self.0.module_graph.borrow_mut().close_read_scope(true);
+        Ok(())
     }
     pub fn finish_exported_call(&self, request: lua_boundary::CallFinish) -> Result<(), CoreError> {
         self.with(|| {
-            let graph = self.0.module_graph.borrow();
-            self.0
-                .store
-                .finish_exported_call(request, |input| graph.returned_reference(input))
+            self.0.store.finish_exported_call(
+                request,
+                |input| self.0.module_graph.borrow().retained_reference(input),
+                || self.0.module_graph.borrow_mut().finish_read_scope(),
+            )
         })
     }
     pub fn complete_saved(
@@ -235,7 +251,11 @@ impl Engine {
     }
 
     pub fn published(&self) -> Result<PublishedModel, CoreError> {
-        self.0.store.published()
+        Ok(PublishedModel {
+            revision: self.0.store.published()?,
+            plans: self.1.clone(),
+            statistics: Default::default(),
+        })
     }
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, CoreError> {
         let store = if path.as_ref() == std::path::Path::new(":memory:") {
@@ -243,25 +263,22 @@ impl Engine {
         } else {
             storage::Store::shared(path.as_ref())?
         };
-        Ok(Self(std::rc::Rc::new(context::CoreContext::new(store))))
+        Ok(Self::for_store(store))
     }
     pub fn configure_command(
         &mut self,
         inputs: EngineInputs,
         snapshot: typeql_protocol::inputs::Snapshot,
     ) -> Result<(), CoreError> {
-        let root = inputs.root.to_string_lossy().into_owned();
-        let hash = inputs.engine_hash.clone();
-        *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
-        self.0.store.configure_snapshot(&root, &hash, snapshot)
+        self.0.store.configure(inputs, Some(snapshot))
     }
     /// Replace the host's input overrides without observing or writing any files.
     pub fn replace_explicit_inputs(&self, inputs: Option<EngineInputs>) -> Option<EngineInputs> {
-        self.0.store.explicit_inputs.replace(inputs)
+        self.0.store.replace_explicit_inputs(inputs)
     }
 
     pub fn saved_rebuild(&self, active: bool) {
-        self.0.store.saved_rebuild.set(active);
+        self.0.store.saved_rebuild(active);
     }
     pub fn configure(&mut self, inputs: EngineInputs) -> Result<(), CoreError> {
         self.configure_inputs(inputs, None)
@@ -280,18 +297,11 @@ impl Engine {
         inputs: EngineInputs,
         snapshot: Option<typeql_protocol::inputs::Snapshot>,
     ) -> Result<(), CoreError> {
-        let root = inputs.root.to_string_lossy().into_owned();
-        let hash = inputs.engine_hash.clone();
         let before = self.0.store.cache_epoch.get();
-        self.0.store.reset_request();
-        *self.0.store.explicit_inputs.borrow_mut() = Some(inputs);
+        self.0.store.reset_stats();
         let result = (|| {
             self.0.store.start_command()?;
-            if let Some(snapshot) = snapshot {
-                self.0.store.configure_snapshot(&root, &hash, snapshot)?;
-            } else {
-                self.0.store.configure(&root, &hash)?;
-            }
+            self.0.store.configure(inputs, snapshot)?;
             self.0.store.commit()?;
             self.0.store.finish_command()
         })();
@@ -343,7 +353,14 @@ impl Engine {
     }
     /// End a failed Lua unit's name staging without aborting the outer writer.
     pub fn abort_unit_names(&self) {
+        self.finish_lua_unit();
         self.0.store.abort_unit_names();
+    }
+
+    /// End an execution inside the saved writer. A standalone script may
+    /// keep references for its own session, which is discarded on rollback.
+    pub fn finish_lua_unit(&self) {
+        self.0.module_graph.borrow_mut().finish_transport();
     }
     pub fn saved_names_begin(&self, module: &str) -> Result<(), CoreError> {
         self.0.store.saved_names_begin(module)
@@ -358,7 +375,11 @@ impl Engine {
         factory: bool,
         replace: bool,
     ) -> Result<(), CoreError> {
-        self.0.store.saved_name_scope(module, factory, replace)
+        self.0.store.saved_name_scope(module, factory, replace)?;
+        if replace {
+            self.0.module_graph.borrow_mut().begin_read_scope();
+        }
+        Ok(())
     }
     /// Register an explicit script through the ordinary module API, then enter
     /// its execution scope without replacing the saved workspace model.
@@ -369,11 +390,13 @@ impl Engine {
     }
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
+            self.0.module_graph.borrow_mut().finish_read_scope()?;
             self.0.store.saved_name_scope_finish(module, factory)?;
             module_graph::stage_saved_bindings()
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
+        self.0.module_graph.borrow_mut().close_read_scope(false);
         self.0.store.saved_execution_failure(module, factory)
     }
     pub fn saved_names_end(&self) {
@@ -384,12 +407,15 @@ impl Engine {
         self.finish_names()
     }
     pub fn memory() -> Result<Self, crate::CoreError> {
-        Ok(Self(std::rc::Rc::new(context::CoreContext::new(
-            storage::Store::memory()?,
-        ))))
+        Ok(Self::for_store(storage::Store::memory()?))
     }
     pub fn storage_stats(&self) -> Result<StorageStats, CoreError> {
         self.attempt("storage:stats", || Ok(self.0.store.stats()))
+    }
+
+    /// Ephemeral declaration addresses, independent of stored logical cells.
+    pub fn transport_reference_count(&self) -> usize {
+        self.0.module_graph.borrow().transport_reference_count()
     }
 
     pub fn engine_diagnostics(

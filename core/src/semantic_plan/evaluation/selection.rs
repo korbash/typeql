@@ -17,7 +17,8 @@ pub(crate) struct MetricKey {
     pub domain: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind")]
+// The record encoder uses this wire name to put the internal tag first.
+#[serde(rename = "SelectionCondition", tag = "kind")]
 pub(crate) enum SelectionCondition {
     RejectedNameCycle { cycles: Vec<Vec<MetricKey>> },
     RejectedNameConflict { conflicts: Vec<NameConflict> },
@@ -99,8 +100,46 @@ impl From<(CellNameKey, CellId)> for NameBinding {
         }
     }
 }
-pub(super) type RootedNames =
-    fn(&CellNameKey, &[NominalDeclKey]) -> Result<(Vec<NameBinding>, bool)>;
+/// Exact lookups and their indexed ranges must refer to the same revision.
+/// Epochs allow one evaluator to reuse cycle checks as a draft changes.
+pub(crate) trait ReadNames {
+    fn bindings(&mut self, key: &CellNameKey) -> Result<Vec<NameBinding>>;
+    fn nominal(
+        &mut self,
+        key: &CellNameKey,
+        roots: &[NominalDeclKey],
+    ) -> Result<(Vec<NameBinding>, bool)>;
+    fn validation(&mut self, key: &CellNameKey) -> Result<Vec<NameBinding>>;
+    fn cycle_epoch(&self) -> Option<u64>;
+    fn watch_cycle_name(&self, key: &CellNameKey) -> u64;
+}
+
+#[cfg(test)]
+impl<F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>> ReadNames for F {
+    fn bindings(&mut self, key: &CellNameKey) -> Result<Vec<NameBinding>> {
+        self(key)
+    }
+
+    fn nominal(
+        &mut self,
+        key: &CellNameKey,
+        _: &[NominalDeclKey],
+    ) -> Result<(Vec<NameBinding>, bool)> {
+        Ok((self(key)?, false))
+    }
+
+    fn validation(&mut self, key: &CellNameKey) -> Result<Vec<NameBinding>> {
+        self(key)
+    }
+
+    fn cycle_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    fn watch_cycle_name(&self, _: &CellNameKey) -> u64 {
+        unreachable!("fixture names have no revision")
+    }
+}
 
 impl Evaluator {
     pub(super) fn visible_metrics(
@@ -108,17 +147,17 @@ impl Evaluator {
         scope: &crate::scope::FileScope,
         wanted: Option<&str>,
         root: Option<&[NominalDeclKey]>,
-        name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        name: &mut dyn ReadNames,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<(BTreeSet<(CellNameKey, String)>, BTreeSet<CellNameKey>, bool)> {
         let mut other_domain = false;
-        let mut read = |key: &CellNameKey| match (root, self.rooted_names) {
-            (Some(root), Some(rooted)) => {
-                let (bindings, omitted) = rooted(key, root)?;
+        let mut read = |key: &CellNameKey| match root {
+            Some(root) => {
+                let (bindings, omitted) = name.nominal(key, root)?;
                 other_domain |= omitted;
                 Ok(bindings)
             }
-            _ => name(key),
+            None => name.bindings(key),
         };
         let (visible, checked) =
             crate::scope::visible_names(scope, wanted, |namespace, originals| {
@@ -154,6 +193,7 @@ impl Evaluator {
         Ok((visible, checked, other_domain))
     }
 
+    #[cfg(test)]
     pub(crate) fn select<N: Into<NameBinding>>(
         &mut self,
         formula: &CellFormula,
@@ -170,6 +210,7 @@ impl Evaluator {
     }
     /// The selected binding keys are transient execution context, not identity
     /// or a persisted provenance index. Distinct Names can share a CSE CellId.
+    #[cfg(test)]
     pub(crate) fn select_with_names(
         &mut self,
         formula: &CellFormula,
@@ -182,7 +223,7 @@ impl Evaluator {
     pub(crate) fn select_decision(
         &mut self,
         formula: &CellFormula,
-        name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        name: impl ReadNames,
         fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         self.select_in_scope(formula, None, name, fetch)
@@ -194,7 +235,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         display: Option<&crate::scope::FileScope>,
-        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut name: impl ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         if let Operation::MetricFamily { key, .. } = &formula.operation {
@@ -205,21 +246,6 @@ impl Evaluator {
         }
         if let Operation::ImportOptions { import, .. } = &formula.operation {
             return self.select_import_options(formula, import, name, fetch);
-        }
-        if let Operation::ImplementationWriter(_) = &formula.operation {
-            use crate::storage::ProjectName::ArrivalOwner;
-            if let [CellInput::Cell(candidate), _, CellInput::Name(CellNameKey::Project(ArrivalOwner(_))), ..] =
-                formula.inputs.as_slice()
-            {
-                let root = crate::storage::bindings::fact::owner_key(*candidate, &mut fetch)?;
-                let selector = CellNameKey::Project(ArrivalOwner(root));
-                let mut selected = formula.clone();
-                selected.inputs.truncate(2);
-                let owner = name(&selector)?;
-                selected.inputs.push(CellInput::Name(selector));
-                selected.inputs.extend(owner.into_iter().map(|n| CellInput::Cell(n.cell)));
-                return Ok(Selection::empty(selected));
-            }
         }
         let mut base = formula.clone();
         if let Operation::SourceField { key, .. } = &mut base.operation {
@@ -466,11 +492,11 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         display: Option<&crate::scope::FileScope>,
-        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        name: &mut dyn ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         if let Operation::NamedValue { key, .. } = &formula.operation {
-            let unique = name(key)?
+            let unique = name.bindings(key)?
                 .into_iter()
                 .map(|binding| binding.cell)
                 .collect::<BTreeSet<_>>();
@@ -514,13 +540,7 @@ impl Evaluator {
             ),
             _ => return Ok(Selection::empty(formula.clone())),
         };
-        let receiver = formula
-            .inputs
-            .iter()
-            .find_map(|input| match input {
-                CellInput::Cell(id) => Some(id),
-                _ => None,
-            })
+        let receiver = crate::semantic_plan::subject::member_receiver(formula)
             .ok_or("member has no receiver")?;
         let (receiver_formula, value) = fetch.read(receiver)?;
         if matches!(value.value, Value::Error(_)) {
@@ -537,7 +557,7 @@ impl Evaluator {
             failed.inputs = vec![CellInput::Cell(*receiver)];
             let mut scope = None;
             if !access.qualified {
-                scope = name(&access.key)?
+                scope = name.bindings(&access.key)?
                     .into_iter()
                     .next()
                     .map(|binding| binding.cell);
@@ -610,7 +630,7 @@ impl Evaluator {
         for NameBinding { cell, .. } in if access.qualified {
             vec![]
         } else {
-            name(scope_key)?
+            name.bindings(scope_key)?
         } {
             if let Some(context) = Self::scope_context(&fetch.read(&cell)?.0) {
                 scope = context;
@@ -631,7 +651,7 @@ impl Evaluator {
         }
         let roots = exact_receiver.nominal_roots();
         let (visible, mut checked, other_domain) =
-            self.visible_metrics(display.unwrap_or(&scope), wanted, roots.as_deref(), &mut name, &mut fetch)?;
+            self.visible_metrics(display.unwrap_or(&scope), wanted, roots.as_deref(), name, &mut fetch)?;
         if !access.qualified {
             checked.insert(scope_key.clone());
         }
@@ -656,7 +676,7 @@ impl Evaluator {
         let mut exact_domains = Vec::new();
         let mut keys = Vec::new();
         for (key, name_visible) in expanded {
-            for NameBinding { cell, .. } in name(&key)? {
+            for NameBinding { cell, .. } in name.bindings(&key)? {
                 let (candidate_formula, value) = fetch.read(&cell)?;
                 // Even a rejected declaration has its original domain and
                 // declared result inputs. Selection must keep that candidate
@@ -851,6 +871,28 @@ impl Evaluator {
             }
             Operation::Member(member) => {
                 member.path = if let [candidate] = selected.as_slice() {
+                    // The checked Name inputs and the selected cell together
+                    // identify the declaration in a published revision. Equal
+                    // cells have equal canonicality and semantic identity;
+                    // stable alias elimination keeps the least visible key in
+                    // the ordered expansion above. Check this on reselection too.
+                    let index = candidate.id - 1;
+                    if let Some(chosen) = &keys[index] {
+                        let alias = keys
+                            .iter()
+                            .zip(&cells)
+                            .filter(|(_, cell)| **cell == cells[index])
+                            .filter_map(|(key, _)| key.as_ref())
+                            .min();
+                        let recorded = result.inputs.iter().any(|input| {
+                            matches!(input, CellInput::Name(key) if key == chosen)
+                        });
+                        if alias != Some(chosen) || !recorded {
+                            return Err(crate::CoreError::Internal(
+                                "selected member is missing its exact name input".into(),
+                            ));
+                        }
+                    }
                     Some(candidate.path.clone())
                 } else {
                     None

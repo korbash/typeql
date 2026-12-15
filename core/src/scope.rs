@@ -73,7 +73,7 @@ pub(crate) struct FileScope {
 impl FileScope {
     pub(crate) fn canonicalize(&mut self) {
         self.imports.sort_by_cached_key(|import| {
-            crate::storage::canonical_key(import).expect("serializable scope import")
+            crate::canonical::key(import).expect("serializable scope import")
         });
         self.imports.dedup();
     }

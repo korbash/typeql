@@ -8,6 +8,7 @@ mod membership;
 mod projection;
 mod sql_fixture;
 mod union;
+mod unit_union;
 use super::*;
 use crate::storage::cell_operation::{Argument as Syntax, Component, Datum, Member};
 use crate::{formula::Metadata, metric_properties::Properties, semantic_plan::values::SetPlan};
@@ -344,14 +345,13 @@ fn add(a: &CellId, b: &CellId) -> CellFormula {
     }
 }
 fn evaluate(evaluator: &mut Evaluator, formula: &CellFormula, cells: &Cells) -> Completed {
-    evaluator
-        .evaluate(formula, |id: &CellId| {
-            cells
-                .get(id)
-                .cloned()
-                .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
-        })
-        .unwrap()
+    crate::cell_evaluation::evaluate(evaluator, formula, |id: &CellId| {
+        cells
+            .get(id)
+            .cloned()
+            .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
+    })
+    .unwrap()
 }
 #[test]
 fn implementation_choice_preserves_both_recipes_and_their_common_read() -> Result<()> {
@@ -403,7 +403,9 @@ fn implementation_choice_preserves_both_recipes_and_their_common_read() -> Resul
         ));
     }
     for invalid in [choice(&[a]), choice(&[a, c])] {
-        let result = evaluator.evaluate(&invalid, |id: &CellId| Ok(cells[id].clone()));
+        let result = crate::cell_evaluation::evaluate(&mut evaluator, &invalid, |id: &CellId| {
+            Ok(cells[id].clone())
+        });
         assert!(matches!(result, Err(crate::CoreError::Internal(_))));
     }
     Ok(())
@@ -553,8 +555,8 @@ fn saved_product_source_guards_and_error_repair_keep_the_original_formula() {
     };
     let inherited = evaluate(&mut evaluator, &dependent, &cells);
     assert_eq!(
-        crate::storage::canonical_key(&inherited).unwrap(),
-        crate::storage::canonical_key(&rejected).unwrap()
+        crate::canonical::key(&inherited).unwrap(),
+        crate::canonical::key(&rejected).unwrap()
     );
     let good = constant(&mut cells, &a, &item, &types["Integer"], 7);
     let repaired = make(good);
@@ -565,8 +567,8 @@ fn saved_product_source_guards_and_error_repair_keep_the_original_formula() {
         panic!("{result:?}")
     };
     assert_eq!(
-        crate::storage::canonical_key(&dtype.domain).unwrap(),
-        crate::storage::canonical_key(&item).unwrap()
+        crate::canonical::key(&dtype.domain).unwrap(),
+        crate::canonical::key(&item).unwrap()
     );
     result.validate_inputs(&repaired).unwrap();
     let mut named = repaired.clone();
@@ -697,8 +699,8 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
             panic!("{result:?}")
         };
         assert_eq!(
-            crate::storage::canonical_key(&t.domain).unwrap(),
-            crate::storage::canonical_key(&dtype).unwrap()
+            crate::canonical::key(&t.domain).unwrap(),
+            crate::canonical::key(&dtype).unwrap()
         );
         let actual = t.result.clone();
         let expected = evaluator.builtins[carrier]
@@ -889,8 +891,8 @@ fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
                     panic!("{result:?}")
                 };
                 assert_eq!(
-                    crate::storage::canonical_key(&t.domain).unwrap(),
-                    crate::storage::canonical_key(&dtype).unwrap()
+                    crate::canonical::key(&t.domain).unwrap(),
+                    crate::canonical::key(&dtype).unwrap()
                 );
                 let actual = t.result.clone();
                 assert_eq!(
@@ -1956,12 +1958,7 @@ fn name_cycle_visits_follow_new_alias_edges() {
     let db = &crate::context::current().store;
     db.cell_put(&cells[&cell].0).unwrap();
     db.cell_complete(&cell, &cells[&cell].1).unwrap();
-    let evaluator = || {
-        Evaluator::new(&types).unwrap().with_name_index(
-            |key, roots| crate::context::with(|c| c.store.nominal_selection_bindings(key, roots)),
-            |key| crate::context::with(|c| c.store.metric_validation_bindings(key)),
-        )
-    };
+    let evaluator = || Evaluator::new(&types).unwrap();
     let publish = |key: &CellNameKey, source| {
         db.cell_put_name(key, &CellName {
             cell,
@@ -1972,7 +1969,7 @@ fn name_cycle_visits_follow_new_alias_edges() {
     let check = |eval: &mut Evaluator, key: &CellNameKey| {
         eval.name_cycle_condition(
             &[(key.clone(), cell)],
-            &mut |key| db.cell_selector_bindings(key),
+            &mut db.names(),
             &mut db.fetch(),
         ).unwrap()
     };
@@ -2020,7 +2017,8 @@ fn name_cycle_visits_follow_new_alias_edges() {
     verify(&mut warm, false);
     publish(&key(60), Some(key(0)));
     verify(&mut warm, false);
-    db.reset_request();
+    db.commit().unwrap();
+    db.begin().unwrap();
     let guard = counters.enter();
     assert_eq!(check(&mut warm, &key(64)), None);
     assert!(counters.count(WorkKind::NameCycleVisits) > before);
@@ -2046,7 +2044,7 @@ fn cold_alias_search_handles_a_deep_path_before_a_small_cycle() {
             .unwrap()
             .name_cycle_condition(
                 &[(key(depth), cell)],
-                &mut |key| {
+                &mut |key: &CellNameKey| {
                     Ok(vec![NameBinding {
                         key: key.clone(),
                         cell,

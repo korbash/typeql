@@ -1,7 +1,46 @@
 //! Dimension definition cells and their current composition.
 use super::*;
+use crate::lua_boundary::{DimensionInput, ExpressionSite};
+use crate::storage::CellInput;
 
 impl Graph {
+    fn dimension_inputs(
+        &self,
+        arguments: usize,
+        parent: Option<DimensionInput>,
+    ) -> Result<Vec<CellInput>> {
+        match (arguments, parent) {
+            (0, None) => Ok(vec![]),
+            (1, Some(parent)) => Ok(vec![CellInput::Cell(self.syntax_cell(parent)?)]),
+            (1, None) => {
+                Err("dimension parent must be a built-in or declared base dimension".into())
+            }
+            _ => Err("tq.dimension expects zero arguments or one base dimension".into()),
+        }
+    }
+
+    pub(super) fn check_local_parent(
+        &mut self,
+        site: &ExpressionSite,
+        arguments: usize,
+        parent: Option<DimensionInput>,
+    ) -> Result<()> {
+        let inputs = self.dimension_inputs(arguments, parent)?;
+        // A root has no parent that could later become invalid. Its check
+        // only serves as a structural input to local subsets in this packet.
+        let site_to_keep = site.location.as_ref().filter(|_| !inputs.is_empty());
+        let cell = complete(CellFormula {
+            operation: Operation::CheckDimensionParent,
+            inputs,
+        })?;
+        if let Some(location) = site_to_keep {
+            self.keep_local_check(cell, location)?;
+        }
+        self.values
+            .insert(site.reference.clone(), AddressValue::Cell(cell));
+        Ok(())
+    }
+
     pub(super) fn dimension(
         &mut self,
         declaration: crate::lua_boundary::DimensionDeclaration,
@@ -49,8 +88,6 @@ impl Graph {
         declaration: crate::lua_boundary::DimensionDeclaration,
         location: &DeclarationLocation,
     ) -> Result<()> {
-        use crate::storage::CellInput;
-
         let crate::lua_boundary::DimensionDeclaration {
             reference: token,
             name,
@@ -59,25 +96,19 @@ impl Graph {
             parent,
             parent_location,
             location: _,
+            anchor,
         } = declaration;
         crate::context::with(|c| {
             c.store
                 .cell_check_dimension_declaration(&namespace, &name, &token)
         })?;
 
-        let (inputs, related) = match (arguments, parent) {
-            (0, None) => (vec![], vec![]),
-            (1, Some(parent)) => (
-                vec![CellInput::Cell(self.syntax_cell(parent)?)],
-                parent_location.into_iter().map(Into::into).collect(),
-            ),
-            (1, None) => {
-                return Err(
-                    "dimension parent must be a built-in or declared base dimension".into(),
-                );
-            }
-            _ => return Err("tq.dimension expects zero arguments or one base dimension".into()),
-        };
+        let inputs = self.dimension_inputs(arguments, parent)?;
+        let related = parent_location
+            .filter(|_| !inputs.is_empty())
+            .into_iter()
+            .map(Into::into)
+            .collect();
         let cell = complete_at(
             CellFormula {
                 operation: Operation::Dimension {
@@ -106,9 +137,10 @@ impl Graph {
                             reference: token.clone(),
                             exported_at: None,
                             publication: Publication {
+                                anchor: anchor.into(),
                                 definition: location.clone(),
                                 doc: PublicationDoc::source(
-                                    c.store.source_documentation(location)?,
+                                    c.store.source_documentation(location, anchor)?,
                                 ),
                             },
                         },

@@ -10,7 +10,7 @@ use crate::storage::{bindings::*, CellInput, CellNameKey, DiagnosticSubject, Pro
 pub(super) fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
-        Sha256::digest(crate::storage::canonical_key(value)?)
+        Sha256::digest(crate::canonical::key(value)?)
     ))
 }
 
@@ -18,6 +18,29 @@ pub(super) fn binding_key(value: &impl serde::Serialize) -> Result<String> {
 /// admits one publication, so `from` addresses it before it is published.
 pub(super) fn table_key(namespace: &str, name: &str) -> Result<String> {
     binding_key(&("table", namespace, name))
+}
+
+/// The same owner subscription and selected cell are recorded on publication
+/// and when a wave changes the checked writer's fact root.
+pub(super) fn arrival_claim(
+    binding: &str,
+    writer: CellId,
+    domain: CellId,
+    fact: CellId,
+    select: impl FnOnce(&CellNameKey) -> Result<Vec<crate::semantic_plan::evaluation::NameBinding>>,
+) -> Result<CellFormula> {
+    let owner = CellNameKey::Project(ProjectName::ArrivalOwner(fact));
+    let selected = select(&owner)?;
+    let mut inputs = vec![
+        CellInput::Cell(writer),
+        CellInput::Cell(domain),
+        CellInput::Name(owner),
+    ];
+    inputs.extend(selected.into_iter().map(|name| CellInput::Cell(name.cell)));
+    Ok(CellFormula {
+        operation: Operation::ImplementationWriter(binding.to_owned()),
+        inputs,
+    })
 }
 
 /// A `from` entry that is not a published table.
@@ -325,26 +348,21 @@ impl Graph {
             // Recompute the root after a name substitution, just as for
             // the exact domain of a metric declaration.
             if matches!(fill, Fill::Changes(_)) {
-                let mut fetch = crate::storage::CURRENT_CELLS;
-                let fact = fact::owner_key(root, &mut fetch)?;
+                let session = crate::context::current();
+                let store = &session.store;
+                let fact = fact::owner_key(root, &mut store.fetch())?;
                 let candidate = CellNameKey::Project(ProjectName::ArrivalCandidate {
                     root: fact,
                     publication: format!("{namespace}.{name}"),
                 });
-                crate::context::current().store.cell_put_name(&candidate, &CellName {
+                store.cell_put_name(&candidate, &CellName {
                     source: None,
                     cell: root,
                     metadata: NameMetadata::new(origin.clone(), NameProvenance::ImplementationInput),
                 })?;
-                let claim = CellFormula {
-                    operation: Operation::ImplementationWriter(key.clone()),
-                    inputs: vec![
-                        CellInput::Cell(root),
-                        CellInput::Cell(domain),
-                        CellInput::Name(CellNameKey::Project(ProjectName::ArrivalOwner(fact))),
-                    ],
-                };
-                root = complete(cell_evaluator()?.select_declaration(&claim)?.formula)?;
+                root = complete(arrival_claim(&key, root, domain, fact, |owner| {
+                    store.cell_selector_bindings(owner)
+                })?)?;
             }
         }
         // A failed table is still published, so warm and cold builds agree and
@@ -436,15 +454,46 @@ impl Graph {
         let store = &crate::context::current().store;
         let mut objects = Vec::new();
         let mut bindings = BTreeMap::new();
-        for table in tables.unwrap_or_default() {
-            let key = match table.ok_or(NOT_A_TABLE)? {
+        let tables = tables.unwrap_or_default();
+        for table in &tables {
+            let key = match table.clone().ok_or(NOT_A_TABLE)? {
                 DimensionInput::Name {
                     key: key @ CellNameKey::Object { .. },
                 } => key,
                 other => {
                     let cell = self.syntax_cell(other)?;
                     if self.error_message(&cell)?.is_some() {
-                        return self.declare_failed_recovery(site, target, cell);
+                        // A shared failure does not imply equal requirements.
+                        // Include the complete set of sources, even those
+                        // following the first failure, by name or cell.
+                        let mut sources = BTreeSet::new();
+                        let mut failure = cell;
+                        for source in &tables {
+                            let source = source.clone().ok_or(NOT_A_TABLE)?;
+                            sources.insert(self.returned_reference(source.clone())?);
+                            // Select a stable cause for the unordered set.
+                            if let DimensionInput::Name {
+                                key: CellNameKey::Object { .. },
+                            } = &source
+                            {
+                                continue;
+                            }
+                            let candidate = self.syntax_cell(source)?;
+                            if candidate < failure && self.error_message(&candidate)?.is_some() {
+                                failure = candidate;
+                            }
+                        }
+                        let (_, view) = self.file_scope_value_for(target_scope, None)?;
+                        let origin = store.name_owner(site.location.as_ref())?;
+                        let key = binding_key(&(
+                            "failed_recovery",
+                            &origin.declared_by,
+                            &target_reference,
+                            &view,
+                            max_lag,
+                            &sources,
+                        ))?;
+                        return self.declare_failed_recovery(site, target, failure, origin, key);
                     }
                     return Err(NOT_A_TABLE.into());
                 }
@@ -1302,24 +1351,23 @@ impl Graph {
         site: &ExpressionSite,
         target: CellId,
         failure: CellId,
+        origin: NameOwner,
+        key: String,
     ) -> Result<()> {
         let cause = self
             .error_message(&failure)?
             .ok_or("failed from source has no error")?;
-        let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
-        let key = binding_key(&(
-            "failed_recovery",
-            &origin.declared_by,
-            &target,
-            &site.reference,
-        ))?;
+        let name = CellNameKey::Project(ProjectName::Binding(key));
+        // Equal failed requirements in one module share a single cause,
+        // just as equal successful requirements share a proof.
+        if crate::context::with(|c| c.store.cell_get_name(&name))?.is_some() {
+            return Ok(());
+        }
         let cell = complete(CellFormula {
             operation: Operation::Error(cause),
             inputs: vec![CellInput::Cell(target), CellInput::Cell(failure)],
         })?;
         crate::context::with(|c| {
-            let name = CellNameKey::Project(ProjectName::Binding(key.clone()));
-            c.store.cell_check_export(&name, None)?;
             let metadata = NameMetadata::new(
                 origin,
                 NameProvenance::PhysicalBinding {

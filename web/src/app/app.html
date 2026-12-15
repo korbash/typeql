@@ -42,7 +42,10 @@
   <main class="description-main" [hidden]="mode() !== 'description'">
     @if (!inspection()) { <div class="open-file-bar"><button type="button" [disabled]="loading() && !inspection() && !preview()" (click)="openSourceFile()">Open File…</button></div> }
     @if (!inspection()) { <section class="title-row"><h1>{{ title() }}</h1></section> }
-    @if (filteredInspection(); as description) {
+    @if (mode() === 'description' && explorer.error()) {
+      <div class="alert error" role="alert"><span>{{ explorer.error() }}</span><button type="button" class="query-action" (click)="openLocation()">Повторить загрузку</button></div>
+    }
+    @if (mode() === 'description' && filteredInspection(); as description) {
       @if(explorer.data()) {
         <section class="description-connections" aria-label="Связи в подключённой области">
           <details><summary>← Входящие · {{explorer.incoming().length}}</summary>@for(edge of explorer.incoming();track edge.id) {<a [title]="namespaceHint(edge)" [href]="edge.url" (click)="$event.preventDefault(); edge.url && navigate(edge.url)">{{edge.displayName || edge.name}} <small>{{edge.description}}</small></a>}</details>
@@ -50,7 +53,7 @@
         </section>
       }
       @if (!explorer.prepared() && !explorer.error()) { <p role="status">Подготовка связей…</p> }
-      <model-inspection (openFile)="openSourceFile()" [title]="title()" [document]="description" [relationshipsPending]="!explorer.prepared() && !explorer.error()" [objectUrl]="objectUrl()" (navigate)="navigate($event)">
+      <model-inspection (openFile)="openSourceFile()" [title]="title()" [document]="description" [formulaView]="explorer.formulaView()" [relationshipsPending]="!explorer.prepared() && !explorer.error()" [objectUrl]="objectUrl()" (navigate)="navigate($event)">
         @if (signature()) { <model-configuration [signature]="signature()" [initial]="preview()?.configuration || null" [busy]="loading()" (apply)="configure($event)" /> }
       </model-inspection>
     }

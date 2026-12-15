@@ -7,6 +7,7 @@ use super::super::relation::{JoinClause, Lookup, RelationRef};
 use super::super::scalar::PhysicalType;
 use super::super::Sql;
 use crate::storage::CellId;
+use crate::semantic_plan::source::Partition;
 use std::sync::Arc;
 
 /// The index of interned rows (`Planner::rows`).
@@ -17,6 +18,7 @@ pub(super) type RowsId = usize;
 #[derive(PartialEq)]
 pub(super) enum RowChange {
     Bind(String, Binding),
+    UnionParents(Partition, usize, Binding),
     Whole(Option<String>),
     Part(Option<Arc<Part>>),
     Stage(usize),
@@ -34,6 +36,9 @@ impl RowChange {
     pub fn apply(&self, rows: &mut Rows) {
         match self {
             Self::Bind(key, binding) => rows.bindings.push((key.clone(), binding.clone())),
+            Self::UnionParents(partition, index, binding) => {
+                rows.bindings.parents.push_back((partition.clone(), *index, binding.clone()));
+            }
             Self::Whole(key) => rows.whole = key.clone(),
             Self::Part(part) => rows.part = part.clone(),
             Self::Stage(stage) => rows.stage = Some(*stage),
@@ -71,6 +76,7 @@ impl std::hash::Hash for RowChange {
                     Binding::Product { fact } => fact.hash(state),
                 }
             }
+            Self::UnionParents(partition, index, _) => (partition, index).hash(state),
             Self::Whole(key) => key.hash(state),
             Self::Part(Some(part)) => {
                 part.population.hash(state);
@@ -150,11 +156,17 @@ impl StageInput {
         formula: &crate::storage::CellFormula,
         fetch: impl crate::storage::ReadCells,
     ) -> std::result::Result<Self, crate::CoreError> {
-        let groups = crate::semantic_plan::values::Source::Group {
-            input: Box::new(input.clone()),
-            group_key: key.cloned(),
-        };
-        Ok(Self::Group(crate::semantic_plan::values::population_key(&groups, formula, fetch)?))
+        let input = crate::semantic_plan::source::resolve(input, formula, fetch)?;
+        Self::group_recipe(&input, key)
+    }
+
+    pub fn group_recipe(
+        input: &crate::semantic_plan::source::ResolvedSource,
+        key: Option<&crate::semantic_plan::Expr>,
+    ) -> std::result::Result<Self, crate::CoreError> {
+        use crate::semantic_plan::source::{Kind, ResolvedSource};
+        let group = ResolvedSource::new(Kind::Group { input: input.clone(), key: key.cloned() })?;
+        Ok(Self::Group(group.address().to_owned()))
     }
 
     /// All facts of `population` read in the context of `formula`.
@@ -467,7 +479,11 @@ impl Rows {
     }
 
     pub fn binding(&self, key: &str) -> Option<&Binding> {
-        self.bindings.by_name.get(key)
+        self.bindings.by_name.get(key).or_else(|| {
+            self.bindings.parents.iter().rev().find_map(|(partition, index, binding)| {
+                partition.included_parent(*index, key).then_some(binding)
+            })
+        })
     }
 
     /// The alias of rows of the select itself (not found by a lookup).
@@ -535,13 +551,38 @@ impl Scope {
     }
 }
 
+/// Physical reads are independent of how many logical aliases name
+/// them. Keep first-occurrence order for distinct records and reads.
+#[derive(Clone, Default, PartialEq)]
+struct PhysicalBindings {
+    raw: bool,
+    recovered: Arc<Vec<RecoveredBinding>>,
+}
+
+impl PhysicalBindings {
+    fn include(&mut self, binding: &Binding) {
+        match binding {
+            Binding::Read { .. } => self.raw = true,
+            Binding::Recovered(read) if !self.recovered.iter().any(|known| {
+                known.read == read.read && (Arc::ptr_eq(&known.record, &read.record) || known.record == read.record)
+            }) => {
+                Arc::make_mut(&mut self.recovered).push(read.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Ordered bindings of derived rows share their unchanged prefixes. A filter
 /// adds one population; cloning the whole Vec at every derived Rows made a
 /// chain quadratic even when no SQL expression was duplicated.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Bindings {
     by_name: im::OrdMap<String, Binding>,
+    physical: PhysicalBindings,
     order: im::Vector<String>,
+    // Parent aliases are bindings, even after branch assumptions are cleared.
+    parents: im::Vector<(Partition, usize, Binding)>,
 }
 impl Bindings {
     pub fn push(&mut self, (key, value): (String, Binding)) {
@@ -549,9 +590,22 @@ impl Bindings {
             if let Some(position) = self.order.iter().position(|name| name == &key) {
                 self.order.remove(position);
             }
+            // Replacing a key also moves its read after the other keys.
+            let mut retained = PhysicalBindings::default();
+            for (_, binding) in self.iter() {
+                retained.include(binding);
+            }
+            self.physical = retained;
         }
+        self.physical.include(&value);
         self.order.push_back(key.clone());
         self.by_name.insert(key, value);
+    }
+    pub fn has_raw_read(&self) -> bool {
+        self.physical.raw
+    }
+    pub fn recovered(&self) -> Arc<Vec<RecoveredBinding>> {
+        self.physical.recovered.clone()
     }
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Binding)> {
         self.order
@@ -572,6 +626,30 @@ impl FromIterator<(String, Binding)> for Bindings {
 #[cfg(test)]
 mod binding_tests {
     use super::*;
+
+    #[test]
+    fn stored_union_leaf_binds_every_enclosing_unstored_union() -> Result<(), crate::CoreError> {
+        use crate::semantic_plan::source::{Kind, ResolvedSource};
+        let [a, b, c, d] = ["a","b","c","d"].map(|name| ResolvedSource::new(Kind::Read(name.into())).unwrap());
+        let ab = ResolvedSource::union_of([&a, &b].into_iter())?;
+        let abc = ResolvedSource::union_of([&ab, &c].into_iter())?;
+        let parts = Partition::with_parents(
+            [&ab, &c, &d].into_iter(), true,
+            vec![(abc.address().to_owned(), 0..2)],
+        )?;
+        let stored = Binding::Recovered(RecoveredBinding {
+            record: super::super::materializations::Record::fixture(),
+            read: HeldRead::Enumerating(0),
+        });
+        let mut rows = Rows::new(RelationRef::Cte("ab".into()), "q", vec![(ab.address().to_owned(), stored.clone())]);
+        RowChange::UnionParents(parts.clone(), 0, stored.clone()).apply(&mut rows);
+        RowChange::Part(None).apply(&mut rows);
+        assert!(rows.binding(abc.address()) == Some(&stored));
+        assert!(rows.binding(a.address()).is_none());
+        assert!(!parts.excludes(1, abc.address()));
+        assert!(parts.excludes(2, abc.address()));
+        Ok(())
+    }
 
     #[test]
     fn joined_bindings_keep_the_physical_read_even_when_fields_match() {
@@ -609,6 +687,8 @@ mod binding_tests {
             "cloning rows must not clone every binding"
         );
         assert!(original.order.ptr_eq(&derived.order));
+        assert_eq!(original.recovered().len(), 1);
+        assert!(Arc::ptr_eq(&original.recovered(), &derived.recovered()));
         derived.push((
             "p0".into(),
             Binding::Read {
@@ -626,5 +706,15 @@ mod binding_tests {
         assert_eq!(derived.iter().count(), 500);
         assert_eq!(derived.iter().last().unwrap().0, "p0");
         assert_eq!(original.iter().next().unwrap().0, "p0");
+        assert!(derived.has_raw_read());
+        assert!(!original.has_raw_read());
+        let enumerator = Binding::Recovered(RecoveredBinding {
+            record: record.clone(), read: HeldRead::Enumerating(0),
+        });
+        derived.push(("p0".into(), enumerator));
+        assert!(!derived.has_raw_read());
+        assert_eq!(derived.recovered().len(), 2);
+        assert!(derived.recovered()[0].read == HeldRead::Joined(0));
+        assert!(derived.recovered()[1].read == HeldRead::Enumerating(0));
     }
 }

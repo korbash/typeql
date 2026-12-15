@@ -72,6 +72,8 @@ pub struct SymbolicView {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct SymbolicDeclaration {
     pub binding: BindingView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
     pub definition: Option<DeclarationLocation>,
     pub description: Option<String>,
 }

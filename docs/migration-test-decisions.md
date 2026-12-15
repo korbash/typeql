@@ -1,5 +1,9 @@
 # Матрица решений по тестам миграции
 
+Исторический журнал. Имена модулей, способы вызова Lua и устройство хранилища
+относятся к соответствующим этапам миграции. Текущий путь от исходника до
+опубликованной ревизии описан в [обзоре границы Lua и Rust](lua-rust-boundary.md).
+
 Инвентаризация после базы `be29a851c5b32af1f5bb88e308023e760dddb229`.
 Дополняет [план §4.1](migration-plan.md#41-старые-тесты-удалить-или-переписать).
 Это classification/inventory, **не полный semantic audit**. «Оставить» означает
@@ -3633,9 +3637,9 @@ operation/method: ушли `subtype`, `contains_literal`, `accessible`
 сопоставляет переданные Lua/JSON и JSON-файлы в Rust; удалены SDK-модуль
 `typeql.conformance` и wire `conformance:{primitive_type,compare}`.
 Схема описывает существующий физический контракт. Для частично применимой
-метрики сохранённый [`lookup-read`](../core/src/semantic_plan/saved/declarations.rs)
-хранит Cell объявления, и [реализация физического столбца](../core/src/semantic_plan/saved/implementation.rs)
-читает его результат.
+метрики сохранённый `lookup-read` в прежнем `core/src/semantic_plan/saved/declarations.rs`
+хранил Cell объявления. Реализация физического столбца в
+`core/src/semantic_plan/saved/implementation.rs` читала его результат.
 Например, допускающая null проекция `User.bot_only` с ненулевой декларацией
 на `Bot` всё ещё имеет исходный тип объявления в контракте физического
 столбца. Уточнение этого контракта вместе с SQL остаётся отдельной задачей.

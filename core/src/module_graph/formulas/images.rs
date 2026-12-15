@@ -205,9 +205,14 @@ impl Graph {
                 Vec::new(),
                 &name,
             )?;
-            fields.push((name, field));
+            fields.push((name.clone(), field));
             self.complete_expression(site, "prepared fields", descriptor(domain, fields))?;
-            self.record_local_dimension(site, construction)?;
+            self.record_descriptor(
+                site,
+                construction,
+                NameKind::PreparedField(name),
+                declaration.anchor,
+            )?;
             Ok(())
         })();
         let descriptor = match result {
@@ -226,6 +231,16 @@ impl Graph {
         site: &ExpressionSite,
         construction: Option<DeclarationLocation>,
     ) -> Result<()> {
+        self.record_descriptor(site, construction, NameKind::Export, None)
+    }
+
+    fn record_descriptor(
+        &self,
+        site: &ExpressionSite,
+        construction: Option<DeclarationLocation>,
+        kind: NameKind,
+        anchor: Option<usize>,
+    ) -> Result<()> {
         let (Some(location), Some(construction)) = (site.location.as_ref(), construction) else {
             return Ok(());
         };
@@ -237,10 +252,29 @@ impl Graph {
         crate::context::with(|c| {
             // Addressed by its saved construction and cell, not by the
             // transport node of one run, so warm and cold builds agree.
+            // Same-line assignments on different locals can produce the same
+            // descriptor. Keep the write token in the Name, outside its Cell.
+            let owner = c.store.name_owner(Some(location))?;
+            let reference = match (&kind, anchor) {
+                (NameKind::PreparedField(_), Some(token)) => {
+                    let path = c.store.canonical_file_path(&location.path);
+                    let constructor = c
+                        .store
+                        .local_constructor_token(&construction)?
+                        .map(|token| token.to_string())
+                        .unwrap_or_default();
+                    let module = &owner.declared_by;
+                    format!(
+                        "field:{}:{module}:{constructor}:{path}:{token}:{cell}",
+                        module.len()
+                    )
+                }
+                _ => format!("{}:{}:{cell}", construction.line, location.line),
+            };
             let key =
                 crate::storage::CellNameKey::Project(crate::storage::ProjectName::LocalDimension {
                     path: c.store.canonical_file_path(&construction.path),
-                    reference: format!("{}:{}:{cell}", construction.line, location.line),
+                    reference,
                 });
             c.store.cell_put_name(
                 &key,
@@ -248,10 +282,11 @@ impl Graph {
                     source: None,
                     cell,
                     metadata: NameMetadata::new(
-                        c.store.name_owner(Some(location))?,
+                        owner,
                         NameProvenance::Export {
-                            kind: NameKind::Export,
+                            kind,
                             publication: Publication {
+                                anchor: anchor.into(),
                                 definition: location.clone(),
                                 doc: PublicationDoc::Undocumented,
                             },

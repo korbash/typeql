@@ -3,6 +3,14 @@ local M={}
 local cli_handles={}
 function M.evaluate(message)
   local N=require('typeql.native')
+  if message.builder and message.operation=='reference_stats' then
+    require('typeql.runtime.definitions').begin_request()
+    return {ok=true,result=require('typeql.runtime.definitions').reference_stats()}
+  end
+  if message.builder and message.operation=='forget_module' then
+    require('typeql.runtime.definitions').finish_module(message.request.name,false)
+    return {ok=true,result=true}
+  end
   if message.operation=='cli' then
     local packet=message.request;local token=assert(packet.client,'missing CLI transport')
     if packet.close then
@@ -37,6 +45,8 @@ function M.evaluate(message)
     or {ok=false,error=N.diagnostic_text(tostring(result)),cause=N.diagnostic_text(N.error_cause(result)),code=N.error_code(result)}
   response.deferred=deferred
   response.module_failure=module_failure
+  require('typeql.runtime.declarations').finish_unit()
+  require('typeql.namespaces').begin_request()
   require('typeql.runtime.definitions').end_request()
   return response
 end

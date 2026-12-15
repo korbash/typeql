@@ -37,7 +37,7 @@ impl CoreContext {
                 if self.command.get() {
                     return Err("nested semantic command".into());
                 }
-                self.store.reset_request();
+                self.store.reset_stats();
                 self.failure.borrow_mut().take();
 
                 self.store.start_command()?;
@@ -55,6 +55,9 @@ impl CoreContext {
     }
     pub(crate) fn commit<T>(&self, inspect: impl FnOnce() -> T) -> Result<T, crate::CoreError> {
         self.prepare_commit()?;
+        // Direct embedders can submit declarations without the saved Lua
+        // scheduler. Their last chance to inspect addresses is before commit.
+        self.module_graph.borrow_mut().finish_transport();
         self.store.saved_names_end();
         let inspection = self.store.commit_with(inspect)?;
         self.command.set(false);
@@ -114,6 +117,16 @@ pub(crate) fn enter<T>(context: Rc<CoreContext>, f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(CURRENT.with(|c| c.replace(Some(context))));
     f()
+}
+
+/// Detect both an implicit lookup and a nested Engine::with during a read.
+/// Unit tests normally have a fallback session, unlike production clients.
+#[cfg(test)]
+pub(crate) fn without_session<T>(read: impl FnOnce() -> T) -> T {
+    CURRENT.with(|slot| {
+        let _blocked = slot.borrow_mut();
+        read()
+    })
 }
 
 #[cfg(test)]

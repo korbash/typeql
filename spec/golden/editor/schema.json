@@ -8722,7 +8722,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**TypeQL**\n\n    User.name\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10221,7 +10221,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**TypeQL**\n\n    \"Automated agent\"\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10247,7 +10247,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10257,7 +10257,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10278,7 +10278,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10299,7 +10299,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10320,7 +10320,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10341,7 +10341,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10777,7 +10777,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**TypeQL**\n\n    core.User:with_namespace(core).name:upper()\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10803,7 +10803,7 @@
             "detail": "String · full · bots.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+              "value": "\n\n**Binding:** [`bots.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
             },
             "kind": 5,
             "label": "name",
@@ -10813,7 +10813,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10834,7 +10834,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10855,7 +10855,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10876,7 +10876,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10897,7 +10897,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10918,7 +10918,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10939,7 +10939,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10960,7 +10960,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -10981,7 +10981,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -11002,7 +11002,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -11023,7 +11023,7 @@
             "detail": "String · full · bots.upper_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
+              "value": "\n\n**Binding:** [`bots.upper_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L18)"
             },
             "kind": 5,
             "label": "upper_name",
@@ -11459,7 +11459,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11485,7 +11485,7 @@
             "detail": "Bool | Null · full · core.confirmed",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)"
+              "value": "\n\n**Binding:** [`core.confirmed`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L14)"
             },
             "kind": 5,
             "label": "confirmed",
@@ -11495,7 +11495,7 @@
             "detail": "String · full · core.display_name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)"
+              "value": "\n\n**Binding:** [`core.display_name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L15)"
             },
             "kind": 5,
             "label": "display_name",
@@ -11505,7 +11505,7 @@
             "detail": "Null | String · full · core.email",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11)"
+              "value": "\n\n**Binding:** [`core.email`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L11)"
             },
             "kind": 5,
             "label": "email",
@@ -11515,7 +11515,7 @@
             "detail": "Number · full · core.id",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9)"
+              "value": "\n\n**Binding:** [`core.id`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L9)"
             },
             "kind": 5,
             "label": "id",
@@ -11525,7 +11525,7 @@
             "detail": "String · full · core.kind",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13)"
+              "value": "\n\n**Binding:** [`core.kind`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L13)"
             },
             "kind": 5,
             "label": "kind",
@@ -11535,7 +11535,7 @@
             "detail": "String · full · core.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
+              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
             },
             "kind": 5,
             "label": "name",
@@ -11545,7 +11545,7 @@
             "detail": "Day | Null · full · core.registration_date",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12)"
+              "value": "\n\n**Binding:** [`core.registration_date`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L12)"
             },
             "kind": 5,
             "label": "registration_date",
@@ -11566,7 +11566,7 @@
             "detail": "String · full · core.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
+              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
             },
             "kind": 5,
             "label": "name",
@@ -11587,7 +11587,7 @@
             "detail": "String · full · core.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
+              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
             },
             "kind": 5,
             "label": "name",
@@ -11608,7 +11608,7 @@
             "detail": "String · full · core.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
+              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
             },
             "kind": 5,
             "label": "name",
@@ -11629,7 +11629,7 @@
             "detail": "String · full · core.name",
             "documentation": {
               "kind": "markdown",
-              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/schema.lua`](file://$SDK_ROOT/examples/dimensions/schema.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
+              "value": "\n\n**Binding:** [`core.name`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/schema.lua#L10)"
             },
             "kind": 5,
             "label": "name",

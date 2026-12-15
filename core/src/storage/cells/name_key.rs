@@ -115,6 +115,17 @@ pub enum ProjectName {
         module: String,
         key: Box<NameKey>,
     },
+    /// A navigation root for a built dot read. Several calls can execute the
+    /// same source token under one owner and produce different cells.
+    MemberRead {
+        module: String,
+        path: String,
+        field: usize,
+        cell: CellId,
+        /// None records a non-member execution of this token. An empty path
+        /// points directly at the read. A case owns paths into its arms.
+        member_path: Option<MemberPath>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -151,11 +162,25 @@ pub enum NameKey {
         namespace: NameNamespace,
         name: Option<String>,
     },
+    /// Root of one view check. Repeating an identical view shares its cell
+    /// but keeps each creation site. Never an input to a formula.
+    ViewValidation {
+        module: String,
+        call: Option<String>,
+        occurrence: u64,
+    },
     Project(ProjectName),
     /// Selector of the objects and includes of a namespace without its metrics:
     /// a read of one metric name loads only that family besides them.
     NamespaceIncludes {
         namespace: NameNamespace,
+    },
+    /// Keep an unused local check live for recomputation. Different sites
+    /// can own the same structural check, and one site can run in a factory.
+    LocalValidation {
+        module: String,
+        site: DeclarationLocation,
+        check: CellId,
     },
 }
 
@@ -358,7 +383,7 @@ impl NameKey {
     pub(super) fn storage_key(&self) -> Result<Vec<u8>> {
         let mut key = self.ordered_prefix();
         let offset = key.len() as u64;
-        key.extend(canonical_key(self)?);
+        key.extend(encode(self)?);
         key.extend(offset.to_be_bytes());
         Ok(key)
     }
@@ -396,12 +421,14 @@ impl std::fmt::Display for NameKey {
             Self::FileScope(path) => write!(f, "tq.use scope of {path}"),
             Self::QualifiedScope => write!(f, "qualified namespace view"),
             Self::Diagnostic { module, .. } => write!(f, "diagnostic of module {module}"),
+            Self::LocalValidation { module, .. } => write!(f, "local check in {module}"),
             Self::MetricValidation {
                 namespace, name, ..
             } => match name {
                 Some(name) => write!(f, "validation of {namespace}.{name}"),
                 None => write!(f, "validation of namespace {namespace}"),
             },
+            Self::ViewValidation { module, .. } => write!(f, "namespace view check in {module}"),
             Self::Project(name) => match name {
                 ProjectName::Binding(binding) | ProjectName::Recovery { binding, .. } => {
                     write!(f, "binding {binding}")
@@ -425,6 +452,7 @@ impl std::fmt::Display for NameKey {
                 ProjectName::ModuleReturn(module) => write!(f, "return value of module {module}"),
                 ProjectName::CallOutput { call, name } => write!(f, "output {name} of call {call}"),
                 ProjectName::LocalDimension { path, .. } => write!(f, "local dimension in {path}"),
+                ProjectName::MemberRead { path, .. } => write!(f, "member read in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
                 ProjectName::Parked { module, key } => {

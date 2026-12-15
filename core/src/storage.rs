@@ -1,7 +1,7 @@
 //! Canonical graph tables and transactional execution inputs.
 pub use crate::lua_boundary::DeclarationLocation;
 use redb::{Database, MultimapTableDefinition, ReadableDatabase, TableDefinition};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
@@ -21,12 +21,21 @@ pub(crate) use cells::manifest::Manifest;
 pub(crate) use cells::operation as cell_operation;
 pub(crate) use cells::{
     Cell as GraphCell, CellGraph, CellOverlay, Formula as CellFormula, LocalCells, ReadCells, RevisionIndex,
-    Wave as CellWave, CURRENT_CELLS,
+    Wave as CellWave,
 };
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
 pub use cells::{Name as CellName, User as CellUser};
+
+/// Input slots leading from a case to one source read. The last row is
+/// the root. Each (slot, next) points to a lower one-based row, or zero
+/// at the read itself. Shared suffixes are stored once. No cell IDs here.
+pub type MemberPath = Vec<Vec<(usize, usize)>>;
+
 mod modules;
+pub(crate) use modules::ReturnedView;
 pub use modules::{ModulePath, ModulePlan, ModuleStep};
+mod name_reader;
+pub(crate) use name_reader::NameReader;
 mod name_metadata;
 pub use name_metadata::{CellDiagnostic, NameMetadata};
 pub(crate) use name_metadata::{
@@ -34,6 +43,9 @@ pub(crate) use name_metadata::{
     NameProvenance, Publication, PublicationDoc, RelatedLocation,
 };
 mod ordered;
+mod selected_member;
+mod record;
+use record::{decode, encode};
 mod source;
 mod staging;
 #[cfg(test)]
@@ -78,21 +90,45 @@ macro_rules! read {
 }
 pub(super) use read;
 
+/// One saved file and the optional view from the same published revision.
+pub(crate) struct SavedDocument {
+    pub(crate) path: String,
+    pub(crate) source: SavedSource,
+    pub(crate) returned: Option<ReturnedView>,
+}
+
 impl Store {
-    pub(crate) fn saved_source(&self, path: &str) -> Result<SavedSource> {
-        let file = self
-            .source_record(path)?
-            .ok_or("saved source is not recorded")?;
-        let model = self
-            .module_inventory()?
-            .iter()
-            .any(|module| module.path == path);
-        Ok(SavedSource {
+    /// Document diagnostics need both the source and its optional return.
+    /// Read them together so checking the document never reloads the module.
+    pub(crate) fn saved_source(&self, path: &str) -> Result<Option<SavedDocument>> {
+        let module = self.module_for_file(path)?;
+        let path = module.as_ref().map_or(path, |row| row.path.as_str());
+        let Some(file) = self.source_record(path)? else {
+            return Ok(None);
+        };
+        let source = SavedSource {
             source_hash: file.active_hash,
             syntax: file.syntax,
-            model,
+            model: module.is_some(),
             revision: self.saved_revision()?,
-        })
+        };
+        // Diagnostic sites use the module's spelling. The files table uses
+        // std::path::absolute, which can change separators on Windows.
+        let diagnostic_path = if source.model {
+            path.to_owned()
+        } else {
+            file.path
+        };
+        let returned = if file.disk_hash.is_some() && source.syntax.is_empty() {
+            module.and_then(|row| row.returned_view(file.source))
+        } else {
+            None
+        };
+        Ok(Some(SavedDocument {
+            path: diagnostic_path,
+            source,
+            returned,
+        }))
     }
 
     pub(crate) fn read_revision(&self) -> u64 {
@@ -109,9 +145,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 79; // Index the owner of first-ingestion history for each fact root.
+const SCHEMA_VERSION: u32 = 80; // Compact redb records and numbered fields independent of semantic IDs.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 59; // Infer conditional source properties under predicates.
+pub(crate) const SEMANTICS_VERSION: u32 = 60; // Resolve saved member reads and validate local dimension parents structurally.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -140,30 +176,31 @@ struct FileRecord {
     locations_source: Option<String>,
     syntax: Vec<typeql_protocol::lua::SyntaxError>,
 }
-fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
-    rmp_serde::to_vec_named(value)
-        .map_err(|e| crate::CoreError::Storage(format!("storage encode: {e}")))
-}
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    rmp_serde::from_slice(bytes)
-        .map_err(|e| crate::CoreError::Storage(format!("storage decode: {e}")))
-}
 fn sdk_input_hash(snapshot: &crate::inputs::Snapshot) -> String {
     let mut entries = std::collections::BTreeMap::new();
     if let Some(library) = &snapshot.library {
-        let root = library.join("lua/typeql");
+        let lua = library.join("lua");
         for (path, file) in &snapshot.files {
-            if let Ok(relative) = path.strip_prefix(&root) {
-                entries.insert(
-                    relative.to_string_lossy().into_owned(),
-                    file.semantic_hash.as_ref().or(file.hash.as_ref()).cloned(),
-                );
+            let Ok(relative) = path.strip_prefix(&lua) else {
+                continue;
+            };
+            if !crate::inputs::sdk_path(relative) {
+                continue;
             }
+            // Keep the existing keys below typeql/. The empty key is reserved
+            // for the optional sibling typeql.lua and cannot name a nested file.
+            let hash = file.semantic_hash.as_ref().or(file.hash.as_ref());
+            let key = match relative.strip_prefix("typeql") {
+                Ok(name) if !name.as_os_str().is_empty() => name,
+                Err(_) if hash.is_some() => Path::new(""),
+                _ => continue,
+            };
+            entries.insert(key.to_string_lossy().into_owned(), hash.cloned());
         }
     }
     format!(
         "{:x}",
-        Sha256::digest(encode(&entries).expect("SDK input hash"))
+        Sha256::digest(crate::canonical::key(&entries).expect("SDK input hash"))
     )
 }
 fn codec_hash() -> String {
@@ -172,10 +209,6 @@ fn codec_hash() -> String {
         env!("TYPEQL_STORAGE_FORMAT_HASH")
     )
 }
-/// Canonical inputs use typed fields, ordered tuples and BTreeMap collections.
-pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
-    encode(value)
-}
 
 #[derive(Default)]
 struct NameRevisions {
@@ -183,39 +216,113 @@ struct NameRevisions {
     watched: BTreeMap<CellNameKey, u64>,
 }
 
-pub(crate) struct Store {
-    graph: RefCell<CellGraph>,
-    graph_at_begin: RefCell<Option<(CellGraph, RevisionIndex)>>,
-    revision_index: RefCell<RevisionIndex>,
+/// The file root determines which scope keys address these names. Keep it
+/// with the same graph and index for publication, rollback and recovery.
+/// Clones share persistent im nodes and never walk or decode the graph.
+#[derive(Clone)]
+struct RevisionRoots {
+    cells: CellGraph,
+    index: RevisionIndex,
+    configuration: Option<(String, String)>,
+}
+
+/// The SDK artifacts and their accepted digests are one writer input.
+/// A command retains the previous inventory without copying its file map.
+#[derive(Clone, Default)]
+struct WriterInputs {
+    explicit: Option<crate::EngineInputs>,
+    snapshot: Option<Rc<crate::inputs::Snapshot>>,
+}
+
+struct CommandStart {
+    roots: RevisionRoots,
+    inputs: WriterInputs,
+}
+
+#[derive(Clone)]
+pub(crate) struct PublishedRevision {
+    roots: RevisionRoots,
+    database: std::sync::Arc<Database>,
+    snapshot: std::sync::Arc<redb::ReadTransaction>,
+    token: std::sync::Arc<()>,
+}
+
+impl PublishedRevision {
+    pub(crate) fn live_cell_count(&self) -> usize {
+        self.roots.cells.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn weak_snapshot(&self) -> std::sync::Weak<redb::ReadTransaction> {
+        std::sync::Arc::downgrade(&self.snapshot)
+    }
+}
+
+/// A writer has exactly one wave. A reader never allocates a wave or sees
+/// pending declarations, call frames or garbage candidates.
+#[derive(Default)]
+struct RebuildContext {
+    saved: std::cell::Cell<bool>,
     name_revisions: RefCell<NameRevisions>,
-    plan_reads: RefCell<Option<cells::manifest::Reads>>,
     name_draft: RefCell<Option<cells::NameDraft>>,
-    // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
     saved_name_owner: RefCell<Option<(String, bool)>>,
-    // Files of the modules the builder executes in this wave, by module name.
-    module_files: RefCell<std::collections::BTreeMap<String, String>>,
+    module_files: RefCell<BTreeMap<String, String>>,
     call_frames: RefCell<Vec<calls::Frame>>,
-    pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
+    completed_pending: RefCell<BTreeMap<String, Option<String>>>,
+    command_inputs: RefCell<HashSet<String>>,
+    module_inputs: RefCell<BTreeMap<String, modules::CodeInputs>>,
+    module_wave: RefCell<Option<modules::Wave>>,
+    loaded_sources: RefCell<std::collections::HashMap<String, String>>,
+    file_cache: RefCell<HashSet<String>>,
+    input_conflict: std::cell::Cell<bool>,
+    conflict_reason: RefCell<Option<String>>,
+}
+
+impl RebuildContext {
+    fn finish(&self) {
+        let mut revisions = self.name_revisions.borrow_mut();
+        revisions.epoch = revisions.epoch.wrapping_add(1);
+        revisions.watched.clear();
+        self.saved.set(false);
+        self.name_draft.take();
+        self.cell_garbage.take();
+        self.saved_name_owner.take();
+        self.module_files.take();
+        self.call_frames.take();
+        self.completed_pending.take();
+        self.command_inputs.take();
+        self.module_inputs.take();
+        self.module_wave.take();
+        self.loaded_sources.take();
+        self.file_cache.take();
+        self.input_conflict.set(false);
+        self.conflict_reason.take();
+    }
+}
+
+enum Access {
+    Writer(Box<RebuildContext>),
+    Published {
+        token: std::sync::Arc<()>,
+        reads: RefCell<Option<cells::manifest::Reads>>,
+    },
+}
+
+pub(crate) struct Store {
+    graph: RefCell<CellGraph>,
+    command_start: RefCell<Option<CommandStart>>,
+    revision_index: RefCell<RevisionIndex>,
+    access: Access,
+    inputs: RefCell<WriterInputs>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
-    read_only: bool,
-    /// Request-local maximum lag in seconds, set only on compile readers.
-    pub(crate) query_max_lag: Option<u64>,
-    pub(crate) query_cost: Option<crate::statistics::PlanningOptions>,
-    pub(crate) plans: std::sync::Arc<crate::sql::planner::Plans>,
-    pub(crate) publication: Option<std::sync::Arc<()>>,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
-    pub(crate) saved_rebuild: std::cell::Cell<bool>,
-    completed_pending: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     configuration: RefCell<Option<(String, String)>>,
-    input_snapshot: RefCell<Option<crate::inputs::Snapshot>>,
     transaction: RefCell<Option<WriteTransaction>>,
     read_transaction: RefCell<Option<ReadTransaction>>,
     project: RefCell<Option<Project>>,
     commits: std::cell::Cell<u64>,
     commit_ns: std::cell::Cell<u64>,
-    input_conflict: std::cell::Cell<bool>,
-    conflict_reason: RefCell<Option<String>>,
     changed: std::cell::Cell<bool>,
     row_writes: std::cell::Cell<u64>,
     cell_creations: std::cell::Cell<u64>,
@@ -223,14 +330,8 @@ pub(crate) struct Store {
     committed_tables: RefCell<std::collections::BTreeMap<String, u64>>,
     cell_deletions: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
-    command_inputs: RefCell<HashSet<String>>,
-    module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
-    module_wave: RefCell<Option<modules::Wave>>,
-    loaded_sources: RefCell<std::collections::HashMap<String, String>>,
-    file_cache: RefCell<HashSet<String>>,
     source_analysis: RefCell<std::collections::HashMap<String, std::sync::Arc<source::Analysis>>>,
-    position_cache:
-        RefCell<std::collections::HashMap<String, Option<std::sync::Arc<source::PositionMap>>>>,
+    position_cache: RefCell<source::PositionCache>,
     write_transactions: std::cell::Cell<u64>,
 }
 impl Drop for Store {
@@ -241,22 +342,36 @@ impl Drop for Store {
     }
 }
 impl Store {
-    pub(crate) fn reset_request(&self) {
-        {
-            let mut revisions = self.name_revisions.borrow_mut();
-            revisions.epoch = revisions.epoch.wrapping_add(1);
-            revisions.watched.clear();
+    fn rebuilding(&self) -> Option<&RebuildContext> {
+        match &self.access {
+            Access::Writer(wave) => Some(wave),
+            Access::Published { .. } => None,
         }
-        self.name_draft.borrow_mut().take();
-        self.cell_garbage.borrow_mut().clear();
-        self.call_frames.borrow_mut().clear();
-        self.command_inputs.borrow_mut().clear();
-        self.module_inputs.borrow_mut().clear();
-        self.module_wave.borrow_mut().take();
-        self.loaded_sources.borrow_mut().clear();
-        self.file_cache.borrow_mut().clear();
-        self.position_cache.borrow_mut().clear();
-        self.source_analysis.borrow_mut().clear();
+    }
+
+    fn writer(&self) -> Result<&RebuildContext> {
+        self.rebuilding()
+            .ok_or_else(|| "published model is read-only".into())
+    }
+
+    pub(crate) fn saved_rebuild(&self, active: bool) {
+        if let Some(wave) = self.rebuilding() {
+            wave.saved.set(active);
+        }
+    }
+
+    fn is_saved_rebuild(&self) -> bool {
+        self.rebuilding().is_some_and(|wave| wave.saved.get())
+    }
+
+    fn finish_wave(&self) -> Result<()> {
+        self.writer()?.finish();
+        self.position_cache.take();
+        self.source_analysis.take();
+        Ok(())
+    }
+
+    pub(crate) fn reset_stats(&self) {
         self.row_writes.set(0);
         self.cell_creations.set(0);
         self.committed_writes.set(0);
@@ -304,7 +419,7 @@ impl Store {
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
     fn new_owner(database: Database) -> Result<Rc<Self>> {
-        let store = Self::state(std::sync::Arc::new(database), None, None, None);
+        let store = Self::state(std::sync::Arc::new(database), None);
         store.begin()?;
         store.initialize_schema()?;
         store.load_cells()?;
@@ -313,7 +428,7 @@ impl Store {
         store.remember_revision();
         Ok(store)
     }
-    pub(crate) fn published(&self) -> Result<crate::PublishedModel> {
+    pub(crate) fn published(&self) -> Result<PublishedRevision> {
         let database = self
             .database
             .borrow()
@@ -324,102 +439,62 @@ impl Store {
             Some(ReadTransaction(transaction)) => transaction.clone(),
             None => std::sync::Arc::new(database.begin_read().map_err(storage_error)?),
         };
-        Ok(crate::PublishedModel {
+        Ok(PublishedRevision {
             database,
-            cells: self
-                .graph_at_begin
-                .borrow()
-                .as_ref()
-                .map_or_else(|| self.graph.borrow().clone(), |(cells, _)| cells.clone()),
-            index: self.graph_at_begin.borrow().as_ref().map_or_else(
-                || self.revision_index.borrow().clone(),
-                |(_, index)| index.clone(),
-            ),
+            roots: self.committed_roots(),
             snapshot,
-            plans: self.plans.clone(),
-            publication: Default::default(),
-            statistics: Default::default(),
-            configuration: self.configuration.borrow().clone(),
+            token: Default::default(),
         })
     }
-    pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        Self::reader_with_lag(model, None)
-    }
-    pub(crate) fn reader_with_lag(
-        model: &crate::PublishedModel,
-        query_max_lag: Option<u64>,
-    ) -> Result<Rc<Self>> {
-        Self::reader_with_cost(model, query_max_lag, None)
-    }
-    pub(crate) fn reader_with_cost(
-        model: &crate::PublishedModel,
-        query_max_lag: Option<u64>,
-        query_cost: Option<crate::statistics::PlanningOptions>,
-    ) -> Result<Rc<Self>> {
-        let store = Self::state(model.database.clone(), Some(model), query_max_lag, query_cost);
-        *store.configuration.borrow_mut() = model.configuration.clone();
+    pub(crate) fn reader(model: &PublishedRevision) -> Result<Rc<Self>> {
+        let store = Self::state(model.database.clone(), Some(model));
         *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
-        *store.graph.borrow_mut() = model.cells.clone();
-        *store.revision_index.borrow_mut() = model.index.clone();
+        store.restore_roots(model.roots.clone());
         store.ensure_project()?;
         Ok(store)
     }
     pub(crate) fn recover(&self) -> Result<Rc<Self>> {
+        self.writer()?;
         let database = self
             .database
             .borrow()
             .as_ref()
             .ok_or("database closed")?
             .clone();
-        let store = Self::state(database, None, None, None);
-        if let Some((graph, index)) = self.graph_at_begin.borrow().as_ref() {
-            *store.graph.borrow_mut() = graph.clone();
-            *store.revision_index.borrow_mut() = index.clone();
-        } else {
-            *store.graph.borrow_mut() = self.graph.borrow().clone();
-            *store.revision_index.borrow_mut() = self.revision_index.borrow().clone();
-        }
-        *store.configuration.borrow_mut() = self.configuration.borrow().clone();
-        *store.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
-        *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
+        let store = Self::state(database, None);
+        store.restore_roots(self.committed_roots());
+        *store.inputs.borrow_mut() = self
+            .command_start
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.inputs.borrow().clone(), |start| start.inputs.clone());
         Ok(store)
     }
     fn state(
         database: std::sync::Arc<Database>,
-        reader: Option<&crate::PublishedModel>,
-        query_max_lag: Option<u64>,
-        query_cost: Option<crate::statistics::PlanningOptions>,
+        reader: Option<&PublishedRevision>,
     ) -> Rc<Self> {
-        let store = Rc::new(Self {
+        let access = match reader {
+            Some(model) => Access::Published {
+                token: model.token.clone(),
+                reads: Default::default(),
+            },
+            None => Access::Writer(Default::default()),
+        };
+        Rc::new(Self {
             graph: Default::default(),
-            graph_at_begin: Default::default(),
+            command_start: Default::default(),
             revision_index: Default::default(),
-            name_revisions: Default::default(),
-            plan_reads: Default::default(),
-            name_draft: Default::default(),
-            cell_garbage: Default::default(),
-            saved_name_owner: Default::default(),
-            module_files: Default::default(),
-            call_frames: Default::default(),
-            explicit_inputs: RefCell::new(None),
+            access,
+            inputs: Default::default(),
             database: RefCell::new(Some(database)),
-            read_only: reader.is_some(),
-            query_max_lag,
-            query_cost,
-            plans: reader.map(|model| model.plans.clone()).unwrap_or_default(),
-            publication: reader.map(|model| model.publication.clone()),
             cache_epoch: Default::default(),
-            saved_rebuild: Default::default(),
-            completed_pending: Default::default(),
             configuration: RefCell::new(None),
-            input_snapshot: RefCell::new(None),
             transaction: RefCell::new(None),
             read_transaction: RefCell::new(None),
             project: RefCell::new(None),
             commits: Default::default(),
             commit_ns: Default::default(),
-            input_conflict: Default::default(),
-            conflict_reason: Default::default(),
             changed: Default::default(),
             row_writes: Default::default(),
             cell_creations: Default::default(),
@@ -427,16 +502,10 @@ impl Store {
             committed_tables: Default::default(),
             cell_deletions: Default::default(),
             row_write_bytes: Default::default(),
-            command_inputs: Default::default(),
-            module_inputs: Default::default(),
-            module_wave: Default::default(),
-            loaded_sources: Default::default(),
-            file_cache: Default::default(),
             source_analysis: Default::default(),
             position_cache: Default::default(),
             write_transactions: Default::default(),
-        });
-        store
+        })
     }
     fn initialize_schema(&self) -> Result<()> {
         let existing = if let Some(tx) = self.read_transaction.borrow().as_ref() {
@@ -551,7 +620,7 @@ impl Store {
             .commit()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         self.changed.set(false);
-        self.reset_request();
+        self.reset_stats();
         self.begin()?;
         Ok(())
     }
@@ -574,10 +643,31 @@ impl Store {
         crate::interrupt::observe_cells(|trace| {
             trace.before.get_or_insert_with(|| self.graph.borrow().clone());
         });
-        *self.graph_at_begin.borrow_mut() = Some((
-            self.graph.borrow().clone(),
-            self.revision_index.borrow().clone(),
-        ));
+        *self.command_start.borrow_mut() = Some(CommandStart {
+            roots: self.current_roots(),
+            inputs: self.inputs.borrow().clone(),
+        });
+    }
+
+    fn current_roots(&self) -> RevisionRoots {
+        RevisionRoots {
+            cells: self.graph.borrow().clone(),
+            index: self.revision_index.borrow().clone(),
+            configuration: self.configuration.borrow().clone(),
+        }
+    }
+
+    fn committed_roots(&self) -> RevisionRoots {
+        self.command_start
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.current_roots(), |start| start.roots.clone())
+    }
+
+    fn restore_roots(&self, roots: RevisionRoots) {
+        *self.graph.borrow_mut() = roots.cells;
+        *self.revision_index.borrow_mut() = roots.index;
+        *self.configuration.borrow_mut() = roots.configuration;
     }
     fn promote_write(&self) -> Result<()> {
         if self.transaction.borrow().is_some() {
@@ -601,9 +691,30 @@ impl Store {
             .set(self.write_transactions.get() + 1);
         Ok(())
     }
-    pub(crate) fn configure(&self, root: &str, engine: &str) -> Result<()> {
-        self.prepare(root, engine)?;
-        *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
+    pub(crate) fn replace_explicit_inputs(
+        &self,
+        inputs: Option<crate::EngineInputs>,
+    ) -> Option<crate::EngineInputs> {
+        std::mem::replace(&mut self.inputs.borrow_mut().explicit, inputs)
+    }
+
+    pub(crate) fn configure(
+        &self,
+        inputs: crate::EngineInputs,
+        startup: Option<crate::inputs::Snapshot>,
+    ) -> Result<()> {
+        self.writer()?;
+        let root = inputs.root.to_string_lossy().into_owned();
+        let engine = inputs.engine_hash.clone();
+        // A host can handle a failed configure within the current command.
+        // Restore the last accepted pair immediately, even before abort.
+        let previous = self.inputs.borrow().clone();
+        self.replace_explicit_inputs(Some(inputs));
+        if let Err(error) = self.prepare_snapshot(&root, &engine, startup) {
+            *self.inputs.borrow_mut() = previous;
+            return Err(error);
+        }
+        *self.configuration.borrow_mut() = Some((root, engine));
         Ok(())
     }
     /// File scope names use a canonical path relative to this store's project.
@@ -664,20 +775,10 @@ impl Store {
         typeql_protocol::lua::saved_module_name(relative)
     }
     fn artifacts(&self) -> Vec<std::path::PathBuf> {
-        if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+        if let Some(inputs) = self.inputs.borrow().explicit.as_ref() {
             return inputs.artifacts.clone();
         }
         Vec::new()
-    }
-    pub(crate) fn configure_snapshot(
-        &self,
-        root: &str,
-        engine: &str,
-        snapshot: crate::inputs::Snapshot,
-    ) -> Result<()> {
-        self.prepare_snapshot(root, engine, Some(snapshot))?;
-        *self.configuration.borrow_mut() = Some((root.into(), engine.into()));
-        Ok(())
     }
     pub(crate) fn start_command(&self) -> Result<()> {
         if self.transaction.borrow().is_none() && self.read_transaction.borrow().is_none() {
@@ -698,7 +799,8 @@ impl Store {
         if result.is_err() {
             self.abort()?;
         } else {
-            self.graph_at_begin.borrow_mut().take();
+            self.command_start.borrow_mut().take();
+            self.finish_wave()?;
         }
         result
     }
@@ -728,7 +830,7 @@ impl Store {
             })?;
         }
         if let Some(tx) = self.transaction.borrow_mut().as_mut() {
-            tx.complete_pending(self.completed_pending.take());
+            tx.complete_pending(self.writer()?.completed_pending.take());
         }
         let (writes, deletions) = self
             .transaction
@@ -765,7 +867,10 @@ impl Store {
         stats.durable_commit_ns = self.commit_ns.get();
     }
     pub(crate) fn abort_unit_names(&self) {
-        let mut current = self.name_draft.borrow_mut();
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        let mut current = wave.name_draft.borrow_mut();
         if let Some(draft) = current.as_mut().filter(|draft| draft.wave) {
             draft.depth = 1;
         } else {
@@ -773,17 +878,11 @@ impl Store {
         }
     }
     pub(crate) fn abort(&self) -> Result<()> {
-        if let Some((graph, index)) = self.graph_at_begin.borrow_mut().take() {
-            *self.graph.borrow_mut() = graph;
-            *self.revision_index.borrow_mut() = index;
+        if let Some(start) = self.command_start.take() {
+            self.restore_roots(start.roots);
+            *self.inputs.borrow_mut() = start.inputs;
         }
-        self.saved_name_owner.borrow_mut().take();
-        self.name_draft.borrow_mut().take();
-        self.completed_pending.borrow_mut().clear();
-        self.cell_garbage.borrow_mut().clear();
-        self.call_frames.borrow_mut().clear();
-        self.input_conflict.set(false);
-        self.conflict_reason.borrow_mut().take();
+        self.finish_wave()?;
         self.changed.set(false);
         self.project.borrow_mut().take();
         self.read_transaction.borrow_mut().take();
@@ -794,9 +893,7 @@ impl Store {
         Ok(())
     }
     fn write<T>(&self, f: impl FnOnce(&WriteTransaction) -> Result<T>) -> Result<T> {
-        if self.read_only {
-            return Err("published model is read-only".into());
-        }
+        self.writer()?;
         self.promote_write()?;
         let transaction = self.transaction.borrow();
         let transaction = transaction
@@ -882,7 +979,7 @@ impl Store {
         files: &[FileRecord],
         startup: Option<&crate::inputs::Snapshot>,
     ) -> Result<crate::inputs::Snapshot> {
-        let library = if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
+        let library = if let Some(inputs) = self.inputs.borrow().explicit.as_ref() {
             inputs.library.clone()
         } else {
             (!root.is_empty())
@@ -902,7 +999,7 @@ impl Store {
                     .map(|name| Path::new(root).join(name)),
             );
         }
-        let previous = self.input_snapshot.borrow();
+        let previous = self.inputs.borrow();
         // Reuse unchanged digests at every boundary. Unix identity includes
         // inode and ctime as well as size/mtime, so a same-length replacement
         // with restored mtime is still read. Other platforms re-read contents.
@@ -910,37 +1007,33 @@ impl Store {
             Path::new(root),
             library.as_deref(),
             &extra,
-            startup.or(previous.as_ref()),
+            startup.or(previous.snapshot.as_deref()),
             &[],
         )
         .map_err(crate::CoreError::Storage)
     }
     fn current_input(&self, path: &Path) -> Result<crate::inputs::File> {
-        let root = self.input_snapshot.borrow().as_ref().map(|s| s.root.clone());
-        let cached = self
-            .input_snapshot
-            .borrow()
-            .as_ref()
+        let inputs = self.inputs.borrow();
+        let snapshot = inputs.snapshot.as_deref();
+        let root = snapshot.map(|snapshot| snapshot.root.as_path());
+        let cached = snapshot
             .and_then(|s| s.files.get(path))
-            .filter(|f| f.unchanged_in(path, root.as_deref()))
-            .cloned();
+            .filter(|file| file.unchanged_in(path, root));
         if let Some(file) = cached {
-            return Ok(file);
+            return Ok(file.clone());
         }
-        let file = crate::inputs::File::read(path, root.as_deref())?;
-        if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
-            snapshot.files.insert(path.to_owned(), file.clone());
-        }
-        Ok(file)
+        // A new observation must never replace the digest it is checked against.
+        Ok(crate::inputs::File::read(path, root)?)
     }
     pub(crate) fn validate_command_inputs(&self) -> Result<()> {
-        if !self.saved_rebuild.get() {
+        if !self.is_saved_rebuild() {
             self.validate_inputs()?;
         }
-        if self.input_conflict.get() {
+        if self.writer()?.input_conflict.get() {
             return Err(crate::CoreError::InputConflict(format!(
                 "source changed during a semantic command; restart its owner ({})",
-                self.conflict_reason
+                self.writer()?
+                    .conflict_reason
                     .borrow()
                     .as_deref()
                     .unwrap_or("inputs changed")
@@ -952,7 +1045,7 @@ impl Store {
     fn validate_inputs(&self) -> Result<()> {
         self.ensure_project()?;
         let mut file_changed = false;
-        for path in self.command_inputs.borrow().iter() {
+        for path in self.writer()?.command_inputs.borrow().iter() {
             let input: Option<FileRecord> = read!(self, tx, {
                 let table = tx
                     .open_table(FILES)
@@ -969,14 +1062,15 @@ impl Store {
                 != input.semantic_hash.as_ref()
             {
                 file_changed = true;
-                *self.conflict_reason.borrow_mut() = Some(input.path);
+                *self.writer()?.conflict_reason.borrow_mut() = Some(input.path);
             }
         }
         let mut engine_changed = false;
         for path in self.artifacts() {
             let previous = self
-                .input_snapshot
+                .inputs
                 .borrow()
+                .snapshot
                 .as_ref()
                 .and_then(|s| s.files.get(&path))
                 .cloned();
@@ -986,12 +1080,13 @@ impl Store {
         }
         if file_changed || engine_changed {
             if engine_changed {
-                *self.conflict_reason.borrow_mut() = Some("SDK engine changed".into());
+                *self.writer()?.conflict_reason.borrow_mut() = Some("SDK engine changed".into());
             }
-            self.input_conflict.set(true);
+            self.writer()?.input_conflict.set(true);
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(crate) fn prepare(&self, root: &str, engine_hash: &str) -> Result<()> {
         self.prepare_snapshot(root, engine_hash, None)
     }
@@ -1001,6 +1096,7 @@ impl Store {
         engine_hash: &str,
         startup: Option<crate::inputs::Snapshot>,
     ) -> Result<()> {
+        self.writer()?;
         self.ensure_project()?;
         let files = self.input_files()?;
         let snapshot = self.scan_inputs(root, &files, startup.as_ref())?;
@@ -1090,10 +1186,10 @@ impl Store {
                     path.file_name().and_then(|name| name.to_str()),
                     Some("typeql.json" | "typeql.local.json" | "typeql.lock")
                 );
-                let sdk_source = snapshot
-                    .library
-                    .as_ref()
-                    .is_some_and(|library| path.starts_with(library.join("lua/typeql")));
+                let sdk_source = snapshot.library.as_ref().is_some_and(|library| {
+                    path.strip_prefix(library.join("lua"))
+                        .is_ok_and(crate::inputs::sdk_path)
+                });
                 let artifact = self
                     .artifacts()
                     .into_iter()
@@ -1139,10 +1235,10 @@ impl Store {
             current.push(file);
         }
         let sdk_semantics_hash = sdk_input_hash(&snapshot);
-        *self.input_snapshot.borrow_mut() = Some(snapshot);
+        self.inputs.borrow_mut().snapshot = Some(Rc::new(snapshot));
         // Record previously unseen saved inputs in the wave before Lua runs.
         // These are file records, not module roots or lexical publications.
-        if self.saved_rebuild.get() {
+        if self.is_saved_rebuild() {
             for path in self.saved_files()?.pending()?.keys() {
                 if self.source_record(path)?.is_none() {
                     self.file(path)?;
@@ -1202,7 +1298,9 @@ impl Store {
         Ok(())
     }
     fn observe_file(&self, path: &str) {
-        self.command_inputs.borrow_mut().insert(path.into());
+        if let Some(wave) = self.rebuilding() {
+            wave.command_inputs.borrow_mut().insert(path.into());
+        }
     }
     fn lua_source(
         &self,
@@ -1233,12 +1331,10 @@ impl Store {
                 "source changed while loading {path}"
             )))
         };
+        let wave = self.writer()?;
         read().inspect_err(|_| {
-            self.input_conflict.set(true);
-            *self.conflict_reason.borrow_mut() = Some(path.to_owned());
-            if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
-                snapshot.files.remove(Path::new(path));
-            }
+            wave.input_conflict.set(true);
+            *wave.conflict_reason.borrow_mut() = Some(path.to_owned());
         })
     }
     fn file(&self, path: &str) -> Result<()> {
@@ -1246,15 +1342,14 @@ impl Store {
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
-        let root = self.input_snapshot.borrow().as_ref().map(|s| s.root.clone());
+        let snapshot = self.inputs.borrow().snapshot.clone();
+        let root = snapshot.as_ref().map(|s| s.root.as_path());
         {
-            let cached = self.file_cache.borrow().contains(&path);
-            let unchanged = self
-                .input_snapshot
-                .borrow()
+            let cached = self.writer()?.file_cache.borrow().contains(&path);
+            let unchanged = snapshot
                 .as_ref()
                 .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
-                .is_some_and(|file| file.unchanged_in(Path::new(&path), root.as_deref()));
+                .is_some_and(|file| file.unchanged_in(Path::new(&path), root));
             if cached && unchanged {
                 self.observe_file(&path);
                 return Ok(());
@@ -1262,35 +1357,21 @@ impl Store {
         }
         let old = self.source_record(&path)?;
         self.observe_file(&path);
-        if self.saved_rebuild.get() && old.is_some() {
-            self.file_cache.borrow_mut().insert(path);
+        if self.is_saved_rebuild() && old.is_some() {
+            self.writer()?.file_cache.borrow_mut().insert(path);
             return Ok(());
         }
-        let cached = self
-            .input_snapshot
-            .borrow()
-            .as_ref()
-            .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
-            .filter(|file| file.unchanged_in(Path::new(&path), root.as_deref()))
-            .cloned();
-        let input = match cached {
-            Some(input) => input,
-            None => crate::inputs::File::read(Path::new(&path), root.as_deref())?,
-        };
-        let disk_hash = input.hash.clone();
-        if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
-            snapshot.files.insert(Path::new(&path).to_owned(), input);
-        }
+        let disk_hash = self.current_input(Path::new(&path))?.hash;
         let active_hash = disk_hash.clone();
         if old
             .as_ref()
             .is_some_and(|file| file.disk_hash == disk_hash && file.active_hash == active_hash)
         {
             self.ensure_project()?;
-            self.file_cache.borrow_mut().insert(path);
+            self.writer()?.file_cache.borrow_mut().insert(path);
             return Ok(());
         }
-        let source = self.lua_source(&path, root.as_deref(), active_hash.as_deref(), old.as_ref())?;
+        let source = self.lua_source(&path, root, active_hash.as_deref(), old.as_ref())?;
         let (semantic_hash, syntax) =
             if let Some(file) = old.as_ref().filter(|file| file.active_hash == active_hash) {
                 (file.semantic_hash.clone(), file.syntax.clone())
@@ -1310,8 +1391,8 @@ impl Store {
             .is_some_and(|file| file.semantic_hash != semantic_hash);
         self.ensure_project()?;
         if changed {
-            self.input_conflict.set(true);
-            *self.conflict_reason.borrow_mut() = Some(path.clone());
+            self.writer()?.input_conflict.set(true);
+            *self.writer()?.conflict_reason.borrow_mut() = Some(path.clone());
             return Err(crate::CoreError::InputConflict(format!(
                 "source changed during a semantic command; restart its owner ({path})"
             )));
@@ -1337,11 +1418,14 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         })?;
-        self.file_cache.borrow_mut().insert(path);
+        self.writer()?.file_cache.borrow_mut().insert(path);
         Ok(())
     }
     pub(crate) fn runtime_source(&self, path: String, source: String) {
-        self.loaded_sources.borrow_mut().insert(path, source);
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        wave.loaded_sources.borrow_mut().insert(path, source);
         self.position_cache.borrow_mut().clear();
     }
 
@@ -1367,13 +1451,11 @@ impl Store {
                 sources.insert(relative.to_path_buf(), hash);
             }
         }
-        let key = canonical_key(&(
-            "saved_build_v1",
+        crate::contract_fingerprint::saved_build_v1(
             crate::ENGINE_HASH,
             &project.input_tree_hash,
-            sources,
-        ))?;
-        Ok(format!("{:x}", Sha256::digest(key)))
+            &sources,
+        )
     }
 
     pub(crate) fn observe_loaded_file(&self, path: &str, source: Option<&str>) -> Result<()> {
@@ -1381,6 +1463,7 @@ impl Store {
         let Some(source) = source else { return Ok(()) };
         let file = self.source_record(path)?.ok_or("missing module source")?;
         if self
+            .writer()?
             .loaded_sources
             .borrow()
             .get(&file.path)
@@ -1611,6 +1694,7 @@ impl Store {
     }
 
     pub(crate) fn saved_files(&self) -> Result<SavedFiles> {
+        self.writer()?;
         Ok(SavedFiles {
             database: self
                 .database
@@ -1635,7 +1719,7 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             Ok(())
         })?;
-        *self.completed_pending.borrow_mut() = pending.clone();
+        *self.writer()?.completed_pending.borrow_mut() = pending.clone();
         self.changed.set(true);
         Ok(revision)
     }

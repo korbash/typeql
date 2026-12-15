@@ -345,9 +345,9 @@ mod tests {
                 Datum::String(String::new()),
             ]),
         )]));
-        let bytes = crate::storage::canonical_key(&value).unwrap();
-        let decoded: Datum = rmp_serde::from_slice(&bytes).unwrap();
+        let bytes = crate::canonical::key(&value).unwrap();
+        let decoded = crate::storage::test_support::roundtrip(&value).unwrap();
         assert_eq!(decoded, value);
-        assert_eq!(crate::storage::canonical_key(&decoded).unwrap(), bytes);
+        assert_eq!(crate::canonical::key(&decoded).unwrap(), bytes);
     }
 }

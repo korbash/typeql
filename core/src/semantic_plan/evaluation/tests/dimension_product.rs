@@ -156,8 +156,8 @@ fn saved_product_results_and_names_survive_store_reopen() {
             assert_eq!(value.type_hash, cells[id].1.type_hash);
             value.validate_inputs(&f).unwrap();
             assert_eq!(
-                crate::storage::canonical_key(&value.value).unwrap(),
-                crate::storage::canonical_key(&cells[id].1.value).unwrap()
+                crate::canonical::key(&value.value).unwrap(),
+                crate::canonical::key(&cells[id].1.value).unwrap()
             );
         }
         assert!(matches!(

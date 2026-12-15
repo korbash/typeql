@@ -28,6 +28,32 @@ impl Graph {
                 self.constructor_error(&record.site, &record.name, error.to_string())
             }
             result => result,
+        }?;
+        if let (Some(field), Some(location)) = (record.field, &record.site.location) {
+            let cell = self
+                .address_value(&record.site.reference)?
+                .cell()
+                .copied()
+                .ok_or("missing member cell")?;
+            let key = crate::context::with(|c| {
+                let owner = c.store.name_owner(Some(location))?;
+                let path = record.scope.path.as_deref().unwrap_or(&location.path);
+                let key =
+                    crate::storage::CellNameKey::Project(crate::storage::ProjectName::MemberRead {
+                        module: owner.declared_by.clone(),
+                        path: c.store.canonical_file_path(path),
+                        field,
+                        cell,
+                        member_path: Some(Vec::new()),
+                    });
+                Ok::<_, CoreError>(key)
+            })?;
+            self.trace_output(
+                record.site.reference,
+                cell,
+                accesses::ReadTrace::member(key),
+            );
         }
+        Ok(())
     }
 }

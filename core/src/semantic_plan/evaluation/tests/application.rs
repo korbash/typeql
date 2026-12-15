@@ -651,7 +651,7 @@ fn a_losing_cyclic_member_is_watched_but_not_applied() {
         evaluator
             .select_decision(
                 read,
-                |key| {
+                |key: &CellNameKey| {
                     Ok(name_rows(key, &bindings)
                         .into_iter()
                         .map(Into::into)

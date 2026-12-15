@@ -24,13 +24,31 @@ mod identity_tests;
 #[derive(Default)]
 pub(crate) struct Graph {
     values: BTreeMap<String, AddressValue>,
+    // Transient output addresses partitioned by module and exported call.
+    pending_reads: Vec<Vec<String>>,
     catalog_dependencies: std::cell::RefCell<BTreeSet<crate::storage::CellNameKey>>,
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
     saved_name_changes: BTreeSet<crate::storage::CellNameKey>,
 }
+impl Graph {
+    pub(crate) fn transport_reference_count(&self) -> usize {
+        self.values.len()
+    }
+
+    /// One Lua execution unit owns every address in this map. The names
+    /// and recomputation wave have separate lifetimes, often spanning units.
+    pub(crate) fn finish_transport(&mut self) {
+        self.values.clear();
+        self.pending_reads.clear();
+    }
+}
 #[derive(Clone)]
 enum AddressValue {
     Cell(CellId),
+    Traced {
+        cell: CellId,
+        reads: Box<accesses::ReadTrace>,
+    },
     Published {
         cell: CellId,
         key: crate::storage::CellNameKey,
@@ -44,11 +62,12 @@ enum AddressValue {
 impl AddressValue {
     fn cell(&self) -> Option<&CellId> {
         match self {
-            Self::Cell(cell) | Self::Published { cell, .. } => Some(cell),
+            Self::Cell(cell) | Self::Published { cell, .. } | Self::Traced { cell, .. } => Some(cell),
             _ => None,
         }
     }
 }
+mod accesses;
 mod cell_build;
 mod declaration_syntax;
 pub(crate) mod derivation;
@@ -60,7 +79,7 @@ mod project;
 mod references;
 #[cfg(test)]
 mod tests;
-pub(crate) use cell_build::{cell_evaluator, type_cell_for};
+pub(crate) use cell_build::type_cell_for;
 use cell_build::*;
 pub(crate) use executor::{
     advance_saved_wave, finish_names, module_failure, stage_saved_bindings, unresolved_call,

@@ -19,9 +19,12 @@ use typeql_lsp::{
     workspace::Workspace,
 };
 
-const WORK_METRICS: [(&str, WorkKind); 23] = [
+const WORK_METRICS: [(&str, WorkKind); 26] = [
     ("factory_source_transfers", WorkKind::FactorySourceTransfers),
     ("module_schedule", WorkKind::ModuleSchedule),
+    ("module_scans", WorkKind::ModuleScans),
+    ("module_lookups", WorkKind::ModuleLookups),
+    ("module_decodes", WorkKind::ModuleDecodes),
     ("cell_wave_visits", WorkKind::CellWaveVisits),
     ("name_cycle_visits", WorkKind::NameCycleVisits),
     ("sql_nodes", WorkKind::SqlNodes),

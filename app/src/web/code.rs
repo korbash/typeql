@@ -1,12 +1,12 @@
 use super::{
-    settings::{resolve, Settings},
+    settings::{hash, resolve, Settings},
     ApiError, ApiResult,
 };
 use crate::{
     protocol::Explorer,
     requests::{self, evaluate_request},
     saved::{EditorOperation, FailureReason, RequestFailure, SavedRequest},
-    syntax::Position,
+    syntax::{byte_offset, Position},
     worker::{file_uri, Worker},
 };
 use serde_json::{json, Value};
@@ -149,7 +149,30 @@ pub struct EditorRequest {
     operation: EditorOperation,
     uri: String,
     position: Position,
+    source_hash: Option<String>,
 }
+
+fn matches_snippet(source: &str, offset: usize, snippet: &Value) -> bool {
+    let Some(code) = snippet["code"].as_str() else {
+        return false;
+    };
+    let Some(line) = super::integer(&snippet["line"])
+        .and_then(|line| line.checked_sub(1))
+        .and_then(|line| usize::try_from(line).ok())
+    else {
+        return false;
+    };
+    let Ok(start) = byte_offset(source, Position { line, character: 0 }) else {
+        return false;
+    };
+    // The final line separator is outside the snippet. Keep all internal
+    // line endings verbatim so offsets refer to the exact saved text.
+    source[start..].strip_prefix(code).is_some_and(|rest| {
+        (start..=start + code.len()).contains(&offset)
+            && (rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n"))
+    })
+}
+
 pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
     let operation = input["operation"].as_str().unwrap_or_default();
     let action = EditorOperation::parse(operation)
@@ -158,36 +181,27 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
     let source = read_source(&path)?;
     let position = serde_json::from_value::<Position>(input["position"].clone())
         .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
-    let lines: Vec<_> = source.split('\n').collect();
-    if lines
-        .get(position.line)
-        .is_none_or(|line| position.character > line.encode_utf16().count())
-    {
-        return Err(ApiError::new(400, "Некорректная позиция в файле"));
-    }
-    if let Some(snippet) = input.get("snippet").filter(|v| !v.is_null()) {
-        let matches = snippet["code"]
-            .as_str()
-            .zip(super::integer(&snippet["line"]))
-            .is_some_and(|(code, n)| {
-                n > 0
-                    && (n as usize - 1 + code.split('\n').count()) <= lines.len()
-                    && lines[n as usize - 1..n as usize - 1 + code.split('\n').count()].join("\n")
-                        == code
-            });
-        if !matches {
+    let offset = byte_offset(&source, position)
+        .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
+    let source_hash = if let Some(snippet) = input.get("snippet").filter(|v| !v.is_null()) {
+        if !matches_snippet(&source, offset, snippet) {
             return Err(ApiError::new(
                 409,
                 "Фрагмент отличается от файла. Откройте полный файл для актуальных подсказок.",
             ));
         }
-    }
+        // Changes outside the snippet can also change the binding at this position.
+        Some(hash(source.as_bytes()))
+    } else {
+        None
+    };
     let uri = file_uri(&path);
     Ok(EditorRequest {
-        key: json!([operation, uri, input["position"]]).to_string(),
+        key: json!([operation, uri, position, source_hash]).to_string(),
         operation: action,
         uri,
         position,
+        source_hash,
     })
 }
 impl EditorRequest {
@@ -198,6 +212,7 @@ impl EditorRequest {
             self.operation,
             &self.uri,
             self.position,
+            self.source_hash.as_deref(),
             Some(&contexts.explorer),
         )
         .map_err(worker_error)
@@ -206,6 +221,68 @@ impl EditorRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_snippets_cannot_navigate_or_coalesce_across_saves() {
+        let root = std::env::temp_dir().join(format!("typeql-code-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("typeql.json"), "{}").unwrap();
+        let settings = Settings::with_environment(&root, Default::default()).unwrap();
+        let path = root.join("model.lua");
+        let input = json!({
+            "operation": "definition", "path": "model.lua",
+            "position": {"line": 1, "character": 7},
+            "snippet": {"line": 2, "code": "return name"}
+        });
+        std::fs::write(&path, "local name = 1\nreturn name\n").unwrap();
+        let queued = prepare(&settings, input.clone()).unwrap();
+        assert_eq!(queued.key, prepare(&settings, input.clone()).unwrap().key);
+
+        // The snippet is unchanged but now refers to a different binding.
+        std::fs::write(&path, "local other, name = 1, 2\nreturn name\n").unwrap();
+        let current = prepare(&settings, input.clone()).unwrap();
+        assert_ne!(queued.key, current.key);
+        let mut full_file = input;
+        full_file["snippet"] = Value::Null;
+        assert_ne!(current.key, prepare(&settings, full_file).unwrap().key);
+        let mut contexts = Contexts::new(
+            settings,
+            Explorer {
+                url: "http://localhost:4310".into(),
+                directory: root.to_string_lossy().into_owned(),
+                access_token: None,
+            },
+        );
+        assert_eq!(queued.execute(&mut contexts).unwrap_err().status, 409);
+
+        // A save replacing the clicked line must fail before syntax lookup.
+        std::fs::write(&path, "local other = 1\nreturn other\n").unwrap();
+        assert_eq!(current.execute(&mut contexts).unwrap_err().status, 409);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn snippets_match_whole_crlf_lines_at_utf16_positions() {
+        let code = "  local tag = '😀' .. item\r\n  return tag -- comment";
+        let source = format!("-- header\r\n{code}\r\n-- next\r\n");
+        let position = Position {
+            line: 1,
+            character: "  local tag = '😀' .. ".encode_utf16().count(),
+        };
+        let offset = byte_offset(&source, position).unwrap();
+        assert!(source[offset..].starts_with("item"));
+        let snippet = |text: &str| json!({"line": 2, "code": text});
+        assert!(matches_snippet(&source, offset, &snippet(code)));
+        assert!(!matches_snippet(&source, 0, &snippet(code)));
+        for stale in [
+            code.trim_start(),
+            code.trim_end_matches(" -- comment"),
+            &code.replace("\r\n", "\n"),
+        ] {
+            assert!(!matches_snippet(&source, offset, &snippet(stale)));
+        }
+    }
+
     #[test]
     fn a_directory_or_non_utf8_file_is_a_client_error_not_an_internal_one() {
         let root = std::env::temp_dir().join(format!("typeql-code-{}", uuid::Uuid::new_v4()));

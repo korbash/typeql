@@ -11,7 +11,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         key: &CellNameKey,
-        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut name: impl ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let mut selected = formula.clone();
@@ -29,7 +29,7 @@ impl Evaluator {
                 if origin.domain().is_none() {
                     continue;
                 }
-                for binding in name(&origin)? {
+                for binding in name.bindings(&origin)? {
                     by_name
                         .entry(visible_name.clone())
                         .or_default()
@@ -59,10 +59,7 @@ impl Evaluator {
                 .chain(checked.into_iter().map(CellInput::Name))
                 .collect();
         } else {
-            let bindings = match self.validation_names {
-                Some(indexed) => indexed(key)?,
-                None => name(key)?,
-            };
+            let bindings = name.validation(key)?;
             let mut cells = bindings
                 .into_iter()
                 .map(|binding| CellInput::Cell(binding.cell))

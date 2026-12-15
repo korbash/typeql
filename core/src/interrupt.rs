@@ -125,6 +125,14 @@ pub enum WorkKind {
     MatchingTests,
     EngineSteps,
     ModuleSchedule,
+    /// Full scans of the modules table, point lookups (including misses),
+    /// and actual row decodes from either access path.
+    ModuleScans,
+    ModuleLookups,
+    ModuleDecodes,
+    /// Cell IDs retained across local and shared diagnostic origin sets.
+    #[cfg(test)]
+    DiagnosticOrigins,
     FactorySourceTransfers,
     CellWaveVisits,
     NameCycleVisits,
@@ -139,6 +147,18 @@ pub enum WorkKind {
     TemporaryRetainedHits,
     RecoveryTerms,
     SourceRecipes,
+    /// Scopes retained while enumerating populations, including nested inputs.
+    #[cfg(test)]
+    PopulationScopes,
+    /// Population visits in the reader-demand pass after memo lookup.
+    #[cfg(test)]
+    PopulationDemandWalks,
+    /// Predicate references copied into population keys, scopes and readers.
+    #[cfg(test)]
+    PopulationConditions,
+    /// Distinct record/read pairs passed to physical formula selection.
+    #[cfg(test)]
+    RecoveredRowBindings,
     StageDepths,
     MetricOrigins,
     GroupRecipes,
@@ -160,7 +180,7 @@ pub struct CellWork {
     pub graph_before: Option<usize>,
     /// Old cells scheduled in a wave, collected or evaluated for publication.
     pub touched_before: Option<usize>,
-    /// Completed evaluations of saved formulas against CURRENT_CELLS.
+    /// Completed evaluations of saved formulas against the builder's graph.
     /// Temporary CASE and SQL overlays have different contexts and are excluded.
     pub evaluations: usize,
     pub unique_evaluations: usize,

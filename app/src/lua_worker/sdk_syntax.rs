@@ -1,5 +1,6 @@
 //! Syntax adapters that need the arguments as Lua tables or ordinary facts.
 use super::*;
+use crate::syntax::namespace::{lua_name, name_characters};
 
 fn strings(value: LuaValue, option: &str) -> Result<Value, String> {
     let error = || format!("{option} expects a list of metric names");
@@ -25,24 +26,6 @@ fn strings(value: LuaValue, option: &str) -> Result<Value, String> {
         return Err(error());
     }
     Ok(Value::Array(values))
-}
-
-const LUA_KEYWORDS: [&str; 22] = [
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-];
-/// Characters that may continue a Lua name.
-fn name_characters(text: &str) -> bool {
-    text.bytes()
-        .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-}
-/// A metric produced by a view is read as `x.name`, so it must be a Lua name.
-fn lua_name(text: &str) -> bool {
-    text.bytes()
-        .next()
-        .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
-        && name_characters(text)
-        && !LUA_KEYWORDS.contains(&text)
 }
 
 fn namespace_option(option: &str, value: LuaValue) -> Result<Value, String> {

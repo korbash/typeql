@@ -110,6 +110,25 @@ pub(in crate::sql) fn reads() -> RefreshReads {
 }
 
 #[test]
+fn refresh_lag_applies_only_to_the_requested_projection() -> Result<()> {
+    model(|store, root, cells| {
+        let temporary = LocalCells::new();
+        let columns = [("BUYER".into(), cells["BUYER"], PhysicalType::Int)];
+        let mut limited = reads();
+        limited.max_lag = Some(0);
+        assert!(matches!(
+            sources(store, &temporary, &root, &columns, &limited),
+            Err(CoreError::UnavailableReference(_))
+        ));
+        assert_eq!(
+            sources(store, &temporary, &root, &columns, &reads())?,
+            ["main.SOURCE"]
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn excludes_physical_aliases_and_indirect_cycles_before_selecting_and_pinning() -> Result<()> {
     model(|store, root, cells| {
         let mut reads = reads();
@@ -165,7 +184,7 @@ fn excludes_physical_aliases_and_indirect_cycles_before_selecting_and_pinning() 
 #[test]
 fn narrowed_membership_cannot_borrow_the_parent_observation_order() -> Result<()> {
     model(|store, root, fields| {
-        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
         let mut local = LocalCells::new();
         let mut add = |operation, inputs: &[CellId]| -> Result<CellId> {
             let formula = CellFormula {
@@ -225,7 +244,7 @@ fn narrowed_membership_cannot_borrow_the_parent_observation_order() -> Result<()
 #[test]
 fn restricts_group_members_before_each_aggregate_without_changing_multiplicity() -> Result<()> {
     model(|store, root, fields| {
-        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
         let mut local = LocalCells::new();
         let mut add = |operation, inputs: &[CellId]| -> Result<CellId> {
             let formula = CellFormula {

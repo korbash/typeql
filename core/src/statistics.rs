@@ -173,8 +173,7 @@ impl Job {
             &self.inputs,
             &self.columns,
         );
-        let bytes = rmp_serde::to_vec_named(&fields).expect("serializable job");
-        format!("{:x}", Sha256::digest(bytes))
+        crate::contract_fingerprint::statistics(&fields)
     }
 }
 
@@ -271,8 +270,7 @@ impl CompletedRun {
     /// Correlate a standalone report with the input retained by the consumer.
     /// Not used for plan reuse.
     pub fn id(&self) -> String {
-        let bytes = rmp_serde::to_vec_named(self).expect("serializable run");
-        format!("{:x}", Sha256::digest(bytes))
+        crate::contract_fingerprint::statistics(self)
     }
 }
 
@@ -445,6 +443,57 @@ impl StatisticsSnapshot {
 pub struct PlanningOptions {
     pub snapshot: StatisticsSnapshot,
     pub budget_ms: u64,
+}
+
+/// One validated snapshot shared by all alternatives of a query. Record
+/// misses and losing alternatives as well as measurements used by the winner.
+pub(crate) struct QueryStatistics<'a> {
+    pub(crate) options: &'a PlanningOptions,
+    inputs: std::cell::RefCell<ObservedInputs>,
+}
+
+impl<'a> QueryStatistics<'a> {
+    pub(crate) fn new(options: &'a PlanningOptions) -> Self {
+        Self { options, inputs: Default::default() }
+    }
+
+    pub(crate) fn read(&self, key: &ObservationKey) -> Option<&Observation> {
+        let value = self.options.observation(key);
+        let mut inputs = self.inputs.borrow_mut();
+        if !inputs.0.contains_key(key) {
+            inputs.0.insert(key.clone(), value.cloned());
+        }
+        value
+    }
+
+    pub(crate) fn take_inputs(&self) -> ObservedInputs {
+        self.inputs.take()
+    }
+}
+
+/// A cached plan retains just the observations that affected the search.
+#[derive(Default)]
+pub(crate) struct ObservedInputs(BTreeMap<ObservationKey, Option<Observation>>);
+
+impl ObservedInputs {
+    pub(crate) fn valid(&self, options: Option<&PlanningOptions>) -> Result<bool, crate::CoreError> {
+        for (key, previous) in &self.0 {
+            crate::interrupt::poll()?;
+            if options.and_then(|options| options.observation(key)) != previous.as_ref() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn weight(&self) -> usize {
+        self.0.iter().fold(0usize, |bytes, (key, value)| {
+            bytes
+                .saturating_add(2 * std::mem::size_of::<(ObservationKey, Option<Observation>)>())
+                .saturating_add(key.weight())
+                .saturating_add(value.as_ref().map_or(0, Observation::weight))
+        })
+    }
 }
 
 impl PlanningOptions {

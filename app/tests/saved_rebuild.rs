@@ -3,6 +3,7 @@ use crate::diagnostic_messages::has_error;
 use crate::executions::{module_executions, wait_worker_running, worker_processes, worker_units};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs,
     time::{Duration, Instant},
 };
@@ -354,9 +355,55 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
     (lsp, before, report)
 }
 
+fn field0_cells(report: &Value) -> ([&str; 3], u64) {
+    let rows = report["names"].as_array().unwrap();
+    let one = |matches: fn(&Value) -> bool| {
+        let mut selected = rows.iter().filter(|row| matches(row));
+        let row = selected.next().expect("missing demo.m0 binding");
+        assert!(selected.next().is_none(), "duplicate binding for {row}");
+        assert_eq!(row[2]["metadata"]["declared_by"], "demo.m0");
+        row
+    };
+    let declaration =
+        one(|row| row[0] == "m0" && row[1].as_str().is_some_and(|s| s.starts_with("field0\0")));
+    let validation = one(|row| {
+        let key = &row[0]["value"];
+        row[0]["kind"] == "metric_validation"
+            && key["module"] == "demo.m0"
+            && key["namespace"] == "m0"
+            && key["name"] == "field0"
+    });
+    let read = one(|row| {
+        let key = &row[0]["value"]["value"];
+        row[0]["kind"] == "project"
+            && row[0]["value"]["kind"] == "member_read"
+            && key["module"] == "demo.m0"
+            && key["path"] == "demo/m0.lua"
+            && key["member_path"] == json!([])
+    });
+    let key = &read[0]["value"]["value"];
+    assert_eq!(key["cell"], read[2]["cell"]);
+    let local =
+        one(|row| row[0]["kind"] == "local_validation" && row[0]["value"]["module"] == "demo.m0");
+    assert_eq!(local[0]["value"]["check"], read[2]["cell"]);
+    assert_eq!(local[2]["cell"], read[2]["cell"]);
+    let cells = [declaration, validation, read].map(|row| row[2]["cell"].as_str().unwrap());
+    assert_eq!(BTreeSet::from(cells).len(), 3);
+    (cells, key["field"].as_u64().unwrap())
+}
+
+fn named_cells(report: &Value) -> BTreeSet<&str> {
+    report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[2]["cell"].as_str().unwrap())
+        .collect()
+}
+
 #[test]
 fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
-    let (_lsp, before, report) = edited_twenty_module_model();
+    let (mut lsp, before, report) = edited_twenty_module_model();
     assert_eq!(
         report["attempt"]["modules"],
         json!(["demo.m0"]),
@@ -364,11 +411,36 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     );
     assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(report["attempt"]["new_cells"], 3, "{}", report["attempt"]);
+    // The declaration and its metric family still account for two deletions.
+    // The unused ns.Item.field0 now has a navigation root and a local check,
+    // so the old Member survives the cold build and must also be collected.
     assert_eq!(
-        report["attempt"]["deleted_cells"], 2,
+        report["attempt"]["deleted_cells"], 3,
         "{}",
         report["attempt"]
     );
+    let (old, old_field) = field0_cells(&before);
+    let (new, new_field) = field0_cells(&report);
+    assert_eq!(old_field, new_field);
+    let previous = named_cells(&before);
+    let current = named_cells(&report);
+    assert_eq!(&previous - &current, BTreeSet::from(old));
+    assert_eq!(&current - &previous, BTreeSet::from(new));
+
+    let mut inspect = |cell: &str| {
+        lsp.send(json!({"id":4,"method":"typeql/inspect","params":{"cell":cell}}));
+        let reply = lsp.response(4);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply.get("result").unwrap().clone()
+    };
+    for cell in old {
+        assert!(inspect(cell).is_null(), "old cell {cell} survived GC");
+    }
+    let [source, family, member] = new.map(&mut inspect);
+    assert_eq!(source["formula"]["operation"], "source-field");
+    assert_eq!(family["formula"]["operation"], "metric-family");
+    assert_eq!(member["formula"]["operation"], "member");
+    assert_eq!(member["formula"]["inputs"][1]["Cell"], new[0]);
     for i in 1..20 {
         let name = format!("demo.m{i}");
         assert_eq!(report["cells"][&name], before["cells"][&name], "{name}");

@@ -2,6 +2,7 @@
 use super::cells::User;
 use super::*;
 mod plan;
+use crate::interrupt::{count_work, WorkKind};
 use crate::lua_boundary::{
     CallableCode, CallableKey, DeferredCall, DimensionInput, LogicalShape, ModuleInfo, ModuleOutput, ModuleSave,
     OutputKey, OutputTables,
@@ -62,11 +63,54 @@ impl CodeInputs {
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct ModuleInventory {
-    pub(crate) name: String,
+/// Only the returned dimension and its diagnostic source are needed by a reader.
+/// The mutable name in `input` is resolved against that same published revision.
+pub(crate) struct ReturnedView {
+    pub(crate) module: String,
     pub(crate) path: String,
-    pub(crate) conservative: Vec<String>,
+    pub(crate) input: CellInput,
+    pub(crate) view: Option<crate::scope::Import>,
+    source: Option<String>,
+}
+
+impl ReturnedView {
+    pub(crate) fn location(&self) -> DeclarationLocation {
+        let line = self
+            .source
+            .as_deref()
+            .and_then(typeql_protocol::lua::returned_view_line)
+            .unwrap_or(1) as u64;
+        DeclarationLocation {
+            path: self.path.clone(),
+            line,
+        }
+    }
+}
+
+impl ModuleRecord {
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        count_work(WorkKind::ModuleDecodes);
+        decode(bytes)
+    }
+
+    pub(super) fn returned_view(self, source: Option<String>) -> Option<ReturnedView> {
+        let ModuleOutput::Symbolic {
+            input,
+            shape: LogicalShape::Dimension,
+            view,
+            ..
+        } = self.output?
+        else {
+            return None;
+        };
+        Some(ReturnedView {
+            module: self.name,
+            path: self.path,
+            input,
+            view,
+            source,
+        })
+    }
 }
 
 /// An executable saved source and the ordinary dependencies it observed.
@@ -88,13 +132,14 @@ pub struct ModulePlan(());
 
 impl ModulePlan {
     pub(crate) fn new(db: &Store, candidates: Vec<ModulePath>) -> Result<Self> {
-        db.module_wave
+        db.writer()?
+            .module_wave
             .replace(Some(Wave::prepare(db, candidates)?));
         Ok(Self(()))
     }
 
     pub(crate) fn next(&mut self, db: &Store) -> Result<ModuleStep> {
-        let Some(mut wave) = db.module_wave.borrow_mut().take() else {
+        let Some(mut wave) = db.writer()?.module_wave.borrow_mut().take() else {
             return Ok(ModuleStep::Complete);
         };
         wave.refresh_publications(db)?;
@@ -110,7 +155,7 @@ impl ModulePlan {
             step => step,
         };
         if let Some(step) = step {
-            db.module_wave.replace(Some(wave));
+            db.writer()?.module_wave.replace(Some(wave));
             Ok(step)
         } else {
             Ok(ModuleStep::Complete)
@@ -136,7 +181,7 @@ impl ModuleCapture {
         let name = if path.is_empty() {
             self.name.clone()
         } else {
-            format!("{}:{:x}", self.name, Sha256::digest(canonical_key(path)?))
+            format!("{}:{:x}", self.name, Sha256::digest(crate::canonical::key(path)?))
         };
         let key = CellNameKey::Project(ProjectName::ModuleReturn(name));
         self.roots.push((key.clone(), cell, construction));
@@ -150,14 +195,17 @@ fn syntax_cause(module: &str, message: &str) -> String {
 
 impl Store {
     pub(super) fn record_callable_version(&self, module: &str, hash: Option<String>) {
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
         if let Some((owner, _)) = self.saved_name_context() {
-            self.module_inputs
+            wave.module_inputs
                 .borrow_mut()
                 .entry(owner)
                 .or_default()
                 .callables.insert(module.into(), hash.clone());
         }
-        for frame in self.call_frames.borrow_mut().iter_mut() {
+        for frame in wave.call_frames.borrow_mut().iter_mut() {
             frame.inputs.callables.insert(module.into(), hash.clone());
         }
     }
@@ -173,11 +221,12 @@ impl Store {
         key: Option<CallableKey>,
     ) -> Result<()> {
         let address = (namespace.to_owned(), name.to_owned());
-        for frame in self.call_frames.borrow_mut().iter_mut() {
+        for frame in self.writer()?.call_frames.borrow_mut().iter_mut() {
             frame.inputs.calls.insert(address.clone(), key.clone());
         }
         if let Some((caller, _)) = self.saved_name_context() {
-            self.module_inputs
+            self.writer()?
+                .module_inputs
                 .borrow_mut()
                 .entry(caller.clone())
                 .or_default()
@@ -208,16 +257,19 @@ impl Store {
     ) -> Result<()> {
         self.saved_name_failure(&module.name, false)?;
         self.clear_module_diagnostics(&module.name)?;
-        let mut active = self.module_wave.borrow_mut().take();
+        let mut active = self.writer()?.module_wave.borrow_mut().take();
         if let Some(wave) = active.as_mut() {
             wave.defer(self, module, call)?;
         }
-        self.module_wave.replace(active);
+        self.writer()?.module_wave.replace(active);
         Ok(())
     }
 
     fn take_module_inputs(&self, name: &str) -> CodeInputs {
-        self.module_inputs
+        let Some(wave) = self.rebuilding() else {
+            return CodeInputs::default();
+        };
+        wave.module_inputs
             .borrow_mut()
             .remove(name)
             .unwrap_or_default()
@@ -229,7 +281,7 @@ impl Store {
             .and_then(|file| file.semantic_hash);
         row.code = format!(
             "{:x}",
-            Sha256::digest(canonical_key(&(
+            Sha256::digest(crate::canonical::key(&(
                 &row.source_hash,
                 &row.inputs.calls,
                 &row.inputs.callables
@@ -242,7 +294,7 @@ impl Store {
     }
 
     pub(super) fn finish_module_wave(&self, name: &str) -> Result<()> {
-        if let Some(wave) = self.module_wave.borrow_mut().as_mut() {
+        if let Some(wave) = self.writer()?.module_wave.borrow_mut().as_mut() {
             wave.published(name);
         }
         Ok(())
@@ -359,7 +411,7 @@ impl Store {
             .unwrap_or(policy.conservative);
         let saved = self.module_definition(name)?;
         if let Some(row) = saved.as_ref().filter(|row| {
-            !self.saved_rebuild.get() && row.path == path && row.source_hash == file.semantic_hash
+            !self.is_saved_rebuild() && row.path == path && row.source_hash == file.semantic_hash
         }) {
             if row.inputs == row.inputs.current(self)? {
                 return Ok(ModuleInfo {
@@ -369,7 +421,7 @@ impl Store {
                 });
             }
         }
-        if !self.read_only && saved.is_none() {
+        if self.rebuilding().is_some() && saved.is_none() {
             self.save_module(&ModuleRecord {
                 name: name.into(),
                 path: path.into(),
@@ -448,6 +500,41 @@ impl Store {
         )
     }
 
+    /// A closure is an output of its defining module. Root just the symbolic
+    /// leaves that escaped, under the same ownership as other module outputs.
+    /// Return slots cannot collide with user table fields (strings/numbers).
+    /// These private keys never become inputs of semantic formulas.
+    pub(crate) fn capture_references(
+        &self,
+        offset: usize,
+        references: Vec<DimensionInput>,
+        mut logical: impl FnMut(DimensionInput) -> Result<(CellId, Option<CellNameKey>)>,
+    ) -> Result<Vec<DimensionInput>> {
+        let Some((name, false)) = self.saved_name_context() else {
+            return Err("Lua captures require an executing module".into());
+        };
+        self.module_definition(&name)?.ok_or("missing capture owner")?;
+        let mut capture = ModuleCapture {
+            name,
+            roots: Vec::new(),
+        };
+        let mut results = Vec::with_capacity(references.len());
+        for (index, reference) in references.into_iter().enumerate() {
+            // Even a published metric can move to a new domain when an alias
+            // changes. Its private root follows the cell through the same wave.
+            let (cell, published) = logical(reference)?;
+            let index = offset.checked_add(index).ok_or("too many captures")?;
+            let CellInput::Name(key) =
+                capture.root(CellInput::Cell(cell), &[OutputKey::Return(index)], None)?
+            else {
+                unreachable!("module outputs have names");
+            };
+            results.push(DimensionInput::Capture { key, published });
+        }
+        self.publish_module_roots(capture, NameProvenance::ClosureCapture)?;
+        Ok(results)
+    }
+
     pub(crate) fn save_module_return(
         &self,
         result: ModuleSave,
@@ -463,23 +550,13 @@ impl Store {
             &mut |input, path, construction| capture.root(logical(input)?, path, construction),
             None,
         )?;
-        for (key, cell, construction) in capture.roots {
-            self.cell_put_name(
-                &key,
-                &CellName {
-                    source: None,
-                    cell,
-                    metadata: NameMetadata::new(
-                        NameOwner::from_module(result.name.clone()),
-                        NameProvenance::ModuleReturn(DeclarationLocation {
-                            path: result.path.clone(),
-                            line: 1,
-                        }),
-                    )
-                    .with_construction(construction),
-                },
-            )?;
-        }
+        self.publish_module_roots(
+            capture,
+            NameProvenance::ModuleReturn(DeclarationLocation {
+                path: result.path.clone(),
+                line: 1,
+            }),
+        )?;
         let mut callables = result.callables;
         for callable in callables.values_mut() {
             self.position_callable(callable, true)?;
@@ -506,6 +583,28 @@ impl Store {
             ..Default::default()
         })?;
         Ok(output)
+    }
+
+    fn publish_module_roots(
+        &self,
+        capture: ModuleCapture,
+        provenance: NameProvenance,
+    ) -> Result<()> {
+        for (key, cell, construction) in capture.roots {
+            self.cell_put_name(
+                &key,
+                &CellName {
+                    source: None,
+                    cell,
+                    metadata: NameMetadata::new(
+                        NameOwner::from_module(capture.name.clone()),
+                        provenance.clone(),
+                    )
+                    .with_construction(construction),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn define_namespace_callable(
@@ -604,11 +703,13 @@ impl Store {
         };
         let callable = self.namespace_callable(namespace, name, binding)?;
         Ok(callable.filter(|callable| {
-            !self
-                .module_wave
-                .borrow()
-                .as_ref()
-                .is_some_and(|wave| wave.pending(&callable.key.module))
+            !self.rebuilding().is_some_and(|writer| {
+                writer
+                    .module_wave
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|wave| wave.pending(&callable.key.module))
+            })
         }))
     }
 
@@ -622,57 +723,37 @@ impl Store {
         Ok(code)
     }
 
-    pub(crate) fn module_return(
-        &self,
-        path: &str,
-    ) -> Result<Option<(CellInput, Option<crate::scope::Import>)>> {
+    pub(super) fn module_for_file(&self, path: &str) -> Result<Option<ModuleRecord>> {
         let path = self.canonical_file_path(path);
-        for module in self.module_inventory()? {
-            if self.canonical_file_path(&module.path) != path {
-                continue;
-            }
-            let Some(file) = self.source_record(&module.path)? else {
-                return Ok(None);
-            };
-            if file.disk_hash.is_none() {
-                return Ok(None);
-            }
-            if let Some(error) = file.syntax.first() {
-                return Err(syntax_cause(&module.name, &error.message).into());
-            }
-            if let Some(ModuleRecord {
-                output:
-                    Some(ModuleOutput::Symbolic {
-                        input,
-                        shape: LogicalShape::Dimension,
-                        view,
-                        ..
-                    }),
-                ..
-            }) = self.module_definition(&module.name)?
-            {
-                return Ok(Some((input, view)));
-            }
-        }
-        Ok(None)
+        // Use the builder's exact key, including escaped dots and percent signs.
+        // The key alone does not distinguish a path with no .lua extension.
+        let name = typeql_protocol::lua::saved_module_name(&path);
+        Ok(self
+            .module_definition(&name)?
+            .filter(|module| self.canonical_file_path(&module.path) == path))
     }
 
-    pub(crate) fn returned_view_paths(&self) -> Result<Vec<String>> {
-        let mut paths = Vec::new();
-        for module in self.module_inventory()? {
-            if self.module_definition(&module.name)?.is_some_and(|module| {
-                matches!(
-                    module.output,
-                    Some(ModuleOutput::Symbolic {
-                        shape: LogicalShape::Dimension,
-                        ..
-                    })
-                )
-            }) {
-                paths.push(module.path);
+    pub(crate) fn module_return(&self, path: &str) -> Result<Option<ReturnedView>> {
+        let Some(module) = self.module_for_file(path)? else {
+            return Ok(None);
+        };
+        let Some(file) = self.source_record(&module.path)? else {
+            return Ok(None);
+        };
+        if file.disk_hash.is_none() {
+            return Ok(None);
+        }
+        if let Some(error) = file.syntax.first() {
+            return Err(syntax_cause(&module.name, &error.message).into());
+        }
+        let name = module.name.clone();
+        let returned = module.returned_view(file.source);
+        if returned.is_none() {
+            if let Some(cause) = self.module_failure_cause(&name)? {
+                return Err(cause.into());
             }
         }
-        Ok(paths)
+        Ok(returned)
     }
 
     pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
@@ -693,7 +774,10 @@ impl Store {
     }
 
     pub(crate) fn module_executing(&self, module: &str, path: &str) {
-        self.module_files
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        wave.module_files
             .borrow_mut()
             .insert(module.into(), self.canonical_file_path(path));
     }
@@ -704,7 +788,7 @@ impl Store {
         let Some((module, false)) = self.saved_name_context() else {
             return Ok(());
         };
-        let files = self.module_files.borrow();
+        let files = self.writer()?.module_files.borrow();
         let Some(file) = files.get(&module) else {
             return Ok(());
         };
@@ -718,21 +802,23 @@ impl Store {
 
     pub(super) fn module_definition(&self, name: &str) -> Result<Option<ModuleRecord>> {
         read!(self, tx, {
-            tx.open_table(MODULES)
-                .map_err(|error| CoreError::Storage(error.to_string()))?
+            let table = tx.open_table(MODULES).map_err(storage_error)?;
+            count_work(WorkKind::ModuleLookups);
+            table
                 .get(name)
-                .map_err(|error| CoreError::Storage(error.to_string()))?
-                .map(|row| decode(row.value()))
+                .map_err(storage_error)?
+                .map(|row| ModuleRecord::decode(row.value()))
                 .transpose()
         })
     }
 
     pub(super) fn save_module(&self, module: &ModuleRecord) -> Result<()> {
         self.ensure_project()?;
-        if self.module_definition(&module.name)?.as_ref() == Some(module) {
+        let previous = self.module_definition(&module.name)?;
+        if previous.as_ref() == Some(module) {
             return Ok(());
         }
-        let previous = self.module_definition(&module.name)?.unwrap_or_default();
+        let previous = previous.unwrap_or_default();
         self.update_call_users(&module.name, &previous.inputs, &module.inputs)?;
         let data = encode(module)?;
         self.write(|tx| {
@@ -834,32 +920,30 @@ impl Store {
         Ok(addresses)
     }
 
-    pub(crate) fn module_inventory(&self) -> Result<Vec<ModuleInventory>> {
-        Ok(self
-            .module_records()?
-            .into_iter()
-            .map(|module| ModuleInventory {
-                name: module.name,
-                path: module.path,
-                conservative: module.conservative,
-            })
-            .collect())
-    }
-
-    fn module_records(&self) -> Result<Vec<ModuleRecord>> {
+    /// Stream one row at a time in module key order. Checking one view never
+    /// retains the other modules' code, exports or source text.
+    pub(crate) fn visit_returned_views(
+        &self,
+        mut visit: impl FnMut(&ReturnedView) -> Result<()>,
+    ) -> Result<()> {
         read!(self, tx, {
-            let table = tx
-                .open_table(MODULES)
-                .map_err(|error| CoreError::Storage(error.to_string()))?;
-            let mut rows = Vec::new();
-            for row in table
-                .iter()
-                .map_err(|error| CoreError::Storage(error.to_string()))?
-            {
-                let (_, data) = row.map_err(|error| CoreError::Storage(error.to_string()))?;
-                rows.push(decode(data.value())?);
+            let table = tx.open_table(MODULES).map_err(storage_error)?;
+            count_work(WorkKind::ModuleScans);
+            for row in table.iter().map_err(storage_error)? {
+                crate::interrupt::poll()?;
+                let (_, data) = row.map_err(storage_error)?;
+                let Some(mut view) = ModuleRecord::decode(data.value())?.returned_view(None) else {
+                    continue;
+                };
+                let Some(file) = self.source_record(&view.path)? else {
+                    continue;
+                };
+                if file.disk_hash.is_some() && file.syntax.is_empty() {
+                    view.source = file.source;
+                    visit(&view)?;
+                }
             }
-            Ok(rows)
+            Ok(())
         })
     }
 

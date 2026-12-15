@@ -6,6 +6,7 @@ function M.module(name,path)
   local declarations=require('typeql.runtime.declarations')
   local sandbox=require('typeql.lsp.sandbox')
   local info=N.request{operation='storage',method='module_get',name=name,path=path}
+  definitions.finish_module(name,false)
   if info.error then return nil,info.error end
   local previous_reads=declarations.begin_reads()
   local nominal_scope=declarations.begin_nominals()
@@ -26,8 +27,10 @@ function M.module(name,path)
     if value==nil then value=true end
     local output,callables=definitions.module_output(value,name,source)
     if not output then output={kind='Literal',value=true};callables=require('typeql.json').object() end
+    local captures=definitions.prepare_captures()
     declarations.finish_nominals(nominal_scope)
     declarations.flush()
+    declarations.save_captures(captures)
     N.request{operation='storage',method='module_save',name=name,path=path,output=output,
       callables=callables,conservative=info.policy.conservative}
   end,N.capture_failure)
@@ -44,8 +47,8 @@ function M.module(name,path)
   if executing then
     local success=ok and not deferred
     N.emit{operation='transport',method='module_finished',name=name,path=path,success=success}
-    definitions.finish_module(name,success)
   end
+  definitions.finish_module(name,executing and ok and not deferred)
   if deferred then return deferred end
   if not ok then
     local failure_value=execution_failure or result

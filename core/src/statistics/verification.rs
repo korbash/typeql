@@ -172,8 +172,7 @@ pub struct VerificationReport {
 }
 
 fn digest(data: &impl Serialize) -> String {
-    let bytes = rmp_serde::to_vec_named(data).expect("serializable verification evidence");
-    format!("{:x}", Sha256::digest(bytes))
+    crate::contract_fingerprint::statistics(data)
 }
 
 fn missing(reason: &str) -> CoreError {

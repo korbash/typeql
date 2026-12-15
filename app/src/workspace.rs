@@ -3,10 +3,14 @@ use serde::Deserialize;
 #[path = "descriptor.rs"]
 mod contract;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use typeql_protocol::inputs::Stamp;
+
+pub(crate) type SourceStamps = BTreeMap<PathBuf, Option<Stamp>>;
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +112,11 @@ impl Workspace {
         {
             return false;
         }
-        if self.library == self.root && path.starts_with(self.root.join("lua/typeql")) {
+        if self.library == self.root
+            && relative
+                .strip_prefix("lua")
+                .is_ok_and(crate::inputs::sdk_path)
+        {
             return false;
         }
         !relative.components().any(|part| {
@@ -133,8 +141,10 @@ impl Workspace {
         ))
     }
 
-    pub(crate) fn model_sources(&self) -> std::collections::BTreeSet<PathBuf> {
-        let mut files = std::collections::BTreeSet::new();
+    /// Reconcile membership and metadata before each request (§6.3), even
+    /// when the watcher missed events. Unchanged modules need no byte reads.
+    pub(crate) fn source_stamps(&self) -> SourceStamps {
+        let mut files = SourceStamps::new();
         let mut directories = vec![self.root.clone()];
         while let Some(directory) = directories.pop() {
             let Ok(entries) = fs::read_dir(directory) else {
@@ -142,14 +152,12 @@ impl Workspace {
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if !self.project_path(&path) {
-                    continue;
-                }
                 if let Ok(kind) = entry.file_type() {
-                    if kind.is_dir() {
+                    if kind.is_dir() && self.project_path(&path) {
                         directories.push(path);
                     } else if kind.is_file() && self.is_module(&path) {
-                        files.insert(path);
+                        let stamp = Stamp::at(&path);
+                        files.insert(path, stamp);
                     }
                 }
             }
@@ -852,16 +860,20 @@ mod tests {
                 root: root.clone(),
                 library: library.clone()
             }
-            .model_sources(),
-            [root.join("top.lua")].into()
+            .source_stamps()
+            .into_keys()
+            .collect::<Vec<_>>(),
+            [root.join("top.lua")]
         );
         assert_eq!(
             Workspace {
                 root: project.clone(),
                 library
             }
-            .model_sources(),
-            [project.join("model.lua")].into()
+            .source_stamps()
+            .into_keys()
+            .collect::<Vec<_>>(),
+            [project.join("model.lua")]
         );
         fs::remove_dir_all(root).unwrap();
     }

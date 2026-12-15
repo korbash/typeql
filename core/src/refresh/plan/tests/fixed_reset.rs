@@ -61,11 +61,11 @@ fn transition(
     stored: &str,
     version: u32,
 ) -> Result<Option<String>> {
-    let prior = source(old)?.with_reader(|store, _| {
+    let prior = source(old)?.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         Ok(tables.target("orders.events")?.resolve(store)?.definition)
     })?;
-    source(new)?.with_reader(|store, _| {
+    source(new)?.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         let table = tables.target("orders.events")?;
         let target = table.resolve(store)?;

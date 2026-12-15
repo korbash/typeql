@@ -421,6 +421,35 @@ fn namespace_graph_counts_only_drawn_edges_under_the_selected_alias() {
 }
 
 #[test]
+fn namespace_alias_group_keeps_the_chosen_object_address() {
+    let fixture = GraphFixture::small();
+    let mut identities = HashSet::new();
+    for (first, second, name) in [
+        ("sales", "finance", "amount"),
+        ("finance", "sales", "alias"),
+    ] {
+        let selected = fixture.view(&options(&[first, second]));
+        let aliases: Vec<_> = selected
+            .drawing
+            .edges
+            .iter()
+            .filter(|edge| matches!(edge.link.name.as_str(), "amount" | "alias"))
+            .collect();
+        let [edge] = aliases.as_slice() else {
+            panic!("expected exactly one alias of the object");
+        };
+        let saved = edge.link.saved.as_ref().unwrap();
+        assert!(saved.domain.is_none());
+        assert_eq!(saved.namespace, first);
+        assert_eq!(saved.name, name);
+        assert_eq!(edge.url, Some(format!("{}?inspect=1", saved.url())));
+        assert_eq!(edge.link.identity(), saved.cell);
+        identities.insert(edge.identity());
+    }
+    assert_eq!(identities.len(), 1);
+}
+
+#[test]
 fn wide_graph_keeps_focused_fields_and_caps_namespace_preview_at_the_drawn_edges() {
     let saved = Saved::new();
     let (root, source) = saved.dimension("wide", "Root", "lua/wide/schema.lua");

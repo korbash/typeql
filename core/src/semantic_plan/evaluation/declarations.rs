@@ -73,6 +73,46 @@ fn invalid_base(message: &str) -> crate::CoreError {
     .into()
 }
 
+fn check_dimension_parent(parent: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<()> {
+    if !is_base_declaration(parent, true, fetch)? {
+        return Err(invalid_base(
+            "dimension parent must be a built-in or declared base dimension",
+        ));
+    }
+    Ok(())
+}
+
+/// All declaration inputs keep their original diagnostics, including
+/// declarations with a third, unnarrowed type input.
+pub(crate) fn declaration_inputs(
+    formula: &CellFormula,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<Vec<(CellId, Completed)>> {
+    use Operation::*;
+    if let Some(condition) = formula.operation.condition() {
+        return Err(condition.message().into());
+    }
+    let mut inputs = Vec::new();
+    for input in &formula.inputs {
+        if let CellInput::Cell(id) = input {
+            let (input_formula, value) = fetch.read(id)?;
+            value.validate_inputs(&input_formula)?;
+            if matches!(input_formula.operation, Scope(_)) && formula.operation.is_lookup() {
+                continue;
+            }
+            if let Value::Error(cause) = &value.value {
+                if matches!(formula.operation, Composition(_) | Interface(_)) {
+                    inputs.push((id.clone(), value));
+                    continue;
+                }
+                return Err(crate::CoreError::Semantic(cause.clone()));
+            }
+            inputs.push((id.clone(), value));
+        }
+    }
+    Ok(inputs)
+}
+
 impl Evaluator {
     pub(super) fn declaration(
         &mut self,
@@ -80,27 +120,7 @@ impl Evaluator {
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
-        if let Some(condition) = formula.operation.condition() {
-            return Completed::new(Value::Error(condition.message().into()), StaticType::Error);
-        }
-        let mut inputs = Vec::new();
-        for input in &formula.inputs {
-            if let CellInput::Cell(id) = input {
-                let (input_formula, value) = fetch.read(id)?;
-                value.validate_inputs(&input_formula)?;
-                if matches!(input_formula.operation, Scope(_)) && formula.operation.is_lookup() {
-                    continue;
-                }
-                if let Value::Error(cause) = &value.value {
-                    if matches!(formula.operation, Composition(_) | Interface(_)) {
-                        inputs.push((id.clone(), value));
-                        continue;
-                    }
-                    return Completed::new(Value::Error(cause.clone()), StaticType::Error);
-                }
-                inputs.push((id.clone(), value));
-            }
-        }
+        let inputs = declaration_inputs(formula, fetch)?;
         let input = |index: usize| {
             inputs.get(index).ok_or_else(|| {
                 crate::CoreError::Internal(format!("{:?} missing input {index}", formula.operation))
@@ -243,14 +263,28 @@ impl Evaluator {
                 };
                 static_set(dtype, source)
             }
+            CheckDimensionParent => {
+                let mut constraints = Vec::new();
+                if let Some((parent, _)) = inputs.first() {
+                    // A local chain starts at a root with no inputs or at a
+                    // checked base. Neither check grants declaration rights.
+                    if !matches!(fetch.read(parent)?.0.operation, CheckDimensionParent) {
+                        check_dimension_parent(*parent, fetch)?;
+                    }
+                    constraints.push(*parent);
+                }
+                Completed::new(
+                    Value::Composition {
+                        members: vec![],
+                        constraints,
+                    },
+                    StaticType::Composition(vec![]),
+                )
+            }
             Dimension { declaration } => {
                 let declaration = declaration.clone();
                 let dtype = if let Some((parent, value)) = inputs.first() {
-                    if !is_base_declaration(*parent, true, fetch)? {
-                        return Err(invalid_base(
-                            "dimension parent must be a built-in or declared base dimension",
-                        ));
-                    }
+                    check_dimension_parent(*parent, fetch)?;
                     Type::subset(declaration, set_type(value)?)
                 } else {
                     Type::Base(BaseIdentity::Declared(declaration))
@@ -282,11 +316,6 @@ impl Evaluator {
                     return Err(format!("no namespace export {key}").into());
                 }
                 let (selected, value) = input(0)?;
-                // A writer name selects a checked physical representation.
-                // Its empty composition is never visible to a user formula.
-                if matches!(key, crate::storage::CellNameKey::Project(crate::storage::ProjectName::Writer(_))) {
-                    return Ok(value.clone());
-                }
                 if let (Value::Metric(plan), StaticType::Metric(dtype)) =
                     (&value.value, &value.r#type)
                 {
@@ -477,51 +506,6 @@ impl Evaluator {
                         expression,
                         properties: Properties { nullable },
                         unique,
-                    }),
-                    StaticType::Metric(MetricType {
-                        domain,
-                        result: returns,
-                    }),
-                )
-            }
-            RowColumn(column) => {
-                let (domain_id, domain) = input(0)?;
-                let domain = set_type(domain)?;
-                // A column the short form names without `t:row`: its type is
-                // the formula's (the slot types it); it is never typed alone.
-                let returns = match formula.inputs.len() {
-                    1 => Type::any(),
-                    _ => set_type(&input(1)?.1)?,
-                };
-                let null = self.builtins.require("Null")?;
-                let rest = returns.without_null(null)?;
-                let scalar = formula.inputs.len() == 1 || !rest.is_empty()?
-                    && !rest.has_product_type()
-                    && !rest.is_unit_carrier()
-                    && rest.nominal_roots().is_none()
-                    && rest.display_scalar_kind(None)?.is_some();
-                if !scalar {
-                    return Err(format!(
-                        "t:row: тип колонки {column} — скалярный тип TypeQL, возможно с | nil; кортежи, факты и множества недопустимы"
-                    )
-                    .into());
-                }
-                let nullable = !returns.disjoint(null)?;
-                let source = Source::Input(domain_id.clone());
-                let expression = Expr::Node(Box::new(Expression {
-                    meta: Metadata::default(),
-                    kind: ExpressionKind::Field {
-                        plan: source.clone(),
-                        name: format!("{}{column}", crate::model::ROW_COLUMN),
-                    },
-                }));
-                Completed::new(
-                    Value::Metric(MetricPlan {
-                        shape: crate::model::MetricShape::Scalar,
-                        source,
-                        expression,
-                        properties: Properties { nullable },
-                        unique: false,
                     }),
                     StaticType::Metric(MetricType {
                         domain,

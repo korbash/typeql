@@ -512,6 +512,7 @@ fn factory_image_editor_requests_without_a_unique_instance_are_unavailable() {
         r#"
 local function image(key)
     local Rows = key:image{'value'}
+    Rows.total = 1
     local value = Rows.value
     return Rows
 end
@@ -528,6 +529,11 @@ return shop.Customers
     let request =
         |method, token, inside| image_editor_request(&model, file, &source, method, token, inside);
     assert_eq!(request("textDocument/hover", "Rows = key", 1), Value::Null);
+    assert_eq!(request("textDocument/hover", "Rows.total", 7), Value::Null);
+    assert_eq!(
+        request("textDocument/definition", "Rows.total", 7),
+        Value::Null
+    );
     assert_eq!(
         request("textDocument/definition", "Rows.value", 7),
         Value::Null

@@ -9,8 +9,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use typeql_core::read_model::{InspectTarget, Inspection};
 
+#[path = "access_tests.rs"]
+mod access_tests;
 #[path = "../../tests/support/executions.rs"]
 mod executions;
+
+mod formula_views;
+mod sdk_resources;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone)]
@@ -430,16 +435,30 @@ fn saved_name_documentation(editor_links: bool) {
     assert_eq!(cell_result(&host, &explicit_cell), explicit_result);
     let mut unsaved = fixture.request_at(file, "explicit\nreturn");
     unsaved.source = edited.replace("Changed explicit parameter", "Unsaved explicit parameter");
-    let hover = unsaved
+    let before_reads = host.stats().unwrap()["calls"].clone();
+    // The client sends a position. The editor reads and validates the saved
+    // source, even if a different literal is visible in the client.
+    let hover = crate::requests::evaluate_request(
+        &mut worker,
+        &fixture.root,
+        EditorOperation::Hover,
+        &file_uri(&path),
+        unsaved.position,
+        Some(&crate::web::settings::hash(edited.as_bytes())),
+        editor_links.then_some(&explorer),
+    )
+    .unwrap();
+    let contents = hover["contents"]["value"].as_str().unwrap();
+    assert!(contents.contains("Changed explicit parameter"), "{hover}");
+    assert!(!contents.contains("Unsaved explicit parameter"), "{hover}");
+    assert_eq!(contents.contains("/c/"), editor_links, "{hover}");
+    // A prebuilt request with different semantic tokens cannot be matched
+    // with an execution of the saved source, even at the same position.
+    let stale = unsaved
         .evaluate(&mut worker, &fixture.root, EditorOperation::Hover, None)
         .unwrap();
-    assert!(
-        hover["contents"]["value"]
-            .as_str()
-            .unwrap()
-            .contains("Changed explicit parameter"),
-        "{hover}"
-    );
+    assert!(stale.is_null(), "{stale}");
+    assert_eq!(before_reads, host.stats().unwrap()["calls"]);
     assert_eq!(
         lookup("explicit").metadata.doc(),
         Some("Changed explicit parameter")
@@ -940,6 +959,72 @@ fn unit_literal_rejects_the_string_unit() {
 }
 
 #[test]
+fn completion_uses_the_view_of_each_receiver_once() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("lua/sample/project.lua");
+    let source = r#"
+local shop = tq.namespace("shop")
+local a = tq.namespace("a")
+local b = tq.namespace("b")
+shop.Deal = tq.dimension()
+shop.User = tq.dimension()
+shop.Other = tq.dimension()
+local Deal = shop.Deal
+Deal:with_namespace(a):declare("buyer", shop.User)
+Deal:with_namespace(b):declare("buyer", shop.Other)
+shop.User:with_namespace(a):declare("email", tq.Integer)
+shop.User:with_namespace(a):declare("secret", tq.Integer)
+shop.User:with_namespace(b):declare("email", tq.String)
+shop.Other:with_namespace(a):declare("email", tq.Bool)
+tq.use(b)
+local people = a:only{"buyer"}:rename{buyer="customer"}
+local mail = a:hide{"secret"}:rename{["email"]="address"}:prefix("my_"):suffix("_id")
+local first = Deal:with_namespace(a).buyer.email
+local second = Deal.buyer:with_namespace(a).email
+local third = Deal:with_namespace(people).customer:with_namespace(mail).my_address_id
+local fourth = Deal:with_namespace(a):with_namespace(b).buyer:with_namespace(a).email
+"#;
+    fs::write(&path, source).unwrap();
+    let mut worker = fixture.worker();
+    for (variable, name, ty) in [
+        ("first", "email", "String"),
+        ("second", "email", "Bool"),
+        ("third", "customer", "User"),
+        ("third", "my_address_id", "Integer"),
+        ("fourth", "email", "Bool"),
+    ] {
+        let (line, value) = source
+            .lines()
+            .enumerate()
+            .find(|(_, value)| value.starts_with(&format!("local {variable} = ")))
+            .unwrap();
+        let character = value.find(&format!(".{name}")).unwrap() + 1;
+        let syntax = syntax::completion(source, Position { line, character })
+            .unwrap()
+            .unwrap();
+        let request = EditorRead::completion(syntax, &path, source, None);
+        let result = worker
+            .evaluate_saved(&fixture.root, SavedRequest::Editor(request))
+            .unwrap()
+            .wire()
+            .unwrap();
+        let items = result["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{variable}: {result}");
+        assert_eq!(items[0]["label"], name, "{variable}: {result}");
+        assert!(
+            items[0]["detail"]
+                .as_str()
+                .unwrap()
+                .split('·')
+                .next()
+                .unwrap()
+                .contains(ty),
+            "{variable}: {result}"
+        );
+    }
+}
+
+#[test]
 fn declare_completion_follows_the_receiver_declaration() {
     let fixture = Fixture::new();
     let path = fixture.root.join("lua/sample/project.lua");
@@ -996,6 +1081,54 @@ return base
             has_declare,
             "{receiver}: {result}"
         );
+    }
+}
+
+#[test]
+fn local_table_hover_links_rows_to_the_exact_unimported_dimension() {
+    let fixture = Fixture::new();
+    let schema = fixture.root.join("lua/sample/schema.lua");
+    fs::write(
+        &schema,
+        r#"local core=tq.namespace('core')
+core.User=tq.dimension()
+core.Bot=tq.dimension(core.User)
+core.Event=tq.dimension()
+core.Event:with_namespace(tq.namespace('scores')):declare('level',tq.Integer)
+"#,
+    )
+    .unwrap();
+    let file = "lua/sample/project.lua";
+    fs::write(
+        fixture.root.join(file),
+        r#"local core=tq.namespace('core')
+tq.use('scores')
+local User,Bot=core.User,core.Bot
+local users=User:materialized_as{database='DEFAULT',table='Users'}
+local bots=Bot:materialized_as{database='DEFAULT',table='Users'}
+local again=bots
+local Event=core.Event
+local stored=Event:materialized_as{database='DEFAULT',table='Events'}
+return true
+"#,
+    )
+    .unwrap();
+    let mut worker = fixture.worker();
+    let uri = file_uri(&schema);
+    for (needle, name, line) in [
+        ("users=", "User", 2),
+        ("bots=", "Bot", 3),
+        ("bots\n", "Bot", 3),
+        ("stored=", "Event", 4),
+    ] {
+        let hover = fixture.hover_at(&mut worker, file, needle);
+        let text = hover["contents"]["value"].as_str().unwrap_or_default();
+        let rows = text.lines().find(|line| line.starts_with("**Rows:**"));
+        let expected = format!("**Rows:** [`{name}`]({uri}#L{line})");
+        assert_eq!(rows, Some(expected.as_str()), "{needle}: {hover}");
+        if name == "Event" {
+            assert!(text.contains(&format!("[`level`]({uri}#L5)")), "{hover}");
+        }
     }
 }
 
@@ -1396,7 +1529,9 @@ fn change_propagation_one_module() {
 #[test]
 #[ignore = "step 7: isolated release 20k budget acceptance"]
 fn change_propagation_full_twenty_thousand_declarations() {
-    generated_change_propagation(200, Some(Duration::from_secs(1)));
+    let (elapsed, report) = generated_change_propagation(200, Some(Duration::from_secs(1)));
+    eprintln!("20k hover after did_save: {elapsed:?}");
+    eprintln!("20k rebuild counters: {report}");
 }
 
 #[test]

@@ -35,7 +35,7 @@ fn save(store: &Store, formula: &CellFormula, value: &Completed) -> Result<CellI
     Ok(id)
 }
 
-fn stage(store: &Store, id: &CellId, cells: &Cells) -> Result<()> {
+pub(super) fn stage(store: &Store, id: &CellId, cells: &Cells) -> Result<()> {
     if store.formula(id)?.is_none() {
         let (formula, value) = &cells[id];
         for input in &formula.inputs {
@@ -123,7 +123,7 @@ fn decoded_field(
     )
 }
 
-fn bind(
+pub(super) fn bind(
     store: &Store,
     cells: &Cells,
     domain: &Type,
@@ -158,12 +158,12 @@ fn bind(
         let ExpressionKind::Field { name, .. } = &expression.kind else {
             continue;
         };
-        let source = crate::semantic_plan::values::resolve_source(
+        let source = crate::semantic_plan::source::resolve(
             &metric.source,
             formula,
             |id: &CellId| Ok(cells[id].clone()),
         )?;
-        if matches!(source, Source::Nominal { domain: source } if source == *domain)
+        if source.nominal_domain() == Some(domain)
             && dtype.domain == *domain
         {
             stage(store, id, cells)?;
@@ -547,24 +547,28 @@ fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() 
     publish(CellNameKey::metric("demo", "id", root), id)?;
     db.commit()?;
     let first = db.published()?;
-    let query = |snapshot: &crate::PublishedModel, path: &str| -> Result<_> {
+    let plans = crate::sql::planner::PlanCache::default();
+    let query = |snapshot: &crate::storage::PublishedRevision, path: &str| -> Result<_> {
         let store = Store::reader(snapshot)?;
-        let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            store.clone(),
-        )));
+        let reader = crate::Engine::for_store(store.clone());
         reader.with(|| {
             let columns = [("_value".to_owned(), None)];
             let mut local = LocalCells::new();
             let formulas =
-                DisplayFormulas::prepare(&store, &root, &columns, Some(path), &mut local);
+                DisplayFormulas::prepare(&store, &plans, &root, &columns, Some(path), &mut local);
             crate::sql::planner::compile(
                 &store,
-                &root,
-                &columns,
-                formulas,
-                &[None],
+                &plans,
                 None,
-                Some(path),
+                None,
+                crate::sql::planner::View {
+                    root: &root,
+                    columns: &columns,
+                    places: &[None],
+                    population_place: None,
+                    diagnostic_path: Some(path),
+                },
+                formulas,
                 local,
             )
         })

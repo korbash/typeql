@@ -70,8 +70,7 @@ fn types(root: &Path, saved: &PublishedModel, stats: Option<&StatisticsSnapshot>
             declaration: None,
             reference: Some(Reference::Namespace {
                 namespace: Namespace::Global("shop".into()),
-                members: vec![set.into()],
-                qualification: None,
+                object: Some(set.into()),
             }),
             sdk_callables: vec![],
             sdk_exports: vec![],

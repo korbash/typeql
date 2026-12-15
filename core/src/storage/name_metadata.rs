@@ -17,13 +17,15 @@ impl DeclarationPhase {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum NameKind {
     DimensionDeclaration,
     MetricDeclaration,
     Export,
     Function,
+    /// Which field was appended at this local descriptor's definition.
+    PreparedField(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -166,7 +168,7 @@ impl NameOwner {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NameMetadata {
     #[serde(flatten)]
-    origin: NameOwner,
+    pub(super) origin: NameOwner,
     pub(crate) provenance: NameProvenance,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) construction: Option<DeclarationLocation>,
@@ -178,6 +180,24 @@ pub struct NameMetadata {
 pub(crate) struct Publication {
     pub definition: DeclarationLocation,
     pub doc: PublicationDoc,
+    #[serde(default)]
+    pub anchor: PublicationAnchor,
+}
+
+/// Presentation only. A line from an older row or an uninstrumented call
+/// cannot identify a declaration once formatting splits its tokens apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PublicationAnchor {
+    #[default]
+    Line,
+    Token(usize),
+    Unresolved,
+}
+
+impl From<Option<usize>> for PublicationAnchor {
+    fn from(token: Option<usize>) -> Self {
+        token.map_or(Self::Line, Self::Token)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +262,10 @@ pub(crate) enum NameProvenance {
     Builtin {
         definition: Option<DeclarationLocation>,
     },
+    MemberRead,
+    LocalValidation(DeclarationLocation),
+    /// Retains an escaped Lua value. The original source access owns diagnostics.
+    ClosureCapture,
     #[cfg(test)]
     Fixture(super::test_support::FixtureName),
 }
@@ -299,7 +323,7 @@ impl NameMetadata {
                 Some(match kind {
                     NameKind::DimensionDeclaration => "dimension-declaration",
                     NameKind::MetricDeclaration => "metric-declaration",
-                    NameKind::Export => "export",
+                    NameKind::Export | NameKind::PreparedField(_) => "export",
                     NameKind::Function => "function",
                 })
             }
@@ -309,8 +333,11 @@ impl NameMetadata {
             _ => None,
         };
         let export = match provenance {
-            NameProvenance::Declaration { exported_at, .. } => exported_at.as_ref(),
-            NameProvenance::Export { publication, .. } => Some(&publication.definition),
+            NameProvenance::Declaration {
+                exported_at: Some(_),
+                ..
+            }
+            | NameProvenance::Export { .. } => self.definition(),
             _ => None,
         };
         ReportedNameMetadata {
@@ -404,6 +431,25 @@ impl NameMetadata {
         self.provenance.definition()
     }
 
+    pub(crate) fn definition_token(&self) -> Option<usize> {
+        let mut provenance = &self.provenance;
+        loop {
+            match provenance {
+                NameProvenance::CallResult {
+                    declaration: Some(inner),
+                } => provenance = inner,
+                NameProvenance::Declaration { publication, .. }
+                | NameProvenance::Export { publication, .. } => {
+                    return match publication.anchor {
+                        PublicationAnchor::Token(token) => Some(token),
+                        _ => None,
+                    };
+                }
+                _ => return None,
+            }
+        }
+    }
+
     pub fn doc(&self) -> Option<&str> {
         self.provenance.doc()
     }
@@ -464,6 +510,7 @@ impl NameMetadata {
                 ..
             } => {
                 *exported_at = Some(publication.definition);
+                declaration.anchor = publication.anchor;
                 declaration.doc = publication.doc;
             }
             _ => {
@@ -494,17 +541,16 @@ impl NameMetadata {
             .ok_or("memo declaration has no publication")?;
         Ok(())
     }
-
-    pub(crate) fn refresh_from_publication(&mut self, current: &Self) {
-        self.provenance
-            .refresh_from_publication(&current.provenance);
-        self.construction.clone_from(&current.construction);
-    }
 }
 
 impl NameProvenance {
     fn definition(&self) -> Option<&DeclarationLocation> {
         match self {
+            Self::Declaration { publication, .. } | Self::Export { publication, .. }
+                if publication.anchor == PublicationAnchor::Unresolved =>
+            {
+                None
+            }
             Self::Declaration {
                 publication,
                 exported_at,
@@ -517,6 +563,7 @@ impl NameProvenance {
             | Self::Include(definition)
             | Self::DisplayValue(definition)
             | Self::MetricValidation(definition)
+            | Self::LocalValidation(definition)
             | Self::TableColumn(definition)
             | Self::ModuleReturn(definition) => Some(definition),
             Self::Builtin { definition, .. }
@@ -559,43 +606,13 @@ impl NameProvenance {
         }
     }
 
-    fn refresh_from_publication(&mut self, current: &Self) {
-        match (self, current) {
-            (
-                Self::CallResult {
-                    declaration: Some(declaration),
-                },
-                current,
-            ) => declaration.refresh_from_publication(current),
-            (
-                Self::Declaration {
-                    publication,
-                    exported_at,
-                    ..
-                },
-                Self::Declaration {
-                    publication: current,
-                    exported_at: site,
-                    ..
-                },
-            ) => {
-                publication.clone_from(current);
-                exported_at.clone_from(site);
-            }
-            (
-                Self::Export { publication, .. },
-                Self::Export {
-                    publication: current,
-                    ..
-                },
-            ) => publication.clone_from(current),
-            _ => {}
-        }
-    }
-
     pub(crate) fn visit_locations(
         &mut self,
         visit: &mut impl FnMut(&mut DeclarationLocation) -> Result<()>,
+        publication_site: &mut impl FnMut(
+            &mut DeclarationLocation,
+            &mut PublicationAnchor,
+        ) -> Result<()>,
     ) -> Result<()> {
         match self {
             Self::Declaration {
@@ -603,43 +620,64 @@ impl NameProvenance {
                 exported_at,
                 ..
             } => {
-                visit(&mut publication.definition)?;
                 if let Some(location) = exported_at {
-                    visit(location)?;
+                    if *location == publication.definition {
+                        publication_site(location, &mut publication.anchor)?;
+                        publication.definition.clone_from(location);
+                    } else {
+                        visit(&mut publication.definition)?;
+                        publication_site(location, &mut publication.anchor)?;
+                    }
+                } else {
+                    publication_site(&mut publication.definition, &mut publication.anchor)?;
                 }
             }
-            Self::Export { publication, .. } => visit(&mut publication.definition)?,
+            Self::Export { publication, .. } => {
+                publication_site(&mut publication.definition, &mut publication.anchor)?;
+            }
             Self::Diagnostic { site, .. } => {
                 visit(&mut site.location)?;
                 for related in &mut site.related {
                     visit(&mut related.location)?;
                 }
             }
-            Self::Scope {
-                definition,
-                imports,
-            } => {
-                visit(definition)?;
+            // The scope itself always denotes the start of the file, even
+            // if a trivia edit moves the first statement. Only imports move.
+            Self::Scope { imports, .. } => {
                 for import in imports {
                     if let Some(location) = &mut import.definition {
                         visit(location)?;
                     }
                 }
             }
+            Self::MetricValidation(location) => {
+                // A validation follows its declaration when all tokens on
+                // this line moved together. Preserve the ordinary fallback
+                // if trivia split the line and no token identifies the check.
+                let mut anchor = PublicationAnchor::Line;
+                publication_site(location, &mut anchor)?;
+                if anchor == PublicationAnchor::Unresolved {
+                    visit(location)?;
+                }
+            }
             Self::Namespace(location)
             | Self::DefaultNamespace(location)
             | Self::Include(location)
-            | Self::MetricValidation(location)
+            | Self::LocalValidation(location)
             | Self::TableColumn(location)
             | Self::ModuleReturn(location) => visit(location)?,
             Self::RecoveryDeclaration(Some(location))
+            | Self::PhysicalBinding {
+                definition: Some(location),
+                ..
+            }
             | Self::Builtin {
                 definition: Some(location),
                 ..
             } => visit(location)?,
             Self::CallResult {
                 declaration: Some(declaration),
-            } => declaration.visit_locations(visit)?,
+            } => declaration.visit_locations(visit, publication_site)?,
             #[cfg(test)]
             Self::Fixture(fixture) => {
                 if let Some(location) = &mut fixture.definition {

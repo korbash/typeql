@@ -69,14 +69,21 @@ pub enum BinaryOperator {
     Power,
 }
 
+/// A receiver view applies to its next access or to its own completion.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Qualification {
+    pub namespace: Namespace,
+    pub views: Vec<crate::lua_boundary::ViewOptions>,
+}
+
 /// The conservative saved-expression grammar recognized by the editor.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reference {
     Namespace {
         namespace: Namespace,
-        members: Vec<String>,
-        qualification: Option<Namespace>,
+        object: Option<String>,
     },
     LuaGlobal(String),
     LocalDimension {
@@ -102,7 +109,7 @@ pub enum Reference {
     },
     Qualified {
         receiver: Box<Reference>,
-        qualification: Namespace,
+        qualification: Qualification,
     },
     /// `D:materialized_as{database=..., table=...}`: a local table whose
     /// `t.name` reads the metric `name` of `D` (semantics §5.3).
@@ -111,6 +118,15 @@ pub enum Reference {
         database: String,
         table: String,
     },
+}
+
+impl Reference {
+    pub(super) fn qualification(&self) -> Option<&Qualification> {
+        match self {
+            Self::Qualified { qualification, .. } => Some(qualification),
+            _ => None,
+        }
+    }
 }
 
 pub use crate::explorer::Options as ExplorerOptions;

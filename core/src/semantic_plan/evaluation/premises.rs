@@ -331,6 +331,29 @@ impl Evaluator {
         self.source_premises(&Source::Input(set), fetch)
     }
 
+    /// A synthetic SQL branch has no defining cell. Follow just its own
+    /// filter chain. An actual set must use source_premises, which also
+    /// reads the applicability condition of Defined(f).
+    pub(crate) fn resolved_premises(
+        &mut self,
+        mut source: &crate::semantic_plan::source::ResolvedSource,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Arc<FilterAssumptions>> {
+        let mut pending = Vec::new();
+        while let Some((parent, predicate)) = source.filter() {
+            crate::interrupt::check()?;
+            if let Expr::Input(id) = predicate {
+                pending.push(*id);
+            }
+            source = parent;
+        }
+        let mut facts = FilterAssumptions::default();
+        for condition in pending.into_iter().rev() {
+            self.add_predicate_premises(condition, &mut facts, fetch)?;
+        }
+        Ok(Arc::new(facts))
+    }
+
     /// Follow the source spine iteratively. Saved prefixes belong to the
     /// defining sets and never contain assumptions from an enclosing read.
     pub(crate) fn source_premises(&mut self, source: &Source, fetch: &mut Fetch<'_>) -> Result<Arc<FilterAssumptions>> {

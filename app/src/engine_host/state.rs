@@ -994,6 +994,7 @@ impl State {
                         Self::claim_context(engine, entry, session);
                     }
                     Transaction::Commit => {
+                        engine.engine.finish_lua_unit();
                         engine.owner = None;
                     }
                     Transaction::Abort => {
@@ -1189,7 +1190,8 @@ impl State {
             .owner
             .and_then(|session| self.sessions.get(&session))
             .is_some_and(|session| session.script);
-        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":script_reserved})
+        json!({"calls":self.calls,"commits":self.commits,"aborts":self.aborts,"sessions":self.sessions.len(),"engines":self.engines.len(),"methods":self.methods,"saved_script_reserved":script_reserved,
+            "transport_references":self.engines[&1].engine.transport_reference_count()})
     }
 
     fn shutdown(&mut self) {

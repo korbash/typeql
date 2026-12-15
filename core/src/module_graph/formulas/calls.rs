@@ -11,6 +11,7 @@ impl Graph {
             .and_then(|receiver| self.call_recipe(&syntax, receiver))
             .and_then(|recipe| self.complete_expression(&syntax.site, "", recipe));
         match outcome {
+            Ok(()) if syntax.method.as_deref() == Some("case") => self.trace_case(&syntax),
             Ok(()) if matches!(syntax.method.as_deref(), Some("filter" | "defined")) => {
                 // These set constructors have no prepared fields, but their
                 // saved declaration site still locates population failures.

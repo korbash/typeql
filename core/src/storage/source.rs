@@ -1,29 +1,30 @@
 //! Positions are presentation data. Keep one semantic source anchor and map
 //! locations on reads/writes, without invalidating the semantic graph for trivia.
+use super::name_metadata::PublicationAnchor;
 use super::*;
 use typeql_protocol::lua::Tokens;
+mod accesses;
 pub(super) struct Analysis {
     file: FileRecord,
     statements: Vec<typeql_protocol::lua::Statement>,
     tokens: Tokens,
+    constructors: std::sync::OnceLock<Vec<(u64, usize)>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum PositionText {
+    Runtime,
+    Saved,
+}
+pub(super) type PositionCache =
+    std::collections::HashMap<(String, PositionText), Option<std::sync::Arc<PositionMap>>>;
 pub(super) struct PositionMap {
     from: String,
     to: String,
     edits: Vec<typeql_protocol::lua::TokenEdit>,
+    token_lines: Option<Vec<(u64, u64)>>,
+    documentation: BTreeMap<usize, String>,
 }
 impl Store {
-    pub(crate) fn returned_view_location(&self, path: &str) -> Result<DeclarationLocation> {
-        let line = self
-            .source_record(path)?
-            .and_then(|file| typeql_protocol::lua::returned_view_line(file.source.as_deref()?))
-            .unwrap_or(1) as u64;
-        Ok(DeclarationLocation {
-            path: path.into(),
-            line,
-        })
-    }
-
     fn analyze_source(&self, path: &str) -> Result<Option<std::sync::Arc<Analysis>>> {
         if let Some(analysis) = self.source_analysis.borrow().get(path).cloned() {
             return Ok(Some(analysis));
@@ -44,24 +45,102 @@ impl Store {
             file,
             statements,
             tokens,
+            constructors: Default::default(),
         });
         self.source_analysis
             .borrow_mut()
             .insert(path.into(), analysis.clone());
         Ok(Some(analysis))
     }
+    /// Lua supplies only a line for a local image or product. A unique
+    /// constructor on that line gives a stable token even after a trivia edit.
+    pub(crate) fn local_constructor_token(
+        &self,
+        location: &DeclarationLocation,
+    ) -> Result<Option<usize>> {
+        let Some(analysis) = self.analyze_source(&location.path)? else {
+            return Ok(None);
+        };
+        let positions = self.sources(&location.path)?;
+        if positions
+            .as_ref()
+            .is_some_and(|map| map.token_lines.is_none())
+        {
+            return Ok(None);
+        }
+        let sites = analysis.constructors.get_or_init(|| {
+            let file = &analysis.file;
+            let source = file
+                .locations_source
+                .as_deref()
+                .or(file.source.as_deref())
+                .unwrap();
+            let mut sites = Vec::new();
+            let mut line = 1;
+            let mut previous = 0;
+            for (index, window) in analysis.tokens.spans.windows(3).enumerate() {
+                let [(a, b), (start, end), (c, d)] = *window else {
+                    continue;
+                };
+                if matches!(
+                    (&source[a..b], &source[start..end]),
+                    (":", "image") | (".", "product")
+                ) && matches!(&source[c..d], "(" | "{")
+                {
+                    line += source.as_bytes()[previous..start]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count() as u64;
+                    previous = start;
+                    sites.push((line, index + 1));
+                }
+            }
+            sites
+        });
+        let current = |&(line, token): &(u64, usize)| {
+            positions
+                .as_ref()
+                .and_then(|map| map.token_lines.as_ref())
+                .and_then(|lines| lines.get(token))
+                .map_or(line, |pair| pair.1)
+        };
+        let first = sites.partition_point(|site| current(site) < location.line);
+        let end = sites.partition_point(|site| current(site) <= location.line);
+        Ok((end == first + 1).then(|| sites[first].1))
+    }
+
+    /// A live closure can still use the original Lua line numbers. Source
+    /// comments always come from the saved file, including on a memo hit.
     pub(crate) fn source_documentation(
         &self,
         location: &DeclarationLocation,
+        token: Option<usize>,
     ) -> Result<Option<String>> {
-        Ok(self.analyze_source(&location.path)?.and_then(|analysis| {
-            analysis
-                .tokens
-                .documentation
-                .get(&(location.line as usize))
-                .cloned()
-        }))
+        let saved = self.position_map(&location.path, PositionText::Saved)?;
+        let anchor = token.into();
+        let mut line = location.line;
+        // A token directly identifies the declaration in the saved map.
+        // Only a line-only site or a lookup in the original text needs
+        // translation from runtime coordinates back to that text first.
+        if token.is_none() || saved.is_none() {
+            if let Some(runtime) = self.sources(&location.path)? {
+                let Some(original) = runtime.publication_line(anchor, line, true) else {
+                    return Ok(None);
+                };
+                line = original;
+            }
+        }
+        if let Some(saved) = saved {
+            let Some(current) = saved.publication_line(anchor, line, false) else {
+                return Ok(None);
+            };
+            return Ok(saved.documentation.get(&(current as usize)).cloned());
+        }
+        Ok(self
+            .analyze_source(&location.path)?
+            .and_then(|analysis| analysis.tokens.documentation.get(&(line as usize)).cloned()))
     }
+
     /// A trivia save updates only existing Name metadata. Reuse saved module
     /// outputs and source regions; no declaration execution or name-table scan.
     pub(super) fn refresh_name_documentation(
@@ -96,10 +175,17 @@ impl Store {
             if location.path != file.path {
                 continue;
             }
-            let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else {
-                continue;
+            let byte = if let Some(token) = candidate.metadata.definition_token() {
+                let Some(&(start, _)) = b.spans.get(token) else {
+                    continue;
+                };
+                start
+            } else {
+                let Some(byte) = starts.get(location.line.saturating_sub(1) as usize) else {
+                    continue;
+                };
+                map_source_byte(&edits, after, *byte, false, false, false)
             };
-            let byte = map_source_byte(&edits, after, *byte, false, false, false);
             let line = next_starts.partition_point(|start| *start <= byte);
             let doc = b.documentation.get(&line).cloned();
             if candidate.metadata.refresh_source_doc(doc) {
@@ -138,7 +224,7 @@ impl Store {
                 .source
                 .as_deref()
                 .map(typeql_protocol::lua::constructor_policy);
-            if !self.read_only {
+            if self.rebuilding().is_some() {
                 self.write(|tx| {
                     tx.open_table(FILES)
                         .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -158,13 +244,33 @@ impl Store {
             }))
     }
     fn sources(&self, path: &str) -> Result<Option<std::sync::Arc<PositionMap>>> {
+        self.position_map(path, PositionText::Runtime)
+    }
+
+    fn position_map(
+        &self,
+        path: &str,
+        text: PositionText,
+    ) -> Result<Option<std::sync::Arc<PositionMap>>> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
-        if let Some(map) = self.position_cache.borrow().get(&path) {
+        // Share the ordinary map unless this file has an active Lua text.
+        let text = if text == PositionText::Saved
+            && self
+                .rebuilding()
+                .is_some_and(|wave| wave.loaded_sources.borrow().contains_key(&path))
+        {
+            PositionText::Saved
+        } else {
+            PositionText::Runtime
+        };
+        let key = (path, text);
+        if let Some(map) = self.position_cache.borrow().get(&key) {
             return Ok(map.clone());
         }
+        let path = &key.0;
         let sources = read!(self, tx, {
             let files = tx
                 .open_table(FILES)
@@ -176,15 +282,18 @@ impl Store {
                 return Ok(None);
             };
             let file: FileRecord = decode(file.value())?;
-            let current = file.source;
-            let current = self.loaded_sources.borrow().get(&path).cloned().or(current);
+            let current = match text {
+                PositionText::Runtime => self
+                    .rebuilding()
+                    .and_then(|wave| wave.loaded_sources.borrow().get(path).cloned())
+                    .or(file.source),
+                PositionText::Saved => file.source,
+            };
             Ok(file.locations_source.zip(current).filter(|(a, b)| a != b))
         })?;
-        let map = sources.and_then(|(from, to)| {
-            let edits = typeql_protocol::lua::token_edits_recover(&from, &to)?;
-            Some(std::sync::Arc::new(PositionMap { from, to, edits }))
-        });
-        self.position_cache.borrow_mut().insert(path, map.clone());
+        let map =
+            sources.and_then(|(from, to)| PositionMap::new(from, to).map(std::sync::Arc::new));
+        self.position_cache.borrow_mut().insert(key, map.clone());
         Ok(map)
     }
     fn position_location(&self, location: &mut DeclarationLocation, original: bool) -> Result<()> {
@@ -201,9 +310,19 @@ impl Store {
         if let Some(location) = &mut metadata.construction {
             self.position_location(location, original)?;
         }
-        metadata
-            .provenance
-            .visit_locations(&mut |location| self.position_location(location, original))
+        metadata.provenance.visit_locations(
+            &mut |location| self.position_location(location, original),
+            &mut |location, anchor| {
+                if let Some(map) = self.sources(&location.path)? {
+                    if let Some(line) = map.publication_line(*anchor, location.line, original) {
+                        location.line = line;
+                    } else {
+                        *anchor = PublicationAnchor::Unresolved;
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -220,7 +339,7 @@ pub(super) enum RegionOwner {
     },
 }
 pub(super) fn region_key(owner: &RegionOwner) -> Result<Vec<u8>> {
-    canonical_key(owner)
+    encode(owner)
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Region {
@@ -230,6 +349,11 @@ pub(super) struct Region {
     pub line: u64,
     #[serde(default)]
     location_byte: Option<usize>,
+}
+impl Region {
+    fn index_key(bytes: &[u8]) -> Result<String> {
+        Ok(decode::<Self>(bytes)?.file)
+    }
 }
 impl Store {
     pub(super) fn regions_for_file(&self, path: &str) -> Result<Vec<(Vec<u8>, Region)>> {
@@ -258,6 +382,12 @@ impl Store {
             Ok(rows)
         })
     }
+    /// Read only the saved text in this transaction. The declaration's
+    /// location was already translated to this text by position_name_metadata.
+    pub(crate) fn saved_source_text(&self, path: &str) -> Result<Option<String>> {
+        Ok(self.source_record(path)?.and_then(|file| file.source))
+    }
+
     pub(in crate::storage) fn record_name_region(
         &self,
         key: &CellNameKey,
@@ -266,7 +396,13 @@ impl Store {
         let Some(mut location) = value.metadata.definition().cloned() else {
             return Ok(());
         };
-        self.position_location(&mut location, true)?;
+        let token = value.metadata.definition_token();
+        if let Some(map) = self.sources(&location.path)? {
+            let Some(line) = map.publication_line(token.into(), location.line, true) else {
+                return Ok(());
+            };
+            location.line = line;
+        }
         self.record_owned_region(
             RegionOwner::Name {
                 key: key.clone(),
@@ -274,6 +410,7 @@ impl Store {
             },
             key.member().expect("public name").1,
             &location,
+            token,
         )
     }
     pub(in crate::storage) fn remove_name_region(
@@ -281,32 +418,62 @@ impl Store {
         key: &CellNameKey,
         declared_by: &str,
     ) -> Result<()> {
-        let owner = region_key(&RegionOwner::Name {
-            key: key.clone(),
-            declared_by: declared_by.into(),
-        })?;
+        self.set_region(
+            &RegionOwner::Name {
+                key: key.clone(),
+                declared_by: declared_by.into(),
+            },
+            None,
+            Region::index_key,
+        )
+    }
+
+    /// The previous row includes any edits staged for this owner. Only a
+    /// change of index key changes membership. This lets opposite transitions
+    /// cancel even if a publication moved within its file in between.
+    fn set_region(
+        &self,
+        owner: &RegionOwner,
+        next: Option<(&str, &[u8])>,
+        index_key: fn(&[u8]) -> Result<String>,
+    ) -> Result<()> {
+        let key = region_key(owner)?;
+        let key = key.as_slice();
         self.write(|tx| {
-            let region = tx
-                .open_table(REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .remove(owner.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|row| decode::<Region>(row.value()))
-                .transpose()?;
-            if let Some(region) = region {
-                tx.open_multimap_table(REGION_FILES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .remove(region.file.as_str(), owner.as_slice())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+            let mut regions = tx.open_table(REGIONS).map_err(storage_error)?;
+            let previous = match next {
+                Some((_, bytes)) => regions.insert(key, bytes),
+                None => regions.remove(key),
+            }
+            .map_err(storage_error)?;
+            if previous.as_ref().map(|row| row.value()) == next.map(|(_, bytes)| bytes) {
+                return Ok(());
+            }
+            let old = previous.map(|row| index_key(row.value())).transpose()?;
+            let next = next.map(|(file, _)| file);
+            if old.as_deref() != next {
+                let mut files = tx
+                    .open_multimap_table(REGION_FILES)
+                    .map_err(storage_error)?;
+                if let Some(file) = old {
+                    files
+                        .transition(file.as_str(), key, false)
+                        .map_err(storage_error)?;
+                }
+                if let Some(file) = next {
+                    files.transition(file, key, true).map_err(storage_error)?;
+                }
             }
             Ok(())
         })
     }
+
     fn record_owned_region(
         &self,
         owner: RegionOwner,
         name: &str,
         location: &DeclarationLocation,
+        token: Option<usize>,
     ) -> Result<()> {
         let line = location.line;
         let Some(analysis) = self.analyze_source(&location.path)? else {
@@ -319,78 +486,65 @@ impl Store {
             .or(file.source.as_deref())
             .unwrap();
         let statements = &analysis.statements;
-        let matching = statements
-            .iter()
-            .filter(|s| s.first_line <= line as usize && s.last_line >= line as usize);
-        let named = matching
-            .clone()
-            .filter(|s| s.name.as_deref() == Some(name))
-            .min_by_key(|s| s.end - s.start);
-        let enclosing = {
+        let byte = token.and_then(|token| analysis.tokens.spans.get(token).map(|p| p.0));
+        if token.is_some() && byte.is_none() {
+            return Ok(());
+        }
+        let statement = if let Some(byte) = byte {
             statements
                 .iter()
-                .filter(|s| {
-                    s.name.is_none()
-                        && s.first_line <= line as usize
-                        && s.last_line >= line as usize
-                })
+                .filter(|s| s.name.is_none() && s.start <= byte && byte < s.end)
                 .min_by_key(|s| s.end - s.start)
-        };
-        let nested = enclosing.and_then(|parent| {
-            let mut fields = statements.iter().filter(|s| {
-                s.name.as_deref() == Some(name) && s.start >= parent.start && s.end <= parent.end
+        } else {
+            let matching = statements
+                .iter()
+                .filter(|s| s.first_line <= line as usize && s.last_line >= line as usize);
+            let named = matching
+                .clone()
+                .filter(|s| s.name.as_deref() == Some(name))
+                .min_by_key(|s| s.end - s.start);
+            let enclosing = {
+                statements
+                    .iter()
+                    .filter(|s| {
+                        s.name.is_none()
+                            && s.first_line <= line as usize
+                            && s.last_line >= line as usize
+                    })
+                    .min_by_key(|s| s.end - s.start)
+            };
+            let nested = enclosing.and_then(|parent| {
+                let mut fields = statements.iter().filter(|s| {
+                    s.name.as_deref() == Some(name)
+                        && s.start >= parent.start
+                        && s.end <= parent.end
+                });
+                let first = fields.next()?;
+                fields.next().is_none().then_some(first)
             });
-            let first = fields.next()?;
-            fields.next().is_none().then_some(first)
-        });
-        let Some(statement) = named.or(nested).or(enclosing) else {
+            named.or(nested).or(enclosing)
+        };
+        let Some(statement) = statement else {
             return Ok(());
         };
-        let owner_key = region_key(&owner)?;
         let region = Region {
             file: file.path.clone(),
             start: statement.start,
             end: statement.end,
             line,
-            location_byte: Some(
+            location_byte: Some(byte.unwrap_or_else(|| {
                 source
                     .split_inclusive('\n')
                     .take(line.saturating_sub(1) as usize)
                     .map(str::len)
-                    .sum(),
-            ),
+                    .sum()
+            })),
         };
-        let bytes =
-            rmp_serde::to_vec(&region).map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-        self.write(|tx| {
-            let mut regions = tx
-                .open_table(REGIONS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let old = regions
-                .get(owner_key.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|row| row.value().to_vec());
-            if old.as_deref() == Some(bytes.as_slice()) {
-                return Ok(());
-            }
-            if let Some(old) = old.map(|bytes| decode::<Region>(&bytes)).transpose()? {
-                if old.file != file.path {
-                    tx.open_multimap_table(REGION_FILES)
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                        .remove(old.file.as_str(), owner_key.as_slice())
-                        .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                }
-            }
-            regions
-                .insert(owner_key.as_slice(), bytes.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            tx.open_multimap_table(REGION_FILES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .insert(file.path.as_str(), owner_key.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            Ok(())
-        })?;
-        Ok(())
+        self.set_region(
+            &owner,
+            Some((&region.file, &encode(&region)?)),
+            Region::index_key,
+        )
     }
     /// Remap saved regions after code edits. This only updates source coordinates;
     /// semantic changes propagate through the immutable Cell and Name users.
@@ -433,12 +587,7 @@ impl Store {
                         + 1
                 });
                 table
-                    .insert(
-                        id.as_slice(),
-                        rmp_serde::to_vec(&region)
-                            .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                            .as_slice(),
-                    )
+                    .insert(id.as_slice(), encode(&region)?.as_slice())
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             }
             Ok(())
@@ -463,6 +612,24 @@ impl Store {
 #[cfg(test)]
 mod propagation_tests {
     use super::*;
+    #[test]
+    fn publication_positions_require_a_token_when_trivia_splits_a_line() {
+        let first = "D.a=1; D.b=2";
+        let next = "D.a=1;\n-- 👤\nD.b=2";
+        let tokens = Tokens::parse(first).unwrap();
+        let token = tokens.token_at_start(first.find('b').unwrap()).unwrap();
+        let anchor = PublicationAnchor::Token(token);
+        let map = PositionMap::new(first.into(), next.into()).unwrap();
+        assert_eq!(map.publication_line(anchor, 1, false), Some(3));
+        assert_eq!(map.publication_line(anchor, 3, true), Some(1));
+        assert_eq!(
+            map.publication_line(PublicationAnchor::Line, 1, false),
+            None
+        );
+        let map = PositionMap::new(first.into(), next.replace(".b", ".other")).unwrap();
+        assert_eq!(map.publication_line(anchor, 1, false), None);
+    }
+
     #[test]
     fn trivia_updates_callable_positions_without_a_model_write() {
         use crate::lua_boundary::{CallableCode, CallableKey};
@@ -495,7 +662,7 @@ mod propagation_tests {
         .unwrap();
         db.commit().unwrap();
         db.start_command().unwrap();
-        db.reset_request();
+        db.reset_stats();
         std::fs::write(&path, format!("-- heading\n{before}")).unwrap();
         db.file(&path_str).unwrap();
         let code = db.module_callable(&key).unwrap().unwrap();
@@ -567,7 +734,7 @@ mod propagation_tests {
                     .map(|line| line.len())
                     .sum::<usize>();
                 let id = (index as u64).to_be_bytes();
-                let data = rmp_serde::to_vec(&Region {
+                let data = encode(&Region {
                     file: path.clone(),
                     start,
                     end: start + line.trim_end().len(),
@@ -605,6 +772,76 @@ mod propagation_tests {
                 assert_eq!(&after[region.start..region.end], expected);
             }
         }
+        Ok(())
+    }
+
+    fn region_writes(db: &Store) -> (u64, u64) {
+        let tables = db.stats().write_tables;
+        let count = |table: &str| tables.get(table).copied().unwrap_or_default();
+        (count("regions"), count("regions.by_file"))
+    }
+
+    #[test]
+    fn member_region_index_cancels_only_opposite_changes_for_the_same_owner() -> Result<()> {
+        use crate::semantic_plan::values::{Completed, StaticType, Value as OwnedValue};
+        let db = Store::memory()?;
+        let cell = db.cell_put(&CellFormula {
+            operation: crate::storage::cell_operation::Operation::Namespace("ns".into()),
+            inputs: vec![],
+        })?;
+        db.cell_complete(
+            &cell,
+            &Completed::new(OwnedValue::Namespace("ns".into()), StaticType::Namespace)?,
+        )?;
+        let key = |module: &str| {
+            CellNameKey::Project(ProjectName::MemberRead {
+                module: module.into(),
+                path: db.canonical_file_path("shared.lua"),
+                field: 1,
+                cell,
+                member_path: (module == "b").then(Vec::new),
+            })
+        };
+        let add = |module: &str| {
+            db.cell_put_name(
+                &key(module),
+                &CellName {
+                    cell,
+                    source: None,
+                    metadata: NameMetadata::new(
+                        NameOwner::from_module(module),
+                        NameProvenance::MemberRead,
+                    ),
+                },
+            )
+        };
+        // The same token has a non-member execution (a) and a direct read
+        // (b). It is only unambiguous in the absence of a.
+        let reads = || db.member_reads("shared.lua", 1, "");
+        add("b")?;
+        add("a")?;
+        db.cell_delete_name(&key("a"))?;
+        assert_eq!(region_writes(&db), (1, 1));
+        add("a")?;
+        db.commit()?;
+        db.start_command()?;
+        db.reset_stats();
+        assert_eq!(reads()?, None);
+        add("a")?;
+        assert_eq!(region_writes(&db), (0, 0));
+        db.cell_delete_name(&key("a"))?;
+        add("a")?;
+        assert_eq!(region_writes(&db), (0, 0));
+        db.cell_delete_name(&key("a"))?;
+        assert_eq!(region_writes(&db), (1, 1));
+        assert_eq!(reads()?, Some(std::collections::BTreeSet::from([cell])));
+        db.abort()?;
+        db.start_command()?;
+        assert_eq!(reads()?, None);
+        db.cell_delete_name(&key("a"))?;
+        db.commit()?;
+        db.start_command()?;
+        assert_eq!(reads()?, Some(std::collections::BTreeSet::from([cell])));
         Ok(())
     }
 
@@ -647,6 +884,7 @@ mod propagation_tests {
                 NameProvenance::Export {
                     kind: NameKind::Export,
                     publication: Publication {
+                        anchor: Default::default(),
                         definition: DeclarationLocation {
                             path: path.to_string_lossy().into_owned(),
                             line,
@@ -684,6 +922,8 @@ mod propagation_tests {
             db.source_export_names(second.to_str().unwrap()).unwrap(),
             vec![alias_key.clone(), first_key.clone()]
         );
+        // The intermediate location of first did not exist before this wave.
+        assert_eq!(region_writes(&db), (2, 2));
         let old_links = read!(db, tx, {
             Ok(tx
                 .open_multimap_table(REGION_FILES)
@@ -699,6 +939,7 @@ mod propagation_tests {
         );
         db.cell_remove_candidate(&first_key, "caller", &two)
             .unwrap();
+        assert_eq!(region_writes(&db), (1, 1));
         db.cell_collect_garbage().unwrap();
         let remaining = read!(db, tx, {
             Ok(tx.open_table(REGIONS).unwrap().iter().unwrap().count())
@@ -714,11 +955,29 @@ mod propagation_tests {
         );
         assert_eq!(
             db.source_export_names(second.to_str().unwrap()).unwrap(),
-            vec![alias_key]
+            vec![alias_key.clone()]
         );
         db.commit().unwrap();
         db.start_command().unwrap();
-        db.reset_request();
+        // A coordinate-only edit must not stage a second addition. Otherwise
+        // removal would cancel that addition and leave the saved link behind.
+        let (owner, mut region) = db
+            .regions_for_file(second.to_str().unwrap())?
+            .pop()
+            .unwrap();
+        let owner: RegionOwner = decode(&owner)?;
+        region.start += 1;
+        db.set_region(
+            &owner,
+            Some((&region.file, &encode(&region)?)),
+            Region::index_key,
+        )?;
+        assert_eq!(region_writes(&db), (1, 0));
+        db.remove_name_region(&alias_key, "caller")?;
+        assert_eq!(region_writes(&db), (1, 1));
+        db.abort()?;
+        db.start_command()?;
+        db.reset_stats();
         std::fs::write(&second, "-- shifted\n\nns.alias=one\nns.first=two\n").unwrap();
         db.file(second.to_str().unwrap()).unwrap();
         let alias = db.cell_name("sample", "alias").unwrap().unwrap();
@@ -777,6 +1036,51 @@ fn map_source_byte(
 }
 
 impl PositionMap {
+    fn new(from: String, to: String) -> Option<Self> {
+        let a = Tokens::recovering(&from)?;
+        let b = Tokens::recovering(&to)?;
+        let edits = a.position_edits(&b, &from, &to);
+        // A live closure can still carry its original Lua line. Match token
+        // ordinals only in identical token streams, in either direction.
+        let token_lines = (a.hash == b.hash).then(|| {
+            fn lines<'a>(source: &'a str, tokens: &'a Tokens) -> impl Iterator<Item = u64> + 'a {
+                let (mut previous, mut line) = (0, 1);
+                tokens.spans.iter().map(move |&(start, _)| {
+                    line += source.as_bytes()[previous..start]
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count() as u64;
+                    previous = start;
+                    line
+                })
+            }
+            lines(&from, &a).zip(lines(&to, &b)).collect()
+        });
+        Some(Self {
+            from,
+            to,
+            edits,
+            token_lines,
+            documentation: b.documentation,
+        })
+    }
+
+    fn publication_line(&self, anchor: PublicationAnchor, line: u64, reverse: bool) -> Option<u64> {
+        let lines = self.token_lines.as_ref()?;
+        let pair = |&(a, b): &(u64, u64)| if reverse { (b, a) } else { (a, b) };
+        match anchor {
+            PublicationAnchor::Token(token) => Some(pair(lines.get(token)?).1),
+            PublicationAnchor::Line => {
+                let first = lines.partition_point(|p| pair(p).0 < line);
+                let end = lines.partition_point(|p| pair(p).0 <= line);
+                let range = lines.get(first..end)?;
+                let target = pair(range.first()?).1;
+                (target == pair(range.last()?).1).then_some(target)
+            }
+            PublicationAnchor::Unresolved => None,
+        }
+    }
+
     fn line(&self, line: u64, reverse: bool) -> u64 {
         let (from, to) = if reverse {
             (&self.to, &self.from)

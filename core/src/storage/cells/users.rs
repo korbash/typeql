@@ -35,7 +35,7 @@ impl Store {
             Ok(())
         })?;
         if count == 0 {
-            self.cell_garbage.borrow_mut().insert(id.clone());
+            self.writer()?.cell_garbage.borrow_mut().insert(id.clone());
         }
         Ok(())
     }
@@ -58,7 +58,7 @@ impl Store {
         read!(self, tx, {
             tx.open_multimap_table(NAME_USERS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(canonical_key(key)?.as_slice())
+                .get(encode(key)?.as_slice())
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                 .map(|r| {
                     codec::read_user(
@@ -92,7 +92,7 @@ impl Store {
                 Input::Name(key) => tx
                     .open_multimap_table(NAME_USERS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .transition(canonical_key(key)?.as_slice(), data.as_slice(), adding),
+                    .transition(encode(key)?.as_slice(), data.as_slice(), adding),
             }
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.row_writes.set(self.row_writes.get() + 1);
@@ -117,7 +117,7 @@ impl Store {
     /// publication without temporarily collecting the shared cell.
     pub(crate) fn cell_collect_garbage(&self) -> Result<()> {
         loop {
-            let next = self.cell_garbage.borrow_mut().pop_first();
+            let next = self.writer()?.cell_garbage.borrow_mut().pop_first();
             let Some(id) = next else { break };
             if self.cell_refcount(&id)? != 0 {
                 continue;

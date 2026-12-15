@@ -6,7 +6,7 @@
 use super::{
     context::{Alternatives, ChoiceKey},
     reuse::Plan,
-    Attempt, Failure, Request, Result,
+    Attempt, Failure, QueryContext, Result,
 };
 use crate::interrupt::{self, SEARCH_TIMEOUT};
 use crate::statistics::{
@@ -517,10 +517,10 @@ fn elapsed_us(started: Instant) -> u64 {
 }
 
 pub(super) fn plan(
-    request: Request<'_>,
+    request: QueryContext<'_>,
     mut attempt: impl FnMut(&Attempt<'_>) -> Result<Plan>,
 ) -> Result<Plan> {
-    let Request {
+    let QueryContext {
         store,
         started,
         budget_ms,
@@ -546,7 +546,8 @@ pub(super) fn plan(
                 let Some(plan) = context.accept_pass(attempt(&context))? else {
                     return Ok(None);
                 };
-                let cost = plan.relation.cost(store)?;
+                let bounds = crate::statistics::bounds::Bounds::new(store, request.statistics);
+                let cost = plan.relation.cost(bounds)?;
                 Ok(Some((plan, cost)))
             })
         });
@@ -667,8 +668,8 @@ mod tests {
     fn variants(count: usize) -> Alternatives {
         Alternatives::Reads((0..count).collect())
     }
-    fn request(store: &Store, ms: u64) -> Request<'_> {
-        Request::new(store, Instant::now(), ms, Default::default())
+    fn request(store: &Store, ms: u64) -> QueryContext<'_> {
+        QueryContext::new(store, Instant::now(), ms, Default::default())
     }
 
     #[test]

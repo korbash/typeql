@@ -18,6 +18,13 @@ test('independent SDK exposes its own model and Angular application',async({page
  expect(selector.saved?.name).toBe('Item');
  await page.goto(objectAddress(selector)+'?inspect=1#typeql-token='+token);
  await expect(page.getByRole('heading',{name:'Item',exact:true})).toBeVisible();
+ await page.locator('.metric-name').filter({hasText:'adjusted'}).click();
+ const formula=page.getByRole('region',{name:'Вычисление данных'});
+ await expect(formula.locator('pre')).toContainText('amount');
+ expect(selectorFromUrl(page.url()).saved?.name).toBe('adjusted');
+ await formula.getByRole('button',{name:'Исходный код'}).click();
+ await expect(formula.locator('pre')).toContainText('Item.adjusted = doubled + 1');
+ await expect(formula.locator('.snippet-toolbar')).toContainText('project.lua:13');
  const files=await (await request.get('/api/code/files',{headers})).json();
  // typeql.json selects examples as the independent project root.
  expect(files).toContain('project.lua');

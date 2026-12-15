@@ -13,7 +13,7 @@ local methods={}
 local sets=require('typeql.dimensions.set')
 local function D() return require('typeql.dimensions.core') end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
--- Modules whose execution in this request declared each namespace.
+-- Names declared outside a saved module or exported call.
 local declared={}
 function M.begin_request() file_imports={};registry={};declared={} end
 function M.saved_callables(exports)
@@ -53,6 +53,12 @@ local function object_member(ns,key,on_call,receiver)
     call)
 
 end
+local function publish(self,name,value,where)
+  local ns=spaces[self]
+  local valid=declarations.export(self,name,value,where or D().scope.location())
+  if valid and ns.published[name]==nil then ns.published[name]={module=require('typeql.runtime.definitions').executing_module(),
+    fn=type(value)=='function' and value or nil} end
+end
 function M.restore(state)
   state.published={}
   local value=setmetatable({}, sets.install_operators({
@@ -70,12 +76,7 @@ function M.restore(state)
         return object(...)
       end
     end,
-    __newindex=function(self,name,value)
-      local ns=spaces[self];local where=D().scope.location()
-      local valid=declarations.export(self,name,value,where)
-      if valid and ns.published[name]==nil then ns.published[name]={module=require('typeql.runtime.definitions').executing_module(),
-        fn=type(value)=='function' and value or nil} end
-    end,__metatable=false},'namespace'))
+    __newindex=publish,__metatable=false},'namespace'))
   spaces[value]=state;registry[state.name]=value
   return value
 end
@@ -92,10 +93,10 @@ local function namespace(name,borrowed,file)
   end
   if not borrowed then
     spaces[value].borrowed=nil
-    local module=require('typeql.runtime.definitions').executing_module() or ''
-    local modules=declared[name] or {};declared[name]=modules
-    if not modules[module] then
-      modules[module]=true
+    -- A call may later be replayed without the caller's earlier declarations.
+    local seen=require('typeql.runtime.definitions').declared_namespaces() or declared
+    if not seen[name] then
+      seen[name]=true
       declarations.namespace(value,name,D().scope.location())
     end
   end
@@ -201,12 +202,27 @@ function methods:include(value)
   declarations.namespace_include(self,fact,D().scope.location())
   return self
 end
+local destinations=setmetatable({}, {__mode='k'})
+local function publish_fields(view,name,value,where)
+  local destination=destinations[view]
+  declarations.export(destination[1],name,value,where or D().scope.location(),destination[3])
+end
+function M.publisher(value)
+  if spaces[value] then return publish end
+  if destinations[value] then return publish_fields end
+end
 function methods:with_fields_in(fields)
   local destination=declarations.field_destination(self,fields,D().scope.location())
-  return setmetatable({}, sets.install_operators({__index=function()
+  local view=setmetatable({}, sets.install_operators({__index=function()
     return declarations.invalid('cannot read objects through with_fields_in')
-  end,__newindex=function(_,name,value)
-    declarations.export(self,name,value,D().scope.location(),destination)
-  end,__metatable=false},'namespace'))
+  end,__newindex=publish_fields,__metatable=false},'namespace'))
+  destinations[view]={self,fields,destination}
+  return view
+end
+function M.detached_destination(value)
+  local destination=destinations[value]
+  if destination then
+    return methods.with_fields_in(M.detached(destination[1]),M.detached(destination[2]))
+  end
 end
 return M

@@ -9,7 +9,7 @@ import type { ColDef, GetRowIdParams, SizeColumnsToFitGridStrategy, ValueFormatt
 import { Api } from './api';
 import type { Preview, Result, Parameter } from './api';
 import { ChartComponent } from './chart';
-import { InspectionCard } from './inspection-card';
+import { InspectionCard, inspectionSource } from './inspection-card';
 import { RelationshipGraph } from './relationship-graph';
 import type { Definition, Inspection } from '../../shared/inspection';
 import { CodePanel } from './code-panel';
@@ -51,13 +51,13 @@ export class AppComponent implements OnDestroy {
     return (this.mode()==='graph' || this.mode()==='types') && this.graphVisible() && this.graphPrepared()!==this.inspection();
   });
   readonly preparationLabel = computed(() => this.mode()==='code' ? 'Загрузка исходника…' : this.mode()==='types' ? 'Загрузка типов и подтипов…' : this.mode()==='graph' ? 'Загрузка графа связей…' : 'Подготовка описания…');
-  readonly filteredInspection = computed(() => { const doc = this.inspection(); return doc ? this.explorer.filter(doc) : null; });
+  readonly filteredInspection = this.explorer.currentDocument;
   graphKind = signal<'graph'|'types'>(locationView()==='types'?'types':'graph');
   readonly currentSources = computed(() => {
     if(this.codeBrowser.visible() && this.codeBrowser.selected()) { const f=this.codeBrowser.selected()!; return [{path:sourcePath(f.path),line:f.line}]; }
-    const item=this.graphVisible() ? this.explorer.selection() : this.inspection();
+    const item=this.graphVisible() ? this.explorer.selection() : this.filteredInspection();
     if(!item) return [];
-    const dimension=this.graphVisible() ? !this.explorer.selectedMetric() : this.inspection()?.kind==='dimension';
+    const dimension=this.graphVisible() ? !this.explorer.selectedMetric() : this.filteredInspection()?.kind==='dimension';
     const declarations=dimension ? this.explorer.typeDeclarations(item) : [];
     const definitions=declarations.length ? declarations.map(d=>d.definition) : [item.definition];
     const files=new Map<string,Definition>();
@@ -105,6 +105,7 @@ export class AppComponent implements OnDestroy {
   resizeSidebarKey(event: KeyboardEvent) { if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();this.setSidebarWidth(this.sidebarWidth()+(event.key==='ArrowLeft'?-20:20));} }
   setSidebarWidth(width:number) { this.sidebarWidth.set(Math.max(220,Math.min(width,620,window.innerWidth-100)));localStorage.setItem('typeql.sidebar.width',String(this.sidebarWidth())); }
   codeBrowser = inject(CodeBrowser);
+  // Stable /open identity for loading the graph. Use filteredInspection for current metadata.
   inspection = signal<Inspection | null>(null);
   inspectionError = signal('');
   graphRequested = signal(locationView()==='graph'||locationView()==='types');
@@ -210,8 +211,8 @@ export class AppComponent implements OnDestroy {
   }
   message(error: unknown) { return error instanceof Error ? error.message : 'Не удалось загрузить данные'; }
   openSourceFile() {
-    const document = this.inspection() || this.preview()?.inspection;
-    const source = document?.usageCode || document?.sourceCode;
+    const document = this.filteredInspection() || this.preview()?.inspection;
+    const source = document && inspectionSource(document, this.explorer.formulaView());
     const definition = document?.definition;
     this.codeBrowser.open(source?.path || definition?.path, source?.focusLine || definition?.line || 1);
   }
@@ -220,7 +221,7 @@ export class AppComponent implements OnDestroy {
     const view=locationView();this.selectedView.set(view);
     this.graphKind.set(view==='types'?'types':'graph');this.graphRequested.set(view==='graph'||view==='types');
     if(view==='code') {
-      const params=new URLSearchParams(location.search),def=this.inspection()?.definition;
+      const params=new URLSearchParams(location.search),def=this.filteredInspection()?.definition;
       this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,Number(params.get('column'))||1,false);
       return true;
     }
@@ -229,7 +230,7 @@ export class AppComponent implements OnDestroy {
     return true;
   }
   private restoreCodeLocation() {
-    const params=new URLSearchParams(location.search),def=this.inspection()?.definition;
+    const params=new URLSearchParams(location.search),def=this.filteredInspection()?.definition;
     if(params.get('view')==='code' && (params.get('file') || def)) {
       this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,Number(params.get('column'))||1,false);
     }

@@ -31,6 +31,7 @@ type Ctes = Vec<(String, Query)>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RefreshReads {
     pub target: String,
+    pub(crate) max_lag: Option<u64>,
     /// Discovery and both pinned projections must make the same choice
     /// about ordering observations within numeric aggregates.
     pub(crate) dialect: Dialect,
@@ -80,6 +81,7 @@ impl RefreshReads {
 /// implementation reached through it. Uppercase matches ReadConstraint's
 /// conservative case-insensitive exclusion across component splits.
 pub(super) struct Independent {
+    max_lag: Option<u64>,
     pub(super) dialect: Dialect,
     denied: BTreeSet<String>,
     available: BTreeSet<String>,
@@ -122,6 +124,7 @@ impl Independent {
         }
         Ok(Self {
             dialect: reads.dialect,
+            max_lag: reads.max_lag,
             denied,
             available: reads.pins.keys().cloned().collect(),
             bound: reads.bound_catalogs.is_some() || !reads.pins.is_empty(),
@@ -145,6 +148,7 @@ impl Independent {
 
     fn attempt<'a>(&'a self, store: &'a Store) -> Attempt<'a> {
         let mut attempt = Attempt::direct(store);
+        attempt.request.max_lag = self.max_lag;
         attempt.independent = Some(self);
         attempt
     }
@@ -254,7 +258,7 @@ pub(crate) fn identity(
     if carrier == PhysicalType::Variant {
         return Ok(None);
     }
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
     let (application, _) = store.temporary_cell(
         &mut evaluator,
         temporary,

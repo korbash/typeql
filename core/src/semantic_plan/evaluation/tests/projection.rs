@@ -135,8 +135,8 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
     assert_eq!(buyer.type_hash, seller.type_hash);
     assert_ne!(first.id().unwrap(), second.id().unwrap());
     assert_ne!(
-        crate::storage::canonical_key(&buyer.value).unwrap(),
-        crate::storage::canonical_key(&seller.value).unwrap()
+        crate::canonical::key(&buyer.value).unwrap(),
+        crate::canonical::key(&seller.value).unwrap()
     );
     let (_, missing) = projection(&mut e, &mut cells, &named, "left");
     assert!(matches!(missing.value,Value::Error(cause) if cause.contains("no metric left")));

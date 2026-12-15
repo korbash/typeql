@@ -9,6 +9,9 @@ require('typeql.util').install_syntax_markers(require('typeql.runtime.declaratio
 local environments=setmetatable({},{__mode='k'})
 debug.getregistry()['typeql.environments']=environments
 local stateful_defaults=setmetatable({},{__mode='k'})
+local iterators=setmetatable({},{__mode='k'})
+function M.is_iterator(fn) return iterators[fn] end
+function M.mark_iterator(fn) iterators[fn]=true end
 function M.environment_defaults(env) return environments[env] end
 function M.stateful_default(fn)
   local binding=stateful_defaults[fn]
@@ -81,7 +84,7 @@ local function ordered_iteration(ordinal)
   local function pairs(t)
     if custom(t) then return raw_pairs(t) end
     local list,i=keys(t),0
-    return function()
+    local function step()
       while true do
         i=i+1
         local key=list[i]
@@ -89,7 +92,9 @@ local function ordered_iteration(ordinal)
         local value=raw_get(t,key)
         if value~=nil then return key,value end
       end
-    end,t,nil
+    end
+    M.mark_iterator(step)
+    return step,t,nil
   end
   -- The smallest key after `key`, in the same order as pairs.
   local function next(t,key)
@@ -129,8 +134,8 @@ local function removed_require()
 end
 local function set_local_field(value,key,field)
   local D=require('typeql.dimensions.core')
-  if D.is(value) or require('typeql.namespaces').state(value)
-    or require('typeql.table').state(value) or rawequal(value,require('typeql.table').unused) then
+  if D.is(value) or D.is_value(value) or require('typeql.namespaces').state(value)
+    or require('typeql.table').capture_state(value) or rawequal(value,require('typeql.table').unused) then
     error('rawset cannot change a TypeQL object',2)
   end
   return rawset(value,key,field)

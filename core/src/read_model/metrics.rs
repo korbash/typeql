@@ -12,8 +12,7 @@ use crate::storage::cell_operation::{
 };
 pub(super) fn metric_packet(
     store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
+    types: &TypePresentation<'_>,
     cell: &crate::storage::CellId,
     name: &str,
     path: &str,
@@ -23,12 +22,11 @@ pub(super) fn metric_packet(
         path: Some(path.into()),
         ..Default::default()
     };
-    cell_packet(store, engine, types, cell, name, &scope, binding)
+    cell_packet(store, types, cell, name, &scope, binding)
 }
 pub(super) fn cell_packet(
     store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
+    types: &TypePresentation<'_>,
     cell: &crate::storage::CellId,
     reference_name: &str,
     scope: &crate::lua_boundary::DisplayScope,
@@ -48,12 +46,11 @@ pub(super) fn cell_packet(
     } else {
         reference_name
     };
-    let selection = engine.with(|| crate::dimension_display::select(store, cell, scope))?;
+    let selection = crate::dimension_display::select(store, cell, scope)?;
     let declare = matches!(completed.value, OwnedValue::Set { .. })
         && crate::semantic_plan::evaluation::is_base_declaration(*cell, false, &mut store.fetch())?;
     metric_view(
         store,
-        engine,
         types,
         cell,
         &completed,
@@ -65,10 +62,9 @@ pub(super) fn cell_packet(
         declare,
     )
 }
-fn metric_view(
+pub(super) fn metric_view(
     store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
+    types: &TypePresentation<'_>,
     receiver: &crate::storage::CellId,
     completed: &crate::semantic_plan::values::Completed,
     fetch: &mut dyn crate::storage::ReadCells,
@@ -98,10 +94,10 @@ fn metric_view(
     let result = if dimension && binding.is_some() {
         types.describe_type(result_type, None)?
     } else {
-        types.owned(engine, store, result_type)?
+        types.with_definitions(result_type)?
     };
     let domain = domain_type
-        .map(|domain| types.owned(engine, store, domain))
+        .map(|domain| types.with_definitions(domain))
         .transpose()?;
     let storage = result_type.storage_kind()?;
     if dimension && storage == crate::storage_kind::StorageKind::Record {
@@ -129,7 +125,7 @@ fn metric_view(
         }
         let analysis =
             evaluator.member_analysis(receiver, completed, member.cell, &selected.result, fetch)?;
-        let result = types.owned(engine, store, &analysis.returns)?;
+        let result = types.with_definitions(&analysis.returns)?;
         let binding = selection_binding(store, member.key, member.cell, member.name, path)?;
         metrics.push(MetricMember {
             name: member.name.into(),
@@ -149,6 +145,7 @@ fn metric_view(
         functions,
         common_functions,
         declaration: binding.map(|binding| SymbolicDeclaration {
+            formula: None,
             definition: binding.definition.clone(),
             description: binding.description.clone(),
             binding: binding.clone(),
@@ -267,8 +264,8 @@ fn metric_ambiguity(
                     .count();
                 if same_name > 1 {
                     if let StaticType::Metric(dtype) = store.require_result(cell)?.r#type {
-                        let domain = TypePresentation::active(path.unwrap_or(""))?
-                            .with_definitions(store, &dtype.domain)?
+                        let domain = TypePresentation::current(store.names(), path.unwrap_or(""))?
+                            .with_definitions(&dtype.domain)?
                             .name;
                         binding.exported_name = format!("{domain}.{}", binding.exported_name);
                     }
@@ -321,42 +318,35 @@ impl Reader<'_> {
         &mut self,
         formula: crate::storage::CellFormula,
     ) -> Result<crate::storage::CellId, CoreError> {
-        let (id, _) = self.store.temporary_cell(&mut self.evaluator, &mut self.views, formula)?;
+        let (id, _) = self
+            .store
+            .temporary_cell(&mut self.evaluator, &mut self.views, formula)?;
         Ok(id)
-    }
-    fn scope(
-        &mut self,
-        namespace: Option<&str>,
-    ) -> Result<Vec<crate::storage::CellInput>, CoreError> {
-        use crate::storage::{CellFormula, CellInput};
-        let Some(namespace) = namespace else {
-            return Ok(Vec::new());
-        };
-        let context = crate::scope::FileScope {
-            imports: vec![crate::scope::Import {
-                namespace: namespace.into(),
-                views: vec![],
-            }],
-        };
-        Ok(vec![CellInput::Cell(self.evaluate(CellFormula {
-            operation: Operation::Scope(context.clone()),
-            inputs: vec![],
-        })?)])
     }
     fn select(
         &mut self,
         current: crate::storage::CellId,
         name: Option<&str>,
-        namespace: Option<&str>,
+        qualification: Option<&Qualification>,
     ) -> Result<crate::semantic_plan::evaluation::Selection, CoreError> {
-        use crate::storage::{CellFormula, CellInput, CellNameKey};
-        let scope = CellNameKey::FileScope(self.store.canonical_file_path(self.path));
-        let inputs = std::iter::once(CellInput::Cell(current))
-            .chain(self.scope(namespace)?)
-            .collect();
+        use crate::storage::{CellFormula, CellInput};
+        let scope = self.store.names().file_scope_key(self.path);
+        let mut inputs = vec![CellInput::Cell(current)];
+        if let Some(view) = qualification {
+            let context = crate::scope::FileScope {
+                imports: vec![crate::scope::Import {
+                    namespace: self.namespace(&view.namespace)?.into(),
+                    views: view.views.clone(),
+                }],
+            };
+            inputs.push(CellInput::Cell(self.evaluate(CellFormula {
+                operation: Operation::Scope(context),
+                inputs: vec![],
+            })?));
+        }
         let access = AccessScope {
             key: scope,
-            qualified: namespace.is_some(),
+            qualified: qualification.is_some(),
         };
         let operation = match name {
             Some(name) => Operation::Member(Member {
@@ -371,7 +361,7 @@ impl Reader<'_> {
         let views = &self.views;
         self.evaluator.select_decision(
             &formula,
-            |key| store.cell_selector_bindings(key),
+            store.names(),
             crate::storage::CellOverlay {
                 store,
                 local: views,
@@ -382,9 +372,9 @@ impl Reader<'_> {
         &mut self,
         current: crate::storage::CellId,
         name: &str,
-        namespace: Option<&str>,
+        qualification: Option<&Qualification>,
     ) -> Result<(crate::storage::CellId, Option<BindingView>), CoreError> {
-        let decision = self.select(current, Some(name), namespace)?;
+        let decision = self.select(current, Some(name), qualification)?;
         let mut binding = None;
         if decision.names.len() == 1 && !decision.formula.operation.is_projection() {
             let (key, cell) = &decision.names[0];
@@ -399,7 +389,7 @@ impl Reader<'_> {
                     cell,
                     name,
                     &candidate.metadata,
-                    Some(self.path),
+                    qualification.is_none().then_some(self.path),
                 ));
             }
         }
@@ -466,36 +456,30 @@ impl Reader<'_> {
                 )
             }
             Reference::Member { receiver, name } => {
-                let receiver = self.reference(receiver, depth + 1)?.0;
-                return self.member(receiver, name, None);
+                let current = self.reference(receiver, depth + 1)?.0;
+                return self.member(current, name, receiver.qualification());
             }
-            Reference::Namespace {
-                namespace,
-                members,
-                qualification,
-            } => {
+            Reference::Namespace { namespace, object } => {
                 let namespace = self.namespace(namespace)?;
-                let Some((name, members)) = members.split_first() else {
+                let Some(name) = object else {
                     return Err("missing saved object".into());
                 };
                 // `ns.TABLE.name` reads the metric of the set stored by the table.
-                let table = super::published_tables(self.store, &namespace)?
+                if let Some((_, table)) = super::published_tables(self.store, &namespace)?
                     .into_iter()
-                    .find(|(table, _)| table == name);
-                let object = match table {
-                    Some((_, table)) => table.domain(self.store)?,
-                    None => {
-                        self.store
-                            .cell_get_name(&Key::object(&namespace, name))?
-                            .ok_or("saved object name is missing or ambiguous")?
-                            .cell
-                    }
-                };
-                let qualification = qualification
-                    .as_ref()
-                    .map(|value| self.namespace(value))
-                    .transpose()?;
-                return self.chain(object, members, qualification.as_deref());
+                    .find(|(table, _)| table == name)
+                {
+                    return Ok((table.domain(self.store)?, None));
+                }
+                let key = Key::object(&namespace, name);
+                let candidate = self.store.cell_get_name(&key)?.ok_or_else(|| {
+                    CoreError::UnavailableReference(
+                        "saved object name is missing or ambiguous".into(),
+                    )
+                })?;
+                let binding =
+                    binding_descriptor(&key, &candidate.cell, name, &candidate.metadata, None);
+                return Ok((candidate.cell, Some(binding)));
             }
             Reference::LocalDimension {
                 constructor_line,
@@ -511,7 +495,7 @@ impl Reader<'_> {
                     })?;
                 return Ok((cell, None));
             }
-            Reference::Qualified { receiver, .. } => return self.reference(receiver, depth),
+            Reference::Qualified { receiver, .. } => return self.reference(receiver, depth + 1),
             // `t.name` reads the metric `name` of the set stored by `t`.
             Reference::Table { domain, .. } => {
                 return Ok((self.reference(domain, depth + 1)?.0, None))
@@ -528,29 +512,15 @@ impl Reader<'_> {
             .ok_or_else(|| CoreError::UnavailableReference("stale module namespace".into()))
     }
 
-    fn chain(
-        &mut self,
-        mut current: crate::storage::CellId,
-        members: &[String],
-        namespace: Option<&str>,
-    ) -> Result<(crate::storage::CellId, Option<BindingView>), CoreError> {
-        let mut binding = None;
-        for name in members {
-            (current, binding) = self.member(current, name, namespace)?;
-        }
-        Ok((current, binding))
-    }
-
     fn view(
         &mut self,
-        engine: &crate::Engine,
-        types: &TypePresentation,
+        types: &TypePresentation<'_>,
         current: crate::storage::CellId,
         binding: Option<BindingView>,
-        namespace: Option<&str>,
+        qualification: Option<&Qualification>,
         name: &str,
     ) -> Result<ExpressionView, CoreError> {
-        let decision = self.select(current.clone(), None, namespace)?;
+        let decision = self.select(current.clone(), None, qualification)?;
         let completed = self.fetch(&current)?.1;
         let declare = matches!(completed.value, OwnedValue::Set { .. })
             && crate::semantic_plan::evaluation::is_base_declaration(
@@ -563,7 +533,6 @@ impl Reader<'_> {
             )?;
         metric_view(
             self.store,
-            engine,
             types,
             &current,
             &completed,
@@ -574,7 +543,7 @@ impl Reader<'_> {
             name,
             binding.as_ref(),
             &decision,
-            Some(self.path),
+            qualification.is_none().then_some(self.path),
             declare,
         )?
         .ok_or_else(|| CoreError::Internal("saved AST has no metric view".into()))
@@ -590,24 +559,29 @@ fn ast_literal(argument: &Reference) -> Option<Datum> {
 
 pub(super) fn read_reference(
     store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
+    types: &TypePresentation<'_>,
     reference: &Reference,
     path: &str,
     name: &str,
 ) -> Result<ExpressionView, CoreError> {
     let mut reader = Reader {
         store,
-        evaluator: engine.with(crate::module_graph::cell_evaluator)?,
+        evaluator: crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?,
         views: Default::default(),
         path,
     };
     let (current, binding) = reader.reference(reference, 0)?;
-    let namespace = match reference {
-        Reference::Qualified { qualification, .. } => Some(reader.namespace(qualification)?),
-        _ => None,
+    let name = match reference {
+        Reference::Member { name, .. } => name,
+        _ => name,
     };
-    reader.view(engine, types, current, binding, namespace.as_deref(), name)
+    reader.view(
+        types,
+        current,
+        binding,
+        reference.qualification(),
+        name,
+    )
 }
 
 /// The presentation of a table apart from its rows.
@@ -627,24 +601,24 @@ pub(super) enum TableRows<'a> {
 
 pub(super) fn read_table(
     store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
+    types: &TypePresentation<'_>,
     rows: TableRows<'_>,
     path: &str,
     header: TableHeader,
 ) -> Result<ExpressionView, CoreError> {
     let mut reader = Reader {
         store,
-        evaluator: engine.with(crate::module_graph::cell_evaluator)?,
+        evaluator: crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?,
         views: Default::default(),
         path,
     };
-    let (current, binding) = match rows {
-        TableRows::Reference(reference) => reader.reference(reference, 0)?,
-        TableRows::Cell(cell) => (cell, None),
+    // Both forms describe the row type. The binding used to obtain that
+    // dimension belongs to the expression, while the table has its own header.
+    let current = match rows {
+        TableRows::Reference(reference) => reader.reference(reference, 0)?.0,
+        TableRows::Cell(cell) => cell,
     };
-    let ExpressionView::Dimension(rows) =
-        reader.view(engine, types, current, binding, None, &header.name)?
+    let ExpressionView::Dimension(rows) = reader.view(types, current, None, None, &header.name)?
     else {
         return Err(CoreError::UnavailableReference(
             "the rows of a table are not a dimension".into(),
@@ -659,32 +633,6 @@ pub(super) fn read_table(
         rows,
         methods: TableView::methods(),
     }))
-}
-
-pub(super) fn read_chain(
-    store: &Store,
-    engine: &crate::Engine,
-    types: &TypePresentation,
-    root: &crate::storage::CellId,
-    members: &[String],
-    path: &str,
-    namespace: Option<&str>,
-) -> Result<ExpressionView, CoreError> {
-    let mut reader = Reader {
-        store,
-        evaluator: engine.with(crate::module_graph::cell_evaluator)?,
-        views: Default::default(),
-        path,
-    };
-    let (current, binding) = reader.chain(root.clone(), members, namespace)?;
-    reader.view(
-        engine,
-        types,
-        current,
-        binding,
-        namespace,
-        members.last().map_or("", String::as_str),
-    )
 }
 
 #[cfg(test)]
@@ -847,12 +795,9 @@ mod tests {
             owner.0.command(crate::Transaction::Commit).unwrap();
             cell
         });
-        let reader = Store::reader(&owner.published().unwrap()).unwrap();
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            reader.clone(),
-        )));
-        engine.with(|| {
-            let types = TypePresentation::default();
+        let reader = owner.published().unwrap().reader().unwrap();
+        {
+            let types = TypePresentation::current(reader.names(), "/sample.lua").unwrap();
             let before = reader.stats();
             for name in ["first", "second"] {
                 let key = crate::storage::CellNameKey::object("sample", name);
@@ -861,7 +806,6 @@ mod tests {
                     binding_descriptor(&key, &selected.cell, name, &selected.metadata, None);
                 let packet = metric_packet(
                     &reader,
-                    &engine,
                     &types,
                     &cell,
                     name,
@@ -894,7 +838,6 @@ mod tests {
                     serde_json::to_value(
                         metric_packet(
                             &reader,
-                            &engine,
                             &types,
                             &cell,
                             name,
@@ -911,7 +854,7 @@ mod tests {
             assert_eq!(before.object_writes, after.object_writes);
             assert_eq!(before.record_write_bytes, after.record_write_bytes);
             assert_eq!(before.cells_created, after.cells_created);
-        });
+        }
 
         owner.with(|| {
             owner.0.command(crate::Transaction::Begin).unwrap();
@@ -970,17 +913,14 @@ mod tests {
                 .unwrap();
             owner.0.command(crate::Transaction::Commit).unwrap();
         });
-        let retargeted = Store::reader(&owner.published().unwrap()).unwrap();
-        let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            retargeted.clone(),
-        )));
-        engine.with(|| {
-            let types = TypePresentation::default();
-            let described = types.owned(&engine, &retargeted, &domain_type).unwrap();
+        let retargeted = owner.published().unwrap().reader().unwrap();
+        {
+            let types = TypePresentation::current(retargeted.names(), "/sample.lua").unwrap();
+            let described = types.with_definitions(&domain_type).unwrap();
             assert!(
                 described.definition.is_none(),
                 "a retargeted Name must not link the old type to an unrelated declaration"
             );
-        });
+        }
     }
 }

@@ -6,6 +6,8 @@
 use super::scope::{Binding, CteRows, Rows, RowsId, Scope, StageInput, StageKey, Union};
 use super::layout::{always_null, Access, Value};
 use super::conditions::Conjunction;
+use super::rows::{Population, PremiseSource};
+use crate::semantic_plan::source;
 use super::{defect, Planner, Result};
 use crate::semantic_plan::evaluation::FilterAssumptions;
 use crate::formula::ExpressionKind;
@@ -130,7 +132,8 @@ impl Planner<'_> {
             return Ok(known.clone());
         }
         let facts = match self.population_sources.get(&key).cloned() {
-            Some(source) => self.evaluator.source_premises(&source, &mut self.fetch)?,
+            Some(PremiseSource::Declared(source)) => self.evaluator.source_premises(&source, &mut self.fetch)?,
+            Some(PremiseSource::Synthetic(source)) => self.evaluator.resolved_premises(&source, &mut self.fetch)?,
             None => Arc::default(),
         };
         self.population_facts.insert(key, facts.clone());
@@ -144,13 +147,16 @@ impl Planner<'_> {
     fn reader_facts(&mut self, rows: RowsId) -> Result<Arc<FilterAssumptions>> {
         let facts = self.rows_facts(rows)?;
         let Some(key) = self.rows(rows).whole.clone() else { return Ok(facts) };
-        let Some((_, outer)) = self.outer_conditions.iter().rev().find(|(population, _)| *population == key).cloned() else {
+        let Some((_, outer, len)) = self.outer_conditions.iter().rev()
+            .find(|(population, _, _)| *population == key) else {
             return Ok(facts);
         };
-        if outer.is_empty() {
+        if *len == 0 {
             return Ok(facts);
         }
-        let memo = (key, outer);
+        #[cfg(test)]
+        crate::interrupt::count_work_units(crate::interrupt::WorkKind::PopulationConditions, *len as u64);
+        let memo = (key, outer[..*len].to_vec());
         if let Some(known) = self.outer_facts.get(&memo) {
             return Ok(known.clone());
         }
@@ -521,15 +527,33 @@ impl Planner<'_> {
         image: bool,
         stage: &StageInput,
     ) -> Result<(Scope, Option<Value>, Option<Union>)> {
-        let restricted = self.reader_conditions.get(stage)
-            .map(|restricted| super::conditions::restricted_source(input, restricted.predicate));
-        if restricted.is_some() {
-            self.restricted_inputs += 1;
-        }
-        let input = restricted.as_ref().unwrap_or(input);
+        let recipe = source::resolve(input, formula, self.fetch())?;
+        let population = Population { recipe: &recipe, declared: Some(input) };
+        self.stage_population(formula, population, key, image, stage)
+    }
+
+    fn stage_population(
+        &mut self,
+        formula: &CellFormula,
+        input: Population<'_>,
+        key: Option<&Expr>,
+        image: bool,
+        stage: &StageInput,
+    ) -> Result<(Scope, Option<Value>, Option<Union>)> {
+        let restricted;
+        let declared;
+        let input = match self.reader_conditions.get(stage) {
+            Some(condition) => {
+                self.restricted_inputs += 1;
+                restricted = input.recipe.filtered(Expr::Input(condition.predicate))?;
+                declared = input.declared.map(|source| super::conditions::restricted_source(source, condition.predicate));
+                Population { recipe: &restricted, declared: declared.as_ref() }
+            }
+            None => input,
+        };
         let mut parts = Vec::new();
         let mut empty = None;
-        for mut scope in self.rows_of(formula, input, &[])? {
+        for mut scope in self.population_rows(formula, input, &mut Vec::new())? {
             let group = match key {
                 Some(key) => {
                     let group = self.candidate_operand(formula, key, &scope)?;
@@ -812,13 +836,13 @@ impl Planner<'_> {
     pub(super) fn image(
         &mut self,
         formula: &CellFormula,
-        source: &Source,
-        input: &Source,
+        image: &str,
+        input: Population<'_>,
         key: &Expr,
         conditions: &[CellId],
     ) -> Result<Scope> {
-        let image = self.population_key(source, formula)?;
-        let input_key = StageInput::group(input, Some(key), formula, self.fetch())?;
+        let image = image.to_owned();
+        let input_key = StageInput::group_recipe(input.recipe, Some(key))?;
         // The image rows are read by the filters above them (`conditions`):
         // they need only the groups those filters admit.
         if self.reader_conditions.contains_key(&input_key) {
@@ -832,7 +856,7 @@ impl Planner<'_> {
             self.check_input(&input_key, &reader)?;
         }
         let grouped = input_key.population().to_owned();
-        let (scope, group, union) = self.stage_input(formula, input, Some(key), true, &input_key)?;
+        let (scope, group, union) = self.stage_population(formula, input, Some(key), true, &input_key)?;
         let group =
             group.ok_or_else(|| crate::CoreError::Internal("image without a key".into()))?;
         let name = self.cte_name("image");

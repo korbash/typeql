@@ -72,15 +72,115 @@ pub(super) fn read_formula(bytes: &[u8]) -> Result<Formula> {
             .collect(),
     })
 }
+// Public metadata flattens the owner and diagnostic locations for reports.
+// Persist them in fixed slots, including diagnostics below a memoized call.
+#[derive(Serialize, Deserialize)]
+enum Provenance<P> {
+    Ordinary(P),
+    Call(Option<Box<Self>>),
+    Diagnostic {
+        location: DeclarationLocation,
+        range: Option<SyntaxRange>,
+        code: Option<DiagnosticCode>,
+        metric: Option<String>,
+        related: Vec<(DeclarationLocation, Option<String>)>,
+        subject: DiagnosticSubject,
+    },
+}
+
+impl<'a> From<&'a NameProvenance> for Provenance<&'a NameProvenance> {
+    fn from(value: &'a NameProvenance) -> Self {
+        match value {
+            NameProvenance::Diagnostic { site, subject } => Self::Diagnostic {
+                location: site.location.clone(),
+                range: site.range.clone(),
+                code: site.code,
+                metric: site.metric.clone(),
+                related: site
+                    .related
+                    .iter()
+                    .map(|r| (r.location.clone(), r.name.clone()))
+                    .collect(),
+                subject: subject.clone(),
+            },
+            NameProvenance::CallResult { declaration } => {
+                Self::Call(declaration.as_deref().map(|p| Box::new(Self::from(p))))
+            }
+            value => Self::Ordinary(value),
+        }
+    }
+}
+
+impl From<Provenance<NameProvenance>> for NameProvenance {
+    fn from(value: Provenance<NameProvenance>) -> Self {
+        match value {
+            Provenance::Diagnostic {
+                location,
+                range,
+                code,
+                metric,
+                related,
+                subject,
+            } => Self::Diagnostic {
+                site: DiagnosticSite {
+                    location,
+                    range,
+                    code,
+                    metric,
+                    related: related
+                        .into_iter()
+                        .map(|(location, name)| RelatedLocation { location, name })
+                        .collect(),
+                },
+                subject,
+            },
+            Provenance::Call(declaration) => Self::CallResult {
+                declaration: declaration.map(|p| Box::new((*p).into())),
+            },
+            Provenance::Ordinary(value) => value,
+        }
+    }
+}
+
 pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
-    encode(&(Id(value.cell.0), &value.source, &value.metadata))
+    let NameMetadata {
+        origin,
+        provenance,
+        construction,
+        blocked_metric_key,
+    } = &value.metadata;
+    encode(&(
+        Id(value.cell.0),
+        &value.source,
+        (
+            origin,
+            Provenance::from(provenance),
+            construction,
+            blocked_metric_key,
+        ),
+    ))
 }
 pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
-    let (cell, source, metadata): (Id, Option<NameKey>, NameMetadata) = decode(bytes)?;
+    type Metadata = (
+        NameOwner,
+        Provenance<NameProvenance>,
+        Option<DeclarationLocation>,
+        Option<NameKey>,
+    );
+    let (cell, source, (origin, provenance, construction, blocked_metric_key)): (
+        Id,
+        Option<NameKey>,
+        Metadata,
+    ) = decode(bytes)?;
     Ok(Name {
         cell: cell.cell(),
         source,
-        metadata,
+        metadata: NameMetadata {
+            origin,
+            provenance: provenance.into(),
+            construction,
+            blocked_metric_key,
+        },
     })
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {

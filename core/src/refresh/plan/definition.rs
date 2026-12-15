@@ -217,7 +217,7 @@ impl Tables {
 }
 
 pub(super) fn digest(value: &impl serde::Serialize) -> Result<String> {
-    Ok(CellId::digest(&crate::storage::canonical_key(&("refresh_v1", value))?).to_string())
+    crate::contract_fingerprint::refresh_v1(value)
 }
 
 fn managed_read(
@@ -936,4 +936,64 @@ impl Table {
             expressions,
         })
     }
+}
+
+// Golden digest for the bbefef3e refresh_v1 format. Distinct published
+// inputs exercise the order of row, slots and the inverse conditions as
+// well as the nested default omitted by Fill::read_contract.
+#[test]
+fn existing_refresh_input_fingerprint_survives_the_storage_format_change() -> Result<()> {
+    use crate::{
+        refresh::{Mutation, SchemaPolicy},
+        semantic_plan::identity::NominalDeclKey,
+        storage::{
+            bindings::{BindingCell, Storage},
+            CellFormula, CellName, NameMetadata,
+        },
+    };
+
+    let store = Store::memory()?;
+    let bind = |slot: &str| -> Result<BindingCell> {
+        let key = BindingCell::named("shop.Items", slot);
+        let cell = store.cell_put(&CellFormula {
+            operation: Operation::Dimension {
+                declaration: NominalDeclKey { namespace: "shop".into(), name: slot.into() },
+            },
+            inputs: vec![],
+        })?;
+        store.cell_put_name(&key.0, &CellName {
+            cell,
+            source: None,
+            metadata: NameMetadata::fixture("shop", None, None),
+        })?;
+        Ok(key)
+    };
+    let rep = Representation {
+        domain: bind("Item")?,
+        selection: bind("selection")?,
+        row: Some(bind("row")?),
+        slots: Some(bind("slots")?),
+        row_inverse: vec![bind("left")?, bind("right")?],
+        storage: Storage::Table {
+            database: "db".into(),
+            table: "items".into(),
+            key: Some(vec!["id".into()]),
+        },
+        optional: false,
+        max_lag: Some(15),
+        fill: Fill::Changes(Changes {
+            input: Address { database: "db".into(), table: "delta".into() },
+            on_schema_change: SchemaPolicy::Stop,
+            allow_delete: false,
+            mutable: BTreeMap::from([("amount".into(), Mutation::Any)]),
+        }),
+        name: "shop.Items".into(),
+        scope: Default::default(),
+        unused: vec![],
+    };
+    assert_eq!(
+        input_fingerprint(&store, &rep)?,
+        "5b0200dc9cdb14fd712188e60f171294af2d8e54299f5749903456f3cc30519e"
+    );
+    Ok(())
 }

@@ -15,25 +15,46 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Request<'a> {
+pub(super) struct QueryContext<'a> {
     pub store: &'a Store,
+    pub max_lag: Option<u64>,
+    pub statistics: Option<&'a crate::statistics::QueryStatistics<'a>>,
     pub mode: Mode,
     pub started: Instant,
     pub budget_ms: u64,
     pub deadline: Instant,
 }
 
-impl<'a> Request<'a> {
+impl<'a> QueryContext<'a> {
     pub fn new(store: &'a Store, started: Instant, budget_ms: u64, mode: Mode) -> Self {
         let budget_ms = search::effective_budget_ms(budget_ms);
         Self {
             store,
+            max_lag: None,
+            statistics: None,
             mode,
             started,
             budget_ms,
             deadline: search::deadline(started, budget_ms),
         }
     }
+    pub fn projection(
+        store: &'a Store,
+        max_lag: Option<u64>,
+        statistics: Option<&'a crate::statistics::QueryStatistics<'a>>,
+    ) -> Self {
+        let (forced, every) = crate::interrupt::choice_mode();
+        let mode = Mode { forced, every };
+        let budget = statistics
+            .filter(|_| forced.is_none() && !every)
+            .map_or(search::MAX_BUDGET_MS, |stats| stats.options.budget_ms);
+        Self {
+            max_lag,
+            statistics,
+            ..Self::new(store, Instant::now(), budget, mode)
+        }
+    }
+
     pub fn direct(store: &'a Store) -> Self {
         Self::new(
             store,
@@ -45,7 +66,7 @@ impl<'a> Request<'a> {
 }
 
 pub(super) struct Attempt<'a> {
-    pub request: Request<'a>,
+    pub request: QueryContext<'a>,
     /// Request-local exclusion, including dependencies of the refresh target.
     pub independent: Option<&'a super::refresh_reads::Independent>,
     pub recoveries: RefCell<QueryRecoveries>,
@@ -53,7 +74,7 @@ pub(super) struct Attempt<'a> {
 }
 
 impl<'a> Attempt<'a> {
-    pub fn new(request: Request<'a>, trial: Option<Trial>) -> Self {
+    pub fn new(request: QueryContext<'a>, trial: Option<Trial>) -> Self {
         Self {
             request,
             independent: None,
@@ -62,7 +83,7 @@ impl<'a> Attempt<'a> {
         }
     }
     pub fn direct(store: &'a Store) -> Self {
-        Self::new(Request::direct(store), None)
+        Self::new(QueryContext::direct(store), None)
     }
     pub fn store(&self) -> &'a Store {
         self.request.store

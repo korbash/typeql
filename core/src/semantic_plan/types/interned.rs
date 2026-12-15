@@ -22,7 +22,7 @@ impl Serialize for TypeId {
 impl TypeId {
     pub(crate) fn of(value: &impl Serialize) -> Self {
         crate::interrupt::count_type_identity();
-        let bytes = crate::storage::canonical_key(value).expect("type identity is encodable");
+        let bytes = crate::canonical::key(value).expect("type identity is encodable");
         Self(Sha256::digest(bytes).into())
     }
 

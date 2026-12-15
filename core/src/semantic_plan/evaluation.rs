@@ -33,7 +33,6 @@ pub(crate) use case::{
 };
 mod declarations;
 mod images;
-mod implementation;
 mod inverse;
 mod membership;
 mod metric_family;
@@ -48,18 +47,117 @@ mod top;
 mod union;
 mod window;
 
-pub(crate) use declarations::{is_base_declaration, set_type, when_fields};
+pub(crate) use declarations::{declaration_inputs, is_base_declaration, set_type, when_fields};
 #[cfg(test)]
 pub(crate) use selection::NameConflict;
-pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
+pub(crate) use selection::{NameBinding, ReadNames, Selection, SelectionCondition};
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
     branches: case::BranchMemo,
-    rooted_names: Option<selection::RootedNames>,
-    validation_names: Option<fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>>,
     cycle_visits: name_cycles::Visits,
     failed_metric_shapes: BTreeMap<CellId, Option<MetricType>>,
 }
+/// Read-only access to the builtins and the conditional-property proof.
+/// This view cannot evaluate cells, look up names or change the graph.
+pub(crate) struct TypeEvidence<'a>(&'a mut Evaluator);
+
+impl TypeEvidence<'_> {
+    pub(crate) fn builtins(&self) -> &crate::temporal::Types {
+        &self.0.builtins
+    }
+
+    pub(crate) fn conditional_bound(
+        &mut self,
+        field: &CellFormula,
+        facts: &FilterAssumptions,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Type>> {
+        self.0.conditional_bound(field, |term| facts.known(term), fetch)
+    }
+}
+
+/// A formula result records its chain depth: one more than the deepest cell
+/// read while evaluating it. Later stages follow formula sources and plans
+/// recursively, so a chain beyond `MAX_FORMULA_DEPTH` is a diagnostic
+/// instead of a stack overflow. Scopes, namespaces and compositions are
+/// not followed that way and start no chain.
+pub(crate) fn evaluate_cell(
+    formula: &CellFormula,
+    fetch: &mut dyn crate::storage::ReadCells,
+    operation: impl FnOnce(&mut dyn crate::storage::ReadCells) -> Result<Completed>,
+) -> Result<Completed> {
+    let _phase = crate::interrupt::Phase::Evaluation.enter();
+    crate::interrupt::check()?;
+    use crate::storage::{GraphCell, ReadCells};
+    struct DepthReader<'a> {
+        base: &'a mut dyn ReadCells,
+        inputs: BTreeMap<(CellId, bool), std::sync::Arc<GraphCell>>,
+        deepest: u32,
+    }
+    impl DepthReader<'_> {
+        fn input(&mut self, id: &CellId, source_only: bool) -> Result<std::sync::Arc<GraphCell>> {
+            crate::interrupt::check()?;
+            let key = (*id, source_only);
+            if let Some(cell) = self.inputs.get(&key) {
+                return Ok(cell.clone());
+            }
+            let cell = if source_only {
+                self.base.source_cell(id)?
+            } else {
+                self.base.cell(id)?
+            };
+            self.deepest = self.deepest.max(cell.result.depth);
+            self.inputs.insert(key, cell.clone());
+            Ok(cell)
+        }
+    }
+    impl ReadCells for DepthReader<'_> {
+        fn builtin_types(&self) -> Option<crate::temporal::Types> {
+            self.base.builtin_types()
+        }
+
+        fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+            self.input(id, false)
+        }
+
+        fn source_cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+            self.input(id, true)
+        }
+    }
+    let mut reader = DepthReader {
+        base: fetch,
+        inputs: BTreeMap::new(),
+        deepest: 0,
+    };
+    let mut value = Type::with_proof_memo(|| -> Result<Completed> {
+        let value = operation(&mut reader);
+        let value = match value {
+            Err(crate::CoreError::Invalid(cause)) => {
+                Completed::new(Value::Error(cause.into()), StaticType::Error)?
+            }
+            Err(crate::CoreError::Semantic(error)) => {
+                Completed::new(Value::Error(error), StaticType::Error)?
+            }
+            other => other?,
+        };
+        value.validate_inputs(formula)?;
+        Ok(value)
+    })?;
+    if !matches!(
+        value.value,
+        Value::Metric(_) | Value::Set { .. } | Value::Literal { .. }
+    ) {
+        return Ok(value);
+    }
+    value.depth = reader.deepest + 1;
+    if value.depth as usize > super::depth::MAX_FORMULA_DEPTH {
+        let depth = value.depth;
+        value = Completed::new(Value::Error(super::depth::depth_error()), StaticType::Error)?;
+        value.depth = depth;
+    }
+    Ok(value)
+}
+
 struct Input {
     cell: CellId,
     formula: CellFormula,
@@ -76,114 +174,42 @@ impl Evaluator {
         Ok(Self {
             builtins: types.clone(),
             branches: Default::default(),
-            rooted_names: None,
-            validation_names: None,
             cycle_visits: Default::default(),
             failed_metric_shapes: BTreeMap::new(),
         })
     }
-    pub(crate) fn with_name_index(
-        mut self,
-        names: selection::RootedNames,
-        validation: fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>,
-    ) -> Self {
-        self.rooted_names = Some(names);
-        self.validation_names = Some(validation);
-        self
+    pub(crate) fn cycle_visits(&mut self) -> &mut CycleVisits {
+        &mut self.cycle_visits
     }
 
     pub(crate) fn builtin(&self, name: &str) -> Option<&Type> {
         self.builtins.get(name)
     }
 
-    /// A formula result records its chain depth: one more than the deepest cell
-    /// read while evaluating it. Later stages follow formula sources and plans
-    /// recursively, so a chain beyond `MAX_FORMULA_DEPTH` is a diagnostic
-    /// instead of a stack overflow. Scopes, namespaces and compositions are
-    /// not followed that way and start no chain.
+    pub(crate) fn evidence(&mut self) -> TypeEvidence<'_> {
+        TypeEvidence(self)
+    }
+
+    /// Re-evaluation under branch assumptions only visits logical operations.
     pub(crate) fn evaluate(
         &mut self,
         formula: &CellFormula,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
-        let _phase = crate::interrupt::Phase::Evaluation.enter();
-        crate::interrupt::check()?;
-        use crate::storage::{GraphCell, ReadCells};
-        struct DepthReader<'a> {
-            base: &'a mut dyn ReadCells,
-            inputs: BTreeMap<(CellId, bool), std::sync::Arc<GraphCell>>,
-            deepest: u32,
-        }
-        impl DepthReader<'_> {
-            fn input(&mut self, id: &CellId, source_only: bool) -> Result<std::sync::Arc<GraphCell>> {
-                crate::interrupt::check()?;
-                let key = (*id, source_only);
-                if let Some(cell) = self.inputs.get(&key) {
-                    return Ok(cell.clone());
-                }
-                let cell = if source_only {
-                    self.base.source_cell(id)?
-                } else {
-                    self.base.cell(id)?
-                };
-                self.deepest = self.deepest.max(cell.result.depth);
-                self.inputs.insert(key, cell.clone());
-                Ok(cell)
-            }
-        }
-        impl ReadCells for DepthReader<'_> {
-            fn builtin_types(&self) -> Option<crate::temporal::Types> {
-                self.base.builtin_types()
-            }
-
-            fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
-                self.input(id, false)
-            }
-
-            fn source_cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
-                self.input(id, true)
-            }
-        }
-        let mut reader = DepthReader {
-            base: &mut fetch,
-            inputs: BTreeMap::new(),
-            deepest: 0,
-        };
-        let mut value = Type::with_proof_memo(|| {
-            self.evaluate_unbounded(formula, &mut reader as &mut dyn ReadCells)
-        })?;
-        if !matches!(
-            value.value,
-            Value::Metric(_) | Value::Set { .. } | Value::Literal { .. }
-        ) {
-            return Ok(value);
-        }
-        value.depth = reader.deepest + 1;
-        if value.depth as usize > super::depth::MAX_FORMULA_DEPTH {
-            let depth = value.depth;
-            value = Completed::new(Value::Error(super::depth::depth_error()), StaticType::Error)?;
-            value.depth = depth;
-        }
-        Ok(value)
+        evaluate_cell(formula, &mut fetch, |inputs| self.evaluate_operation(formula, inputs))
     }
-    fn evaluate_unbounded(
+
+    pub(crate) fn evaluate_operation(
         &mut self,
         formula: &CellFormula,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
-        let value = match &formula.operation {
+        match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
-            ImplementationRead(_)
-            | ImplementationWriter(_)
-            | ImplementationRepresentation { .. }
-            | ImplementationColumn(_)
-            | ImplementationSlot(_)
-            | ImplementationChoice
-            | ImplementationRecovery { .. } => self.implementation(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
             OneOf => self.union(formula, &mut fetch),
             Case => self.case(formula, &mut fetch),
@@ -228,8 +254,8 @@ impl Evaluator {
             | Set(_)
             | SetExpression { .. }
             | Dimension { .. }
+            | CheckDimensionParent
             | SourceField { .. }
-            | RowColumn(_)
             | Unit
             | Literal(_)
             | TypedLiteral { .. }
@@ -245,19 +271,12 @@ impl Evaluator {
                     "cell operation {operation} has no saved evaluator"
                 )))
             }
-        };
-        let value = match value {
-            Err(crate::CoreError::Invalid(cause)) => {
-                Completed::new(Value::Error(cause.into()), StaticType::Error)?
-            }
-            Err(crate::CoreError::Semantic(error)) => {
-                Completed::new(Value::Error(error), StaticType::Error)?
-            }
-            other => other?,
-        };
-        value.validate_inputs(formula)?;
-        Ok(value)
+            _ => Err(crate::CoreError::Internal(
+                "unexpected operation in logical evaluation".into(),
+            )),
+        }
     }
+
     fn binary(
         &mut self,
         formula: &CellFormula,

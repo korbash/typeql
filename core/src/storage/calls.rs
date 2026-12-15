@@ -14,41 +14,79 @@ struct Saved {
     outputs: Vec<outputs::Output>,
     names: Vec<(CellNameKey, CellNameKey)>,
     diagnostics: BTreeSet<CellNameKey>,
+    // Transporting a metric argument leaves its read pending until the
+    // function uses it. Replay just those uses, independent of call identity.
+    consumed: Vec<usize>,
+    // A hit also consumes the private result names produced by nested
+    // calls. No recursive lookup of those calls or their code is needed.
+    #[serde(default)]
+    nested_roots: BTreeSet<CellNameKey>,
 }
 pub(super) struct Frame {
     arity: usize,
     key: String,
     caller: NameOwner,
     pub(super) inputs: modules::CodeInputs,
-    names: BTreeMap<CellNameKey, CellName>,
+    // The slot belongs to the call's private outputs, never to a formula
+    // or a public key. The same key written again updates its original slot.
+    names: BTreeMap<CellNameKey, (usize, CellName)>,
+    nested_roots: BTreeSet<CellNameKey>,
     diagnostics: BTreeSet<CellNameKey>,
 }
 impl Store {
+    /// Roots created inside a memoized call are restored with that call.
+    pub(crate) fn current_call_key(&self) -> Option<String> {
+        self.rebuilding()?
+            .call_frames
+            .borrow()
+            .last()
+            .map(|frame| frame.key.clone())
+    }
+
     pub(super) fn capture_name(&self, key: &CellNameKey, value: &CellName) {
-        if key.call_output() || matches!(key, CellNameKey::Project(ProjectName::Composition(_))) {
+        if matches!(key, CellNameKey::Project(ProjectName::Composition(_))) {
             return;
         }
+        // A shared namespace has one declaration site per module. A
+        // public export may instead have both a holder and a different
+        // parked candidate in this very call.
         let key = match key {
-            // A parked publication can move to its ordinary address without
-            // reexecuting the call. Use that address in both cases.
-            CellNameKey::Project(ProjectName::Parked { key, .. }) => key.as_ref(),
+            CellNameKey::Project(ProjectName::Parked { key, .. }) if !key.public_export() => {
+                key.as_ref()
+            }
             _ => key,
         };
         let owner = value.metadata.owner();
-        for frame in self.call_frames.borrow_mut().iter_mut() {
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        for frame in wave.call_frames.borrow_mut().iter_mut() {
             if owner == frame.caller.declared_by {
-                if matches!(key, CellNameKey::Diagnostic { .. }) {
+                if let CellNameKey::Project(ProjectName::CallOutput { call, .. }) = key {
+                    if call != &frame.key {
+                        frame.nested_roots.insert(key.clone());
+                    }
+                } else if matches!(key, CellNameKey::Diagnostic { .. }) {
                     // Track the diagnostic address without keeping a second
                     // root alive after the graph resolves a transient error.
                     frame.diagnostics.insert(key.clone());
                 } else {
-                    frame.names.insert(key.clone(), value.clone());
+                    let slot = frame.names.len();
+                    frame
+                        .names
+                        .entry(key.clone())
+                        .and_modify(|(_, previous)| {
+                            if !matches!(key, CellNameKey::Project(ProjectName::Namespace(_))) {
+                                previous.clone_from(value);
+                            }
+                        })
+                        .or_insert_with(|| (slot, value.clone()));
                 }
             }
         }
     }
     fn call_cancel(&self, key: &str) -> Result<Frame> {
-        let mut frames = self.call_frames.borrow_mut();
+        let mut frames = self.writer()?.call_frames.borrow_mut();
         if !frames.last().is_some_and(|frame| frame.key == key) {
             return Err("unbalanced exported call memo".into());
         }
@@ -93,7 +131,13 @@ impl Store {
             Err(error) => return Err(error),
         };
         let caller = db.name_owner(None)?;
-        if db.call_frames.borrow().iter().any(|frame| frame.key == key) {
+        if db
+            .writer()?
+            .call_frames
+            .borrow()
+            .iter()
+            .any(|frame| frame.key == key)
+        {
             return Err(CoreError::Invalid(
                 "recursive exported call with identical arguments".into(),
             ));
@@ -118,41 +162,57 @@ impl Store {
                 }
             }
             let mut bindings = Vec::new();
+            let mut publications = BTreeSet::new();
             for (public, cache) in &saved.names {
                 match db.call_name_candidate(cache, &caller)? {
                     Some(value) => {
                         let public = db.cell_current_domain_key(public, &value.cell)?;
-                        let mut cache_value = value.clone();
+                        if public.public_export() {
+                            // Candidates can converge on one domain. No
+                            // binding has been installed yet. Run the normal
+                            // publication path to park and diagnose them.
+                            if !publications.insert(public.clone()) {
+                                available = false;
+                                break;
+                            }
+                            if let Err(error) = db.cell_check_export(&public, None) {
+                                if error.invalidates_command() {
+                                    return Err(error);
+                                }
+                                // Repeating the same call must leave its first
+                                // result intact. A different call gets its own
+                                // result and can park behind the holder.
+                                if db.cell_emitted_in_draft(&caller.declared_by, cache) {
+                                    return Ok(bypass(format!("{public} is already published")));
+                                }
+                                available = false;
+                                break;
+                            }
+                        }
                         let mut public_value = value;
                         public_value.metadata.restore_declaration()?;
-                        // Presentation remains in ordinary current Name candidates,
-                        // never in the immutable memo entry.
-                        let current = db.cell_get_name(&public)?;
-                        let current = if current.is_none() {
-                            db.cell_saved_name(&public)?
-                        } else {
-                            current
-                        };
-                        if let Some(current) = current.filter(|name| name.metadata.owner() == caller.declared_by) {
-                            public_value
-                                .metadata
-                                .refresh_from_publication(&current.metadata);
-                            cache_value
-                                .metadata
-                                .refresh_from_publication(&current.metadata);
+                        // The holder at this key can be another call of the
+                        // same module, even with the same cell. The output's
+                        // own token has already been mapped to the current text.
+                        if public.public_export() {
+                            let metadata = &mut public_value.metadata;
+                            if let Some(site) = metadata.definition() {
+                                let doc =
+                                    db.source_documentation(site, metadata.definition_token())?;
+                                metadata.refresh_source_doc(doc);
+                            }
                         }
+                        let mut cache_value = public_value.clone();
+                        cache_value.metadata.cache_result();
                         bindings.push((cache.clone(), cache_value));
-                        // A repeated publication is diagnosed where the
-                        // function publishes it, as in an unmemoized call.
-                        if public.public_export() && db.cell_check_export(&public, None).is_err() {
-                            return Ok(bypass(format!("{public} is already published")));
-                        }
                         bindings.push((public, public_value));
                     }
                     None => available = false,
                 }
             }
-            for name in outputs::cache_names(&saved.outputs) {
+            let mut roots = outputs::cache_names(&saved.outputs);
+            roots.extend(saved.nested_roots);
+            for name in roots {
                 match db.call_name_candidate(&name, &caller)? {
                     Some(value) => bindings.push((name, value)),
                     None => available = false,
@@ -165,6 +225,18 @@ impl Store {
                         db.cell_put_shared_name(&name, &value)?;
                     } else {
                         db.cell_put_name(&name, &value)?;
+                        if matches!(
+                            name,
+                            CellNameKey::LocalValidation { .. } | CellNameKey::ViewValidation { .. }
+                        ) {
+                            // A previously successful check can have failed
+                            // in a later graph wave without rerunning Lua.
+                            db.cell_publish_error(
+                                &value.cell,
+                                &value.metadata,
+                                DiagnosticSubject::Name(name),
+                            )?;
+                        }
                     }
                 }
                 let outputs = saved
@@ -176,6 +248,7 @@ impl Store {
                     key,
                     hit: true,
                     outputs,
+                    consumed: saved.consumed,
                 });
             }
             // Collected internal cache roots evict the memo. There is no
@@ -188,12 +261,13 @@ impl Store {
                 Ok(())
             })?;
         }
-        db.call_frames.borrow_mut().push(Frame {
+        db.writer()?.call_frames.borrow_mut().push(Frame {
             arity,
             key: key.clone(),
             caller,
             inputs: Default::default(),
             names: BTreeMap::new(),
+            nested_roots: BTreeSet::new(),
             diagnostics: BTreeSet::new(),
         });
         Ok(CallMemo::Miss { key, hit: false })
@@ -206,21 +280,54 @@ impl Store {
         &self,
         request: crate::lua_boundary::CallFinish,
         resolve: impl FnMut(crate::lua_boundary::DimensionInput) -> Result<CellInput>,
+        finish_reads: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let key = request.key;
+        let (caller, arity, publishes_function) = self
+            .writer()?
+            .call_frames
+            .borrow()
+            .last()
+            .filter(|frame| frame.key == key)
+            .map(|frame| {
+                let publishes_function = frame
+                    .names
+                    .values()
+                    .any(|(_, name)| name.metadata.is_function());
+                (frame.caller.clone(), frame.arity, publishes_function)
+            })
+            .ok_or("unbalanced exported call memo")?;
+        if request.consumed.iter().any(|&i| i == 0 || i > arity) {
+            return Err("invalid consumed argument in exported call memo".into());
+        }
+        // Replaying the saved cells cannot reinstall an exported closure.
+        // Leave no memo output roots for a call that cannot be replayed.
+        if publishes_function {
+            finish_reads()?;
+            return self.cancel_exported_call(&key);
+        }
+        // Resolve every returned metric while its read scope and frame are live.
+        let outputs = outputs::capture(self, &key, &caller, arity, request.results, resolve)?;
+        finish_reads()?;
         let frame = self.call_cancel(&key)?;
-        let outputs = outputs::capture(self, &key, &frame.caller, frame.arity, request.results, resolve)?;
-        let mut names = Vec::new();
-        for (public, mut value) in frame.names {
-            // A produced declaration is rooted independently of its mutable public
-            // binding. Borrowed Name outputs do not enter this map.
-            let name = format!(
-                "declaration/{:x}",
-                Sha256::digest(canonical_key(&public)?)
-            );
+        // A metric domain, member read or local check can be rekeyed by a
+        // graph wave without running Lua. Its cache address must not depend
+        // on that key, even via the key's position in the ordered map.
+        // Replay in first publication order so an enclosing call sees the
+        // same sequence on a nested hit and a nested miss.
+        let mut declarations = frame.names.into_iter().collect::<Vec<_>>();
+        declarations.sort_unstable_by_key(|(_, (slot, _))| *slot);
+        let mut names = Vec::with_capacity(declarations.len());
+        for (public, (slot, mut value)) in declarations {
+            // A holder and its parked candidate own separate slots. Only
+            // now may both record the same logical publication address.
+            let public = match public {
+                CellNameKey::Project(ProjectName::Parked { key, .. }) => *key,
+                key => key,
+            };
             let cache = CellNameKey::Project(ProjectName::CallOutput {
                 call: key.clone(),
-                name,
+                name: format!("declaration/{slot}"),
             });
             value.metadata.blocked_metric_key = None;
             value.metadata.cache_result();
@@ -232,6 +339,8 @@ impl Store {
             outputs,
             names,
             diagnostics: frame.diagnostics,
+            consumed: request.consumed,
+            nested_roots: frame.nested_roots,
         };
         let bytes = encode(&saved)?;
         self.write(|tx| {

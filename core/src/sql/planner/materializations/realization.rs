@@ -178,7 +178,7 @@ impl Planner<'_> {
         let Some(cell) = self.attempt.choose_component_recipe(choice)? else {
             return Err(Failure::NoStorage {
                 message: super::super::recoveries::storage_message(
-                    self.store,
+                    self.attempt.request.max_lag,
                     "a component of the physical recipe",
                 ),
                 population: String::new(),
@@ -190,7 +190,10 @@ impl Planner<'_> {
 
     fn missing_recipe(&self, record: &Record, want: &Want) -> Failure {
         Failure::NoStorage {
-            message: super::super::recoveries::storage_message(self.store, &format!("{want:?}")),
+            message: super::super::recoveries::storage_message(
+                self.attempt.request.max_lag,
+                &format!("{want:?}"),
+            ),
             population: record.binding.clone(),
             definition: None,
         }
@@ -448,7 +451,7 @@ mod tests {
         );
         let store = crate::storage::Store::memory().unwrap();
         let attempt = Attempt::new(
-            crate::sql::planner::Request::direct(&store),
+            crate::sql::planner::QueryContext::direct(&store),
             Some(Default::default()),
         );
         let mut passes = 0;

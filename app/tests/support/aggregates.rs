@@ -1,4 +1,5 @@
 //! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
+use super::provider_writes::{changed_reads, counters, reads};
 use super::*;
 fn provider(value: &str, key: &str) -> String {
     format!("\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
@@ -135,19 +136,112 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         inspect(&model, &repaired, "total")["result"],
         keyed["result"]
     );
-    // Changing the key type revises the shared group recipe without executing the consumer.
-    // The aggregates introduce no declarations for group keys.
-    // Pair is explicitly exported, so its name participates in domain rekeying.
-    // Namespace reads also subscribe to a function appearing at the same key.
-    // The final wave bypasses transient recipes before providers settle.
-    // NonZeroNumber is registered on the cold build; text targets are literals.
-    // The first two builds bind core.Key to core.User without a temporary
-    // NamedValue. The later builds use tq.String as the key.
-    counters(&first, 3, 132, 665, 0);
-    counters(&changed, 1, 29, 376, 29);
-    counters(&changed_key, 1, 39, 509, 36);
-    counters(&failed, 1, 30, 411, 30);
-    counters(&repaired, 1, 30, 411, 30);
+    // Each saved dot read contributes a Name, a cells.users edge, a region
+    // and one index entry. The unused final read also owns a LocalValidation
+    // (Name and edge). Its cell follows total even on error and repair.
+    let reports = [&first, &changed, &changed_key, &failed, &repaired];
+    let [cold, body_reads, key_reads, invalid, repair] = reports.map(|report| {
+        let roots = reads(
+            report,
+            "demo.consumer",
+            CONSUMER,
+            &[("value", 7), ("key", 8), ("flag", 2), ("total", 2)],
+        );
+        let mut locals = report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0]["kind"] == "local_validation");
+        let check = locals.next().unwrap();
+        assert!(locals.next().is_none());
+        assert_eq!(check[0]["value"]["module"], "demo.consumer");
+        assert_eq!(check[0]["value"]["check"], check[2]["cell"]);
+        assert_eq!(check[2]["cell"], roots["total"].last().unwrap().1);
+        roots
+    });
+    changed_reads(&cold, &body_reads, &["value", "total"]);
+    changed_reads(&body_reads, &key_reads, &["key", "total"]);
+    changed_reads(&key_reads, &invalid, &["value", "total"]);
+    assert_eq!(key_reads, repair);
+    let base = reads(&first, "demo.provider", &initial, &[("base", 1)]);
+    for (report, text) in [(&changed, &body), (&changed_key, &key), (&repaired, &key)] {
+        assert_eq!(reads(report, "demo.provider", text, &[("base", 1)]), base);
+    }
+    reads(&failed, "demo.provider", &broken, &[]);
+    // The local check owns an additional diagnostic Name and user edge.
+    // The user-facing list above suppresses the forwarded duplicate.
+    let errors: Vec<_> = failed["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "diagnostic")
+        .collect();
+    assert_eq!(errors.len(), 5);
+    assert!(errors
+        .iter()
+        .all(|row| row[0]["value"]["module"] == "demo.consumer"));
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|row| row[2]["cell"] == invalid["total"].last().unwrap().1)
+            .count(),
+        1
+    );
+
+    // Replacing a read removes its old key and adds the new one. The
+    // consumer's saved export keys change, without executing its Lua.
+    // Key changes also replace nine public metric keys. The invalid formula
+    // drops the provider read, adds bad and moves value within the same file.
+    counters(
+        &first,
+        3,
+        132,
+        738,
+        0,
+        json!({
+            "cells.formulas": 92, "cells.refcount": 92, "cells.results": 92, "cells.users": 203,
+            "files": 24, "meta": 2, "modules": 3, "names": 95, "names.users": 56,
+            "regions": 38, "regions.by_file": 38, "scopes": 3
+        }),
+    );
+    counters(
+        &changed,
+        1,
+        29,
+        453,
+        29,
+        json!({
+            "cells.formulas": 58, "cells.refcount": 58, "cells.results": 58, "cells.users": 154,
+            "files": 1, "meta": 2, "modules": 2, "names": 38, "names.users": 46,
+            "regions": 18, "regions.by_file": 18
+        }),
+    );
+    counters(
+        &changed_key,
+        1,
+        39,
+        593,
+        36,
+        json!({
+            "cells.formulas": 72, "cells.refcount": 74, "cells.results": 72, "cells.users": 188,
+            "files": 1, "meta": 2, "modules": 2, "names": 53, "names.users": 53,
+            "regions": 38, "regions.by_file": 38
+        }),
+    );
+    for report in [&failed, &repaired] {
+        counters(
+            report,
+            1,
+            30,
+            494,
+            30,
+            json!({
+                "cells.formulas": 60, "cells.refcount": 63, "cells.results": 60, "cells.users": 167,
+                "files": 1, "meta": 2, "modules": 2, "names": 46, "names.users": 52,
+                "regions": 21, "regions.by_file": 20
+            }),
+        );
+    }
 }
 
 #[test]
@@ -259,23 +353,6 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
                 .unwrap()
                 .contains(doc),
             "{alias}"
-        );
-    }
-}
-
-fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64) {
-    for (field, expected) in [
-        ("modules_executed", modules),
-        ("new_cells", cells),
-        ("writes", writes),
-        ("deleted_cells", deleted),
-        ("factory_calls", 0),
-        ("constructor_calls", 0),
-    ] {
-        assert_eq!(
-            report["attempt"][field], expected,
-            "{field}: {}",
-            report["attempt"]
         );
     }
 }

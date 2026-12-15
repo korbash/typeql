@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn hash(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
-        Sha256::digest(crate::storage::canonical_key(value)?)
+        Sha256::digest(crate::canonical::key(value)?)
     ))
 }
 /// The retained composition has one constructor for ordinary declaration
@@ -57,7 +57,9 @@ pub(super) fn complete_if(
     keep: impl FnOnce(&crate::semantic_plan::values::Completed) -> bool,
 ) -> Result<Option<CellId>> {
     let id = formula.id()?;
-    if let Some(cell) = crate::context::with(|c| c.store.cell(&id)) {
+    let session = crate::context::current();
+    let store = &session.store;
+    if let Some(cell) = store.cell(&id) {
         crate::interrupt::observe_cells(|trace| trace.hit());
         return Ok(keep(&cell.result).then_some(id));
     }
@@ -65,17 +67,17 @@ pub(super) fn complete_if(
     let evaluator = match evaluator {
         Some(existing) => existing,
         None => {
-            fresh = cell_evaluator()?;
+            fresh = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
             &mut fresh
         }
     };
-    let result = evaluator.evaluate(&formula, crate::storage::CURRENT_CELLS)?;
+    let result = crate::cell_evaluation::evaluate(evaluator, &formula, store.fetch())?;
     if !keep(&result) {
         crate::interrupt::count_work(crate::interrupt::WorkKind::TemporaryEvaluations);
         return Ok(None);
     }
     crate::interrupt::observe_cells(|trace| trace.evaluated(id));
-    crate::context::with(|c| c.store.save_cell(formula, result)).map(Some)
+    store.save_cell(formula, result).map(Some)
 }
 /// A constructor publishes its own result directly. Restoring a transport
 /// reference does not compute a cell and cannot create a diagnostic from an
@@ -133,14 +135,23 @@ pub(super) fn complete_at_subject(
     })?;
     Ok(cell)
 }
-pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
+pub(super) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
     crate::context::with(|c| crate::semantic_plan::evaluation::Evaluator::new(&c.store.sdk_types()))
-        .map(|evaluator| {
-            evaluator.with_name_index(
-                |key, root| crate::context::with(|c| c.store.nominal_selection_bindings(key, root)),
-                |key| crate::context::with(|c| c.store.metric_validation_bindings(key)),
-            )
-        })
+}
+
+/// Only Lua declarations share DFS visits with a draft. An interrupted search
+/// drops its incomplete visits with the evaluator instead of reusing them.
+pub(super) fn select_declaration(
+    formula: &CellFormula,
+) -> Result<crate::semantic_plan::evaluation::Selection> {
+    crate::context::with(|c| {
+        let store = &c.store;
+        let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
+        store.swap_draft_visits(evaluator.cycle_visits());
+        let selected = evaluator.select_decision(formula, store.names(), store.fetch())?;
+        store.swap_draft_visits(evaluator.cycle_visits());
+        Ok(selected)
+    })
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {

@@ -248,7 +248,7 @@ fn resolved_paid_image_and_all_six_aggregates_share_the_right_key_sets() -> Resu
     use refresh_reads::tests::{model, reads};
     model(|store, domain, fields| {
         let mut local = LocalCells::new();
-        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
         let mut add = |operation, inputs: &[CellId]| -> Result<CellId> {
             let formula = CellFormula {
                 operation,

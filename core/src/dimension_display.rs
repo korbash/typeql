@@ -9,9 +9,11 @@ use crate::{
     lua_boundary::DisplayScope,
     storage::{
         cell_operation::{AccessScope, Interface, Operation},
-        CellFormula, CellId, CellInput, CellNameKey, LocalCells, Store,
+        CellFormula, CellId, CellInput, DeclarationLocation, LocalCells, ReturnedView,
+        Store,
     },
-    CoreError, Engine,
+    sql::planner::PlanCache,
+    CoreError,
 };
 use serde::{Deserialize, Serialize};
 mod formulas;
@@ -64,7 +66,15 @@ enum ColumnType {
     Scalar(Type),
 }
 
-pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> Result<Projection> {
+pub(crate) fn read(store: &Store, plans: &PlanCache, request: DisplayRequest) -> Result<Projection> {
+    let (cell, scope, _) = resolve_target(store, request)?;
+    project(store, plans, &cell, &scope)
+}
+
+fn resolve_target(
+    store: &Store,
+    request: DisplayRequest,
+) -> Result<(CellId, DisplayScope, Option<ReturnedView>)> {
     let mut scope = request
         .scope
         .map_or_else(DisplayScope::default, |scope| DisplayScope {
@@ -72,7 +82,7 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
             namespace: scope.namespace,
             views: scope.views,
         });
-    let cell = match request.selector {
+    match request.selector {
         DisplayTarget::Name { saved: address } => {
             address.validate().map_err(CoreError::Invalid)?;
             let key = crate::read_model::saved_name_key(&address)?;
@@ -83,62 +93,90 @@ pub(crate) fn read(store: &Store, engine: &Engine, request: DisplayRequest) -> R
             if scope.path.is_none() {
                 return Err("dimension display requires the request file scope".into());
             }
-            candidate.cell
+            Ok((candidate.cell, scope, None))
         }
-        DisplayTarget::File { path } => returned_dimension(store, &path, &mut scope)?,
-    };
-    project(store, engine, &cell, &scope)
+        DisplayTarget::File { path } => {
+            let (cell, returned) = returned_dimension(store, &path, &mut scope)?;
+            Ok((cell, scope, Some(returned)))
+        }
+    }
 }
+
 pub(crate) fn returned_dimension(
     store: &Store,
     path: &str,
     scope: &mut DisplayScope,
+) -> Result<(CellId, ReturnedView)> {
+    let returned = store
+        .module_return(path)?
+        .ok_or(CoreError::Read(crate::ReadFailure::NoReturnedDimension))?;
+    let root = resolve_returned(store, &returned, scope)?;
+    Ok((root, returned))
+}
+
+fn resolve_returned(
+    store: &Store,
+    returned: &ReturnedView,
+    scope: &mut DisplayScope,
 ) -> Result<CellId> {
-    let Some((value, view)) = store.module_return(path)? else {
-        // A failed module returns nothing; its own cause explains why.
-        let module = store.module_namespace(path);
-        return Err(match store.module_failure_cause(&module)? {
-            Some(cause) => cause.into(),
-            None => CoreError::Read(crate::ReadFailure::NoReturnedDimension),
-        });
-    };
     if scope.path.is_none() {
-        scope.path = Some(path.into());
+        scope.path = Some(returned.path.clone());
     }
     if scope.namespace.is_none() {
-        if let Some(view) = view {
+        if let Some(view) = &returned.view {
             scope.namespace = view.namespace.public().map(str::to_owned);
-            scope.views = Some(view.views);
+            scope.views = Some(view.views.clone());
         }
     }
-    Ok(match value {
+    Ok(match &returned.input {
         CellInput::Name(key) => {
-            let Some(name) = store.cell_get_name(&key)? else {
+            let Some(name) = store.cell_get_name(key)? else {
                 return Err(CoreError::Read(crate::ReadFailure::MissingReturnedName {
-                    location: store.returned_view_location(path)?,
+                    location: returned.location(),
                 }));
             };
             name.cell
         }
-        CellInput::Cell(cell) => cell,
+        CellInput::Cell(cell) => *cell,
     })
 }
 
 pub(crate) fn compile(
     store: &Store,
-    engine: &Engine,
+    plans: &PlanCache,
     request: DisplayRequest,
+    options: Option<&crate::statistics::PlanningOptions>,
+) -> Result<CompiledProjection> {
+    let max_lag = request.max_lag;
+    let (root, scope, returned) = resolve_target(store, request)?;
+    let place = returned.map(|view| view.location());
+    compile_resolved(store, plans, &root, &scope, place, max_lag, options)
+}
+
+fn compile_resolved(
+    store: &Store,
+    plans: &PlanCache,
+    root: &CellId,
+    scope: &DisplayScope,
+    returned_place: Option<DeclarationLocation>,
+    max_lag: Option<u64>,
+    options: Option<&crate::statistics::PlanningOptions>,
 ) -> Result<CompiledProjection> {
     let _phase = crate::interrupt::Phase::Projection.enter();
-    let returned_place = match &request.selector {
-        DisplayTarget::File { path } => Some(store.returned_view_location(path)?),
-        _ => None,
-    };
-    let location = returned_place.as_ref().and_then(|place| store.diagnostic_place(place));
+    let location = returned_place
+        .as_ref()
+        .and_then(|place| store.diagnostic_place(place));
     crate::interrupt::with_planning_work(|| {
         Type::with_proof_memo(|| {
-            let display = read(store, engine, request)?;
-            compile_projection(store, display, location.clone())
+            let display = project(store, plans, root, scope)?;
+            compile_projection(
+                store,
+                plans,
+                max_lag,
+                options,
+                display,
+                location.clone(),
+            )
         })
     })
     .map_err(|mut error| {
@@ -169,23 +207,17 @@ pub(crate) fn compile(
 /// graph stores neither SQL text nor a readiness bit.
 pub(crate) fn check_returned(
     store: &Store,
-    engine: &Engine,
-    path: &str,
+    plans: &PlanCache,
+    returned: &ReturnedView,
     diagnosed: &std::collections::BTreeSet<CellId>,
 ) -> Result<Option<crate::CellDiagnostic>> {
     // A failed module has no current view; its saved cause owns the syntax
     // range. Preparing a view would replace that range with a return fallback.
-    if store
-        .module_failure_cause(&store.module_namespace(path))?
-        .is_some()
-    {
-        return Ok(None);
-    }
-    if store.module_return(path)?.is_none() {
+    if !diagnosed.is_empty() && store.module_failure_cause(&returned.module)?.is_some() {
         return Ok(None);
     }
     let mut scope = DisplayScope::default();
-    let root = match returned_dimension(store, path, &mut scope) {
+    let root = match resolve_returned(store, returned, &mut scope) {
         Ok(root) => root,
         Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location })) => {
             return Ok(Some(crate::CellDiagnostic {
@@ -231,18 +263,14 @@ pub(crate) fn check_returned(
             return Ok(None);
         }
     }
-    let request = DisplayRequest {
-        max_lag: None,
-        selector: DisplayTarget::File { path: path.into() },
-        scope: None,
-    };
-    match compile(store, engine, request) {
+    let place = returned.location();
+    match compile_resolved(store, plans, &root, &scope, Some(place.clone()), None, None) {
         Ok(_) => Ok(None),
         Err(CoreError::Semantic(cause)) => {
             // A selected failed metric retains its declaration site. Equal
             // messages at different declarations are independent causes.
             let selection = select(store, &root, &scope)?;
-            let mut location = store.returned_view_location(path)?;
+            let mut location = place;
             for (name, entry) in selection.response.entries().into_iter().flatten() {
                 if let [best] = entry.best.as_slice() {
                     let (key, cell) = &selection.candidates[best.id - 1];
@@ -253,7 +281,7 @@ pub(crate) fn check_returned(
                             key.as_ref(),
                             cell,
                             name,
-                            Some(path),
+                            Some(&returned.path),
                         )?
                         .definition
                         {
@@ -277,7 +305,7 @@ pub(crate) fn check_returned(
                     crate::ReadFailure::SqlLowering { location: Some(place), .. }
                     | crate::ReadFailure::SqlPlannerDefect { location: Some(place), .. },
                 ) => place.clone(),
-                _ => store.returned_view_location(path)?,
+                _ => place,
             };
             let mut site = crate::storage::DiagnosticSite::from(location);
             if matches!(error, CoreError::Read(crate::ReadFailure::SqlPlannerDefect { .. })) {
@@ -304,6 +332,9 @@ pub struct CompiledProjection {
 
 fn compile_projection(
     store: &Store,
+    plans: &PlanCache,
+    max_lag: Option<u64>,
+    options: Option<&crate::statistics::PlanningOptions>,
     mut display: Projection,
     returned_location: Option<String>,
 ) -> Result<CompiledProjection> {
@@ -344,10 +375,11 @@ fn compile_projection(
     {
         Some(input) => format!(
             "image of {}",
-            crate::read_model::TypePresentation::active(
-                display.scope.path.as_deref().unwrap_or("")
+            crate::read_model::TypePresentation::current(
+                store.names(),
+                display.scope.path.as_deref().unwrap_or(""),
             )?
-            .with_definitions(store, &input)?
+            .with_definitions(&input)?
             .name
         ),
         None if domain.as_ref().is_some_and(|domain| domain.is_image()) => "image".to_owned(),
@@ -362,6 +394,7 @@ fn compile_projection(
         });
     let formulas = DisplayFormulas::prepare(
         store,
+        plans,
         &display.dimension.cell,
         &columns,
         display.scope.path.as_deref(),
@@ -369,12 +402,17 @@ fn compile_projection(
     );
     let query = crate::sql::planner::compile(
         store,
-        &display.dimension.cell,
-        &columns,
+        plans,
+        max_lag,
+        options,
+        crate::sql::planner::View {
+            root: &display.dimension.cell,
+            columns: &columns,
+            places: &places,
+            population_place: population_place.as_ref(),
+            diagnostic_path: display.scope.path.as_deref(),
+        },
         formulas,
-        &places,
-        population_place.as_ref(),
-        display.scope.path.as_deref(),
         std::mem::take(&mut display.local),
     )?;
     Ok(CompiledProjection {
@@ -386,7 +424,7 @@ fn compile_projection(
 
 pub(crate) fn project(
     store: &Store,
-    engine: &Engine,
+    plans: &PlanCache,
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<Projection> {
@@ -401,11 +439,10 @@ pub(crate) fn project(
     };
     let selection = select(store, cell, scope)?;
     let presentation = crate::read_model::TypePresentation::current(
-        engine,
-        store,
+        store.names(),
         scope.path.as_deref().unwrap_or(""),
     )?;
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
     let mut local = LocalCells::new();
     let mut columns = Vec::new();
     for member in selection.members(
@@ -415,7 +452,8 @@ pub(crate) fn project(
     ) {
         let member = member?;
         let application = CellFormula::application(*cell, *member.cell);
-        let (id, application) = store.temporary_cell(&mut evaluator, &mut local, application)?;
+        let (id, application) =
+            plans.projection_cell(store, &mut evaluator, &mut local, application)?;
         let selected = &application.result;
         if let OwnedValue::Error(cause) = &selected.value {
             return Err(CoreError::Semantic(cause.clone()));
@@ -425,7 +463,7 @@ pub(crate) fn project(
         else {
             return Err("display column has no metric plan".into());
         };
-        let result = presentation.owned(engine, store, &metric_type.result)?;
+        let result = presentation.with_definitions(&metric_type.result)?;
         columns.push(ProjectedColumn {
             name: member.name.into(),
             cell: *member.cell,
@@ -459,7 +497,7 @@ pub(crate) fn project(
             columns.push(ProjectedColumn {
                 name: "_value".into(),
                 cell: *cell,
-                r#type: presentation.owned(engine, store, dtype)?,
+                r#type: presentation.with_definitions(dtype)?,
                 nullable: false,
                 applicability: Applicability::Full,
                 binding: BindingView {
@@ -490,7 +528,7 @@ pub(crate) fn project(
         local,
         dimension: ProjectedDimension {
             cell: cell.clone(),
-            r#type: presentation.owned(engine, store, dtype)?,
+            r#type: presentation.with_definitions(dtype)?,
             plan: plan.clone(),
             source: source.clone(),
         },
@@ -523,7 +561,7 @@ pub(crate) fn select(
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<crate::semantic_plan::evaluation::Selection> {
-    let key = file_scope_key(store, scope.path.as_deref());
+    let key = store.names().file_scope_key(scope.path.as_deref().unwrap_or(""));
     let context = scope.namespace.as_ref().map(|namespace| crate::scope::FileScope {
         imports: vec![crate::scope::Import {
             namespace: namespace.into(),
@@ -537,14 +575,11 @@ pub(crate) fn select(
         })),
         inputs: vec![CellInput::Cell(*cell)],
     };
-    crate::module_graph::cell_evaluator()?.select_in_scope(
+    crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?.select_in_scope(
         &formula,
         context.as_ref(),
-        |key| store.cell_selector_bindings(key),
+        store.names(),
         store.fetch(),
     )
 }
 
-fn file_scope_key(store: &Store, path: Option<&str>) -> CellNameKey {
-    CellNameKey::FileScope(store.canonical_file_path(path.unwrap_or("")))
-}

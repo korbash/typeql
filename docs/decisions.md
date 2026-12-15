@@ -17,6 +17,10 @@ The shared merge service reads its gate configuration at startup; changing
 
 ## Remove `require` from user Lua (2026-12-04)
 
+Historical rationale and rollout notes follow. The current [Lua/Rust boundary](lua-rust-boundary.md)
+records execution dependencies for both reads and calls of exported functions.
+A save records pending changes for the next request or explicit rebuild.
+
 User model files stop using `require`. Its two remaining roles are replaced:
 
 - **Which files form the project.** Every Lua file under the project root is a

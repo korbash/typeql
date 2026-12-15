@@ -241,11 +241,9 @@ impl Graph {
                 if matches!(&refined.operation, Operation::Member(member) if !member.projection)
                     && matches!(before.r#type, StaticType::Error)
                 {
-                    refined = cell_evaluator()?.select(
-                        &refined,
-                        |key| store.cell_selector_bindings(key),
-                        fetch,
-                    )?;
+                    refined = cell_evaluator()?
+                        .select_decision(&refined, store.names(), fetch)?
+                        .formula;
                 }
                 result = complete(refined)?;
             }

@@ -4,11 +4,12 @@ use crate::storage::CellId;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Default)]
-pub(in crate::semantic_plan) struct Parts(Option<Arc<Node>>);
+pub(crate) struct Parts(Option<Arc<Node>>);
 
 #[derive(Debug)]
 struct Node {
     first: CellId,
+    leaves: usize,
     id: CellId,
     dynamic: [bool; 2],
     kind: Part,
@@ -33,11 +34,16 @@ impl Parts {
         let id = source.id();
         Self(Some(Arc::new(Node {
             first: id,
+            leaves: 1,
             id,
             dynamic: [source.dynamic(false), source.dynamic(true)],
             kind: Part::Leaf(source),
             normalized: OnceLock::new(),
         })))
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |node| node.leaves)
     }
 
     pub(super) fn id(&self) -> Option<CellId> {
@@ -58,22 +64,26 @@ impl Parts {
     }
 
     pub(in crate::semantic_plan) fn contains(&self, id: CellId) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub(super) fn get(&self, id: CellId) -> Option<&ResolvedSource> {
         let mut current = self;
         while let Some(node) = &current.0 {
             match &node.kind {
-                Part::Leaf(source) => return source.id() == id,
+                Part::Leaf(source) => return (source.id() == id).then_some(source),
                 Part::Split { bit, left, right } => {
                     current = if id.bit(*bit) { right } else { left };
                 }
             }
         }
-        false
+        None
     }
 
     fn split(bit: usize, left: Self, right: Self) -> Result<Self> {
         crate::interrupt::count_work(crate::interrupt::WorkKind::SourceRecipes);
         let first = left.0.as_ref().expect("nonempty part subtree").first;
-        let id = CellId::digest(&crate::storage::canonical_key(&(
+        let id = CellId::digest(&crate::canonical::key(&(
             "union parts",
             bit,
             left.id(),
@@ -81,6 +91,7 @@ impl Parts {
         ))?);
         Ok(Self(Some(Arc::new(Node {
             first,
+            leaves: left.len() + right.len(),
             id,
             dynamic: [false, true].map(|groups| left.dynamic(groups) || right.dynamic(groups)),
             kind: Part::Split { bit, left, right },

@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
+    #[serde(default)]
+    pub formula_view: FormulaView,
     pub focus: Option<String>,
     pub context: Option<String>,
     pub focus_link: Option<Link>,

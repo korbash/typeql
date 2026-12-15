@@ -478,11 +478,111 @@ fn shared_sdk_arguments_stop_at_the_call_and_recover() {
     assert!(model.sites().is_empty());
 }
 
+#[test]
+fn nominal_dependencies_and_depth_distinguish_references_from_literal_strings() {
+    let lua = mlua::Lua::new();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    lua.load(
+        r#"
+        package.path = ... .. '/lua/?.lua'
+        local forced,serial,records=nil,0,{}
+        package.loaded['typeql._host']={
+          abi=25,array_metatable={},null={},max_formula_depth=3,
+          file_access=function(f) return f end,
+          file_context=function(f) return f end,
+          file_default=function(f) return f end,
+          file_use=function(f) return f end,
+          file_location=function() return 'a.lua',3 end,
+          reference_generation=function() return 1 end,
+          node_reference=function()
+            if forced then local ref=forced;forced=nil;return ref end
+            serial=serial+1;return '@typeql:1:'..serial
+          end,
+          emit=function(request)
+            for _,record in ipairs(request.records) do records[#records+1]=record end
+            return true
+          end
+        }
+        local d=require('typeql.runtime.declarations')
+        local core=require('typeql.dimensions.core')
+        for _,address in ipairs{'@typeql:2:11','@typeql:9:57'} do
+          records={}
+          local scope=d.begin_nominals()
+          forced=address
+          d.virtual_dimension()
+          for _,suffix in ipairs{'',':type',':receiver'} do
+            d.value(core.sets.String,'@typeql:2:11'..suffix)
+          end
+          d.finish_nominals(scope)
+          d.flush()
+          assert(#records==4)
+          for i,suffix in ipairs{'',':type',':receiver'} do
+            assert(records[i].name=='value' and records[i].value.value=='@typeql:2:11'..suffix)
+          end
+          assert(records[4].ref==address and records[4].name=='local_dimension')
+        end
+
+        -- Real references in shared arguments and transitive calls still wait.
+        records={}
+        local scope=d.begin_nominals()
+        local root=d.virtual_dimension()
+        local shared={nested={root}}
+        local tuple=d.tuple(shared,shared)
+        local result=d.builtin(tuple,{name='upper',location={path='a.lua',line=5}},table.pack(),false)
+        d.reference(result)
+        d.flush()
+        assert(#records==0)
+        d.bind_virtual(root,'demo','Root',{path='a.lua',line=6})
+        d.finish_nominals(scope)
+        d.flush()
+        assert(#records==3 and records[1].kind=='dimension' and records[2].name=='tuple')
+        for _,value in ipairs(records[2].values) do
+          local entry=value.entries['s:nested'].entries['n:1']
+          assert(entry.dimension==records[1].ref..':type')
+        end
+        assert(records[3].kind=='call' and records[3].callee==records[2].ref)
+
+        records={}
+        scope=d.begin_nominals()
+        local owner=d.virtual_dimension()
+        d.publish_metric(owner,'copy',d.member(owner,'value'),nil,'a.lua',true)
+        d.reference(d.member(owner,'copy'))
+        d.flush()
+        assert(#records==0)
+        d.bind_virtual(owner,'demo','Owner',{path='a.lua',line=8})
+        d.finish_nominals(scope)
+        d.flush()
+        assert(#records==4 and records[1].kind=='dimension' and records[2].kind=='member')
+        assert(records[3].kind=='formula' and records[4].receiver==records[3].ref..':receiver')
+
+        -- Text identical to a deep expression's address has no symbolic depth.
+        local deep=d.binary(d.unary(d.literal(1),'-'),2,'+')
+        local address=d.reference(deep)
+        d.literal(address)
+        d.literal(address..':type')
+        local ok,reason=pcall(d.unary,deep,'-')
+        assert(not ok and reason:find('formula nesting depth exceeds 3',1,true))
+        d.finish_unit()
+        assert(d.reference_counts().address_fields==0)
+    "#,
+    )
+    .call::<()>(sdk.to_str().unwrap())
+    .unwrap();
+}
+
 /// Inspect the actual records at the worker boundary. No semantics or
 /// transport encoding are needed to check order and the snapshot lifetime.
 #[test]
 fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
     let lua = mlua::Lua::new();
+    // The safe test VM omits the debug library. Provide only the raw
+    // metatable lookup used by the trusted SDK in the worker.
+    let debug = lua.create_table().unwrap();
+    let metatable = lua
+        .create_function(|_, value: mlua::Table| Ok(value.metatable()))
+        .unwrap();
+    debug.set("getmetatable", metatable).unwrap();
+    lua.globals().set("debug", debug).unwrap();
     lua.set_hook(
         mlua::HookTriggers::new().every_nth_instruction(500_000),
         |_, _| Err(mlua::Error::runtime("repeated SDK argument expansion")),
@@ -494,7 +594,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         package.path = ... .. '/lua/?.lua'
         local packets,ref={},0
         package.loaded['typeql._host']={
-          abi=24,array_metatable={},null={},
+          abi=25,array_metatable={},null={},
           file_access=function(f) return f end,
           file_location=function() return 'a.lua',3 end,
           reference_generation=function() return 1 end,
@@ -571,6 +671,54 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         assert(batch[1].name=='literal' and batch[2].name=='unpublished_dimension')
         assert(batch[3].name=='unpublished_dimension')
         assert(packets[9].records[1].name=='one_of')
+
+        -- Deferred reads in Lua options must reach the host in the same
+        -- order across VMs, including sparse indices and named fields.
+        local function member(name) return d.member(core.sets.Integer,name) end
+        local options={partition_by=member('g'),order_by=member('id')}
+        local lag=d.builtin(member('v'),{name='lag'},table.pack(options),false)
+        d.reference(lag)
+        local parts={[100]=member('c'),[20]=member('b'),[1]=member('a')}
+        for i=12,1,-1 do parts[string.format('key_%02d',i)]=member('part'..i) end
+        -- An iterator can yield the same mutable object more than once.
+        local dynamic=setmetatable({},{
+          __metatable='TypeQL registry',
+          __pairs=function()
+            local item={0}
+            return function()
+              item[1]=item[1]+1
+              if item[1]==1 then return 'z',item end
+              if item[1]==2 then return 'a',item end
+            end
+          end
+        })
+        d.tuple(parts,dynamic)
+        d.flush()
+        local ordered=packets[10].records
+        assert(ordered[1].name=='id' and ordered[2].name=='g' and ordered[3].name=='v')
+        assert(ordered[4].method=='lag')
+        assert(ordered[5].name=='a' and ordered[6].name=='b' and ordered[7].name=='c')
+        for i=1,12 do assert(ordered[i+7].name=='part'..i) end
+        local snapshots=ordered[20].values[2].entries
+        assert(snapshots['s:z'].entries['n:1'].value==1)
+        assert(snapshots['s:a'].entries['n:1'].value==2)
+
+        -- A protected name need not imply a custom iterator. The SDK's
+        -- own frozen data also exposes fields in raw table order.
+        local mask=setmetatable({__metatable='TypeQL registry'},{
+          __index=function() error('metatable lookup must be raw') end
+        })
+        for _,wrap in ipairs{
+          function(t) return setmetatable(t,mask) end,
+          function(t) return require('typeql.util').freeze(t,'fields',true) end,
+        } do
+          local fields={}
+          for i=12,1,-1 do fields[string.format('key_%02d',i)]=member('part'..i) end
+          d.tuple(wrap(fields))
+          d.flush()
+          local emitted=packets[#packets].records
+          for i=1,12 do assert(emitted[i].name=='part'..i) end
+        end
     "#,
     )
     .call::<()>(sdk.to_str().unwrap())

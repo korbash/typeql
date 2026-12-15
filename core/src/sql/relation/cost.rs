@@ -9,7 +9,7 @@ use crate::statistics::{
     cost::{OperationCost, PlanCost},
     ObservationKey,
 };
-use crate::storage::{CellId, Store};
+use crate::storage::CellId;
 use crate::CoreError;
 use std::{
     cmp::Ordering,
@@ -165,30 +165,21 @@ trait Evidence {
     fn bound(&mut self, cell: &CellId, key: &CellId) -> Result<Bound>;
 }
 
-struct Snapshot<'a> {
-    store: &'a Store,
-    bounds: Bounds<'a>,
-}
-
-impl Evidence for Snapshot<'_> {
+impl Evidence for Bounds<'_> {
     fn table(&self, database: &str, table: &str) -> (Option<u64>, bool) {
         let key = ObservationKey::Physical {
             database: database.into(),
             table: table.into(),
         };
+        let observed = self.observation(&key);
         (
-            self.store.observation(&key),
-            self.store.observation_estimated(&key),
+            observed.map(|o| o.value),
+            observed.is_some_and(|o| o.estimated),
         )
     }
 
     fn bound(&mut self, cell: &CellId, key: &CellId) -> Result<Bound> {
-        let estimate = if self.store.cell(cell).is_some() {
-            self.bounds.estimate(cell)?
-        } else {
-            // A request-local dimension may already have left its overlay.
-            self.bounds.estimate_key(&key.to_string())
-        };
+        let estimate = self.estimate(cell, key)?;
         Ok(Bound {
             population: estimate.population,
             upper: estimate.upper,
@@ -208,12 +199,8 @@ impl Evidence for Snapshot<'_> {
 }
 
 impl Plan {
-    pub(crate) fn cost(&self, store: &Store) -> Result<PlanCost> {
-        let mut snapshot = Snapshot {
-            store,
-            bounds: Bounds::new(store),
-        };
-        evaluate(&self.reversed_ctes, &self.output, &mut snapshot)
+    pub(crate) fn cost(&self, mut bounds: Bounds<'_>) -> Result<PlanCost> {
+        evaluate(&self.reversed_ctes, &self.output, &mut bounds)
     }
 }
 

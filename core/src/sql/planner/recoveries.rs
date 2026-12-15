@@ -8,7 +8,7 @@ use super::reuse::Plan;
 use super::scope::RowsId;
 use super::{
     context::{Alternatives, ChoiceKey},
-    Attempt, Failure, Planner, Request, Result, Store, Value,
+    Attempt, Failure, Planner, QueryContext, Result, Store, Value,
 };
 use crate::storage::{bindings::Recovery, CellId};
 pub(super) use continuation::{Continuation, PathRecords};
@@ -136,9 +136,11 @@ impl Attempt<'_> {
         let mut eligible = Vec::new();
         for (binding, recovery) in store.recovery_candidates(population, false)? {
             let (record, excluded) = match self.independent {
-                None => store.recovery_for_lag(recovery, store.query_max_lag)?,
+                None => store.recovery_for_lag(recovery, self.request.max_lag)?,
                 Some(allowed) => store.recovery_for_reads(
-                    recovery, store.query_max_lag, Some(&|source| allowed.permits(source)),
+                    recovery,
+                    self.request.max_lag,
+                    Some(&|source| allowed.permits(source)),
                 )?,
             };
             self.excluded_lag(excluded);
@@ -358,7 +360,7 @@ impl QueryRecoveries {
     }
 
     pub(super) fn plan(
-        request: Request<'_>,
+        request: QueryContext<'_>,
         mut attempt: impl FnMut(&Attempt<'_>, Mode) -> Result<Plan>,
     ) -> Result<Plan> {
         let mut context = Attempt::new(request, None);
@@ -473,9 +475,9 @@ pub(super) fn cyclic_recovery() -> Failure {
     }
 }
 
-pub(super) fn storage_message(store: &Store, subject: &str) -> String {
+pub(super) fn storage_message(max_lag: Option<u64>, subject: &str) -> String {
     let mut message = format!("no storage is selected for {subject}");
-    if let Some(limit) = store.query_max_lag {
+    if let Some(limit) = max_lag {
         message.push_str(&format!(" with max_lag = {limit}s"));
     }
     message

@@ -1000,7 +1000,6 @@ fn subset_reference(
     formula: &crate::storage::CellFormula,
     fetch: &mut dyn crate::storage::ReadCells,
 ) -> Core<bool> {
-    use crate::semantic_plan::values::Source;
     use crate::storage::cell_operation::Operation;
     let (Operation::SourceField { .. }, Some(crate::storage::CellInput::Cell(set))) =
         (&formula.operation, formula.inputs.get(1))
@@ -1011,11 +1010,9 @@ fn subset_reference(
     let Some(source) = crate::semantic_plan::values::population_of(completed.value) else {
         return Ok(false);
     };
-    let members = match crate::semantic_plan::values::resolve_source(&source, &set_formula, &mut *fetch)? {
-        Source::Union(members) => members,
-        single => vec![single],
-    };
-    Ok(members.iter().any(|member| matches!(member, Source::Filter { .. })))
+    let resolved = crate::semantic_plan::source::resolve(&source, &set_formula, &mut *fetch)?;
+    let filtered = resolved.alternatives().any(|member| member.filter().is_some());
+    Ok(filtered)
 }
 
 impl Planner<'_> {

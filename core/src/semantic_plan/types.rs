@@ -2059,8 +2059,7 @@ fn finite_literal_exclusions_share_prefixes_and_keep_the_same_identity() -> Resu
     let overlapping = remaining.union(&null)?;
     assert!(forward.disjoint(&disjoint)? && disjoint.disjoint(&forward)?);
     assert!(!forward.disjoint(&overlapping)? && !overlapping.disjoint(&forward)?);
-    let bytes = crate::storage::canonical_key(&forward)?;
-    let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded = crate::storage::test_support::roundtrip(&forward)?;
     assert_eq!(forward, decoded);
     Ok(())
 }
@@ -2086,8 +2085,7 @@ fn positional_roles_distinguish_flat_and_nested_products() -> Result<()> {
     let narrowed = nested.restrict_projection(&["1".into(), "2".into()], &one, &null)?;
     let first = narrowed.role_projection("1", &null)?.unwrap().dtype;
     assert_eq!(first.role_projection("2", &null)?.unwrap().dtype, one);
-    let bytes = crate::storage::canonical_key(&triple)?;
-    let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
+    let decoded = crate::storage::test_support::roundtrip(&triple)?;
     assert_eq!(triple, decoded);
 
     Ok(())

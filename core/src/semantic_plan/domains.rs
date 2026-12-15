@@ -323,8 +323,8 @@ pub(super) fn covers(domain: &ResolvedSource, receiver: &ResolvedSource, upper: 
     if let (Some((input, key)), Some((candidate, other_key))) =
         (domain.observed_key(), receiver.observed_key())
     {
-        return Ok(crate::storage::canonical_key(key)?
-            == crate::storage::canonical_key(other_key)?
+        return Ok(crate::canonical::key(key)?
+            == crate::canonical::key(other_key)?
             && covers(input, candidate, None)?);
     }
     match (domain.kind(), receiver.kind()) {
@@ -501,7 +501,7 @@ pub(super) fn is_group_key(
     let mut keys = PopulationKeys { fetch };
     let key = keys.expression(key.clone())?;
     let dimension = keys.expression(dimension.clone())?;
-    Ok(crate::storage::canonical_key(&dimension)? == crate::storage::canonical_key(&key)?)
+    Ok(crate::canonical::key(&dimension)? == crate::canonical::key(&key)?)
 }
 
 /// Predicate fingerprints refer to the chosen argument and function, without
@@ -536,7 +536,7 @@ impl PopulationKeys<'_> {
         // Its result type supplies inference premises, not a second identity
         // for the predicate that reads that property.
         if let Operation::SourceField { key, .. } = &formula.operation {
-            return Ok(CellId::digest(&crate::storage::canonical_key(key)?));
+            return Ok(CellId::digest(&crate::canonical::key(key)?));
         }
         let mut inputs = Vec::new();
         for input in &formula.inputs {
@@ -581,7 +581,7 @@ impl PopulationKeys<'_> {
                 }
                 operation => operation,
             };
-            CellId::digest(&crate::storage::canonical_key(&(operation, inputs))?)
+            CellId::digest(&crate::canonical::key(&(operation, inputs))?)
         };
         Ok(key)
     }
@@ -618,8 +618,8 @@ impl PopulationKeys<'_> {
                     ..
                 } = input.kind()
                 {
-                    crate::storage::canonical_key(previous)?
-                        == crate::storage::canonical_key(&normalized)?
+                    crate::canonical::key(previous)?
+                        == crate::canonical::key(&normalized)?
                 } else {
                     false
                 };

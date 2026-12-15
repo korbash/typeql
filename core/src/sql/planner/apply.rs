@@ -600,7 +600,7 @@ impl Planner<'_> {
             Some(parts) => parts.clone(),
             None => {
                 let mut parts = Vec::new();
-                for scope in self.rows_with_conditions(formula, source, Some(population), &mut Vec::new())? {
+                for scope in self.rows_of(formula, source, &[])? {
                     let identity = match key {
                         Some(metric) => self.cell(&metric, scope.rows)?,
                         None => self.fact_of(population, scope.rows)?,
@@ -735,7 +735,10 @@ impl Planner<'_> {
                 .find(|(_, binding)| matches!(binding, Binding::Value { .. }))
                 .map(|(_, binding)| binding.clone()));
         }
-        Ok(source.first_bound_member(|key| current.binding(key))?.cloned())
+        Ok(source.first_bound_member(
+            current.bindings.iter().map(|(key, binding)| (key.as_str(), binding)),
+            |key| current.binding(key),
+        )?.cloned())
     }
 
     /// Whether `function` is evaluated on groups of another population.
@@ -850,18 +853,11 @@ impl Planner<'_> {
 
     /// The records whose populations `rows` hold, with the read each rows
     /// hold, once per rows. Joined prototypes never choose a supplier.
-    fn recovered_bindings(&mut self, rows: RowsId) -> Arc<[RecoveredBinding]> {
-        if let Some(known) = self.rows_records.get(&rows) {
-            return known.clone();
-        }
-        let recovered: Arc<[RecoveredBinding]> = self.rows(rows).bindings.iter()
-            .filter_map(|(_, binding)| match binding {
-                Binding::Recovered(bound) => Some(bound.clone()),
-                _ => None,
-            })
-            .collect();
-        self.rows_records.insert(rows, recovered.clone());
-        recovered
+    fn recovered_bindings(&self, rows: RowsId) -> Arc<Vec<RecoveredBinding>> {
+        let reads = self.rows(rows).bindings.recovered();
+        #[cfg(test)]
+        crate::interrupt::count_work_units(crate::interrupt::WorkKind::RecoveredRowBindings, reads.len() as u64);
+        reads
     }
 
     /// The implementation of property `name` of a recovered population and
@@ -1126,7 +1122,10 @@ impl Planner<'_> {
                     }
                 }
                 Err(super::Failure::NoStorage {
-                    message: super::recoveries::storage_message(self.store, &format!("metric {name}")),
+                    message: super::recoveries::storage_message(
+                        self.attempt.request.max_lag,
+                        &format!("metric {name}"),
+                    ),
                     population: key,
                     definition: None,
                 })

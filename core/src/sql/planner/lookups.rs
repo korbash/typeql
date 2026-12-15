@@ -84,10 +84,8 @@ impl Planner<'_> {
             }
             Some(_) => {
                 let target = self.recovered_rows(&key)?;
-                let source = crate::semantic_plan::values::resolve_source(
-                    &plan.source, &formula, self.fetch(),
-                )?;
-                let target = if source.dynamic_population(true) {
+                let source = crate::semantic_plan::source::for_cell(function, self.fetch())?;
+                let target = if source.dynamic(true) {
                     self.derive(target, super::RowChange::RestrictedLookup)
                 } else {
                     target

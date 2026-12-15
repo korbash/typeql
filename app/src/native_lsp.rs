@@ -356,13 +356,7 @@ pub(crate) fn render(
         let binding = &declaration.binding;
         text += &binding_text(binding);
         if let Some(explorer) = explorer {
-            let address = typeql_protocol::protocol::SavedAddress {
-                cell: binding.cell.clone(),
-                namespace: binding.namespace.clone(),
-                name: binding.exported_name.clone(),
-                domain: binding.domain.clone(),
-            };
-            if address.validate().is_ok() {
+            if let Some(address) = binding.saved_address() {
                 text += &format!(
                     "\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})",
                     explorer.url.trim_end_matches('/').to_owned() + &address.url(),
@@ -373,6 +367,9 @@ pub(crate) fn render(
                         .unwrap_or_default()
                 );
             }
+        }
+        if let Some(formula) = &declaration.formula {
+            text += &format!("\n\n**TypeQL**\n\n    {}", formula.replace('\n', "\n    "));
         }
         if let Some(description) = &declaration.description {
             text += &format!("\n\n{description}");

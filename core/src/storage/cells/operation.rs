@@ -136,6 +136,9 @@ pub(crate) enum Operation {
         recovery: Box<crate::storage::bindings::Recovery>,
     },
     Error(String),
+    /// Validate an unpublished root (no inputs) or subset (one parent).
+    /// This check has no nominal declaration key.
+    CheckDimensionParent,
     #[cfg(test)]
     Fixture(crate::storage::test_support::FixtureOperation),
 }

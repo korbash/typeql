@@ -986,8 +986,9 @@ pub(crate) struct PhysicalBinding {
     pub contract: Contract,
 }
 
-/// Keep the content identity with the row in the persistent revision index.
-/// The same root cell can be rebound to a different physical table.
+/// This row digest only invalidates local SQL plans on a rebind. It can
+/// change with the cache schema. Published refresh contracts use their own
+/// versioned inputs, independent of the bytes stored in redb.
 pub(super) struct IndexedBinding {
     pub(super) binding: PhysicalBinding,
     pub(super) digest: [u8; 32],
@@ -1234,9 +1235,7 @@ impl Store {
 
     // A freshness check needs only metadata. Avoid cloning table contents.
     fn map_physical_binding<T>(&self, key: &str, read: impl FnOnce(&PhysicalBinding) -> T) -> Option<T> {
-        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
-            reads.binding(key);
-        }
+        self.observe_read(|reads| reads.binding(key));
         if let Some(binding) = self.draft_physical_binding(key) {
             return binding.as_ref().map(read);
         }

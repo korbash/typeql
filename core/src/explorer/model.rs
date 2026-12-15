@@ -125,7 +125,24 @@ impl Export {
     }
 }
 impl Link {
+    // As in saved_name_key, an address without a domain names an object.
+    // Its aliases share semantic identity in namespace navigation. A metric
+    // publication has an exact domain, and each imported name is a column.
+    fn saved_metric_identity(&self) -> Option<String> {
+        let address = self.saved.as_ref()?;
+        let domain = address.domain.as_ref()?;
+        (self.kind == Some(LinkKind::Metric)).then(|| {
+            format!(
+                "{}\0{}\0{}\0{}",
+                address.namespace, address.name, domain, self.name
+            )
+        })
+    }
+
     pub fn identity(&self) -> String {
+        if let Some(key) = self.saved_metric_identity() {
+            return key;
+        }
         self.semantic_id
             .as_ref()
             .or(self.path.as_ref())
@@ -176,7 +193,9 @@ impl Edge {
         (
             self.source.clone(),
             self.target.clone(),
-            self.link.semantic_id.as_ref().unwrap_or(&self.id).clone(),
+            self.link
+                .saved_metric_identity()
+                .unwrap_or_else(|| self.link.semantic_id.as_ref().unwrap_or(&self.id).clone()),
         )
     }
 }
@@ -194,6 +213,34 @@ pub struct Graph {
     #[serde(default)]
     pub root: String,
 }
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FormulaView {
+    #[default]
+    Compact,
+    Expanded,
+    Source,
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug)]
+pub struct PresentedFormula {
+    pub code: String,
+    pub language: String,
+    pub dependencies: Vec<Link>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceCode {
+    #[serde(serialize_with = "serialize_source_path")]
+    pub path: String,
+    pub line: usize,
+    pub focus_line: usize,
+    pub code: String,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
@@ -201,6 +248,10 @@ pub struct Document {
     pub link: Link,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub cell_formula: Option<crate::storage::CellFormula>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formula: Option<PresentedFormula>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_code: Option<SourceCode>,
     #[serde(default)]
     pub types: Vec<Link>,
     #[serde(default)]

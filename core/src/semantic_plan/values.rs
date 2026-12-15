@@ -236,20 +236,6 @@ impl Source {
         }
     }
 
-    /// After resolving inputs, these populations retain constraints not present in their static type.
-    pub(crate) fn dynamic_population(&self, include_groups: bool) -> bool {
-        match self {
-            Source::Read { .. } => true,
-            Source::Filter { .. } => true,
-            Source::Image { .. } => true,
-            Source::Group { .. } => include_groups,
-            Source::Union(parts) => parts
-                .iter()
-                .any(|part| part.dynamic_population(include_groups)),
-            Source::Product { parts, .. } => parts.iter().any(|(part, _)| part.dynamic_population(include_groups)),
-            _ => false,
-        }
-    }
     fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(()),
@@ -783,14 +769,6 @@ pub(crate) fn population_of(value: Value) -> Option<Source> {
     }
 }
 
-pub(crate) fn resolve_source(
-    source: &Source,
-    formula: &CellFormula,
-    fetch: impl crate::storage::ReadCells,
-) -> Result<Source> {
-    super::source::resolve(source, formula, fetch)?.expanded()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,13 +1117,10 @@ mod tests {
             };
             Ok((formula, Completed::new(value, dtype)?))
         };
-        let c_source = resolve_source(&source("c"), &d_formula, &mut fetch).unwrap();
-        let e_source = resolve_source(&source("e"), &d_formula, &mut fetch).unwrap();
-        assert_eq!(
-            crate::storage::canonical_key(&c_source).unwrap(),
-            crate::storage::canonical_key(&e_source).unwrap()
-        );
-        assert!(resolve_source(&source("a"), &d_formula, &mut fetch).is_err());
+        let c_source = super::super::source::resolve(&source("c"), &d_formula, &mut fetch).unwrap();
+        let e_source = super::super::source::resolve(&source("e"), &d_formula, &mut fetch).unwrap();
+        assert_eq!(c_source.id(), e_source.id());
+        assert!(super::super::source::resolve(&source("a"), &d_formula, &mut fetch).is_err());
         assert!(
             visited.contains(&CellId::fixture("a")) && visited.contains(&CellId::fixture("domain"))
         );

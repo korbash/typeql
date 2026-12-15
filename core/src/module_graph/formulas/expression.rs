@@ -1,6 +1,31 @@
 //! Expression restoration, formula results and symbolic arguments.
 use super::*;
+use crate::storage::{CellNameKey, DiagnosticSubject};
 impl Graph {
+    /// Keep a check without a downstream expression live through ordinary
+    /// Names. A later wave can invalidate it without rerunning the owner.
+    pub(in crate::module_graph) fn keep_local_check(
+        &self,
+        cell: CellId,
+        location: &DeclarationLocation,
+    ) -> Result<()> {
+        let store = &crate::context::current().store;
+        let origin = store.name_owner(Some(location))?;
+        let key = CellNameKey::LocalValidation {
+            module: origin.declared_by.clone(),
+            site: location.clone(),
+            check: cell,
+        };
+        let check = CellName {
+            source: None,
+            cell,
+            metadata: NameMetadata::new(origin, NameProvenance::LocalValidation(location.clone())),
+        };
+        store.cell_put_name(&key, &check)?;
+        store.cell_publish_error(&cell, &check.metadata, DiagnosticSubject::Name(key))?;
+        Ok(())
+    }
+
     pub(in crate::module_graph) fn complete_expression(
         &mut self,
         site: &crate::lua_boundary::ExpressionSite,
@@ -41,7 +66,7 @@ impl Graph {
             },
             inputs: vec![crate::storage::CellInput::Name(key)],
         };
-        complete(cell_evaluator()?.select_declaration(&formula)?.formula)
+        complete(select_declaration(&formula)?.formula)
     }
     pub(in crate::module_graph) fn nullable_type_input(&self, input: CellId) -> Result<CellId> {
         let null = type_cell_for(&self.builtin_type("Null")?, &mut complete)?;

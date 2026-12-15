@@ -29,7 +29,15 @@ pub(super) const CELL_NAMES: TableDefinition<&[u8], &[u8]> = TableDefinition::ne
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellId([u8; 32]);
 
+// MessagePack treats this newtype as transparent. Only the redb encoder
+// interprets the marker, so ordinary strings resembling IDs remain strings.
+pub(super) const CELL_ID_WIRE: &str = "typeql::CellId";
+
 impl CellId {
+    pub(super) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub(crate) fn digest(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
     }
@@ -86,7 +94,10 @@ impl Serialize for CellId {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
+        if serializer.is_human_readable() {
+            return serializer.collect_str(self);
+        }
+        serializer.serialize_newtype_struct(CELL_ID_WIRE, &format_args!("{self}"))
     }
 }
 
@@ -94,10 +105,32 @@ impl<'de> Deserialize<'de> for CellId {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let hex = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
-        hex.parse().map_err(serde::de::Error::custom)
+        struct Id;
+        impl<'de> serde::de::Visitor<'de> for Id {
+            type Value = CellId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a hexadecimal cell ID or a 32-byte record value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, hex: &str) -> std::result::Result<CellId, E> {
+                hex.parse().map_err(E::custom)
+            }
+
+            fn visit_bytes<E: serde::de::Error>(
+                self,
+                bytes: &[u8],
+            ) -> std::result::Result<CellId, E> {
+                bytes
+                    .try_into()
+                    .map(CellId)
+                    .map_err(|_| E::invalid_length(bytes.len(), &self))
+            }
+        }
+        deserializer.deserialize_str(Id)
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Input {
     Cell(CellId),
@@ -143,7 +176,7 @@ impl Formula {
     }
 
     pub(crate) fn id(&self) -> Result<CellId> {
-        Ok(CellId::digest(&canonical_key(&(
+        Ok(CellId::digest(&crate::canonical::key(&(
             &self.operation,
             &self.inputs,
         ))?))
@@ -275,20 +308,14 @@ impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct CellReader<'a>(Option<&'a Store>);
+pub(crate) struct CellReader<'a>(&'a Store);
 
 impl ReadCells for CellReader<'_> {
     fn builtin_types(&self) -> Option<crate::temporal::Types> {
-        Some(self.0.map_or_else(
-            || crate::context::with(|ctx| ctx.store.sdk_types().clone()),
-            |store| store.sdk_types().clone(),
-        ))
+        Some(self.0.sdk_types().clone())
     }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
-        match self.0 {
-            Some(store) => store.require_cell(id),
-            None => crate::context::with(|context| context.store.require_cell(id)),
-        }
+        self.0.require_cell(id)
     }
 }
 
@@ -316,11 +343,9 @@ impl ReadCells for CellOverlay<'_> {
     }
 }
 
-pub(crate) const CURRENT_CELLS: CellReader<'static> = CellReader(None);
-
 impl Store {
     pub(crate) fn fetch(&self) -> CellReader<'_> {
-        CellReader(Some(self))
+        CellReader(self)
     }
 
     /// Resolve a request formula in the immutable graph before extending its
@@ -331,6 +356,16 @@ impl Store {
         evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
         local: &mut LocalCells,
         formula: Formula,
+    ) -> Result<(CellId, Arc<Cell>)> {
+        self.temporary_with(evaluator, local, formula, |_| None)
+    }
+
+    pub(crate) fn temporary_with(
+        &self,
+        evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+        local: &mut LocalCells,
+        formula: Formula,
+        retained: impl FnOnce(CellId) -> Option<Arc<Cell>>,
     ) -> Result<(CellId, Arc<Cell>)> {
         use crate::interrupt::{count_work, WorkKind};
         let id = formula.id()?;
@@ -344,15 +379,15 @@ impl Store {
             count_work(WorkKind::TemporaryLocalHits);
             return Ok((id, cell.clone()));
         }
-        if self.publication.is_some() {
-            if let Some(cell) = self.plans.root(self.sdk_types().identity(), id) {
+        if self.can_reuse_plan() {
+            if let Some(cell) = retained(id) {
                 crate::interrupt::check()?;
                 count_work(WorkKind::TemporaryRetainedHits);
                 local.insert(id, cell.clone());
                 return Ok((id, cell));
             }
         }
-        let result = evaluator.evaluate(&formula, CellOverlay { store: self, local })?;
+        let result = crate::cell_evaluation::evaluate(evaluator, &formula, CellOverlay { store: self, local })?;
         count_work(WorkKind::TemporaryEvaluations);
         let cell = Cell::new(formula, result);
         local.insert(id, cell.clone());
@@ -416,7 +451,7 @@ impl Store {
             Ok(())
         })?;
         self.cell_register_inputs(&id, formula)?;
-        self.cell_garbage.borrow_mut().insert(id);
+        self.writer()?.cell_garbage.borrow_mut().insert(id);
         self.cell_creations.set(self.cell_creations.get() + 1);
         Ok(())
     }
@@ -540,7 +575,7 @@ impl Store {
 }
 
 #[cfg(test)]
-fn test_result(value: Value) -> CellResult {
+pub(super) fn test_result(value: Value) -> CellResult {
     use crate::formula::{Expression, Metadata};
     use crate::semantic_plan::{
         identity::{BaseIdentity, BuiltinKind},
@@ -711,7 +746,7 @@ mod tests {
             })
             .unwrap()
             .is_some());
-        db.reset_request();
+        db.abort_unit_names();
         assert!(db.cell_name("model", "saved").unwrap().is_some());
         assert!(db
             .cell_get_name(&crate::storage::CellNameKey::Diagnostic {
@@ -808,9 +843,7 @@ mod tests {
             })
         });
         engine.command(crate::Transaction::Commit).unwrap();
-        let mut fork = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-            engine.0.store.clone(),
-        )));
+        let mut fork = crate::Engine::for_store(engine.0.store.clone());
         fork.command(crate::Transaction::Begin).unwrap();
         fork.with(|| {
             crate::context::with(|c| {
@@ -880,6 +913,57 @@ mod tests {
         DiagnosticSubject::Site {
             scope: String::new(),
             name: name.into(),
+        }
+    }
+
+    #[test]
+    fn module_failures_share_origins_without_hiding_unrelated_diagnostics() {
+        use crate::interrupt::{WorkCounters, WorkKind};
+
+        let db = Store::memory().unwrap();
+        db.cell_names_begin();
+        let mut origins = Vec::new();
+        for i in 0..64 {
+            let module = format!("failed{i}");
+            let mut diagnostic = DiagnosticSite::from(DeclarationLocation {
+                path: format!("{module}.lua"),
+                line: 1,
+            });
+            diagnostic.code = Some(DiagnosticCode::ModuleFailure);
+            let cell = failed_cell(&db, i, vec![]);
+            origins.push(cell);
+            db.cell_bind_error(
+                "abort",
+                cell,
+                NameMetadata::diagnostic_name(
+                    NameOwner::from_module(module),
+                    diagnostic,
+                    site("lua"),
+                ),
+            )
+            .unwrap();
+        }
+        // All cells have the same message. Only a graph dependency should
+        // suppress a reader's diagnostic, even for an individual file query.
+        let inherited = failed_cell(&db, 64, vec![origins[0]]);
+        let separate = failed_cell(&db, 65, vec![]);
+        report(&db, "reader", "use", inherited, 2, site("reader"));
+        report(&db, "other", "local", separate, 3, site("other"));
+        let check = |path: Option<&str>, expected: u64| {
+            let work = WorkCounters::default();
+            let _scope = work.enter();
+            let errors = db.cell_errors(path).unwrap();
+            assert_eq!(work.count(WorkKind::DiagnosticOrigins), expected);
+            errors
+        };
+        assert!(check(Some("clean.lua"), 64).is_empty());
+        assert!(check(Some("reader.lua"), 65).is_empty());
+        let all = check(None, 66);
+        assert_eq!(all.len(), 65);
+        for (path, count) in [("failed0.lua", 64), ("other.lua", 65)] {
+            let errors = check(Some(path), count);
+            assert_eq!(errors.len(), 1);
+            assert!(all.contains(&errors[0]));
         }
     }
 

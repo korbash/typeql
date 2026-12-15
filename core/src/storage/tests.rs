@@ -2,6 +2,74 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn sdk_input_hash_preserves_nested_keys_and_includes_the_optional_entry() {
+    use crate::inputs::{File, Snapshot};
+    use std::{collections::BTreeMap, path::PathBuf};
+    let root = PathBuf::from("project");
+    let sdk = PathBuf::from("library");
+    let input = |hash: &str| File {
+        stamp: None,
+        hash: None,
+        semantic_hash: Some(hash.to_owned()),
+    };
+    let nested = sdk.join("lua/typeql/typeql.lua");
+    let entry = sdk.join("lua/typeql.lua");
+    let mut snapshot = Snapshot {
+        root: root.clone(),
+        library: Some(sdk.clone()),
+        files: BTreeMap::from([
+            (nested.clone(), input("nested")),
+            (root.join("lua/typeql.lua"), input("project")),
+            (sdk.join("lua/typeql_extra/model.lua"), input("neighbor")),
+        ]),
+        tree_hash: String::new(),
+        layout_hash: String::new(),
+        content_reads: 0,
+    };
+    let legacy = BTreeMap::from([("typeql.lua".to_owned(), Some("nested".to_owned()))]);
+    let previous = format!(
+        "{:x}",
+        Sha256::digest(crate::canonical::key(&legacy).unwrap())
+    );
+    assert_eq!(sdk_input_hash(&snapshot), previous);
+    snapshot.files.insert(
+        entry.clone(),
+        File {
+            stamp: None,
+            hash: None,
+            semantic_hash: None,
+        },
+    );
+    assert_eq!(sdk_input_hash(&snapshot), previous);
+    snapshot.files.insert(entry.clone(), input("entry"));
+    let both = sdk_input_hash(&snapshot);
+    assert_ne!(both, previous);
+    snapshot.files.insert(entry, input("new entry"));
+    let changed = sdk_input_hash(&snapshot);
+    assert_ne!(changed, both);
+    snapshot.files.insert(nested, input("new nested"));
+    assert_ne!(sdk_input_hash(&snapshot), changed);
+}
+
+#[test]
+fn saved_document_keeps_the_module_path_for_diagnostic_matching() -> Result<()> {
+    let store = Store::memory()?;
+    let root = std::env::temp_dir();
+    let name = format!("typeql-module-path-{}.lua", std::process::id());
+    let file = root.join(&name);
+    // An interior dot makes the file key differ even on Unix.
+    let path = format!("{}/./{name}", root.to_string_lossy().replace('\\', "/"));
+    let module = typeql_protocol::lua::saved_module_name(&store.canonical_file_path(&path));
+    std::fs::write(&file, "return true").unwrap();
+    store.module_get(&module, &path)?;
+    std::fs::remove_file(file).unwrap();
+    let document = store.saved_source(&path)?.unwrap();
+    assert!(document.source.model);
+    assert_eq!(document.path, path);
+    Ok(())
+}
+
+#[test]
 fn incompatible_schema_discards_unregistered_cache_tables() -> Result<()> {
     use redb::ReadableTable;
     const RETIRED: TableDefinition<u64, u64> = TableDefinition::new("retired.cache");
@@ -98,6 +166,210 @@ fn workspace_database_stays_open_between_commands_and_rejects_a_second_owner() {
     std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn published_file_scope_uses_the_same_roots_as_its_names() -> Result<()> {
+    let store = Store::memory()?;
+    let path = "/project/report.lua";
+    let before = store.published()?;
+    let original = Store::reader(&before)?.canonical_file_path(path);
+    *store.configuration.borrow_mut() = Some(("/project".into(), crate::ENGINE_HASH.into()));
+    assert_eq!(store.canonical_file_path(path), "report.lua");
+    let during = Store::reader(&store.published()?)?;
+    assert_eq!(during.canonical_file_path(path), original);
+    let recovered = store.recover()?;
+    recovered.begin()?;
+    assert_eq!(Store::reader(&recovered.published()?)?.canonical_file_path(path), original);
+    store.abort()?;
+    store.begin()?;
+    assert_eq!(Store::reader(&store.published()?)?.canonical_file_path(path), original);
+    *store.configuration.borrow_mut() = Some(("/project".into(), crate::ENGINE_HASH.into()));
+    store.commit()?;
+    assert_eq!(Store::reader(&store.published()?)?.canonical_file_path(path), "report.lua");
+    assert_eq!(during.canonical_file_path(path), original);
+    assert_eq!(Store::reader(&before)?.canonical_file_path(path), original);
+    Ok(())
+}
+
+#[test]
+fn rejected_configuration_and_failed_validation_keep_the_accepted_sdk() -> Result<()> {
+    use crate::{CoreError, Engine, EngineInputs, Transaction};
+    let root = std::env::temp_dir().join(format!(
+        "typeql-writer-inputs-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let artifact = root.join("engine.bin");
+    std::fs::write(&artifact, "original").unwrap();
+    let accepted = EngineInputs {
+        root: root.clone(),
+        artifacts: vec![artifact.clone()],
+        engine_hash: crate::ENGINE_HASH.into(),
+        ..Default::default()
+    };
+    let mut engine = Engine::memory()?;
+    engine.configure(accepted.clone())?;
+    let rejected = EngineInputs {
+        root: other,
+        artifacts: Vec::new(),
+        ..accepted.clone()
+    };
+    assert!(matches!(
+        engine.configure(rejected.clone()),
+        Err(CoreError::Storage(message)) if message.contains("another project")
+    ));
+    std::fs::write(&artifact, "changed SDK").unwrap();
+    // Neither the failed configuration nor the first failed validation
+    // may replace the accepted inventory on the next command.
+    for rejected in [None, Some(rejected), None] {
+        engine.command(Transaction::Begin)?;
+        if let Some(inputs) = rejected {
+            let snapshot = crate::inputs::Snapshot::scan(&inputs.root, None, &[], None, &[])?;
+            assert!(matches!(
+                engine.configure_command(inputs, snapshot),
+                Err(CoreError::Storage(message)) if message.contains("another project")
+            ));
+        }
+        assert!(matches!(
+            engine.command(Transaction::Commit),
+            Err(CoreError::InputConflict(message)) if message.contains("SDK engine changed")
+        ));
+        engine.command(Transaction::Abort)?;
+    }
+    engine.configure(accepted)?;
+    engine.command(Transaction::Begin)?;
+    engine.command(Transaction::Commit)?;
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}
+
+#[test]
+fn command_rollback_and_recovery_restore_the_configured_sdk_snapshot() -> Result<()> {
+    use crate::{CoreError, Engine, EngineInputs, Transaction};
+    let root = std::env::temp_dir().join(format!(
+        "typeql-rollback-inputs-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let artifact = root.join("engine.bin");
+    for recover in [false, true] {
+        std::fs::write(&artifact, "accepted").unwrap();
+        let mut engine = Engine::memory()?;
+        let inputs = EngineInputs {
+            root: root.clone(),
+            artifacts: vec![artifact.clone()],
+            engine_hash: crate::ENGINE_HASH.into(),
+            ..Default::default()
+        };
+        engine.configure(inputs.clone())?;
+        engine.command(Transaction::Begin)?;
+        let snapshot = crate::inputs::Snapshot::scan(&root, None, &[], None, &[])?;
+        engine.configure_command(
+            EngineInputs {
+                artifacts: Vec::new(),
+                ..inputs
+            },
+            snapshot,
+        )?;
+        if recover {
+            engine.recover_command()?;
+        } else {
+            engine.command(Transaction::Abort)?;
+        }
+        std::fs::write(&artifact, "unaccepted").unwrap();
+        engine.command(Transaction::Begin)?;
+        assert!(matches!(
+            engine.command(Transaction::Commit),
+            Err(CoreError::InputConflict(message)) if message.contains("SDK engine changed")
+        ));
+        engine.command(Transaction::Abort)?;
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}
+
+#[test]
+fn rebuild_state_ends_at_commit_and_abort_and_is_absent_from_readers() -> Result<()> {
+    let store = Store::memory()?;
+    let first = store.published()?;
+    let pinned = Store::reader(&first)?;
+    assert!(pinned.rebuilding().is_none());
+    assert!(pinned.saved_files().is_err());
+    assert!(pinned.recover().is_err());
+    assert!(pinned.saved_names_begin("reader").is_err());
+    assert!(pinned.cell_name("test", "flag")?.is_none());
+    let mut previous = None;
+    for commit in [true, false] {
+        let wave = store.writer()?;
+        store.saved_rebuild(true);
+        let value = i64::from(commit);
+        let id = store.save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(value),
+                ),
+                inputs: vec![],
+            },
+            cells::test_result(json!(value)),
+        )?;
+        if previous.is_some() {
+            store.cell_unbind("test", "flag")?;
+        }
+        store.cell_bind(
+            "test",
+            "flag",
+            &CellName {
+                source: None,
+                cell: id,
+                metadata: NameMetadata::fixture("test", None, None),
+            },
+        )?;
+        assert!(store.cell(&id).is_some());
+        assert_eq!(store.cell_name("test", "flag")?.unwrap().cell, id);
+        store.saved_names_begin("module")?;
+        store.module_executing("module", "module.lua");
+        store.runtime_source("module.lua".to_owned(), "return tq.Unit".to_owned());
+        assert!(wave.cell_garbage.borrow().contains(&id));
+        assert!(pinned.cell(&id).is_none());
+        let during = Store::reader(&store.published()?)?;
+        assert!(during.cell(&id).is_none());
+        assert_eq!(during.cell_name("test", "flag")?.map(|name| name.cell), previous);
+        assert_eq!(during.saved_name_context(), None);
+        store.saved_names_end();
+        if commit {
+            store.cell_names_finish()?;
+            store.cell_collect_garbage()?;
+            assert_eq!(store.cell_refcount(&id)?, 1);
+            store.commit()?;
+            previous = Some(id);
+        } else {
+            store.abort()?;
+        }
+        assert!(!wave.saved.get());
+        assert!(wave.name_draft.borrow().is_none());
+        assert!(wave.cell_garbage.borrow().is_empty());
+        assert!(wave.module_files.borrow().is_empty());
+        assert!(wave.loaded_sources.borrow().is_empty());
+        assert!(pinned.cell(&id).is_none());
+        assert!(pinned.cell_name("test", "flag")?.is_none());
+        assert!(during.cell(&id).is_none());
+        store.begin()?;
+        let published = Store::reader(&store.published()?)?;
+        assert_eq!(published.cell(&id).is_some(), commit);
+        assert!(published.cell(&previous.unwrap()).is_some());
+        assert_eq!(published.cell_name("test", "flag")?.map(|name| name.cell), previous);
+    }
+    Ok(())
+}
+
+#[test]
 fn ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed() {
     let store = Store::memory().unwrap();
     let ready = CellFormula {
@@ -185,7 +457,7 @@ fn saved_source_must_match_the_scanned_hash_even_if_the_stamp_matches() {
             store.file(name).unwrap();
         }
         store.commit().unwrap();
-        store.reset_request();
+        store.reset_stats();
         let journal = store.saved_files().unwrap();
         std::fs::write(&path, "return 2").unwrap();
         journal.record(&path, None).unwrap();
@@ -195,15 +467,24 @@ fn saved_source_must_match_the_scanned_hash_even_if_the_stamp_matches() {
         // still identifies version 2 when the source loader sees version 3.
         std::fs::write(&path, "return 3").unwrap();
         scanned.files.get_mut(&path).unwrap().stamp = crate::inputs::Stamp::at(&path);
-        store.saved_rebuild.set(true);
         store.begin().unwrap();
+        store.saved_rebuild(true);
         assert!(matches!(
-            store.configure_snapshot(root.to_str().unwrap(), crate::ENGINE_HASH, scanned),
+            store.configure(
+                crate::EngineInputs {
+                    root: root.clone(),
+                    engine_hash: crate::ENGINE_HASH.into(),
+                    ..Default::default()
+                },
+                Some(scanned),
+            ),
             Err(crate::CoreError::InputConflict(_))
         ));
         assert!(store.commit().is_err());
         assert_eq!(journal.pending().unwrap(), pending);
         store.begin().unwrap();
+        assert!(!store.is_saved_rebuild());
+        store.saved_rebuild(true);
         let previous = store.source_record(name).unwrap().and_then(|row| row.source);
         assert_eq!(previous.as_deref(), existing.then_some("return 1"));
         store
@@ -413,6 +694,69 @@ fn set_test_imports(engine: &crate::Engine, path: &str, namespaces: &[&str]) {
 }
 
 #[test]
+fn published_names_survive_rebinding_without_a_session() -> Result<()> {
+    use crate::read_model::{
+        DisplayRequest, DisplayTarget, ExplorerOutput, ExplorerRequest, ExpressionRead,
+        ExpressionView, Reference, SavedDisplayScope,
+    };
+    use crate::semantic_plan::identity::BuiltinKind;
+    use typeql_protocol::protocol::SavedAddress;
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    let number = put_test_type(&engine, BuiltinKind::Number);
+    let path = "/virtual/published.lua";
+    set_test_imports(&engine, path, &["types"]);
+    let store = &engine.0.store;
+    store.cell_bind("types", "Old", &number)?;
+    engine.command(crate::Transaction::Commit)?;
+    let old = engine.published()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.0.store.cell_bind("types", "New", &number)?;
+    engine.0.store.cell_unbind("types", "Old")?;
+    engine.command(crate::Transaction::Commit)?;
+    let new = engine.published()?;
+    drop(engine);
+
+    crate::context::without_session(|| {
+        for (snapshot, alias) in [(&old, "Old"), (&new, "New"), (&old, "Old")] {
+            let Some(ExpressionView::Fact { r#type, .. }) = snapshot.expression(ExpressionRead {
+                path: path.into(),
+                expression: "7".into(),
+                reference: Some(Reference::Literal(crate::datum::Datum::Integer(7))),
+                declaration: None,
+                sdk_callables: vec![],
+                sdk_exports: vec![],
+            })? else {
+                panic!("expected a typed literal");
+            };
+            assert_eq!(r#type.name, alias);
+
+            let request = DisplayRequest {
+                selector: DisplayTarget::Name {
+                    saved: SavedAddress {
+                        cell: number.cell.to_string(),
+                        namespace: "types".into(),
+                        name: alias.into(),
+                        domain: None,
+                    },
+                },
+                scope: Some(SavedDisplayScope {
+                    path: Some(path.into()),
+                    ..Default::default()
+                }),
+                max_lag: None,
+            };
+            let ExplorerOutput::Dimension(view) = snapshot.explorer(ExplorerRequest::Display(request))? else {
+                panic!("expected dimension display");
+            };
+            assert_eq!(serde_json::to_value(view).unwrap()["dimension"]["type"]["name"], alias);
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn aliases_and_ambiguous_imports_use_saved_names_and_survive_rollback() {
     use crate::semantic_plan::identity::BuiltinKind;
     let mut engine = crate::Engine::memory().unwrap();
@@ -436,7 +780,10 @@ fn aliases_and_ambiguous_imports_use_saved_names_and_survive_rollback() {
 
     let visible = |engine: &crate::Engine, name: &str| {
         engine
-            .with(|| engine.0.module_graph.borrow().visible_types(file))
+            .0
+            .store
+            .names()
+            .visible_types(file)
             .unwrap()
             .into_iter()
             .filter(|(visible, _, _)| visible == name)

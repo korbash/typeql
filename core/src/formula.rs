@@ -177,9 +177,22 @@ impl ValueShape {
     pub(crate) const MATCHES: &'static str = "matches_value_shape";
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-pub struct Metadata<E, P, S> {
+pub(crate) mod fields;
+
+// The declaration also supplies field identifiers when Metadata is flattened
+// together with an expression kind.
+macro_rules! metadata {
+    ($($(#[$attr:meta])* $vis:vis $field:ident: $ty:ty,)*) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+        #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
+        pub struct Metadata<E, P, S> {
+            $($(#[$attr])* $vis $field: $ty,)*
+        }
+        const METADATA_FIELDS: &[&str] = &[$(stringify!($field)),*];
+    };
+}
+
+metadata! {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<P>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -461,6 +474,8 @@ macro_rules! expression_kinds {
         pub enum ExpressionKind<E, P, S> {
             $(#[serde(rename = $tag)] $variant { $($(#[$attr])* $field: $ty),* }),*
         }
+
+        const KIND_FIELDS: &[&str] = &["tag", $($(stringify!($field),)*)*];
 
         impl<E, P, S> ExpressionKind<E, P, S> {
             pub fn tag(&self) -> &'static str {

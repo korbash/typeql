@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 use tree_sitter::{Node, Parser, Tree};
 use typeql_core::{
     datum::Datum,
-    read_model::{BinaryOperator, Namespace, Reference, SdkCallable},
+    read_model::{BinaryOperator, Namespace, Qualification, Reference, SdkCallable},
     Operator,
 };
 
 const COMPLETION_SENTINEL: &str = "__TYPEQL_COMPLETION_CURSOR__";
+pub(crate) mod namespace;
 mod sdk;
 pub(crate) use sdk::{saved_callable, SdkIndex};
 
@@ -33,6 +34,9 @@ pub struct Binding {
     pub name: String,
     pub expression: String,
     pub declaration_start_offset: usize,
+    #[serde(skip)]
+    /// None for a shadowing name without its own explicit initializer.
+    expression_start: Option<usize>,
     #[serde(skip)]
     local_dimension: Option<(u64, u64)>,
 }
@@ -64,6 +68,7 @@ pub struct CompletionSyntax {
     pub receiver: String,
     pub prefix: String,
     pub receiver_end: usize,
+    pub read_offset: Option<usize>,
 }
 
 fn parser() -> Result<Parser, String> {
@@ -196,10 +201,14 @@ fn identifier_at<'tree>(root: Node<'tree>, source: &str, offset: usize) -> Optio
         if let Some(identifier) = ancestor_of_kind(node, "identifier") {
             return Some(identifier);
         }
-        if let Some(parent) = node.parent().filter(|parent| parent.kind() == "bracket_index_expression") {
+        if let Some(parent) = node
+            .parent()
+            .filter(|parent| parent.kind() == "bracket_index_expression")
+        {
             if let Some(field) = parent.child_by_field_name("field").filter(|field| {
                 field.kind() == "number"
-                    && crate::lua_worker::integer_token(&source[field.byte_range()]).is_some_and(|index| index > 0)
+                    && crate::lua_worker::integer_token(&source[field.byte_range()])
+                        .is_some_and(|index| index > 0)
                     && (field.id() == node.id() || matches!(node.kind(), "[" | "]"))
             }) {
                 return Some(field);
@@ -212,6 +221,20 @@ fn identifier_at<'tree>(root: Node<'tree>, source: &str, offset: usize) -> Optio
 fn named_children(node: Node<'_>) -> Vec<Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
+}
+
+fn expression_children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| !child.is_extra())
+        .collect()
+}
+
+fn single_expression(node: Node<'_>) -> Option<Node<'_>> {
+    match expression_children(node).as_slice() {
+        [expr] => Some(*expr),
+        _ => None,
+    }
 }
 
 fn assignment_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
@@ -233,7 +256,37 @@ fn assignment_parts(node: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
     Some((variables, expressions))
 }
 
-fn assignment_target<'tree>(identifier: Node<'tree>) -> Option<(Node<'tree>, Node<'tree>, bool)> {
+/// A comment or an attribute never takes a Lua slot. A name without its
+/// own RHS still shadows earlier locals, even for multiple return values.
+fn assignment_slots(variables: Node<'_>) -> Vec<(Node<'_>, Option<Node<'_>>)> {
+    let mut cursor = variables.walk();
+    let names = variables
+        .children_by_field_name("name", &mut cursor)
+        .filter(|child| !child.is_extra());
+    let Some((_, expressions)) = assignment_parts(variables) else {
+        return names.map(|name| (name, None)).collect();
+    };
+    let mut values_cursor = expressions.walk();
+    let mut values = expressions
+        .children_by_field_name("value", &mut values_cursor)
+        .filter(|child| !child.is_extra());
+    names.map(|name| (name, values.next())).collect()
+}
+
+fn assignment_target<'tree>(
+    identifier: Node<'tree>,
+) -> Option<(Node<'tree>, Option<Node<'tree>>, bool)> {
+    let parent = identifier.parent()?;
+    if parent.kind() == "parameters"
+        || (parent.kind() == "for_numeric_clause"
+            && parent.child_by_field_name("name") == Some(identifier))
+        || (parent.kind() == "variable_list"
+            && parent
+                .parent()
+                .is_some_and(|node| node.kind() == "for_generic_clause"))
+    {
+        return Some((identifier, None, true));
+    }
     let variable = identifier
         .parent()
         .filter(|parent| {
@@ -245,16 +298,16 @@ fn assignment_target<'tree>(identifier: Node<'tree>) -> Option<(Node<'tree>, Nod
         .parent()
         .filter(|parent| parent.kind() == "variable_list")?;
     let assignment = variables.parent()?;
-    let (variables, expressions) = assignment_parts(assignment)?;
-    let variable_nodes = named_children(variables);
-    let expression_nodes = named_children(expressions);
-    let index = variable_nodes
-        .iter()
-        .position(|candidate| candidate.id() == variable.id())?;
-    let expression = *expression_nodes.get(index)?;
-    let local = assignment
-        .parent()
-        .is_some_and(|parent| parent.kind() == "variable_declaration");
+    let local = match assignment.kind() {
+        "variable_declaration" => true,
+        "assignment_statement" => assignment
+            .parent()
+            .is_some_and(|parent| parent.kind() == "variable_declaration"),
+        _ => return None,
+    };
+    let (_, expression) = assignment_slots(variables)
+        .into_iter()
+        .find(|(name, _)| name.id() == variable.id())?;
     Some((variable, expression, local))
 }
 
@@ -282,7 +335,7 @@ fn containing_scope(mut node: Node<'_>) -> Option<Node<'_>> {
 
 fn local_dimension(source: &str, mut expression: Node<'_>) -> Option<u64> {
     while expression.kind() == "parenthesized_expression" {
-        expression = expression.named_child(0)?;
+        expression = single_expression(expression)?;
     }
     if expression.kind() != "function_call" {
         return None;
@@ -299,6 +352,11 @@ fn local_dimension(source: &str, mut expression: Node<'_>) -> Option<u64> {
     Some((name.start_position().row as u64) + 1)
 }
 
+fn is_local_function(node: Node<'_>) -> bool {
+    node.kind() == "function_declaration"
+        && node.child(0).is_some_and(|token| token.kind() == "local")
+}
+
 fn collect_bindings(
     source: &str,
     node: Node<'_>,
@@ -306,35 +364,75 @@ fn collect_bindings(
     visible_scopes: &[usize],
     output: &mut Vec<Binding>,
 ) {
-    if node.start_byte() >= before_offset {
+    if node.start_byte() > before_offset {
         return;
     }
+    let mut bind = |name: String, declaration_start_offset: usize, expression: Option<Node<'_>>| {
+        output.push(Binding {
+            name,
+            expression: expression
+                .map(|expr| text(source, expr))
+                .unwrap_or_default(),
+            declaration_start_offset,
+            expression_start: expression.map(|expr| expr.start_byte()),
+            local_dimension: expression
+                .and_then(|expr| local_dimension(source, expr))
+                .map(|line| {
+                    (
+                        line,
+                        (utf16_position(source, before_offset).line as u64) + 1,
+                    )
+                }),
+        });
+    };
     if node.kind() == "variable_declaration"
         && node.end_byte() <= before_offset
         && containing_scope(node).is_some_and(|scope| visible_scopes.contains(&scope.id()))
     {
-        if let Some(assignment) = named_children(node)
+        let variables = named_children(node)
             .into_iter()
-            .find(|child| child.kind() == "assignment_statement")
-        {
-            if let Some((variables, expressions)) = assignment_parts(assignment) {
-                let variable_nodes = named_children(variables);
-                let expression_nodes = named_children(expressions);
-                for (variable, expression) in variable_nodes.iter().zip(expression_nodes.iter()) {
-                    if variable.kind() == "identifier" {
-                        output.push(Binding {
-                            name: text(source, *variable),
-                            expression: text(source, *expression),
-                            declaration_start_offset: node.start_byte() + 1,
-                            local_dimension: local_dimension(source, *expression).map(|line| {
-                                (
-                                    line,
-                                    (utf16_position(source, before_offset).line as u64) + 1,
-                                )
-                            }),
-                        });
-                    }
+            .find_map(|child| match child.kind() {
+                "variable_list" => Some(child),
+                "assignment_statement" => assignment_parts(child).map(|(variables, _)| variables),
+                _ => None,
+            });
+        if let Some(variables) = variables {
+            for (variable, expression) in assignment_slots(variables) {
+                if variable.kind() == "identifier" {
+                    bind(text(source, variable), node.start_byte() + 1, expression);
                 }
+            }
+        }
+    } else if is_local_function(node)
+        && containing_scope(node).is_some_and(|scope| visible_scopes.contains(&scope.id()))
+    {
+        // A local function can already refer to itself in its own body.
+        if let Some(name) = node.child_by_field_name("name") {
+            bind(text(source, name), name.start_byte(), None);
+        }
+    } else if node.kind() == "block" && visible_scopes.contains(&node.id()) {
+        // Parameters and loop variables shadow only inside their own body.
+        let names = node.parent().and_then(|owner| {
+            if let Some(method) = owner
+                .child_by_field_name("name")
+                .filter(|name| name.kind() == "method_index_expression")
+            {
+                bind("self".into(), method.start_byte(), None);
+            }
+            owner.child_by_field_name("parameters").or_else(|| {
+                let clause = owner.child_by_field_name("clause")?;
+                match clause.kind() {
+                    "for_numeric_clause" => Some(clause),
+                    "for_generic_clause" => named_children(clause)
+                        .into_iter()
+                        .find(|child| child.kind() == "variable_list"),
+                    _ => None,
+                }
+            })
+        });
+        if let Some(names) = names {
+            for name in names.children_by_field_name("name", &mut names.walk()) {
+                bind(text(source, name), name.start_byte(), None);
             }
         }
     }
@@ -363,6 +461,115 @@ fn bindings(
     result
 }
 
+fn unsafe_name(source: &str, node: Node<'_>, name: &str) -> bool {
+    if node.kind() == "function_declaration"
+        && !is_local_function(node)
+        && node
+            .child_by_field_name("name")
+            .is_some_and(|n| text(source, n) == name)
+    {
+        return true;
+    }
+    if node.kind() == "assignment_statement"
+        && node
+            .parent()
+            .is_none_or(|p| p.kind() != "variable_declaration")
+    {
+        if assignment_parts(node).is_some_and(|(vars, _)| {
+            named_children(vars)
+                .iter()
+                .any(|n| text(source, *n) == name)
+        }) {
+            return true;
+        }
+    }
+    named_children(node)
+        .into_iter()
+        .any(|child| unsafe_name(source, child, name))
+}
+
+fn lexical_alias<'a>(bindings: &'a [Binding], name: &str) -> Option<(&'a Binding, &'a [Binding])> {
+    let binding = bindings.iter().rfind(|b| b.name == name)?;
+    // In `local a, b = ..., a`, both initializers see the outer `a`.
+    let before =
+        bindings.partition_point(|b| b.declaration_start_offset < binding.declaration_start_offset);
+    Some((binding, &bindings[..before]))
+}
+
+/// A failed semantic lookup may navigate to the local initializer only for a
+/// read. A declaration cannot use the binding it is about to shadow.
+pub(crate) fn local_definition(source: &str, syntax: &HoverSyntax) -> Option<Position> {
+    if syntax.role != HoverRole::Identifier || syntax.assigned_target.is_some() {
+        return None;
+    }
+    let (binding, _) = lexical_alias(&syntax.bindings, &syntax.identifier.name)?;
+    binding.expression_start?;
+    Some(utf16_position(source, binding.declaration_start_offset))
+}
+
+/// Only follow a stable lexical alias to its exact initializer. Positions stay
+/// in the editor request and are never inputs to semantic evaluation.
+fn bound_expression<'tree, 'a>(
+    source: &str,
+    tree: &'tree Tree,
+    bindings: &'a [Binding],
+    name: &str,
+) -> Option<(Node<'tree>, &'a [Binding])> {
+    let (binding, outer) = lexical_alias(bindings, name)?;
+    if unsafe_name(source, tree.root_node(), name) {
+        return None;
+    }
+    let start = binding.expression_start?;
+    let end = start + binding.expression.len();
+    let node = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, end)?;
+    (node.byte_range() == (start..end) && !node.has_error()).then_some((node, outer))
+}
+
+/// Byte offset of a terminal read, including the RHS of local aliases.
+pub fn access_offset(source: &str, syntax: &HoverSyntax) -> Option<usize> {
+    match syntax.role {
+        HoverRole::Member => {
+            return syntax
+                .assigned_target
+                .is_none()
+                .then_some(syntax.identifier_offset)
+        }
+        HoverRole::Identifier if syntax.assigned_target.is_none() || syntax.assigned_local => {}
+        _ => return None,
+    }
+    let tree = parse(source).ok()?;
+    let mut expr = identifier_at(tree.root_node(), source, syntax.identifier_offset)?;
+    if syntax.assigned_local {
+        expr = assignment_target(expr)?.1?;
+    }
+    let mut bindings = syntax.bindings.as_slice();
+    for _ in 0..=32 {
+        match expr.kind() {
+            "parenthesized_expression" => expr = single_expression(expr)?,
+            "identifier" => {
+                (expr, bindings) = bound_expression(source, &tree, bindings, &text(source, expr))?
+            }
+            "dot_index_expression" if !expr.has_error() => {
+                return Some(expr.child_by_field_name("field")?.start_byte())
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn clean_string(s: &str) -> Option<String> {
+    let s = s.trim();
+    let quote = s.chars().next()?;
+    if !matches!(quote, '\'' | '"') || !s.ends_with(quote) || s.len() < 2 {
+        return None;
+    }
+    let value = &s[1..s.len() - 1];
+    (!value.contains(['\\', '\n', '\r', quote])).then(|| value.to_owned())
+}
+
 /// Navigate conservative Lua aliases to saved global Names. Literal SDK calls
 /// supply addresses; file_namespace uses the canonical access-file address.
 /// Assignments and parameters are deliberately unsupported, rather than guessed.
@@ -374,50 +581,57 @@ pub(crate) fn saved_namespace_reference(
     fn namespace_reference(namespace: Namespace) -> Reference {
         Reference::Namespace {
             namespace,
-            members: Vec::new(),
-            qualification: None,
+            object: None,
         }
     }
-    fn clean_string(s: &str) -> Option<String> {
-        let s = s.trim();
-        let quote = s.chars().next()?;
-        if !matches!(quote, '\'' | '"') || !s.ends_with(quote) || s.len() < 2 {
+    fn view(
+        source: &str,
+        tree: &Tree,
+        input: &str,
+        expr: Node<'_>,
+        bindings: &[Binding],
+        depth: usize,
+    ) -> Option<Qualification> {
+        if depth > 32 {
             return None;
         }
-        let value = &s[1..s.len() - 1];
-        (!value.contains(['\\', '\n', '\r', quote])).then(|| value.to_owned())
-    }
-    fn unsafe_name(source: &str, node: Node<'_>, name: &str) -> bool {
-        if node.kind() == "function_declaration"
-            && node
-                .child_by_field_name("name")
-                .is_some_and(|n| text(source, n) == name)
-        {
-            return true;
-        }
-        if node.kind() == "parameters"
-            && named_children(node)
-                .iter()
-                .any(|n| text(source, *n) == name)
-        {
-            return true;
-        }
-        if node.kind() == "assignment_statement"
-            && node
-                .parent()
-                .is_none_or(|p| p.kind() != "variable_declaration")
-        {
-            if assignment_parts(node).is_some_and(|(vars, _)| {
-                named_children(vars)
-                    .iter()
-                    .any(|n| text(source, *n) == name)
-            }) {
-                return true;
+        match expr.kind() {
+            "identifier" => {
+                let (value, outer) = bound_expression(source, tree, bindings, &text(input, expr))?;
+                view(source, tree, source, value, outer, depth + 1)
             }
+            "parenthesized_expression" => view(
+                source,
+                tree,
+                input,
+                single_expression(expr)?,
+                bindings,
+                depth + 1,
+            ),
+            "function_call" => {
+                let call = expr.child_by_field_name("name")?;
+                if call.kind() == "method_index_expression" {
+                    let receiver = call.child_by_field_name("table")?;
+                    let mut view = view(source, tree, input, receiver, bindings, depth + 1)?;
+                    let method = text(input, call.child_by_field_name("method")?);
+                    let args = expr.child_by_field_name("arguments")?;
+                    view.views.push(namespace::options(input, &method, args)?);
+                    return Some(view);
+                }
+                let Reference::Namespace {
+                    namespace,
+                    object: None,
+                } = walk(source, tree, &text(input, expr), bindings, depth + 1)?
+                else {
+                    return None;
+                };
+                Some(Qualification {
+                    namespace,
+                    views: Vec::new(),
+                })
+            }
+            _ => None,
         }
-        named_children(node)
-            .into_iter()
-            .any(|child| unsafe_name(source, child, name))
     }
     fn walk(
         source: &str,
@@ -440,12 +654,12 @@ pub(crate) fn saved_namespace_reference(
             .into_iter()
             .find(|n| n.kind() == "assignment_statement")?;
         let (_, values) = assignment_parts(assign)?;
-        let expr = values.named_child(0)?;
+        let expr = single_expression(values)?;
         match expr.kind() {
             "parenthesized_expression" => walk(
                 source,
                 tree,
-                &text(&wrapped, expr.named_child(0)?),
+                &text(&wrapped, single_expression(expr)?),
                 bindings,
                 depth + 1,
             ),
@@ -522,12 +736,7 @@ pub(crate) fn saved_namespace_reference(
                 if unsafe_name(source, tree.root_node(), &name) {
                     return None;
                 }
-                let Some((index, binding)) = bindings
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, b)| b.name == name)
-                else {
+                let Some((binding, outer)) = lexical_alias(bindings, &name) else {
                     if name == "tq" {
                         return Some(namespace_reference(Namespace::Sdk));
                     }
@@ -557,91 +766,82 @@ pub(crate) fn saved_namespace_reference(
                     .contains(&name.as_str())
                     .then_some(Reference::LuaGlobal(name));
                 };
+                binding.expression_start?;
                 if let Some((constructor_line, before_line)) = binding.local_dimension {
                     return Some(Reference::LocalDimension {
                         constructor_line,
                         before_line,
                     });
                 }
-                walk(
-                    source,
-                    tree,
-                    &binding.expression,
-                    &bindings[..index],
-                    depth + 1,
-                )
+                walk(source, tree, &binding.expression, outer, depth + 1)
             }
             "bracket_index_expression" => {
                 let field = expr.child_by_field_name("field")?;
                 let index = crate::lua_worker::integer_token(&text(&wrapped, field))?;
-                if index < 1 { return None; }
+                if index < 1 {
+                    return None;
+                }
                 let table = expr.child_by_field_name("table")?;
                 let receiver = walk(source, tree, &text(&wrapped, table), bindings, depth + 1)?;
-                Some(Reference::Member { receiver: Box::new(receiver), name: index.to_string() })
+                Some(Reference::Member {
+                    receiver: Box::new(receiver),
+                    name: index.to_string(),
+                })
             }
             "dot_index_expression" => {
                 let table = expr.child_by_field_name("table")?;
                 let field = expr.child_by_field_name("field")?;
-                let mut reference =
-                    walk(source, tree, &text(&wrapped, table), bindings, depth + 1)?;
-                match &mut reference {
-                    Reference::Namespace { members, .. } => members.push(text(&wrapped, field)),
-                    Reference::Literal(_) | Reference::LuaGlobal(_) => return None,
-                    _ => {
-                        return Some(Reference::Member {
-                            receiver: Box::new(reference),
-                            name: text(&wrapped, field),
-                        })
-                    }
+                let receiver = walk(source, tree, &text(&wrapped, table), bindings, depth + 1)?;
+                let name = text(&wrapped, field);
+                match receiver {
+                    Reference::Namespace {
+                        namespace,
+                        object: None,
+                    } => Some(Reference::Namespace {
+                        namespace,
+                        object: Some(name),
+                    }),
+                    Reference::Literal(_) | Reference::LuaGlobal(_) => None,
+                    _ => Some(Reference::Member {
+                        receiver: Box::new(receiver),
+                        name,
+                    }),
                 }
-                Some(reference)
             }
             "function_call" => {
                 let call = expr.child_by_field_name("name")?;
                 if call.kind() == "method_index_expression" {
                     let receiver = call.child_by_field_name("table")?;
                     let method = text(&wrapped, call.child_by_field_name("method")?);
-                    if method == "with_fields_in" {
-                        // The write address has no value to inspect. Exported names
-                        // from the assignment are resolved through their declaration.
+                    if matches!(
+                        method.as_str(),
+                        "with_fields_in" | "only" | "hide" | "rename" | "prefix" | "suffix"
+                    ) {
+                        // Only the original namespace exposes objects. A view
+                        // is meaningful here as an argument to use/with_namespace.
                         return None;
                     }
                     if method == "with_namespace" {
-                        let mut reference =
+                        let reference =
                             walk(source, tree, &text(&wrapped, receiver), bindings, depth + 1)?;
                         let args = expr.child_by_field_name("arguments")?;
-                        if args.named_child_count() != 1 {
-                            return None;
-                        }
-                        let namespace = walk(
+                        let qualification = view(
                             source,
                             tree,
-                            &text(&wrapped, args.named_child(0)?),
+                            &wrapped,
+                            single_expression(args)?,
                             bindings,
                             depth + 1,
                         )?;
-                        let Reference::Namespace {
-                            namespace, members, ..
-                        } = namespace
-                        else {
-                            return None;
+                        // Requalifying the same receiver replaces its view. A
+                        // member in between starts a new, independent access.
+                        let receiver = match reference {
+                            Reference::Qualified { receiver, .. } => receiver,
+                            _ => Box::new(reference),
                         };
-                        if !members.is_empty() {
-                            return None;
-                        }
-                        return Some(match &mut reference {
-                            Reference::Namespace { qualification, .. } => {
-                                *qualification = Some(namespace);
-                                reference
-                            }
-                            Reference::Qualified { qualification, .. } => {
-                                *qualification = namespace;
-                                reference
-                            }
-                            _ => Reference::Qualified {
-                                receiver: Box::new(reference),
-                                qualification: namespace,
-                            },
+                        return Some(Reference::Qualified {
+                            receiver,
+                            qualification,
                         });
                     }
                     if method == "materialized_as" {
@@ -651,7 +851,7 @@ pub(crate) fn saved_namespace_reference(
                         let options = if arguments.kind() == "table_constructor" {
                             arguments
                         } else {
-                            match named_children(arguments).as_slice() {
+                            match expression_children(arguments).as_slice() {
                                 [options] if options.kind() == "table_constructor" => *options,
                                 _ => return None,
                             }
@@ -678,7 +878,7 @@ pub(crate) fn saved_namespace_reference(
                             table: literal("table")?,
                         });
                     }
-                    let arguments = named_children(expr.child_by_field_name("arguments")?)
+                    let arguments = expression_children(expr.child_by_field_name("arguments")?)
                         .into_iter()
                         .map(|arg| walk(source, tree, &text(&wrapped, arg), bindings, depth + 1))
                         .collect::<Option<Vec<_>>>()?;
@@ -706,25 +906,32 @@ pub(crate) fn saved_namespace_reference(
                     return None;
                 }
                 let reference = walk(source, tree, &receiver, bindings, depth + 1)?;
-                if !matches!(reference, Reference::Namespace { namespace: Namespace::Sdk, members, .. } if members.is_empty()) {
+                if !matches!(
+                    reference,
+                    Reference::Namespace {
+                        namespace: Namespace::Sdk,
+                        object: None
+                    }
+                ) {
                     return None;
                 }
-                let args = expr.child_by_field_name("arguments")?;
+                let args = expression_children(expr.child_by_field_name("arguments")?);
                 if method == "file_namespace" {
-                    let suffix = match args.named_child_count() {
-                        0 => None,
-                        1 => Some(clean_string(&text(&wrapped, args.named_child(0)?))?),
+                    let suffix = match args.as_slice() {
+                        [] => None,
+                        [value] => Some(clean_string(&text(&wrapped, *value))?),
                         _ => return None,
                     };
                     return Some(namespace_reference(Namespace::File(suffix)));
                 }
-                let count = args.named_child_count();
+                let count = args.len();
                 if count != 1 && !(method == "use" && count == 2) {
                     return None;
                 }
-                let argument = text(&wrapped, args.named_child(0)?);
+                let argument = text(&wrapped, args[0]);
                 if method == "use" && clean_string(&argument).is_none() {
-                    return walk(source, tree, &argument, bindings, depth + 1);
+                    let import = view(source, tree, &wrapped, args[0], bindings, depth + 1)?;
+                    return Some(namespace_reference(import.namespace));
                 }
                 let namespace = clean_string(&argument)?;
                 // A literal namespace is an address of an existing global Name.
@@ -758,16 +965,19 @@ pub fn hover(
     };
     let mut role = HoverRole::Identifier;
     let assignment = assignment_target(identifier_node);
-    let mut expression = assignment
-        .map(|(_, value, _)| text(source, value))
-        .or_else(|| Some(name.clone()));
+    let mut expression = match assignment {
+        Some((_, value, _)) => value.map(|value| text(source, value)),
+        None => Some(name.clone()),
+    };
     let mut receiver = None;
 
     if let Some(parent) = identifier_node.parent() {
-        if matches!(parent.kind(), "dot_index_expression" | "bracket_index_expression")
-            && parent
-                .child_by_field_name("field")
-                .is_some_and(|field| field.id() == identifier_node.id())
+        if matches!(
+            parent.kind(),
+            "dot_index_expression" | "bracket_index_expression"
+        ) && parent
+            .child_by_field_name("field")
+            .is_some_and(|field| field.id() == identifier_node.id())
         {
             role = HoverRole::Member;
             receiver = parent
@@ -808,8 +1018,10 @@ pub fn hover(
         receiver,
         assigned_target: assignment.map(|(target, _, _)| text(source, target)),
         assigned_local: assignment.is_some_and(|(_, _, local)| local),
-        local_dimension: assignment
-            .and_then(|(_, value, local)| local.then(|| local_dimension(source, value)).flatten()),
+        local_dimension: match assignment {
+            Some((_, Some(value), true)) => local_dimension(source, value),
+            _ => None,
+        },
         bindings: bindings(source, &tree, identifier_node, identifier_node.start_byte()),
         identifier_offset: identifier_node.start_byte(),
     }))
@@ -894,6 +1106,11 @@ pub fn completion(
         receiver: text(&completed, table),
         prefix,
         receiver_end: table.end_byte(),
+        // The sentinel can stand in for a missing field after a trailing dot.
+        read_offset: (!method_access
+            && field != COMPLETION_SENTINEL
+            && assignment_target(identifier).is_none())
+        .then_some(identifier.start_byte()),
     }))
 }
 

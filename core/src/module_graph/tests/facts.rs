@@ -188,6 +188,51 @@ fn metadata_must_not_define_identity_or_mutable_first_arrival() -> Result<()> {
 }
 
 #[test]
+fn accepting_or_rejecting_changes_does_not_change_logical_cells() -> Result<()> {
+    use crate::storage::CellNameKey;
+    let snapshot = |engine: &Engine| {
+        engine.with(|| {
+            let store = &crate::context::current().store;
+            let mut metrics = std::collections::BTreeMap::new();
+            for (key, declaration) in store.cell_namespace_members(&"fixture".into())? {
+                if let CellNameKey::Metric { name, .. } = key {
+                    let result = store.require_result(&declaration.cell)?;
+                    metrics.insert(name, (declaration.cell, result.type_hash));
+                }
+            }
+            Ok::<_, crate::CoreError>(metrics)
+        })
+    };
+    let schema = publish(fields())?;
+    schema.validate_declarations()?;
+    let logical = snapshot(&schema)?;
+    assert_eq!(logical.len(), 3);
+    for invalid in [false, true] {
+        let mut table = input("Events");
+        if invalid {
+            table[1]["table"]["storage"]["entries"]["s:changes"]["entries"]["s:mutable"] =
+                json!({"kind":"table","entries":{"s:ID":{"value":true}}});
+        }
+        let mut records = fields();
+        records.extend(table);
+        let engine = publish(records)?;
+        if invalid {
+            let errors = engine.declaration_diagnostics(None)?;
+            assert!(
+                errors.iter().any(|d| d.message.contains("key column ID")),
+                "{errors:?}"
+            );
+            assert!(names(&engine)?.is_empty());
+        } else {
+            engine.validate_declarations()?;
+            assert_eq!(names(&engine)?, ["dwh.Events"]);
+        }
+        assert_eq!(snapshot(&engine)?, logical);
+    }
+    Ok(())
+}
+
+#[test]
 fn owners_are_per_fact_root_even_when_the_keys_differ() -> Result<()> {
     for invalid_first in [false, true] {
         let mut records = fields();

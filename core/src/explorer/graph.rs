@@ -109,9 +109,16 @@ struct Merge<'a> {
     literals: HashMap<String, String>,
     snapshot: &'a str,
 }
+fn saved_url(link: &Link) -> Option<String> {
+    link.saved
+        .as_ref()
+        .map(|address| format!("{}?inspect=1", address.url()))
+}
 impl<'a> Merge<'a> {
     fn saved(&self, reference: Option<&str>, metric: Option<&str>) -> Option<String> {
-        if self.snapshot.is_empty() {
+        // A saved name identifies exactly one declaration. Path selectors
+        // such as ref, metric, dimension and component cannot refine it.
+        if self.snapshot.is_empty() || self.snapshot.starts_with("/c/") {
             return None;
         }
         let key = if let Some(r) = reference {
@@ -203,6 +210,7 @@ impl<'a> Merge<'a> {
             link.path = out.link.path.clone();
         }
         link.path = link.path.or(out.link.path);
+        link.saved = link.saved.or(out.link.saved);
         link.reference = link.reference.or(out.link.reference);
         link.description = link.description.or(out.link.description);
         link.definition = link.definition.or(out.link.definition);
@@ -216,7 +224,8 @@ impl<'a> Merge<'a> {
             link.exports = out.link.exports
         }
         out.link = link;
-        out.url = url
+        out.url = saved_url(&out.link)
+            .or(url)
             .or(out.url)
             .or_else(|| {
                 l.reference
@@ -297,16 +306,16 @@ impl<'a> Merge<'a> {
             link.semantic_id = link.semantic_id.or(e.link.semantic_id.clone());
         }
         link.status = Some(EdgeStatus::Selected);
-        let url = existing
-            .as_ref()
-            .and_then(|e| e.url.clone())
-            .or_else(|| {
-                self.saved(
-                    doc.link.reference.as_deref(),
-                    (doc.link.saved.is_none()).then_some(member),
-                )
-            })
-            .or_else(|| link.path.as_ref().map(|p| model_url(p)));
+        // A saved root does not give a local projection a public address.
+        let url = if link.saved.is_some() || doc.link.saved.is_some() {
+            saved_url(&link)
+        } else {
+            existing
+                .as_ref()
+                .and_then(|e| e.url.clone())
+                .or_else(|| self.saved(doc.link.reference.as_deref(), Some(member)))
+                .or_else(|| link.path.as_ref().map(|p| model_url(p)))
+        };
         let edge = Edge {
             id,
             source: source.into(),
@@ -344,6 +353,7 @@ impl<'a> Merge<'a> {
                 .or(l.reference);
             l.description = doc.link.description.clone().or(l.description);
             l.definition = doc.link.definition.clone().or(l.definition);
+            l.saved = doc.link.saved.clone().or(l.saved);
             l
         };
         let fallback = if doc.metric() {
@@ -356,6 +366,8 @@ impl<'a> Merge<'a> {
         } else {
             String::new()
         };
+        // A graph for a metric starts at its domain, not the metric itself.
+        let url = url.filter(|_| !doc.metric() || doc.link.saved.is_none());
         let id = self.node(&source, &fallback, url);
         if doc.metric() {
             self.metric(&id, doc, doc)
@@ -390,11 +402,12 @@ impl<'a> Merge<'a> {
             let index = self.nodes.iter().position(|n| n.id == child).unwrap();
             if !self.snapshot.is_empty()
                 && part.reference.is_none()
+                && self.nodes[index].link.saved.is_none()
                 && !self.project_ids.contains(&child)
             {
                 self.nodes[index].url = None
             }
-            if let Some(url) = &node.url {
+            if let Some(url) = node.url.as_deref().filter(|s| !s.starts_with("/c/")) {
                 if self.nodes[index].url.is_none() {
                     self.nodes[index].url = Some(component_url(url, i + 1));
                 }
@@ -482,7 +495,7 @@ pub fn merge(
             .then(a.id.cmp(&b.id))
     });
     for e in edges {
-        if let Some(url) = e.url {
+        if let Some(url) = e.url.filter(|s| !s.starts_with("/c/")) {
             for (id, part) in [(e.target, "result"), (e.source, "domain")] {
                 if let Some(n) = m
                     .nodes
@@ -772,6 +785,41 @@ pub fn hierarchy(data: &Graph, declared: &[Edge], doc: &Document) -> Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_graph_links_only_to_independently_addressed_types() {
+        let doc: Document = serde_json::from_value(json!({
+            "name": "buyer", "kind": "metric",
+            "saved": {"namespace": "shop", "name": "buyer", "cell": "a".repeat(64), "domain": "b".repeat(64)},
+            "source": {"name": "Deal"},
+            "types": [{
+                "name": "Parties", "operator": "union",
+                "saved": {"namespace": "shop", "name": "Parties", "cell": "c".repeat(64)},
+                "parts": [
+                    {"name": "Company"},
+                    {"name": "Person", "saved": {"namespace": "shop", "name": "Person", "cell": "d".repeat(64)}}
+                ]
+            }],
+            "references": {"dimension1": {"name": "Other", "kind": "dimension"}}
+        })).unwrap();
+        let snapshot = doc.link.saved.as_ref().unwrap().url();
+        let result = merge(
+            &doc,
+            &snapshot,
+            &Graph::default(),
+            None,
+            saved_url(&doc.link),
+        );
+        assert_eq!(result.edges[0].url, saved_url(&doc.link));
+        assert_eq!(result.nodes.len(), 5);
+        for node in result.nodes {
+            assert_eq!(node.url, saved_url(&node.link), "{}", node.link.name);
+            assert_eq!(
+                node.url.is_some(),
+                matches!(node.link.name.as_str(), "Parties" | "Person")
+            );
+        }
+    }
+
     #[test]
     fn identical_metric_keeps_canonical_target_with_redundant_literal_in_inspection() {
         let number = json!({"name":"Number","path":"types.Number"});

@@ -8,12 +8,41 @@ local M={}
 local functions=setmetatable({}, {__mode='k'})
 local module_wrappers={}
 local targets={}
+-- Explicit worker diagnostics only. A normal rebuild never scans live closures.
+function M.reference_stats()
+  collectgarbage('collect')
+  local stats=require('typeql.runtime.declarations').reference_counts()
+  stats.heap_kib=collectgarbage('count')
+  stats.modules=0
+  for _ in pairs(targets) do stats.modules=stats.modules+1 end
+  return stats
+end
 local staged={}
 local named_functions=setmetatable({}, {__mode="k"})
 local executing_module
 local active_calls={}
 local loaded_sources={}
 function M.executing_module() return executing_module and executing_module.name end
+-- A memo hit restores the call's own declarations and view checks.
+-- Unmemoized calls share their caller's scope.
+local function declaration_owner()
+  for i=#active_calls,1,-1 do
+    if active_calls[i].memoized then return active_calls[i] end
+  end
+  return executing_module
+end
+function M.declared_namespaces()
+  local owner=declaration_owner()
+  if owner then
+    owner.namespaces=owner.namespaces or {}
+    return owner.namespaces
+  end
+end
+function M.next_view_ordinal()
+  local owner=declaration_owner() or M
+  owner.view_ordinal=(owner.view_ordinal or 0)+1
+  return owner.view_ordinal
+end
 
 local uncacheable={}
 local function unsupported(message) error({[uncacheable]=message},0) end
@@ -25,10 +54,13 @@ local function encode_optional(encode,...)
   error(failure,0)
 end
 function M.begin_request()
+  M.view_ordinal=0
   module_wrappers={};loaded_sources={};staged={};M.deferred=nil;M.forbidden=nil
   -- Per-request counts: the worker sums them over a rebuild wave.
   M.executed_constructors=0;M.constructor_memo_hits=0
-  NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
+  NS.begin_request()
+  if require('typeql.runtime.declarations').begin_request() then targets={} end
+  D.scope.begin_request()
 end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
@@ -45,7 +77,7 @@ M.execute_code=execute_code
 local instantiate=require("typeql.lsp.callable_environment").instantiate
 function M.execute_module(chunk,name,path,source,on_error)
   local previous=executing_module
-  executing_module={name=name,source=source,reported={}};loaded_sources[path]=source
+  executing_module={name=name,reported={}};loaded_sources[path]=source
   local function run()
     return N.execute_code(xpcall,chunk,N.capture_failure)
   end
@@ -126,12 +158,15 @@ function M.declare_namespace_function(namespace,name,fn)
   if not code then return nil end
   named_functions[fn]=key
   if executing_module then
-    staged[key.selector]={fn=fn,source=executing_module.source}
+    staged[key.selector]={fn=fn,source=loaded_sources[code.path]}
   end
   return {key=key,code=code}
 end
+function M.prepare_captures()
+  return require('typeql.runtime.declarations').prepare_captures(staged)
+end
 function M.finish_module(name,success)
-  targets[name]=success and staged or nil
+  targets[name]=success and next(staged) and staged or nil
   staged={}
 end
 function M.namespace_reference(saved,dispatch)
@@ -170,26 +205,43 @@ local function output_key(key)
   return assert(tonumber(key.Number),'invalid Lua table key')
 end
 
-local function logical_output(value,diagnostic)
+local function memo_reference(value,slot,argument)
+  local declarations=require("typeql.runtime.declarations")
+  local ref=declarations.reference(value,slot,argument)
+  if declarations.awaiting_publication(ref) then
+    unsupported('the caller supplies the nominal declaration key')
+  end
+  return ref
+end
+
+local function logical_output(value,mode,returned_reads)
   local declarations=require("typeql.runtime.declarations")
   local receiver=D.qualified_receiver(value) or value
   if not (D.is(receiver)) then return nil end
   local ns=D.qualified_namespace(value)
   local view=ns and NS.state(ns)
-  return {input=declarations.output_reference(receiver),shape=S.is(receiver) and "Dimension" or "Metric",
-    construction=diagnostic and S.is(receiver) and S.state(receiver).definition or nil,
+  local read=returned_reads and declarations.returned_read_site(receiver)
+  local input=mode=='module' and declarations.output_reference(receiver) or memo_reference(receiver,nil,mode=='argument')
+  if read then returned_reads[#returned_reads+1]={receiver,read} end
+  return {input=input,shape=S.is(receiver) and "Dimension" or "Metric",
+    construction=read or mode~='argument' and S.is(receiver) and S.state(receiver).definition or nil,
     view=view and {namespace=view.namespace or view.name,views=view.views or J.array()}}
 end
 
-local function fact_output(value)
+local function fact_output(value,mode)
   local fact=D.fact_state(value)
   check_scalar(fact.value)
-  return {dtype=require("typeql.runtime.declarations").reference(fact.type,"type"),
+  local reference=mode=='module' and require("typeql.runtime.declarations").reference or memo_reference
+  return {dtype=reference(fact.type,"type"),
     literal=fact.value==nil and J.null or N.scalar(fact.value),unit=rawequal(value,D.unit),annotated=fact.annotated==true}
 end
 
 local function restore_logical(value)
-  local reference=require("typeql.runtime.declarations").returned_object(value.shape,value.input)
+  local declarations=require("typeql.runtime.declarations")
+  local reference=declarations.returned_object(value.shape,value.input)
+  if value.shape=='Metric' and clean(value.construction) then
+    declarations.defer_returned_read(reference,value.construction)
+  end
   if clean(value.view) then reference=reference:with_namespace(NS.restore_view(value.view)) end
   return reference
 end
@@ -202,7 +254,7 @@ end
 -- from_lua allows 128 levels. Reserve 32 for call metadata and symbolic leaves.
 -- Each container adds four levels (value, entries, pair, child).
 local memo_depth=(128-32)//4
-local function encoder(mode,context)
+local function encoder(mode,context,returned_reads)
   local module=mode=='module'
   local argument=mode=='argument'
   local seen={}
@@ -218,7 +270,7 @@ local function encoder(mode,context)
       if seen[input] then return {kind='Alias',value=seen[input]} end
       seen[input]=path
     end
-    local symbolic=logical_output(input,not argument)
+    local symbolic=logical_output(input,mode,returned_reads)
     if symbolic then return {kind='Symbolic',value=symbolic} end
     local ns=NS.state(input)
     if ns and not ns.source then
@@ -229,7 +281,7 @@ local function encoder(mode,context)
       -- run metamethods or expand a shared table exponentially.
       unsupported('runtime arguments need a fresh callable invocation')
     end
-    if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
+    if D.is_value(input) then return {kind='Fact',value=fact_output(input,mode)} end
     if module then
       if kind=='function' then
         local old=functions[input]
@@ -310,8 +362,8 @@ end
 
 function M.module_result(output,tables) return decoder(tables)(output) end
 
-local function call_outputs(values,slots)
-  local encode=encoder('output',slots)
+local function call_outputs(values,slots,returned_reads)
+  local encode=encoder('output',slots,returned_reads)
   local results=J.array()
   for i=1,values.n do results[i]=encode(values[i],J.array{{Return=i-1}}) end
   return results
@@ -328,9 +380,11 @@ function M.invoke(fn,...)
     end
   end
   local args=table.pack(...)
-  local slots={}
+  local declarations=require('typeql.runtime.declarations')
+  local slots,uses={},{}
   local arguments,reason=encode_optional(function()
     local arguments=J.array()
+    local receivers={}
     local argument=encoder('argument')
     for i=1,args.n do
       local input=args[i]
@@ -340,6 +394,14 @@ function M.invoke(fn,...)
         -- distinguish that call from one passing the same wrapper twice.
         if slots[input] then unsupported('repeated Lua argument identity') end
         slots[input]=i
+        if encoded.kind=='Symbolic' and encoded.value.shape=='Metric' then
+          -- Different views can share one deferred read. The call key
+          -- cannot tell that alias from two independent source reads.
+          local receiver=D.qualified_receiver(input) or input
+          if receivers[receiver] then unsupported('repeated Lua argument identity') end
+          receivers[receiver]=true
+          uses[i]=declarations.metric_uses(input)
+        end
       end
       arguments[i]=encoded
     end
@@ -349,13 +411,15 @@ function M.invoke(fn,...)
   local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments or J.array(),
     reason=reason}
   if memo.hit then
+    for _,i in ipairs(memo.consumed) do declarations.reference(args[i]) end
     local values={}
     M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
     local output=decoder(values,args)
     for i,spec in ipairs(memo.outputs) do values[i]=output(spec,values,i) end
     return table.unpack(values,1,#memo.outputs)
   end
-  active_calls[#active_calls+1]={key=spec.code,location=spec.address and spec.address.location}
+  active_calls[#active_calls+1]={key=spec.code,location=spec.address and spec.address.location,
+    memoized=memo.key~=nil}
   local outcome=table.pack(xpcall(function()
     local entry=targets[name] and targets[name][spec.code.selector]
     local target=spec.bound or entry and entry.fn
@@ -365,6 +429,9 @@ function M.invoke(fn,...)
       error('exported Lua implementation is unavailable',0)
     end
     local source=spec.compiled_source or entry and entry.source
+    -- A provider can create a closure that the caller publishes later.
+    -- Keep its original text for callable_record and future diagnostics.
+    if source then loaded_sources[spec.path]=source end
     -- Rust maps positions against the last compiled text for each path.
     -- Scope the observation to one execution, including nested calls.
     local reported=executing_module and executing_module.reported
@@ -373,16 +440,27 @@ function M.invoke(fn,...)
       if reported then reported[spec.path]=source end
     end
     target=instantiate(target)
+    local checkpoint=memo.key and declarations.memo_checkpoint(slots)
     local values=table.pack(execute_code(function(...)
       M.executed_constructors=(M.executed_constructors or 0)+1
       return D.scope.with_origin(spec.path,spec.line,target,...)
     end,table.unpack(args,1,args.n)))
     if memo.key then
-      local results=encode_optional(call_outputs,values,slots)
-      if results then
-        N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results}
+      local returned_reads={}
+      local results=encode_optional(call_outputs,values,slots,returned_reads)
+      if results and declarations.finish_memo(checkpoint) then
+        local consumed=J.array()
+        for i=1,args.n do
+          if uses[i] and declarations.metric_uses(args[i])~=uses[i] then
+            consumed[#consumed+1]=i
+          end
+        end
+        N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results,consumed=consumed}
       else
         N.request{operation='storage',method='exported_call_cancel',key=memo.key}
+      end
+      for _,read in ipairs(returned_reads) do
+        declarations.defer_returned_read(read[1],read[2])
       end
     end
     return table.unpack(values,1,values.n)

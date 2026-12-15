@@ -2,9 +2,16 @@ import { selectorFromUrl } from '../../shared/address';
 import { Injectable, computed, inject, signal, effect, untracked } from '@angular/core';
 import { Api } from './api';
 import type { Inspection, InspectionLink, RelatedModel, NamespaceCatalog, NamespaceExport } from '../../shared/inspection';
-import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerScope, ExplorerSession, ExplorerResource, Resolution, ViewOptions, ExplorerOpened } from '../../shared/explorer';
+import type { GraphData, GraphNode, GraphEdge, ExplorerView, ExplorerResource, Resolution, ViewOptions, ExplorerOpened } from '../../shared/explorer';
 
 export const sourcePath = (path = '') => path.replace(/^.*?(?=lua\/)/, '').replace(/^\.\//, '');
+
+function formulaViewFromUrl(url: string): ViewOptions['formulaView'] {
+  const address = new URL(url, location.origin);
+  if (!address.pathname.startsWith('/c/')) return undefined;
+  const view = address.searchParams.get('formulaView');
+  return view === 'expanded' || view === 'source' ? view : 'compact';
+}
 
 @Injectable({ providedIn: 'root' })
 export class ExplorerState {
@@ -14,9 +21,18 @@ export class ExplorerState {
   focus = signal('');
   graphFiles = signal(new Set<string>());
   graphScope = signal<ViewOptions|null>(null);
-  prepared = signal<ExplorerView|null>(null);
+  formulaView = signal<ViewOptions['formulaView']>(undefined);
+  private session = signal<ExplorerOpened|null>(null);
+  readonly prepared = computed(()=>this.session()?.view ?? null);
+  private scope = computed(()=>this.prepared()?.scope ?? null);
+  // A filter refresh can move the declaration even when the saved cell is unchanged.
+  readonly currentDocument = computed(() => {
+    const opened = this.session();
+    if (!opened || this.error()) return null;
+    const scoped = this.scope()?.document;
+    return scoped ? { ...scoped, name: opened.document.name } : opened.document;
+  });
   readonly navigation = computed(()=>this.scope()?.navigation ?? null);
-  private scope = signal<ExplorerScope|null>(null);
   graphNamespaceMetrics = computed(()=>new Map(Object.entries(this.prepared()?.namespaceMetrics || {})));
   selection = signal<GraphNode | GraphEdge | null>(null);
   disabled = signal(new Set<string>());
@@ -37,14 +53,13 @@ export class ExplorerState {
   private document?: Inspection;
   private key = '';
   private pending?: Promise<GraphData>;
-  private session?: ExplorerSession;
   private sessionAddress?: {selector:ReturnType<ExplorerState['selector']>;documentUrl:string};
   private viewRequest?: AbortController;
   private viewGeneration = 0;
   private generation = 0;
   constructor() {
     effect(()=>{this.namespaceOrder();this.disabled();untracked(()=>{
-      if(this.session && !this.graphScope() && !this.loading())void this.prepare({...this.initialOptions(),focus:this.focus(),context:this.contextId()}).catch(error=>{if(error?.name!=='AbortError')this.error.set(String(error));});
+      if(this.session() && !this.graphScope() && !this.loading())void this.prepare({...this.initialOptions(),focus:this.focus(),context:this.contextId()}).catch(()=>{});
     });});
     try {
       const saved=JSON.parse(localStorage.getItem('typeql.namespaceOrder') || 'null');
@@ -97,29 +112,39 @@ export class ExplorerState {
     this.disabled.set(next);
     try { localStorage.setItem('typeql.graph.disabledFiles', JSON.stringify([...next])); } catch { /* Storage is optional. */ }
   }
-  clear() { this.graphScope.set(null);this.prepared.set(null);this.scope.set(null);this.session=undefined;this.sessionAddress=undefined;this.namespaces.set([]);this.typeData.set(null);this.graphFiles.set(new Set());++this.generation;++this.viewGeneration;this.viewRequest?.abort();this.error.set('');this.document=undefined;this.pending=undefined;this.data.set(null);this.selection.set(null);this.focus.set('');this.loading.set(false); }
+  clear() { this.graphScope.set(null);this.session.set(null);this.sessionAddress=undefined;this.namespaces.set([]);this.typeData.set(null);this.graphFiles.set(new Set());++this.generation;++this.viewGeneration;this.viewRequest?.abort();this.error.set('');this.document=undefined;this.pending=undefined;this.data.set(null);this.selection.set(null);this.focus.set('');this.loading.set(false); }
   private selector(url=location.href) {
     return selectorFromUrl(url);
   }
   rootAddress(){return this.sessionAddress?.documentUrl;}
-  matchesLocation(url=location.href):boolean {return !!this.session && JSON.stringify(this.selector(url))===JSON.stringify(this.sessionAddress?.selector);}
+  matchesLocation(url=location.href):boolean {
+    if (!this.session()) return false;
+    try {
+      return this.formulaView() === formulaViewFromUrl(url)
+        && JSON.stringify(this.selector(url)) === JSON.stringify(this.sessionAddress?.selector);
+    } catch {
+      // Let openLocation clear the previous document and report the invalid address.
+      return false;
+    }
+  }
   initialOptions():ViewOptions {
     const params=new URL(location.href).searchParams,kind=params.get('view')==='types'?'types':'graph';
     const direction=params.get('direction');
-    return {kind,direction:direction==='in'||direction==='out'||direction==='both'?direction:kind==='types'?'both':'out',
+    return {kind,formulaView:this.formulaView(),direction:direction==='in'||direction==='out'||direction==='both'?direction:kind==='types'?'both':'out',
       depth:Math.max(1,Math.min(3,Number(params.get('depth'))||1)),technical:params.get('technical')==='1',query:''};
   }
   async open(objectUrl:string,signal:AbortSignal):Promise<Inspection> {
     const selector=this.selector();
+    this.formulaView.set(formulaViewFromUrl(location.href));
     const address=new URL(location.href);address.searchParams.delete('view');address.searchParams.set('inspect','1');
     this.sessionAddress={selector,documentUrl:address.pathname+address.search};
     const generation=++this.generation;
-    ++this.viewGeneration;this.viewRequest?.abort();this.session=undefined;
+    ++this.viewGeneration;this.viewRequest?.abort();this.session.set(null);
     this.loading.set(true);this.error.set('');
     try {
       const opened=await this.openSession(signal,this.initialOptions());
       signal.throwIfAborted();if(generation!==this.generation)throw new DOMException('Запрос отменён','AbortError');
-      this.installResource(opened.resource);this.session={version:opened.version,root:opened.root};this.scope.set(null);
+      this.installResource(opened.resource);this.session.set(opened);
       this.document=opened.document;
       this.key=JSON.stringify([selector,this.initialOptions()]);
       this.focus.set(opened.root);
@@ -134,8 +159,9 @@ export class ExplorerState {
   load(document:Inspection,objectUrl:string,options=this.initialOptions()):Promise<GraphData> {
     const selector=this.selector(),key=JSON.stringify([selector,options]);
     if(this.document===document && this.key===key && this.pending)return this.pending;
-    if(this.document===document && this.session) {
-      this.key=key;this.pending=this.prepare({...options,focus:this.focus() || this.session.root}).then(view=>({root:view.root,nodes:view.nodes,edges:view.edges}));return this.pending;
+    const session=this.session();
+    if(this.document===document && session) {
+      this.key=key;this.pending=this.prepare({...options,focus:this.focus() || session.root}).then(view=>({root:view.root,nodes:view.nodes,edges:view.edges}));return this.pending;
     }
     return Promise.reject(new Error('Сначала откройте объект Explorer'));
   }
@@ -145,29 +171,35 @@ export class ExplorerState {
     return opened;
   }
   private installView(view:ExplorerView,options:ViewOptions):ExplorerView {
-    this.scope.set(view.scope ?? null);
     if(this.graphScope())this.graphScope.set({...options,focus:view.focus,context:view.context});
-    this.prepared.set(view);this.data.set({root:view.root,nodes:view.nodes,edges:view.edges});
+    this.data.set({root:view.root,nodes:view.nodes,edges:view.edges});
     this.graphFiles.set(new Set(view.graphFiles));if(options.kind==='types')this.typeData.set({root:view.root,nodes:view.nodes,edges:view.edges});
     return view;
   }
   async prepare(options:ViewOptions):Promise<ExplorerView> {
-    if(!this.session)throw new Error('Explorer не загружен');
+    const session=this.session();
+    if(!session)throw new Error('Explorer не загружен');
     const generation=++this.viewGeneration;this.viewRequest?.abort();const request=this.viewRequest=new AbortController();
     const node=(id?:string)=>this.data()?.nodes.find(n=>n.id===id) || this.prepared()?.choices.find(n=>n.id===id);
     // Preserve the declaration/reference description before open replaces the generation.
     const anchor=(value?:GraphNode):InspectionLink|undefined=>value && {name:value.name,path:value.path,reference:value.reference,
       kind:value.kind,literal:value.literal,literalBase:value.literalBase,operator:value.operator,parts:value.parts,
       fieldNames:value.fieldNames,definition:value.definition};
-    const rootFocus=!options.focus || options.focus===this.session.root;
-    const rootContext=options.context===this.session.root;
-    let requested={...options,focusLink:options.focusLink || (!rootFocus?anchor(node(options.focus)):undefined),
+    const rootFocus=!options.focus || options.focus===session.root;
+    const rootContext=options.context===session.root;
+    let requested={...options,formulaView:this.formulaView(),focusLink:options.focusLink || (!rootFocus?anchor(node(options.focus)):undefined),
       contextLink:options.contextLink || (!rootContext?anchor(node(options.context)):undefined)};
-    const opened=await this.api.request<ExplorerOpened>('/explorer/view',{...this.sessionAddress!,options:{...requested,order:this.namespaces().length?this.namespaceOrder():undefined,disabled:[...this.disabled()]}},request.signal);
-    request.signal.throwIfAborted();if(generation!==this.viewGeneration)throw new DOMException('Запрос отменён','AbortError');
-    this.installResource(opened.resource);this.session={version:opened.version,root:opened.root};
-    if(!opened.view)throw new Error('Explorer не вернул представление');
-    return this.installView(opened.view,options);
+    try {
+      const opened=await this.api.request<ExplorerOpened>('/explorer/view',{...this.sessionAddress!,options:{...requested,order:this.namespaces().length?this.namespaceOrder():undefined,disabled:[...this.disabled()]}},request.signal);
+      request.signal.throwIfAborted();if(generation!==this.viewGeneration)throw new DOMException('Запрос отменён','AbortError');
+      if(!opened.view)throw new Error('Explorer не вернул представление');
+      this.installResource(opened.resource);this.session.set(opened);this.error.set('');
+      return this.installView(opened.view,options);
+    } catch (error) {
+      if (!request.signal.aborted && generation === this.viewGeneration) {
+        this.error.set(error instanceof Error ? error.message : 'Не удалось обновить описание');
+      }
+      throw error;
+    }
   }
-  filter(document:Inspection):Inspection { const scoped=this.scope()?.document;return scoped?{...scoped,name:document.name}:document; }
 }

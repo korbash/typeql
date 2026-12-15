@@ -64,3 +64,8 @@ impl Store {
             .collect())
     }
 }
+
+/// Exercise the same compact record adapter as redb, including nested values.
+pub(crate) fn roundtrip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> Result<T> {
+    super::decode(&super::encode(value)?)
+}

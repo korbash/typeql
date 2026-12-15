@@ -9,6 +9,11 @@ use crate::storage::{CellFormula, CellId, CellInput, GraphCell, ReadCells};
 use std::{collections::BTreeSet, sync::{Arc, OnceLock}};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
+const ADDRESS_PREFIX: &str = "owned:";
+
+mod order;
+mod partition;
+pub(crate) use partition::Partition;
 mod parts;
 use parts::Parts;
 
@@ -18,9 +23,11 @@ pub(crate) struct ResolvedSource(Arc<Recipe>);
 struct Recipe {
     address: CellId,
     text: OnceLock<String>,
+    order: OnceLock<order::Key>,
     canonical: OnceLock<ResolvedSource>,
     empty: OnceLock<bool>,
     execution_local: OnceLock<bool>,
+    dynamic: [OnceLock<bool>; 2],
     filter_root: Option<ResolvedSource>,
     kind: Kind,
 }
@@ -32,7 +39,7 @@ impl serde::Serialize for ResolvedSource {
 }
 
 #[derive(Debug)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Unit,
     Read(String),
     Input(CellId),
@@ -57,27 +64,27 @@ pub(super) enum Kind {
     },
 }
 impl ResolvedSource {
-    pub(super) fn new(kind: Kind) -> Result<Self> {
+    pub(crate) fn new(kind: Kind) -> Result<Self> {
         crate::interrupt::count_work(crate::interrupt::WorkKind::SourceRecipes);
         if matches!(kind, Kind::Group { .. }) { crate::interrupt::count_work(crate::interrupt::WorkKind::GroupRecipes); }
         let bytes = match &kind {
-            Kind::Unit => crate::storage::canonical_key(&("unit",))?,
-            Kind::Read(binding) => crate::storage::canonical_key(&("read", binding))?,
-            Kind::Input(id) => crate::storage::canonical_key(&("input", id))?,
-            Kind::Nominal(domain) => crate::storage::canonical_key(&("nominal", domain.identity()))?,
-            Kind::Union(parts) => crate::storage::canonical_key(&("union", parts.id()))?,
+            Kind::Unit => crate::canonical::key(&("unit",))?,
+            Kind::Read(binding) => crate::canonical::key(&("read", binding))?,
+            Kind::Input(id) => crate::canonical::key(&("input", id))?,
+            Kind::Nominal(domain) => crate::canonical::key(&("nominal", domain.identity()))?,
+            Kind::Union(parts) => crate::canonical::key(&("union", parts.id()))?,
             Kind::Product { parts, roles } => {
                 let members = parts.iter().map(|(part, count)| (part.id(), *count)).collect::<Vec<_>>();
-                crate::storage::canonical_key(&("product", members, roles))?
+                crate::canonical::key(&("product", members, roles))?
             }
             Kind::Filter {
                 input, predicate, ..
-            } => crate::storage::canonical_key(&("filter", input.address(), predicate))?,
+            } => crate::canonical::key(&("filter", input.address(), predicate))?,
             Kind::Image { input, key } => {
-                crate::storage::canonical_key(&("image", input.address(), key))?
+                crate::canonical::key(&("image", input.address(), key))?
             }
             Kind::Group { input, key } => {
-                crate::storage::canonical_key(&("group", input.address(), key))?
+                crate::canonical::key(&("group", input.address(), key))?
             }
         };
         let filter_root = match &kind {
@@ -87,16 +94,18 @@ impl ResolvedSource {
         Ok(Self(Arc::new(Recipe {
             address: CellId::digest(&bytes),
             text: OnceLock::new(),
+            order: OnceLock::new(),
             canonical: OnceLock::new(),
             empty: OnceLock::new(),
             execution_local: OnceLock::new(),
+            dynamic: Default::default(),
             filter_root,
             kind,
         })))
     }
 
     pub(crate) fn address(&self) -> &str {
-        self.0.text.get_or_init(|| format!("owned:{}", self.0.address))
+        self.0.text.get_or_init(|| format!("{ADDRESS_PREFIX}{}", self.0.address))
     }
 
     pub(crate) fn id(&self) -> CellId {
@@ -116,7 +125,7 @@ impl ResolvedSource {
             .clone()
     }
 
-    pub(super) fn kind(&self) -> &Kind {
+    pub(crate) fn kind(&self) -> &Kind {
         &self.0.kind
     }
 
@@ -151,7 +160,7 @@ impl ResolvedSource {
         Self::new(Kind::Union(parts))
     }
 
-    pub(super) fn alternatives(&self) -> impl Iterator<Item = &Self> {
+    pub(crate) fn alternatives(&self) -> impl Iterator<Item = &Self> {
         let (single, parts) = match self.kind() {
             Kind::Union(parts) => (None, Some(parts)),
             _ => (Some(self), None),
@@ -159,7 +168,7 @@ impl ResolvedSource {
         single.into_iter().chain(parts.into_iter().flat_map(Parts::iter))
     }
 
-    pub(super) fn unfiltered(&self) -> &Self {
+    pub(crate) fn unfiltered(&self) -> &Self {
         self.0.filter_root.as_ref().unwrap_or(self)
     }
 
@@ -187,29 +196,43 @@ impl ResolvedSource {
     }
 
     /// A union may have several bound members. Preserve the canonical order
-    /// of expanded() only where there is an actual tie to break. In particular
+    /// only where there is an actual tie to break. In particular
     /// a bound null value wins over an unbound member just like any other fact.
-    pub(crate) fn first_bound_member<T>(
-        &self,
+    pub(crate) fn first_bound_member<'a, 's, T>(
+        &'s self,
+        bindings: impl Iterator<Item = (&'a str, T)>,
         mut lookup: impl FnMut(&str) -> Option<T>,
     ) -> Result<Option<T>> {
-        let Some(members) = self.union_members() else { return Ok(None) };
+        let Kind::Union(parts) = self.kind() else { return Ok(None) };
         let mut winner: Option<(&Self, T)> = None;
-        let mut key = None;
-        for member in members {
-            crate::interrupt::check()?;
-            let Some(bound) = lookup(member.address()) else { continue };
+        let mut consider = |member: &'s Self, bound: T| -> Result<()> {
             if let Some((best, _)) = &winner {
-                if key.is_none() {
-                    key = Some(best.expanded_with_key()?.0);
+                if best.order_key()? <= member.order_key()? {
+                    return Ok(());
                 }
-                let candidate = member.expanded_with_key()?.0;
-                if key.as_ref().is_some_and(|best| *best <= candidate) {
-                    continue;
-                }
-                key = Some(candidate);
             }
             winner = Some((member, bound));
+            Ok(())
+        };
+        // A wide union typically holds one or two of the current bindings.
+        // On a deeply filtered row the union can be the smaller side.
+        if parts.len() <= bindings.size_hint().0 {
+            for member in parts.iter() {
+                crate::interrupt::check()?;
+                if let Some(bound) = lookup(member.address()) {
+                    consider(member, bound)?;
+                }
+            }
+        } else {
+            for (address, bound) in bindings {
+                crate::interrupt::check()?;
+                let Some(id) = address.strip_prefix(ADDRESS_PREFIX).and_then(|hex| hex.parse().ok()) else {
+                    continue;
+                };
+                if let Some(member) = parts.get(id).filter(|member| member.address() == address) {
+                    consider(member, bound)?;
+                }
+            }
         }
         Ok(winner.map(|(_, bound)| bound))
     }
@@ -280,14 +303,14 @@ impl ResolvedSource {
         })
     }
 
-    pub(super) fn dynamic(&self, include_groups: bool) -> bool {
-        match self.kind() {
+    pub(crate) fn dynamic(&self, include_groups: bool) -> bool {
+        *self.0.dynamic[usize::from(include_groups)].get_or_init(|| match self.kind() {
             Kind::Read(_) | Kind::Filter { .. } | Kind::Image { .. } => true,
             Kind::Group { .. } => include_groups,
             Kind::Union(parts) => parts.dynamic(include_groups),
             Kind::Product { parts, .. } => parts.iter().any(|(part, _)| part.dynamic(include_groups)),
             _ => false,
-        }
+        })
     }
 
     pub(crate) fn observed_key(&self) -> Option<(&Self, &Expr)> {
@@ -356,54 +379,17 @@ impl ResolvedSource {
         };
         Self::new(kind)
     }
-    fn expanded_with_key(&self) -> Result<(Vec<u8>, Source)> {
-        let source = self.expanded()?;
-        Ok((crate::storage::canonical_key(&source)?, source))
+
+    pub(crate) fn union_of<'a>(members: impl Iterator<Item = &'a Self>) -> Result<Self> {
+        let mut parts = Parts::default();
+        for member in members {
+            parts = parts.merge(&Parts::from_source(member.clone()))?;
+        }
+        Self::union(parts)
     }
 
-    /// Compatibility with planner entry points that still take an owned source tree.
-    pub(crate) fn expanded(&self) -> Result<Source> {
-        Ok(match &self.0.kind {
-            Kind::Unit => Source::Unit,
-            Kind::Read(binding) => Source::Read {
-                binding: binding.clone(),
-            },
-            Kind::Input(id) => Source::Input(*id),
-            Kind::Nominal(domain) => Source::Nominal {
-                domain: domain.clone(),
-            },
-            Kind::Union(parts) => {
-                // Keep the established canonical order seen by semantic proofs.
-                let mut keyed = parts
-                    .iter()
-                    .map(Self::expanded_with_key)
-                    .collect::<Result<Vec<_>>>()?;
-                keyed.sort_by(|a, b| a.0.cmp(&b.0));
-                Source::Union(keyed.into_iter().map(|(_, source)| source).collect())
-            }
-            Kind::Product { parts, roles } => Source::Product {
-                parts: parts.iter().map(|(part, count)| Ok((part.expanded()?, *count)))
-                    .collect::<Result<_>>()?,
-                roles: roles.clone(),
-            },
-            Kind::Filter {
-                input,
-                predicate,
-                proof,
-            } => Source::Filter {
-                input: Box::new(input.expanded()?),
-                predicate: predicate.clone(),
-                proof: proof.clone(),
-            },
-            Kind::Image { input, key } => Source::Image {
-                input: Box::new(input.expanded()?),
-                key: key.clone(),
-            },
-            Kind::Group { input, key } => Source::Group {
-                input: Box::new(input.expanded()?),
-                group_key: key.clone(),
-            },
-        })
+    pub(crate) fn filtered(&self, predicate: Expr) -> Result<Self> {
+        Self::new(Kind::Filter { input: self.clone(), predicate, proof: None })
     }
 }
 
@@ -414,12 +400,20 @@ struct Resolver<'a> {
 
 impl Resolver<'_> {
     fn walk(&mut self, source: &Source, formula: &CellFormula) -> Result<ResolvedSource> {
+        // Resolve wide formulas without scanning the input list once per member.
+        let wide = matches!(source, Source::Union(_) | Source::Product { .. });
+        let allowed = (wide && formula.inputs.len() > 8).then(|| {
+            formula.inputs.iter().filter_map(|input| match input {
+                CellInput::Cell(id) => Some(*id),
+                _ => None,
+            }).collect::<std::collections::HashSet<_>>()
+        });
         ResolvedSource::build(source, &mut |id| {
-            if !formula
-                .inputs
-                .iter()
-                .any(|input| matches!(input, CellInput::Cell(input) if input == id))
-            {
+            let present = match &allowed {
+                Some(ids) => ids.contains(id),
+                None => formula.inputs.iter().any(|input| matches!(input, CellInput::Cell(cell) if cell == id)),
+            };
+            if !present {
                 return Err("source reference outside formula inputs".into());
             }
             let cell = self.fetch.source_cell(id)?;

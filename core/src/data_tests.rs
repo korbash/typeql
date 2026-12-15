@@ -231,7 +231,7 @@ fn invalid_table(
 }
 
 pub(crate) fn fingerprint(inputs: &impl Serialize) -> Result<String> {
-    Ok(CellId::digest(&crate::storage::canonical_key(&("data_test_v1", inputs))?).to_string())
+    crate::contract_fingerprint::data_test_v1(inputs)
 }
 
 /// Where the table is declared.

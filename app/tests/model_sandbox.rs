@@ -390,6 +390,58 @@ fn renamed_and_affixed_view_names_must_be_lua_names() {
 }
 
 #[test]
+fn memo_captured_member_reports_only_the_original_access_after_rebinding() {
+    let base = "local ns=tq.namespace('base')\nns.Item=tq.dimension()";
+    let declared = format!("{base}\nns.Item:with_namespace(ns):declare('price',tq.Integer)");
+    let factory = r#"local base=tq.use('base')
+local item=base.Item:with_namespace(base)
+local p=item.price
+tq.namespace('f').read=function() return p end
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", &declared),
+        ("demo/factory.lua", factory),
+    ]);
+    assert!(model.sites().is_empty());
+    model.write("demo/base.lua", base.as_bytes());
+    assert_eq!(model.sites(), ["demo/factory.lua:3: no metric price"]);
+    model.write("demo/base.lua", declared.as_bytes());
+    assert!(model.sites().is_empty());
+}
+
+#[test]
+fn memo_keeps_captured_local_subset_available_until_the_caller_publishes_it() {
+    let provider = r#"local ns=tq.namespace('build')
+local A=tq.dimension()
+local B=tq.dimension(A)
+ns.get=function() return A,B end
+return true"#;
+    let model = Model::new(&[("demo/provider.lua", provider)]);
+    assert!(sites(&model.0, &model.report()).is_empty());
+    // Let the provider finish before any consumer exists. Both argument
+    // lists are memoizable, unlike a call with a mutable table argument.
+    for argument in ["", "1", ""] {
+        let caller = format!(
+            r#"local factory=tq.use('build')
+local out=tq.use('out')
+local A,B=factory.get({argument})
+out.Root=A
+out.Child=B
+out.Root:with_namespace(out):declare('id',tq.Integer)
+out.Child:with_namespace(out).inherited=out.Child.id
+return out.Child"#
+        );
+        model.write("demo/caller.lua", caller.as_bytes());
+        let report = model.report();
+        assert!(sites(&model.0, &report).is_empty(), "{report}");
+        for name in ["Root", "Child"] {
+            assert!(published(&report, "out", name), "{report}");
+        }
+    }
+    assert!(model.sites().is_empty());
+}
+
+#[test]
 fn an_unpublished_local_subset_still_checks_its_parent() {
     let model = Model::new(&[(
         "demo/model.lua",
@@ -404,4 +456,421 @@ fn an_unpublished_local_subset_still_checks_its_parent() {
             "demo/model.lua:9: tq.dimension expects zero arguments or one base dimension",
         ]
     );
+}
+
+#[test]
+fn an_unused_local_subset_rechecks_a_changed_parent_without_replaying_the_reader() {
+    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension()\nns.Base=ns.Root\nreturn true";
+    let derived = base.replace("ns.Base=ns.Root", "ns.Base=ns.Root | ns.Root");
+    let reader = "local ns=tq.use('base')\nlocal A=tq.dimension(ns.Base)\nlocal B=tq.dimension(ns.Base)\nreturn true";
+    let model = Model::new(&[("demo/base.lua", base), ("demo/reader.lua", reader)]);
+    assert!(model.sites().is_empty());
+    model.write("demo/base.lua", derived.as_bytes());
+    let broken = model.report();
+    assert_eq!(broken["attempt"]["modules_executed"], 1, "{broken}");
+    let expected = [
+        "demo/reader.lua:2: dimension parent must be a built-in or declared base dimension",
+        "demo/reader.lua:3: dimension parent must be a built-in or declared base dimension",
+    ];
+    assert_eq!(sites(&model.0, &broken), expected);
+    assert_eq!(model.sites(), expected);
+    model.write("demo/base.lua", base.as_bytes());
+    let restored = model.report();
+    assert_eq!(restored["attempt"]["modules_executed"], 1, "{restored}");
+    assert!(sites(&model.0, &restored).is_empty(), "{restored}");
+    assert!(model.sites().is_empty());
+}
+
+#[test]
+fn local_subset_chains_validate_without_nominal_declarations() {
+    let model = Model::new(&[(
+        "demo/subsets.lua",
+        "local A=tq.dimension(tq.Number)\nlocal B=tq.dimension(A)\nlocal C=tq.dimension(B)\nreturn true",
+    )]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn local_subset_chains_from_an_unpublished_root_allow_late_publication() {
+    let source = r#"local ns=tq.namespace('base')
+local A=tq.dimension()
+local B=tq.dimension(A)
+local C=tq.dimension(B)
+local Branch=tq.dimension(A)
+return true"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    let invalid = source.replace("return true", "local Bad=tq.dimension(nil)\nreturn true");
+    model.write("demo/model.lua", invalid.as_bytes());
+    assert_eq!(
+        model.sites(),
+        ["demo/model.lua:6: dimension parent must be a built-in or declared base dimension"]
+    );
+    let publish = source.replace(
+        "return true",
+        "ns.A=A\nns.B=B\nns.C=C\nns.C:with_namespace(ns):declare('price',tq.Number)\nreturn true",
+    );
+    model.write("demo/model.lua", publish.as_bytes());
+    let report = model.report();
+    assert_eq!(sites(&model.0, &report), Vec::<String>::new());
+    for name in ["A", "B", "C"] {
+        assert!(published(&report, "base", name), "{report}");
+    }
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/model.lua", source.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn local_subset_captured_by_an_uncalled_export_still_validates_its_parent() {
+    let source = r#"local ns=tq.namespace('base')
+ns.A=tq.dimension()
+ns.B=tq.dimension()
+local D=tq.dimension(tq.Integer)
+ns.f=function() return D end
+return true"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/model.lua", source.replace("tq.Integer", "ns.A | ns.B").as_bytes());
+    assert_eq!(
+        model.sites(),
+        ["demo/model.lua:4: dimension parent must be a built-in or declared base dimension"]
+    );
+    model.write("demo/model.lua", source.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn memo_replays_unused_local_subset_checks() {
+    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension()\nns.Base=ns.Root\nreturn true";
+    let factory = r#"local ns=tq.namespace('base')
+ns.validate=function(parent)
+  local A=tq.dimension(parent)
+  local B=tq.dimension(A)
+  return 1
+end
+return true"#;
+    let reader = "local ns=tq.use('base')\nassert(ns.validate(ns.Base)==1)\nreturn true";
+    let model = Model::new(&[
+        ("demo/base.lua", base),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    let replay = |marker| {
+        model.write(
+            "demo/reader.lua",
+            format!("local marker={marker}\n{reader}").as_bytes(),
+        );
+        let report = model.report();
+        assert_eq!(report["attempt"]["memo_hits"], 1, "{report}");
+        sites(&model.0, &report)
+    };
+    assert_eq!(replay(1), Vec::<String>::new());
+    let derived = base.replace("ns.Base=ns.Root", "ns.Base=ns.Root | ns.Root");
+    model.write("demo/base.lua", derived.as_bytes());
+    let changed = model.report();
+    assert_eq!(changed["attempt"]["modules_executed"], 1, "{changed}");
+    let expected = ["demo/factory.lua:3: dimension parent must be a built-in or declared base dimension"];
+    assert_eq!(sites(&model.0, &changed), expected);
+    assert_eq!(replay(2), expected);
+    assert_eq!(model.sites(), expected);
+    model.write("demo/base.lua", base.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn memo_keeps_unpublished_factory_results_available_to_the_caller() {
+    let factory = "local ns=tq.namespace('build')\nns.make=function(base) return tq.dimension(base) end\nreturn true";
+    let wrapper = "local ns=tq.use('build')\ntq.namespace('wrap').pack=function(base) return {child=ns.make(base)} end\nreturn true";
+    let caller = r#"local ns=tq.namespace('out')
+local create=tq.use('build')
+local wrap=tq.use('wrap')
+ns.Root=tq.dimension()
+ns.First=create.make(ns.Root)
+local result=wrap.pack(ns.Root)
+ns.Second=result.child
+ns.Second:with_namespace(ns):declare('value',tq.Number)
+return true"#;
+    let model = Model::new(&[
+        ("demo/build.lua", factory),
+        ("demo/wrap.lua", wrapper),
+        ("demo/caller.lua", caller),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/caller.lua", format!("local marker=1\n{caller}").as_bytes());
+    let report = model.report();
+    assert_eq!(sites(&model.0, &report), Vec::<String>::new());
+    for name in ["First", "Second"] {
+        assert!(published(&report, "out", name), "{report}");
+    }
+}
+
+#[test]
+fn memo_replays_unused_member_reads_without_consuming_the_callers_reads() {
+    let base = r#"local ns=tq.namespace('base')
+ns.Item=tq.dimension()
+local Item=ns.Item:with_namespace(ns)
+Item:declare('price',tq.Number)
+Item:declare('quantity',tq.Number)
+return true"#;
+    let factory = r#"local ns=tq.namespace('validate')
+ns.read=function(item)
+  local price=item.price
+  local alias=price
+  return 1
+end
+return true"#;
+    let reader = r#"local base=tq.use('base')
+local factory=tq.use('validate')
+local item=base.Item:with_namespace(base)
+local quantity=item.quantity
+assert(factory.read(item)==1)
+item:with_namespace(tq.namespace('out')).total=quantity+1
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", base),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/reader.lua", format!("local n=1\n{reader}").as_bytes());
+    let replay = model.report();
+    assert_eq!(replay["attempt"]["memo_hits"], 1, "{replay}");
+    assert_eq!(sites(&model.0, &replay), Vec::<String>::new());
+    let no_price = base.replace("Item:declare('price',tq.Number)", "");
+    model.write("demo/base.lua", no_price.as_bytes());
+    let broken = model.report();
+    assert_eq!(broken["attempt"]["modules_executed"], 1, "{broken}");
+    let expected = ["demo/factory.lua:3: no metric price"];
+    assert_eq!(sites(&model.0, &broken), expected);
+    model.write("demo/reader.lua", format!("local n=2\n{reader}").as_bytes());
+    assert_eq!(model.sites(), expected);
+    model.write("demo/base.lua", base.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn memo_replays_an_ignored_returned_member() {
+    let base = r#"local ns=tq.namespace('base')
+ns.Item=tq.dimension()
+ns.Item:with_namespace(ns):declare('price',tq.Number)
+return true"#;
+    let factory = r#"local ns=tq.namespace('validate')
+ns.read=function(item)
+  return item.price
+end
+return true"#;
+    let reader = r#"local base=tq.use('base')
+local factory=tq.use('validate')
+factory.read(base.Item:with_namespace(base))
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", base),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/reader.lua", format!("local n=1\n{reader}").as_bytes());
+    let replay = model.report();
+    assert_eq!(replay["attempt"]["memo_hits"], 1, "{replay}");
+    assert_eq!(sites(&model.0, &replay), Vec::<String>::new());
+    model.write("demo/factory.lua", format!("-- moved\n{factory}").as_bytes());
+    let moved = model.report();
+    assert_eq!(moved["attempt"]["modules_executed"], 0, "{moved}");
+    model.write("demo/base.lua", base.replace("'price'", "'other'").as_bytes());
+    let expected = ["demo/factory.lua:4: no metric price"];
+    assert_eq!(model.sites(), expected);
+    model.write("demo/reader.lua", format!("local n=2\n{reader}").as_bytes());
+    assert_eq!(model.sites(), expected);
+    model.write("demo/base.lua", base.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn memo_replays_ignored_member_arguments() {
+    let base = r#"local ns=tq.namespace('base')
+ns.Item=tq.dimension()
+local Item=ns.Item:with_namespace(ns)
+Item:declare('price',tq.Number)
+Item:declare('quantity',tq.Number)
+return true"#;
+    let factory = r#"local ns=tq.namespace('validate')
+ns.ignore=function(arg) return 1 end
+ns.identity=function(arg) return arg end
+ns.read=function(item) return item.price end
+ns.consume=function(metric) return metric+1 end
+ns.second=function(a,b) return b+1 end
+return true"#;
+    let reader = r#"local marker=0
+local base=tq.use('base')
+local factory=tq.use('validate')
+local item=base.Item:with_namespace(base)
+factory.ignore(item.price)
+factory.identity(item.price)
+factory.ignore(factory.read(item))
+item:with_namespace(tq.namespace('out')).total=factory.consume(item.quantity)
+local a=item.quantity
+local b=a
+item:with_namespace(tq.namespace('out')).extra=factory.second(a,b:with_namespace(base))
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", base),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    // Calling second with two views of one proxy cannot populate the
+    // same memo as independent reads. Both cases have the same CellIds.
+    let reader = reader.replace("local b=a", "local b=item.quantity");
+    model.write("demo/reader.lua", reader.as_bytes());
+    let replay = model.report();
+    assert_eq!(replay["attempt"]["memo_hits"], 5, "{replay}");
+    assert_eq!(sites(&model.0, &replay), Vec::<String>::new());
+    model.write("demo/reader.lua", reader.replace("marker=0", "marker=1").as_bytes());
+    let independent = model.report();
+    assert_eq!(independent["attempt"]["memo_hits"], 6, "{independent}");
+    assert_eq!(sites(&model.0, &independent), Vec::<String>::new());
+    let no_price = base.replace("Item:declare('price',tq.Number)", "");
+    model.write("demo/base.lua", no_price.as_bytes());
+    let broken = model.report();
+    assert_eq!(broken["attempt"]["modules_executed"], 1, "{broken}");
+    let expected = [
+        "demo/factory.lua:4: no metric price",
+        "demo/reader.lua:5: no metric price",
+        "demo/reader.lua:6: no metric price",
+    ];
+    assert_eq!(sites(&model.0, &broken), expected);
+    assert_eq!(model.sites(), expected);
+    model.write("demo/reader.lua", reader.replace("marker=0", "marker=2").as_bytes());
+    assert_eq!(model.sites(), expected);
+    model.write("demo/base.lua", base.as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+fn local_check_lines(report: &Value) -> Vec<u64> {
+    let mut lines = report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "local_validation")
+        .map(|row| row[0]["value"]["site"]["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    lines.sort_unstable();
+    lines
+}
+
+const FORMULA_FIELDS: &str = r#"local ns=tq.namespace('base')
+ns.Item=tq.dimension()
+local item=ns.Item:with_namespace(ns)
+item:declare('n',tq.Integer)
+item:declare('s',tq.String)
+item:declare('stable',tq.Integer)
+return true"#;
+
+fn check_unused_formulas(model: &Model, path: &str, lines: &[u64]) {
+    // Arithmetic requires numbers. Equality with 'open' also checks the
+    // literal against the receiver, so swapping both fields breaks every site.
+    let swapped = FORMULA_FIELDS
+        .replace("'n',tq.Integer", "'n',tq.String")
+        .replace("'s',tq.String", "'s',tq.Integer");
+    model.write("demo/base.lua", swapped.as_bytes());
+    let broken = model.report();
+    assert_eq!(broken["attempt"]["modules_executed"], 1, "{broken}");
+    let errors = sites(&model.0, &broken);
+    assert_eq!(errors.len(), lines.len(), "{errors:?}");
+    for (error, line) in errors.iter().zip(lines) {
+        assert!(error.starts_with(&format!("{path}:{line}: ")), "{error}");
+    }
+    assert_eq!(model.sites(), errors);
+    model.write("demo/base.lua", FORMULA_FIELDS.as_bytes());
+    let restored = model.report();
+    assert_eq!(restored["attempt"]["modules_executed"], 1, "{restored}");
+    assert_eq!(sites(&model.0, &restored), Vec::<String>::new());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
+#[test]
+fn unused_metric_formulas_recheck_changed_fields_without_replaying_the_reader() {
+    let reader = r#"local base=tq.use('base')
+local d=base.Item:with_namespace(base)
+local added=d.n+1
+local is_open=d.s:eq('open')
+local negated=-d.n
+local out=d:with_namespace(tq.namespace('out'))
+out.total=(d.stable+1)*2
+out.choice=d:case{{d.stable:gt(0),d.stable+3},default=-d.stable}
+return true"#;
+    let model = Model::new(&[("demo/base.lua", FORMULA_FIELDS), ("demo/reader.lua", reader)]);
+    let report = model.report();
+    assert_eq!(sites(&model.0, &report), Vec::<String>::new());
+    // Neither the published expressions nor their operands own local checks.
+    assert_eq!(local_check_lines(&report), [3, 4, 5]);
+    check_unused_formulas(&model, "demo/reader.lua", &[3, 4, 5]);
+}
+
+#[test]
+fn memo_replays_unused_final_metric_formulas_at_their_construction_sites() {
+    let factory = r#"local ns=tq.namespace('validate')
+ns.check=function(d)
+  local added=d.n+1
+  return true
+end
+ns.is_open=function(d)
+  return d.s:eq('open')
+end
+return true"#;
+    let reader = r#"local base=tq.use('base')
+local factory=tq.use('validate')
+local d=base.Item:with_namespace(base)
+assert(factory.check(d))
+factory.is_open(d)
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", FORMULA_FIELDS),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/reader.lua", format!("local marker=1\n{reader}").as_bytes());
+    let replay = model.report();
+    assert_eq!(replay["attempt"]["memo_hits"], 2, "{replay}");
+    assert_eq!(sites(&model.0, &replay), Vec::<String>::new());
+    assert_eq!(local_check_lines(&replay), [3, 7]);
+    check_unused_formulas(&model, "demo/factory.lua", &[3, 7]);
+}
+
+#[test]
+fn memo_replays_a_returned_member_used_under_case_guards() {
+    let base = r#"local ns=tq.namespace('base')
+tq.set_default_namespace(ns)
+ns.User=tq.dimension()
+ns.Bot=tq.dimension()
+ns.Deal=tq.dimension()
+ns.User:declare('id',tq.Integer)
+ns.Bot:declare('id',tq.Integer)
+ns.Deal:declare('buyer',ns.User | ns.Bot)
+return true"#;
+    let factory = "tq.namespace('access').buyer=function(deal) return deal.buyer end\nreturn true";
+    let reader = r#"local base=tq.use('base')
+local access=tq.use('access')
+local deal=base.Deal:with_namespace(base)
+local buyer=access.buyer(deal)
+deal:with_namespace(tq.namespace('out')).buyer_id=deal:case{
+  {buyer:is(base.User),buyer.id},
+  {buyer:is(base.Bot),buyer.id}
+}
+return true"#;
+    let model = Model::new(&[
+        ("demo/base.lua", base),
+        ("demo/factory.lua", factory),
+        ("demo/reader.lua", reader),
+    ]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+    model.write("demo/reader.lua", format!("local n=1\n{reader}").as_bytes());
+    let replay = model.report();
+    assert_eq!(replay["attempt"]["memo_hits"], 1, "{replay}");
+    assert_eq!(sites(&model.0, &replay), Vec::<String>::new());
+    assert!(local_check_lines(&replay).is_empty(), "{replay}");
+    assert_eq!(model.sites(), Vec::<String>::new());
 }

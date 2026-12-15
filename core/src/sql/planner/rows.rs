@@ -8,33 +8,62 @@ use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
 use crate::semantic_plan::domains::Decision;
+use crate::semantic_plan::source::{self, Kind, Partition, ResolvedSource};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::sql::relation::{Clause, Expression, From, NativeOp, Query, RelationRef, Select};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::bindings::{Contract, Storage};
-use crate::storage::{CellFormula, CellId};
+use crate::storage::{CellFormula, CellId, GraphCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+mod union;
+
+/// The recipe always supplies the address and children. The declaration, when
+/// present, preserves formula boundaries, storage alternatives of nested
+/// unions and conditions on Defined(f). Synthetic branches have no declaration.
+#[derive(Clone, Copy)]
+pub(super) struct Population<'a> {
+    pub declared: Option<&'a Source>,
+    pub recipe: &'a ResolvedSource,
+}
+
+impl<'a> Population<'a> {
+    fn unary_input(self, input: &'a ResolvedSource) -> Self {
+        let declared = match self.declared {
+            Some(Source::Filter { input, .. } | Source::Image { input, .. } | Source::Group { input, .. }) => Some(input.as_ref()),
+            _ => None,
+        };
+        Self { declared, recipe: input }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum PremiseSource {
+    Declared(Source),
+    Synthetic(ResolvedSource),
+}
+
+#[cfg(test)]
+fn copied_conditions(size: usize) {
+    crate::interrupt::count_work_units(crate::interrupt::WorkKind::PopulationConditions, size as u64);
+}
 
 impl Planner<'_> {
     /// The selects over the population of the set `root`: one over its rows,
     /// or one over the rows of each part of a recovered union that its
     /// filters can keep; the filters are conditions on the rows.
     pub(super) fn populations(&mut self, root: &CellId) -> Result<Vec<Scope>> {
-        let (formula, value) = self.fetch().read(root)?;
-        let source = match value.value {
-            Plan::Set {
-                source: Some(source),
-                ..
-            } => source,
-            Plan::Set {
-                plan: crate::semantic_plan::values::SetPlan::Static(domain),
-                source: None,
-            } => Source::Nominal { domain },
-            _ => return defect("population of a non-set"),
+        let cell = self.fetch().cell(root)?;
+        let Plan::Set { source, .. } = &cell.result.value else {
+            return defect("population of a non-set");
         };
-        self.rows_of(&formula, &source, &[])
+        let Some(recipe) = self.set_source(&cell)? else {
+            return defect("set without a population");
+        };
+        let population = Population { declared: source.as_ref(), recipe: &recipe };
+        self.population_rows(&cell.formula, population, &mut Vec::new())
     }
 
     /// The selects over the facts of `source` (read in the context of
@@ -57,20 +86,93 @@ impl Planner<'_> {
         &mut self,
         formula: &CellFormula,
         source: &Source,
-        address: Option<&str>,
+        known: Option<&ResolvedSource>,
+        conditions: &mut Vec<CellId>,
+    ) -> Result<Vec<Scope>> {
+        let resolved;
+        let recipe = match known {
+            Some(recipe) => recipe,
+            None => {
+                resolved = source::resolve(source, formula, self.fetch())?;
+                &resolved
+            }
+        };
+        self.population_rows(formula, Population { declared: Some(source), recipe }, conditions)
+    }
+
+    pub(super) fn population_rows(
+        &mut self,
+        formula: &CellFormula,
+        population: Population<'_>,
         conditions: &mut Vec<CellId>,
     ) -> Result<Vec<Scope>> {
         crate::interrupt::planning_charge(1)?;
-        let key = match address {
-            Some(address) => address.to_owned(),
-            None => self.population_key(source, formula)?,
+        let key = population.recipe.address().to_owned();
+        self.record_origin(formula, population, &key)?;
+        if !self.reader_conditions.is_empty() {
+            self.record_premises(population);
+        }
+        let identity = PopulationRows {
+            population: key.clone(),
+            // A terminal storage read has no parts to choose. Outer
+            // filters narrow the consumers, not the physical input.
+            parts_selected_by: if matches!(population.declared, Some(Source::Read { .. } | Source::Unit))
+                || (population.declared.is_none() && matches!(population.recipe.kind(), Kind::Read(_) | Kind::Unit))
+            {
+                Vec::new()
+            } else {
+                #[cfg(test)]
+                copied_conditions(conditions.len());
+                conditions.clone()
+            },
+            path: self.product_path.clone(),
         };
+        if let Some(scopes) = self.populations.get(&identity) {
+            return Ok(scopes.clone());
+        }
+        let mut scopes = self.selects_of(formula, population, &key, conditions)?;
+        for scope in &mut scopes {
+            scope.rows = self.whole(scope.rows, &key);
+        }
+        #[cfg(test)]
+        {
+            crate::interrupt::count_work_units(crate::interrupt::WorkKind::PopulationScopes, scopes.len() as u64);
+            for scope in &scopes {
+                copied_conditions(scope.conditions.len() + scope.read_conditions.len() + scope.local_read_conditions.len());
+            }
+        }
+        self.populations.insert(identity, scopes.clone());
+        Ok(scopes)
+    }
+
+    /// Prefer a declared set reference over a synthetic recipe or its
+    /// body. A set knows the applicability condition of Defined(f).
+    fn record_premises(&mut self, population: Population<'_>) {
+        use std::collections::hash_map::Entry;
+        let key = population.recipe.address().to_owned();
+        let entry = self.population_sources.entry(key);
+        if let Entry::Occupied(occupied) = &entry {
+            match (occupied.get(), population.declared) {
+                (PremiseSource::Declared(Source::Input(_)), _) | (_, None) => return,
+                (PremiseSource::Declared(_), Some(Source::Input(_))) | (PremiseSource::Synthetic(_), Some(_)) => {}
+                _ => return,
+            }
+            self.population_facts.remove(occupied.key());
+        }
+        let source = match population.declared {
+            Some(source) => PremiseSource::Declared(source.clone()),
+            None => PremiseSource::Synthetic(population.recipe.clone()),
+        };
+        entry.insert_entry(source);
+    }
+
+    fn record_origin(&mut self, formula: &CellFormula, population: Population<'_>, key: &str) -> Result<()> {
         // Keep the canonical logical identity while temporary cells are
         // available. A nested source can share its enclosing formula, so
         // verify the exact population before using that formula's bound.
-        if self.store.query_cost.is_some() && !self.reads.populations.contains_key(&key) {
-            let id = match source {
-                Source::Input(id) => *id,
+        if self.attempt.request.statistics.is_some() && !self.reads.populations.contains_key(key) {
+            let id = match population.declared {
+                Some(Source::Input(id)) => *id,
                 _ => formula.id()?,
             };
             if let Some(cell) = self.fetch.get(&id) {
@@ -83,155 +185,213 @@ impl Planner<'_> {
                     {
                         let origin =
                             crate::sql::relation::cost::Origin::population(id, domain.key()?);
-                        self.reads.populations.insert(key.clone(), origin);
+                        self.reads.populations.insert(key.to_owned(), origin);
                     }
                 }
             }
         }
-        let identity = PopulationRows {
-            population: key.clone(),
-            // A terminal storage read has no parts to choose. Outer
-            // filters narrow the consumers, not the physical input.
-            parts_selected_by: if matches!(source, Source::Read { .. } | Source::Unit) {
-                Vec::new()
-            } else {
-                conditions.clone()
-            },
-            path: self.product_path.clone(),
-        };
-        if let Some(scopes) = self.populations.get(&identity) {
-            return Ok(scopes.clone());
-        }
-        if !self.reader_conditions.is_empty() {
-            // Readers of restricted stages are checked against its premises.
-            self.population_sources
-                .entry(key.clone())
-                .or_insert_with(|| source.clone());
-        }
-        let mut scopes = self.selects_of(formula, source, &key, conditions)?;
-        for scope in &mut scopes {
-            scope.rows = self.whole(scope.rows, &key);
-        }
-        self.populations.insert(identity, scopes.clone());
-        Ok(scopes)
+        Ok(())
     }
 
     fn selects_of(
         &mut self,
         formula: &CellFormula,
-        source: &Source,
+        population: Population<'_>,
         key: &str,
         conditions: &mut Vec<CellId>,
     ) -> Result<Vec<Scope>> {
-        // A population with a selected implementation is read from it, even
-        // when it could be computed (a stored image or filter).
-        if !matches!(source, Source::Read { .. }) && self.attempt.recovery(key)?.is_some() {
-            return self.recovered_selects(formula, source, key, conditions);
+        let source = population.recipe;
+        // A selected implementation wins even for a stored image or filter.
+        let terminal = matches!(population.declared, Some(Source::Read { .. }))
+            || (population.declared.is_none() && matches!(source.kind(), Kind::Read(_)));
+        if !terminal && self.attempt.recovery(key)?.is_some() {
+            return self.recovered_selects(source, key, conditions);
         }
-        let (mut scopes, below) = match source {
-            Source::Filter { input, predicate, .. } => {
-                let above = conditions.len();
-                if let crate::semantic_plan::Expr::Input(cell) = predicate {
-                    conditions.push(*cell);
-                }
-                let scopes = self.rows_with_conditions(formula, input, None, conditions)?;
-                conditions.truncate(above);
-                let mut kept = Vec::new();
-                let mut empty = None;
-                for scope in scopes {
-                    // The facts of a part on which the narrowing engine types
-                    // the predicate `false` pass no filter; on those where it
-                    // types it `true` the filter holds without a condition.
-                    let holds = match self.rows(scope.rows).part.clone() {
-                        Some(part) => self.decided_on_part(formula, predicate, &part)?,
-                        None => None,
-                    };
-                    match holds {
-                        Some(false) => {
-                            let mut scope = scope;
-                            scope.conditions.push(Sql::bool(false));
-                            if empty.is_none() { empty = Some(scope); }
-                        },
-                        Some(true) => kept.push(scope),
-                        None => {
-                            let population = self.rows(scope.rows).whole.clone();
-                            if let Some(population) = &population {
-                                self.outer_conditions.push((population.clone(), conditions.clone()));
-                            }
-                            let filtered = self.filter(formula, predicate, scope);
-                            if population.is_some() {
-                                self.outer_conditions.pop();
-                            }
-                            kept.push(filtered?);
-                        }
-                    }
-                }
-                let no_facts = kept.is_empty();
-                if no_facts { kept.extend(empty); }
-                let below = self.population_key(input, formula)?;
-                // `D:filter(D:is(P))` keeps facts of `P`: its rows are those of
-                // `P` too (the narrowing engine names the population).
-                if let crate::semantic_plan::Expr::Input(cell) = predicate {
-                    let (predicate_formula, _) = self.fetch().read(cell)?;
-                    if let Some((target, false)) =
-                        crate::semantic_plan::evaluation::same_fact_population(&predicate_formula, &mut self.fetch)?
-                    {
-                        for scope in kept.iter_mut().filter(|_| !no_facts) {
-                            if let Some(binding) = self.rows(scope.rows).binding(&below).cloned() {
-                                scope.rows = self.bind(scope.rows, &target, binding);
-                            }
-                        }
-                    }
-                }
-                (kept, below)
-            }
-            Source::Input(id) => {
-                let (inner, value) = self.fetch().read(id)?;
-                let source = match value.value {
-                    Plan::Set {
-                        source: Some(source), ..
-                    } => source,
-                    Plan::Set {
-                        plan: crate::semantic_plan::values::SetPlan::Static(domain),
-                        source: None,
-                    } => Source::Nominal { domain },
-                    Plan::Metric(plan) => plan.source,
+        match population.declared {
+            Some(Source::Input(id)) => {
+                let cell = self.fetch().cell(id)?;
+                let declared = match &cell.result.value {
+                    Plan::Set { source, .. } => source.as_ref(),
+                    Plan::Metric(plan) => Some(&plan.source),
                     _ => return defect("population of a non-set input"),
                 };
-                let below = self.population_key(&source, &inner)?;
-                (self.rows_with_conditions(&inner, &source, Some(&below), conditions)?, below)
+                return self.population_rows(&cell.formula, Population { declared, recipe: source }, conditions);
             }
-            Source::Image { input, key: image } => return Ok(vec![self.image(formula, source, input, image, conditions)?]),
-            // The groups of a population: the image of its key (one group
-            // without a key).
-            Source::Group {
-                input,
-                group_key: Some(group),
-            } => return Ok(vec![self.image(formula, source, input, group, conditions)?]),
-            Source::Union(members) => return self.union_rows(formula, key, members, conditions),
-            Source::Product { parts, roles } => return self.product_rows(formula, key, parts, roles),
-            Source::Read { binding } => {
+            // Do not flatten disjoint nested declarations before testing
+            // whether a table already implements one of them.
+            Some(Source::Union(members)) => {
+                return self.union_rows(formula, source, Some(members), conditions);
+            }
+            _ => {}
+        }
+        match source.kind() {
+            Kind::Filter { .. } => self.filter_rows(formula, population, conditions),
+            Kind::Image { input, key: image } | Kind::Group { input, key: Some(image) } => {
+                Ok(vec![self.image(formula, key, population.unary_input(input), image, conditions)?])
+            }
+            Kind::Union(_) => self.union_rows(formula, source, None, conditions),
+            Kind::Product { parts, roles } => {
+                let declared = match population.declared {
+                    Some(Source::Product { parts, .. }) => Some(parts.as_slice()),
+                    _ => None,
+                };
+                self.product_rows(formula, key, parts, roles, declared)
+            }
+            Kind::Read(binding) => {
                 let relation = self.read(binding)?;
                 let alias = self.alias("q");
                 let rows = Rows::new(relation, &alias, vec![(key.to_owned(), Binding::Read { binding: binding.clone() })]);
-                return Ok(vec![Scope::new(self.add_rows(rows))]);
+                Ok(vec![Scope::new(self.add_rows(rows))])
             }
-            Source::Unit
-            | Source::Nominal {
-                domain:
-                    crate::semantic_plan::Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
-                        crate::semantic_plan::identity::BuiltinKind::Unit,
-                    )),
+            Kind::Unit
+            | Kind::Nominal(Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+                crate::semantic_plan::identity::BuiltinKind::Unit,
+            )))
+            | Kind::Group { key: None, .. } => Ok(vec![self.unit(key.to_owned())]),
+            _ => self.recovered_selects(source, key, conditions),
+        }
+    }
+
+    /// Named/field-prepared set aliases preserve the population address.
+    /// The caller checks that address for storage before walking the body.
+    fn set_body(&mut self, id: &CellId) -> Result<Arc<GraphCell>> {
+        let mut cell = self.fetch().cell(id)?;
+        while let Plan::Set { source: Some(Source::Input(next)), .. } = &cell.result.value {
+            crate::interrupt::planning_charge(1)?;
+            cell = self.fetch().cell(next)?;
+        }
+        Ok(cell)
+    }
+
+    /// Keep one growing selection instead of caching every prefix of a
+    /// filter chain. An actual storage choice or another operator is a
+    /// boundary. Each predicate still sees its own formula and input rows.
+    fn filter_rows(
+        &mut self,
+        formula: &CellFormula,
+        population: Population<'_>,
+        conditions: &mut Vec<CellId>,
+    ) -> Result<Vec<Scope>> {
+        let mut steps = Vec::new();
+        let mut owner: Option<Arc<GraphCell>> = None;
+        let mut recipe = population.recipe;
+        let mut scopes = loop {
+            let (input, predicate) = recipe.filter().expect("filter step");
+            let (current, declared) = match &owner {
+                Some(cell) => {
+                    let Plan::Set { source, .. } = &cell.result.value else { unreachable!() };
+                    (&cell.formula, source.as_ref())
+                }
+                None => (formula, population.declared),
+            };
+            let below = Population { declared, recipe }.unary_input(input);
+            if let Expr::Input(id) = predicate {
+                conditions.push(*id);
             }
-            // The groups of a population without a key: one group.
-            | Source::Group { group_key: None, .. } => return Ok(vec![self.unit(key.to_owned())]),
-            _ => return self.recovered_selects(formula, source, key, conditions),
+            if let Some(Source::Input(id)) = below.declared {
+                if input.filter().is_some() && self.attempt.recovery(input.address())?.is_none() {
+                    let cell = self.set_body(id)?;
+                    if matches!(cell.result.value, Plan::Set { source: Some(Source::Filter { .. }), .. }) {
+                        crate::interrupt::planning_charge(1)?;
+                        self.record_origin(current, below, input.address())?;
+                        if !self.reader_conditions.is_empty() {
+                            self.record_premises(below);
+                        }
+                        steps.push((recipe, owner.replace(cell)));
+                        recipe = input;
+                        continue;
+                    }
+                }
+            }
+            let scopes = self.population_rows(current, below, conditions)?;
+            steps.push((recipe, owner));
+            break scopes;
         };
+        // Restricted readers may need the filters above each predicate.
+        // Snapshot the full chain once and expose a shrinking prefix.
+        let chain = (!self.reader_conditions.is_empty()).then(|| {
+            #[cfg(test)]
+            copied_conditions(conditions.len());
+            Arc::<[CellId]>::from(conditions.as_slice())
+        });
+        while let Some((recipe, owner)) = steps.pop() {
+            let current = owner.as_ref().map_or(formula, |cell| &cell.formula);
+            let (input, predicate) = recipe.filter().expect("filter step");
+            if matches!(predicate, Expr::Input(_)) {
+                conditions.pop();
+            }
+            let outer = chain.as_ref().map(|chain| (chain, conditions.len()));
+            scopes = self.apply_filter(current, predicate, scopes, outer, input.address(), recipe.address())?;
+            if !steps.is_empty() {
+                for scope in &mut scopes {
+                    scope.rows = self.whole(scope.rows, recipe.address());
+                }
+            }
+        }
+        Ok(scopes)
+    }
+
+    fn apply_filter(
+        &mut self,
+        formula: &CellFormula,
+        predicate: &Expr,
+        scopes: Vec<Scope>,
+        outer: Option<(&Arc<[CellId]>, usize)>,
+        below: &str,
+        key: &str,
+    ) -> Result<Vec<Scope>> {
+        let mut kept = Vec::new();
+        let mut empty = None;
+        for scope in scopes {
+            // The facts of a part on which the narrowing engine types
+            // the predicate `false` pass no filter; on those where it
+            // types it `true` the filter holds without a condition.
+            let holds = match self.rows(scope.rows).part.clone() {
+                Some(part) => self.decided_on_part(formula, predicate, &part)?,
+                None => None,
+            };
+            match holds {
+                Some(false) => {
+                    let mut scope = scope;
+                    scope.conditions.push(Sql::bool(false));
+                    if empty.is_none() { empty = Some(scope); }
+                },
+                Some(true) => kept.push(scope),
+                None => {
+                    let context = self.rows(scope.rows).whole.clone().zip(outer);
+                    if let Some((population, (chain, len))) = &context {
+                        self.outer_conditions.push((population.clone(), Arc::clone(chain), *len));
+                    }
+                    let filtered = self.filter(formula, predicate, scope);
+                    if context.is_some() {
+                        self.outer_conditions.pop();
+                    }
+                    kept.push(filtered?);
+                }
+            }
+        }
+        let no_facts = kept.is_empty();
+        if no_facts { kept.extend(empty); }
+        // `D:filter(D:is(P))` keeps facts of `P`: its rows are those of
+        // `P` too (the narrowing engine names the population).
+        if let crate::semantic_plan::Expr::Input(cell) = predicate {
+            let (predicate_formula, _) = self.fetch().read(cell)?;
+            if let Some((target, false)) =
+                crate::semantic_plan::evaluation::same_fact_population(&predicate_formula, &mut self.fetch)?
+            {
+                for scope in kept.iter_mut().filter(|_| !no_facts) {
+                    if let Some(binding) = self.rows(scope.rows).binding(below).cloned() {
+                        scope.rows = self.bind(scope.rows, &target, binding);
+                    }
+                }
+            }
+        }
+        let mut scopes = kept;
         for scope in &mut scopes {
             if self.rows(scope.rows).binding(key).is_none() {
                 let binding = self
                     .rows(scope.rows)
-                    .binding(&below)
+                    .binding(below)
                     .cloned()
                     .ok_or_else(|| {
                         crate::CoreError::Internal("rows without their population".into())
@@ -357,10 +517,7 @@ impl Planner<'_> {
             let mut local = !condition.reads_lookup()
                 && !condition.contains_window()
                 && !condition.row_may_raise()
-                && current
-                    .bindings
-                    .iter()
-                    .any(|(_, binding)| matches!(binding, Binding::Read { .. }));
+                && current.bindings.has_raw_read();
             condition.visit_columns(&mut |column| {
                 local &= Some(column.relation.as_str()) == current.alias()
             });
@@ -390,15 +547,17 @@ impl Planner<'_> {
         &mut self,
         formula: &CellFormula,
         key: &str,
-        parts: &[(Source, usize)],
+        parts: &[(ResolvedSource, usize)],
         roles: &[String],
+        declared: Option<&[(Source, usize)]>,
     ) -> Result<Vec<Scope>> {
         let layout = self.shape(crate::formula::ValueShape::Roles(roles.to_vec()));
         let product = formula.id()?;
         let mut combinations = vec![(None, Vec::new(), Vec::new())];
         let mut position = 0;
-        for (part, count) in parts {
-            let sides = self.product_side(formula, part, key, position)?;
+        for (index, (recipe, count)) in parts.iter().enumerate() {
+            let side = Population { declared: declared.map(|parts| &parts[index].0), recipe };
+            let sides = self.product_side(formula, side, key, position)?;
             let role = (*count == 1).then(|| roles[position].clone());
             position += count;
             let extend = |planner: &mut Self,
@@ -570,19 +729,16 @@ impl Planner<'_> {
     fn product_side(
         &mut self,
         formula: &CellFormula,
-        side: &Source,
+        side: Population<'_>,
         product: &str,
         position: usize,
     ) -> Result<Vec<(Option<Scope>, Value)>> {
-        let side_key = self.population_key(side, formula)?;
-        let unit = Source::Unit.population_key()?;
-        let nominal_unit = Source::Nominal {
-            domain: crate::semantic_plan::Type::builtin(
+        let side_key = side.recipe.address();
+        if side.recipe.is_unit() || matches!(side.recipe.kind(),
+            Kind::Nominal(Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
                 crate::semantic_plan::identity::BuiltinKind::Unit,
-            ),
-        }
-        .population_key()?;
-        if side_key == unit || side_key == nominal_unit {
+            )))
+        ) {
             return Ok(vec![(None, Value::unit())]);
         }
         let mut sides = Vec::new();
@@ -590,7 +746,7 @@ impl Planner<'_> {
             product: product.to_owned(),
             position,
         });
-        let rows = self.rows_of(formula, side, &[]);
+        let rows = self.population_rows(formula, side, &mut Vec::new());
         self.product_path.pop();
         for scope in rows? {
             // A recovered population may reuse rows, but each occurrence in
@@ -599,328 +755,34 @@ impl Planner<'_> {
             // each of their roles, including those in their joins.
             let scope = if scope.joins.is_empty()
                 && !matches!(
-                    self.rows(scope.rows).binding(&side_key),
+                    self.rows(scope.rows).binding(side_key),
                     Some(Binding::Product { .. })
                 ) {
                 self.realiased(scope)
             } else {
                 scope
             };
-            let fact = self.fact_of(&side_key, scope.rows)?;
+            let fact = self.fact_of(side_key, scope.rows)?;
             sides.push((Some(scope), fact));
         }
         Ok(sides)
     }
 
-    /// The rows of a union of disjoint populations: the rows of each member,
-    /// whose facts belong to that member and to none of the others.
-    fn union_rows(
-        &mut self,
-        formula: &CellFormula,
-        key: &str,
-        members: &[Source],
-        conditions: &[CellId],
-    ) -> Result<Vec<Scope>> {
-        // A member listed twice adds no facts.
-        let mut keys = Vec::new();
-        let mut distinct = Vec::new();
-        for member in members {
-            let key = self.population_key(member, formula)?;
-            if !keys.contains(&key) {
-                keys.push(key);
-                distinct.push(member.clone());
-            }
-        }
-        let members = distinct.as_slice();
-        // Members are parts only when no fact belongs to two of them.
-        let mut types = Vec::new();
-        for member in members {
-            types.push(match member {
-                Source::Nominal { domain } => domain.clone(),
-                Source::Input(cell) => match self.fetch().read(cell)?.1.r#type {
-                    StaticType::Set(dtype) => dtype,
-                    _ => return defect("a union member without a set type"),
-                },
-                filter @ Source::Filter { .. } => match nominal_of(filter) {
-                    Some(domain) => domain.clone(),
-                    None => return self.overlapping_rows(formula, key, members, conditions),
-                },
-                _ => return defect("a union member without a set type"),
-            });
-        }
-        for (index, dtype) in types.iter().enumerate() {
-            for other in &types[index + 1..] {
-                if !dtype.disjoint(other)? {
-                    return self.overlapping_rows(formula, key, members, conditions);
-                }
-            }
-        }
-        let mut scopes = Vec::new();
-        for (index, member) in members.iter().enumerate() {
-            // The other members and, for a member that is a union, its own
-            // members: the facts of this member belong to none of them.
-            let mut others = Vec::new();
-            for (other, member) in members.iter().enumerate() {
-                if other == index {
-                    continue;
-                }
-                others.push(keys[other].clone());
-                if let Source::Union(inner) =
-                    crate::semantic_plan::values::resolve_source(member, formula, self.fetch())?
-                {
-                    for part in inner {
-                        others.push(self.population_key(&part, formula)?);
-                    }
-                }
-            }
-            for mut scope in self.rows_of(formula, member, conditions)? {
-                let binding = self
-                    .rows(scope.rows)
-                    .binding(&keys[index])
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::CoreError::Internal("rows without their population".into())
-                    })?;
-                scope.rows = self.bind(scope.rows, key, binding);
-                // A part of a member (a nested union) keeps its own part and
-                // is outside the other members too.
-                let mut part = match self.rows(scope.rows).part.clone() {
-                    Some(part) => (*part).clone(),
-                    None => super::scope::Part {
-                        facts: Vec::new(),
-                        population: None,
-                    },
-                };
-                match &mut part.population {
-                    Some(population) => {
-                        population.excluded.extend(others.iter().cloned());
-                        population.parents.push(key.to_owned());
-                    }
-                    None => {
-                        part.population = Some(crate::semantic_plan::evaluation::PartPopulation {
-                            included: keys[index].clone(),
-                            parents: vec![key.to_owned()],
-                            domain: Some(types[index].clone()),
-                            excluded: others.clone(),
-                        });
-                    }
-                }
-                scope.rows = self.in_part(scope.rows, Arc::new(part));
-                scopes.push(scope);
-            }
-        }
-        Ok(scopes)
-    }
-
-    /// The rows of a union whose members may share facts: its resolved
-    /// members (nested unions flattened, repeats dropped) as filters over the
-    /// populations they narrow. Members over one population are the facts
-    /// that pass either filter (all of them when one member is unfiltered).
-    fn overlapping_rows(
-        &mut self,
-        formula: &CellFormula,
-        key: &str,
-        members: &[Source],
-        conditions: &[CellId],
-    ) -> Result<Vec<Scope>> {
-        let resolved = crate::semantic_plan::values::resolve_source(
-            &Source::Union(members.to_vec()),
-            formula,
-            self.fetch(),
-        )?;
-        let members = match resolved {
-            Source::Union(parts) => parts,
-            single => vec![single],
-        };
-        let mut kept: Vec<(String, Source, Vec<crate::semantic_plan::Expr>)> = Vec::new();
-        // A filter of a union is the union of the filters of its members.
-        let mut narrowed = Vec::new();
-        for member in members {
-            match filter_chain(member) {
-                (Source::Union(inner), predicates) => {
-                    narrowed.extend(inner.into_iter().map(|member| (member, predicates.clone())))
-                }
-                single => narrowed.push(single),
-            }
-        }
-        for (base, predicates) in narrowed {
-            let base_key = self.population_key(&base, formula)?;
-            match kept.iter_mut().find(|(known, _, _)| *known == base_key) {
-                Some(known) => {
-                    known.2 = match (known.2.is_empty(), predicates.is_empty()) {
-                        (true, _) | (_, true) => Vec::new(),
-                        _ => vec![disjunction(
-                            conjunction(std::mem::take(&mut known.2)),
-                            conjunction(predicates),
-                        )],
-                    };
-                }
-                None => kept.push((base_key, base, predicates)),
-            }
-        }
-        // Members of disjoint bases are parts of the union. A member whose
-        // base lies inside an earlier member's base keeps only the facts the
-        // earlier member does not hold (where its predicates fail); one
-        // inside an unfiltered earlier member adds no facts.
-        let mut types = Vec::new();
-        for (_, base, _) in &kept {
-            let Some(domain) = nominal_of(base) else {
-                if kept.len() > 1 {
-                    return self.value_union_rows(formula, key, &kept, conditions);
-                }
-                types.push(None);
-                continue;
-            };
-            types.push(Some(domain.clone()));
-        }
-        // A member containing another comes first.
-        let mut order = (0..kept.len()).collect::<Vec<_>>();
-        let mut moved = true;
-        while moved {
-            moved = false;
-            for position in 0..order.len().saturating_sub(1) {
-                if let (Some(left), Some(right)) =
-                    (&types[order[position]], &types[order[position + 1]])
-                {
-                    if left.subtype(right)? && !right.subtype(left)? {
-                        order.swap(position, position + 1);
-                        moved = true;
-                    }
-                }
-            }
-        }
-        let kept = order
-            .iter()
-            .map(|index| kept[*index].clone())
-            .collect::<Vec<_>>();
-        let types = order
-            .iter()
-            .map(|index| types[*index].clone())
-            .collect::<Vec<_>>();
-        // Members of pairwise disjoint bases: the parts of a union.
-        let mut disjoint = true;
-        for (index, left) in types.iter().enumerate() {
-            for right in &types[index + 1..] {
-                disjoint &= match (left, right) {
-                    (Some(left), Some(right)) => left.disjoint(right)?,
-                    _ => false,
-                };
-            }
-        }
-        if disjoint && kept.len() > 1 {
-            let mut sources = Vec::new();
-            for (_, base, predicates) in &kept {
-                sources.push(match predicates.is_empty() {
-                    true => base.clone(),
-                    false => Source::Filter {
-                        input: Box::new(base.clone()),
-                        predicate: conjunction(predicates.clone()),
-                        proof: None,
-                    },
-                });
-            }
-            let source = Source::Union(sources);
-            let below = self.population_key(&source, formula)?;
-            let mut scopes = self.rows_of(formula, &source, conditions)?;
-            for scope in &mut scopes {
-                let binding = self
-                    .rows(scope.rows)
-                    .binding(&below)
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::CoreError::Internal("rows without their population".into())
-                    })?;
-                scope.rows = self.bind(scope.rows, key, binding);
-            }
-            return Ok(scopes);
-        }
-        // Members that overlap with neither containing the other are not
-        // parts: the rows are the distinct facts of all members.
-        for (index, own) in types.iter().enumerate() {
-            for other in &types[..index] {
-                if let (Some(own), Some(other)) = (own, other) {
-                    if !own.disjoint(other)? && !own.subtype(other)? {
-                        return self.value_union_rows(formula, key, &kept, conditions);
-                    }
-                }
-            }
-        }
-        let mut scopes = Vec::new();
-        for (index, (_, base, predicates)) in kept.iter().enumerate() {
-            let mut excluded = Vec::new();
-            let mut empty = false;
-            for (earlier, (_, _, earlier_predicates)) in kept[..index].iter().enumerate() {
-                let (Some(own), Some(other)) = (&types[index], &types[earlier]) else {
-                    continue;
-                };
-                if own.disjoint(other)? {
-                    continue;
-                }
-                match earlier_predicates.is_empty() {
-                    true => empty = true,
-                    false => excluded.push(conjunction(earlier_predicates.clone())),
-                }
-            }
-            if empty {
-                continue;
-            }
-            let source = match predicates.is_empty() {
-                true => base.clone(),
-                false => Source::Filter {
-                    input: Box::new(base.clone()),
-                    predicate: conjunction(predicates.clone()),
-                    proof: None,
-                },
-            };
-            let below = self.population_key(&source, formula)?;
-            for mut scope in self.rows_of(formula, &source, conditions)? {
-                for predicate in &excluded {
-                    let holds = self.expr(formula, predicate, scope.rows)?.sql;
-                    let holds = Sql::native(NativeOp::Coalesce, [holds, Sql::bool(false)]);
-                    scope.conditions.push(Sql::unary(
-                        crate::sql::relation::Unary::Not,
-                        holds,
-                        true,
-                    ));
-                }
-                let binding = self
-                    .rows(scope.rows)
-                    .binding(&below)
-                    .cloned()
-                    .ok_or_else(|| {
-                        crate::CoreError::Internal("rows without their population".into())
-                    })?;
-                scope.rows = self.bind(scope.rows, key, binding);
-                scopes.push(scope);
-            }
-        }
-        Ok(scopes)
-    }
-
-    /// The rows of a union whose members may share facts and are not parts
-    /// (computed populations, or sets that overlap with neither containing
-    /// the other): the distinct facts of all members, laid out alike, in one
-    /// CTE whose rows hold them as values.
+    /// Overlapping computed populations are deduplicated by typed identity
+    /// above UNION ALL. Each input is still the shared logical recipe.
     fn value_union_rows(
         &mut self,
         formula: &CellFormula,
         key: &str,
-        members: &[(String, Source, Vec<crate::semantic_plan::Expr>)],
+        members: &[ResolvedSource],
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
         let mut inputs = Vec::new();
-        for (_, base, predicates) in members {
-            let source = match predicates.is_empty() {
-                true => base.clone(),
-                false => Source::Filter {
-                    input: Box::new(base.clone()),
-                    predicate: conjunction(predicates.clone()),
-                    proof: None,
-                },
-            };
-            let below = self.population_key(&source, formula)?;
-            for scope in self.rows_of(formula, &source, conditions)? {
-                let fact = self.fact_of(&below, scope.rows)?;
+        let mut conditions = conditions.to_vec();
+        for recipe in members {
+            let population = Population { recipe, declared: None };
+            for scope in self.population_rows(formula, population, &mut conditions)? {
+                let fact = self.fact_of(recipe.address(), scope.rows)?;
                 inputs.push((scope, fact));
             }
         }
@@ -1067,19 +929,19 @@ impl Planner<'_> {
     /// each part its filters can keep.
     fn recovered_selects(
         &mut self,
-        formula: &CellFormula,
-        source: &Source,
+        source: &ResolvedSource,
         key: &str,
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
         let Some((_, recovery)) = self.attempt.recovery(key)? else {
-            let resolved =
-                crate::semantic_plan::values::resolve_source(source, formula, self.fetch())?;
             // A declared dimension without a selected implementation has no
             // rows to read: the model does not say where its facts are.
-            if let Source::Nominal { domain } = resolved {
-                let shown = crate::read_model::TypePresentation::active(&self.diagnostic_path)?
-                    .with_definitions(self.store, &domain)?;
+            if let Some(domain) = source.nominal_domain() {
+                let shown = crate::read_model::TypePresentation::current(
+                    self.store.names(),
+                    &self.diagnostic_path,
+                )?
+                .with_definitions(&domain)?;
                 let definition = shown
                     .definition
                     .and_then(|place| self.store.diagnostic_place(&place));
@@ -1090,7 +952,7 @@ impl Planner<'_> {
                 let population = format!("{}{place}", shown.name);
                 return Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(
-                        self.store,
+                        self.attempt.request.max_lag,
                         &format!("set {population}"),
                     ),
                     population: shown.name,
@@ -1113,7 +975,10 @@ impl Planner<'_> {
 
     /// The one row of the Unit population.
     fn unit(&mut self, key: String) -> Scope {
-        let row = Select::new(vec![Sql::bool(true).aliased("value")]);
+        // Keep the zero-field product through the column read. A Boolean
+        // placeholder would collapse Unit with true in a union of values.
+        let fact = Value::unit();
+        let row = Select::new(vec![fact.sql.clone().aliased("value")]);
         let relation = self.row_cte(CteRows::Unit, &row.query(), "unit");
         let alias = self.alias("q");
         let rows = Rows::new(
@@ -1122,8 +987,8 @@ impl Planner<'_> {
             vec![(
                 key,
                 Binding::Value {
-                    physical: PhysicalType::Bool,
-                    group: None,
+                    physical: fact.sql.physical(),
+                    group: Some(std::sync::Arc::new(fact)),
                 },
             )],
         );
@@ -1162,6 +1027,7 @@ impl Planner<'_> {
             };
             populations.push((cell, source));
         }
+        let partition = Partition::new(populations.iter().map(|(_, source)| source), false)?;
         let empty = selection.is_empty();
         let selected = if empty { vec![0] } else { selection };
         let Some(record) = self.record(key)? else {
@@ -1184,7 +1050,7 @@ impl Planner<'_> {
                 _ => None,
             };
             let mut scopes =
-                self.rows_with_conditions(&cell.formula, source, Some(&part_key), &mut Vec::new())?;
+                self.rows_with_conditions(&cell.formula, source, Some(part), &mut Vec::new())?;
             let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
                 return defect("a part of a recovered union of several selects");
             };
@@ -1218,19 +1084,13 @@ impl Planner<'_> {
             if !rows.fact_value.is_empty() {
                 rows.recovered_type = fact_type.clone();
             }
-            let excluded = populations
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .map(|(_, (_, source))| source.address().to_owned())
-                .collect();
             rows.part = Some(Arc::new(super::scope::Part {
                 facts: facts[index].iter().cloned().collect(),
                 population: Some(crate::semantic_plan::evaluation::PartPopulation {
                     included: part_key,
                     parents: vec![key.to_owned(), union_key.clone()],
                     domain: fact_type.clone(),
-                    excluded,
+                    excluded: vec![(partition.clone(), index)],
                 }),
             }));
             scope.rows = self.add_rows(rows);
@@ -1355,7 +1215,7 @@ impl Planner<'_> {
         let mut scopes = self.rows_with_conditions(
             &cell.formula,
             source,
-            Some(resolved.address()),
+            Some(&resolved),
             &mut Vec::new(),
         )?;
         let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
@@ -1447,10 +1307,10 @@ impl Planner<'_> {
             )
             .into());
         }
-        if self.untrusted.is_none() && !source.meets_lag(store.query_max_lag) {
+        if self.untrusted.is_none() && !source.meets_lag(self.attempt.request.max_lag) {
             return Err(super::Failure::NoStorage {
                 message: super::recoveries::storage_message(
-                    store,
+                    self.attempt.request.max_lag,
                     &format!("table {}", source.name),
                 ),
                 population: source.name,
@@ -1497,7 +1357,7 @@ impl Planner<'_> {
         let scan = source
             .storage
             .table()
-            .filter(|_| store.query_cost.is_some())
+            .filter(|_| self.attempt.request.statistics.is_some())
             .map(|(database, table)| (database.to_owned(), table.to_owned()));
         let (storage, key, scalar_key) = match source.storage {
             Storage::Table {
@@ -1530,7 +1390,7 @@ impl Planner<'_> {
         if let ReadStorage::Rows(rows) = &storage {
             // A catalog read is its rows and decoded columns. The nominal
             // population is still carried by the fact recovered from them.
-            let identity = crate::storage::canonical_key(&(rows, &members))?;
+            let identity = crate::canonical::key(&(rows, &members))?;
             if let Some(owner) = self.reads.catalogs.get(&identity) {
                 let relation = RelationRef::Cte(self.reads.reads[owner].name.clone());
                 self.reads.aliases.insert(binding.to_owned(), owner.clone());
@@ -1552,8 +1412,8 @@ impl Planner<'_> {
                     && read.scalar_key == scalar_key
                     && members.iter().all(|(name, column)| {
                         read.members.get(name).is_none_or(|known| {
-                            crate::storage::canonical_key(known).ok()
-                                == crate::storage::canonical_key(column).ok()
+                            crate::canonical::key(known).ok()
+                                == crate::canonical::key(column).ok()
                         })
                     });
                 if compatible {
@@ -2132,61 +1992,4 @@ fn boolean(
             right,
         },
     }))
-}
-
-/// All of the predicates.
-fn conjunction(predicates: Vec<crate::semantic_plan::Expr>) -> crate::semantic_plan::Expr {
-    let mut predicates = predicates.into_iter();
-    let first = predicates.next().expect("a predicate");
-    predicates.fold(first, |left, right| {
-        boolean(crate::formula::Operator::And, left, right)
-    })
-}
-
-/// Either predicate.
-fn disjunction(
-    left: crate::semantic_plan::Expr,
-    right: crate::semantic_plan::Expr,
-) -> crate::semantic_plan::Expr {
-    boolean(crate::formula::Operator::Or, left, right)
-}
-
-/// The declared set a resolved population filters, if any.
-fn nominal_of(source: &Source) -> Option<&crate::semantic_plan::Type> {
-    match source {
-        Source::Nominal { domain } => Some(domain),
-        Source::Filter { input, .. } => nominal_of(input),
-        _ => None,
-    }
-}
-
-/// A resolved population as the filters over the population they narrow:
-/// the predicates of every `Filter` above it, innermost first.
-fn filter_chain(source: Source) -> (Source, Vec<crate::semantic_plan::Expr>) {
-    let mut predicates = Vec::new();
-    let mut current = source;
-    while let Source::Filter {
-        input, predicate, ..
-    } = current
-    {
-        predicates.push(predicate);
-        current = *input;
-    }
-    predicates.reverse();
-    // The filters of the sides of a product filter its rows: each predicate
-    // reads the facts of its own side.
-    if let Source::Product { parts, roles } = current {
-        let mut local = Vec::new();
-        let parts = parts
-            .into_iter()
-            .map(|(part, count)| {
-                let (part, conditions) = filter_chain(part);
-                local.extend(conditions);
-                (part, count)
-            })
-            .collect();
-        local.extend(predicates);
-        return (Source::Product { parts, roles }, local);
-    }
-    (current, predicates)
 }

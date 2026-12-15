@@ -3,11 +3,6 @@
 use super::*;
 use crate::lua_boundary::DisplayScope;
 impl Graph {
-    fn file_scope_key(path: &str) -> crate::storage::CellNameKey {
-        crate::storage::CellNameKey::FileScope(crate::context::with(|c| {
-            c.store.canonical_file_path(path)
-        }))
-    }
     #[cfg(test)]
     fn display_scope(record: &Value) -> Result<DisplayScope> {
         record
@@ -27,24 +22,12 @@ impl Graph {
         if scope.namespace.is_some() {
             crate::storage::CellNameKey::QualifiedScope
         } else {
-            Self::file_scope_key(scope.path.as_deref().or(path).unwrap_or(""))
+            crate::context::with(|c| {
+                c.store
+                    .names()
+                    .file_scope_key(scope.path.as_deref().or(path).unwrap_or(""))
+            })
         }
-    }
-    pub(in crate::module_graph) fn existing_scope_at(
-        &self,
-        path: &str,
-    ) -> Result<Option<(CellId, crate::scope::FileScope)>> {
-        let key = Self::file_scope_key(path);
-        if let Some(binding) = crate::context::with(|c| c.store.cell_get_name(&key))? {
-            if let Some(formula) = crate::context::with(|c| c.store.formula(&binding.cell))? {
-                if let Some(scope) =
-                    crate::semantic_plan::evaluation::Evaluator::scope_context(&formula)
-                {
-                    return Ok(Some((binding.cell, scope)));
-                }
-            }
-        }
-        Ok(None)
     }
     pub(in crate::module_graph) fn file_scope_value_for(
         &self,
@@ -60,9 +43,11 @@ impl Graph {
                     views: input.views.clone().unwrap_or_default(),
                 }],
             }
-        } else if let Some(scope) =
-            self.existing_scope_at(input.path.as_deref().or(path).unwrap_or(""))?
-        {
+        } else if let Some(scope) = crate::context::with(|c| {
+            c.store
+                .names()
+                .existing_scope_at(input.path.as_deref().or(path).unwrap_or(""))
+        })? {
             return Ok(scope);
         } else {
             crate::scope::FileScope::default()
@@ -72,67 +57,6 @@ impl Graph {
             inputs: vec![],
         })?;
         Ok((cell, scope))
-    }
-    pub(in crate::module_graph) fn file_scope_names(
-        &self,
-        scope: &crate::scope::FileScope,
-    ) -> Result<(
-        std::collections::BTreeSet<(crate::storage::CellNameKey, String)>,
-        std::collections::BTreeSet<crate::storage::CellNameKey>,
-    )> {
-        self.scope_inventory(scope, false)
-    }
-    pub(in crate::module_graph) fn object_scope_names(
-        &self,
-        scope: &crate::scope::FileScope,
-    ) -> Result<(
-        std::collections::BTreeSet<(crate::storage::CellNameKey, String)>,
-        std::collections::BTreeSet<crate::storage::CellNameKey>,
-    )> {
-        self.scope_inventory(scope, true)
-    }
-    // Object/type presentation uses original export names. It does not alter
-    // metric selection or infer a value family from an optional key domain.
-    fn scope_inventory(
-        &self,
-        scope: &crate::scope::FileScope,
-        objects: bool,
-    ) -> Result<(
-        std::collections::BTreeSet<(crate::storage::CellNameKey, String)>,
-        std::collections::BTreeSet<crate::storage::CellNameKey>,
-    )> {
-        let mut scope = scope.clone();
-        if objects {
-            for import in &mut scope.imports {
-                import.views.clear();
-            }
-        }
-        crate::scope::visible_names(&scope, None, |namespace, _| {
-            let mut members = Vec::new();
-            let mut includes = Vec::new();
-            let range = crate::storage::CellNameKey::NamespaceMembers {
-                namespace: namespace.clone(),
-            };
-            for crate::semantic_plan::evaluation::NameBinding { key, cell, .. } in
-                crate::context::with(|c| c.store.cell_selector_bindings(&range))?
-            {
-                if matches!(key, crate::storage::CellNameKey::Include { .. }) {
-                    if let crate::semantic_plan::values::Value::Scope(scope) =
-                        crate::context::with(|c| c.store.require_result(&cell))?.value
-                    {
-                        includes.extend(scope.imports);
-                    }
-                } else if key.member().is_some() && (!objects || key.domain().is_none()) {
-                    members.push(key);
-                }
-            }
-            if objects {
-                for import in &mut includes {
-                    import.views.clear();
-                }
-            }
-            Ok((members, includes))
-        })
     }
     #[cfg(test)]
     pub(in crate::module_graph) fn lookup_decision(
@@ -157,7 +81,10 @@ impl Graph {
         path: Option<&str>,
         receiver: &CellId,
         interface: bool,
-    ) -> Result<(crate::semantic_plan::evaluation::Selection, crate::scope::FileScope)> {
+    ) -> Result<(
+        crate::semantic_plan::evaluation::Selection,
+        crate::scope::FileScope,
+    )> {
         let (scope, file_scope) = self.file_scope_value_for(context, path)?;
         let scope_key = Self::selection_scope_key_for(context, path);
         let formula = CellFormula {
@@ -182,7 +109,7 @@ impl Graph {
                 crate::storage::CellInput::Name(scope_key),
             ],
         };
-        let decision = cell_evaluator()?.select_declaration(&formula)?;
+        let decision = select_declaration(&formula)?;
         Ok((decision, file_scope))
     }
 }

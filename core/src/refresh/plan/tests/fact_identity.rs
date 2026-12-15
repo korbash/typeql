@@ -65,7 +65,7 @@ fn filtered_keys(condition: Option<i64>, selected: &str) -> Result<(Definition, 
             records.splice(at..at, added);
         },
     )?;
-    m.with_reader(|store, _| {
+    m.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         Ok((
             tables.target("orders.events")?.resolve(store)?.definition,
@@ -213,7 +213,7 @@ fn conditional_columns_keep_their_carrier_when_a_read_is_narrowed() -> Result<()
                 records.splice(at..at, fields);
             },
         )?;
-        model.with_reader(|store, _| {
+        model.with_reader(|store| {
             let tables = Tables::load(store, "orders.events")?;
             let table = tables.target("orders.events")?;
             let target = table.resolve(store)?;
@@ -333,7 +333,7 @@ fn repeated_equations_must_agree_even_before_delta_folding() -> Result<()> {
             ]);
         },
     )?;
-    m.with_reader(|store, _| {
+    m.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         let table = tables.target("orders.events")?;
         let target = table.resolve(store)?;
@@ -387,7 +387,7 @@ fn reset_compares_preserved_slots_but_writes_a_fresh_snapshot() -> Result<()> {
             .unwrap()
             .push(json!({"name":"TAX","value":{"reference":"@typeql:tax"}}));
     })?;
-    m.with_reader(|store, _| {
+    m.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         let table = tables.target("orders.events")?;
         let target = table.resolve(store)?;
@@ -491,7 +491,7 @@ fn reset_compares_preserved_slots_but_writes_a_fresh_snapshot() -> Result<()> {
 
 #[test]
 fn staged_rows_and_state_use_the_same_unmasked_fact_predicate() -> Result<()> {
-    conditional_model()?.with_reader(|store, _| {
+    conditional_model()?.with_reader(|store| {
         let tables = Tables::load(store, "orders.events")?;
         let table = tables.target("orders.events")?;
         let target = table.resolve(store)?;

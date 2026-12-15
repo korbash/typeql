@@ -6,6 +6,15 @@ use std::{
 };
 use syn::visit::{self, Visit};
 
+#[path = "layers/query_context.rs"]
+mod query_context;
+
+#[path = "layers/physical_contracts.rs"]
+mod physical_contracts;
+
+#[path = "layers/encoding.rs"]
+mod encoding;
+
 fn production(attrs: &[syn::Attribute]) -> bool {
     !attrs.iter().any(|a| {
         a.path().is_ident("test")
@@ -131,6 +140,40 @@ fn translation(module: &str) -> bool {
 }
 
 fn forbidden(module: &str, dependency: &str) -> bool {
+    if under_any(
+        module,
+        &[
+            "read_model",
+            "dimension_display",
+            "storage",
+            "semantic_plan::evaluation",
+            "data_tests",
+            "refresh::plan",
+            "sql::planner",
+            "sql::data_tests",
+            "sql::refresh_impact",
+        ],
+    ) && under_any(
+        dependency,
+        &[
+            "Engine",
+            "context",
+            "storage::CURRENT_CELLS",
+            "module_graph::Graph",
+            "module_graph::cell_evaluator",
+        ],
+    ) {
+        return true;
+    }
+    if within(module, "sql::relation::cost") && within(dependency, "storage::Store") {
+        return true;
+    }
+    if physical_contracts::forbidden(module, dependency) {
+        return true;
+    }
+    if encoding::forbidden(module, dependency) {
+        return true;
+    }
     if under_any(module, &["model", "formula"])
         && under_any(
             dependency,
@@ -179,9 +222,9 @@ fn forbidden(module: &str, dependency: &str) -> bool {
             ) && under_any(dependency, &["invertibility", "storage::bindings"]));
     }
     if catalog(module) {
-        // Store retains the cache of finished plans, never an attempt's decisions.
-        return (within(dependency, "sql::planner")
-            && !(module == "storage" && dependency == "sql::planner::Plans"))
+        // The engine owns reusable plans. Storage only records the catalog reads.
+        return within(dependency, "sql::planner")
+            || (within(module, "storage") && within(dependency, "statistics"))
             || under_any(
                 dependency,
                 &["statistics::search", "interrupt::choice_mode"],
@@ -262,6 +305,11 @@ impl Layers {
             self.check(&path);
             if alias.is_none() {
                 let module = resolve(&self.module, &path, &self.aliases);
+                for variant in physical_contracts::variants(&module) {
+                    self.aliases
+                        .entry(format!("{}::{variant}", self.module))
+                        .or_insert_with(|| format!("{module}::{variant}"));
+                }
                 let visible = self
                     .aliases
                     .iter()
@@ -367,6 +415,19 @@ impl<'ast> Visit<'ast> for Layers {
         self.aliases = original;
     }
 
+    // A unit variant in a match arm can be parsed as a bare identifier.
+    fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
+        let local = format!("{}::{}", self.module, pattern.ident);
+        if self
+            .aliases
+            .get(&local)
+            .is_some_and(|path| physical_contracts::contract_variant(path))
+        {
+            self.check(&[pattern.ident.to_string()]);
+        }
+        visit::visit_pat_ident(self, pattern);
+    }
+
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.check(
             &path
@@ -450,6 +511,22 @@ fn layer_check_handles_grouping_aliases_relative_imports_and_test_scopes() {
             .map(|path| format!("model -> {path}"))
             .into()
     );
+}
+
+#[test]
+fn snapshot_reads_cannot_enter_a_builder_session() {
+    for (module, source) in [
+        ("read_model::accesses", "fn read(_: &crate::Engine) {}"),
+        ("dimension_display", "use crate::context::CoreContext;"),
+        ("storage::name_reader", "use crate::module_graph::Graph;"),
+        ("storage::cells", "fn fetch() { crate::context::with(|c| c.store.fetch()); }"),
+        ("semantic_plan::evaluation::name_cycles", "fn epoch() { crate::context::current(); }"),
+        ("sql::planner::rows", "fn eval() { crate::module_graph::cell_evaluator(); }"),
+        ("sql::data_tests", "use crate::storage::CURRENT_CELLS;"),
+        ("refresh::plan", "use crate::context as session;"),
+    ] {
+        assert!(!violations(module, source).is_empty(), "{module}: {source}");
+    }
 }
 
 #[test]
@@ -579,7 +656,7 @@ fn aliases_follow_module_and_block_scope_even_when_the_import_itself_is_legal() 
 fn adapters_keep_their_own_dependencies() {
     for (module, source) in [
         (
-            "semantic_plan::evaluation::implementation",
+            "cell_evaluation::contracts",
             "use crate::storage::bindings::infer_row_key;",
         ),
         (
@@ -589,14 +666,6 @@ fn adapters_keep_their_own_dependencies() {
         (
             "semantic_plan::evaluation::case",
             "use crate::semantic_plan::subject::Term;",
-        ),
-        (
-            "storage",
-            "struct Store { plans: crate::sql::planner::Plans }",
-        ),
-        (
-            "storage::cells::manifest",
-            "use crate::statistics::Observation;",
         ),
         (
             "module_graph::bindings",
@@ -652,6 +721,14 @@ fn adapters_keep_their_own_dependencies() {
 fn lower_layers_do_not_import_request_routers_or_ui() {
     let mut violations = BTreeSet::new();
     for root in [
+        "canonical",
+        "contract_fingerprint",
+        "read_model",
+        "dimension_display",
+        "refresh::plan",
+        "sql::data_tests",
+        "sql::refresh_impact",
+        "data_tests",
         "model",
         "formula",
         "sets",
@@ -660,12 +737,14 @@ fn lower_layers_do_not_import_request_routers_or_ui() {
         "operations",
         "dimensions",
         "semantic_plan",
+        "cell_evaluation",
         "storage",
         "module_graph::bindings",
         "module_graph::automatic",
         "module_graph::derivation",
         "recoverability",
         "sql::planner",
+        "sql::relation::cost",
     ] {
         let mut layers = Layers {
             module: root.into(),

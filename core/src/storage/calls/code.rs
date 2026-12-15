@@ -29,7 +29,17 @@ fn argument(
         {
             CanonicalArgument::Literal(value)
         }
-        MemoValue::Symbolic { input, view, .. } => CanonicalArgument::Symbol(resolve(input)?, view),
+        MemoValue::Symbolic { input, view, .. } => {
+            let input = resolve(input)?;
+            // A direct :declare result is consumed as its declaration cell.
+            // Its public key omits the type and condition, and the domain can
+            // move in a name wave without rerunning the caller. Ordinary
+            // member reads have their own expression cell and remain eligible.
+            if matches!(input, CellInput::Name(CellNameKey::Metric { .. })) {
+                return Err(unavailable("metric declaration argument"));
+            }
+            CanonicalArgument::Symbol(input, view)
+        }
         MemoValue::Namespace(view) => CanonicalArgument::Namespace(view),
         // A structural key cannot replay mutation or return the original table.
         MemoValue::List(_) | MemoValue::Map(_) => {
@@ -62,7 +72,7 @@ pub(super) fn signature(
         .as_ref()
         .map(|project| project.sdk_semantics_hash.clone())
         .unwrap_or_default();
-    let bytes = canonical_key(&(
+    let bytes = crate::canonical::key(&(
         SEMANTICS_VERSION,
         "exact-argument-slots-v1",
         // The actual declaring module is an implicit canonical argument.

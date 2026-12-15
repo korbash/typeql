@@ -13,7 +13,9 @@ pub(super) type Output = MemoValue<CellNameKey>;
 struct Capture<'a> {
     db: &'a Store,
     call: String,
-    anonymous: BTreeMap<CellId, CellNameKey>,
+    // The same formula may be returned by two distinct source reads. Only
+    // the cache roots need to distinguish their diagnostic locations.
+    anonymous: BTreeMap<(CellId, Option<DeclarationLocation>), CellNameKey>,
     roots: Vec<(CellNameKey, CellId, Option<DeclarationLocation>)>,
 }
 impl Capture<'_> {
@@ -27,10 +29,11 @@ impl Capture<'_> {
             CellInput::Name(key) => Ok(key),
             CellInput::Cell(cell) => {
                 self.db.require_result(&cell)?;
-                if let Some(key) = self.anonymous.get(&cell) {
+                let identity = (cell, construction.clone());
+                if let Some(key) = self.anonymous.get(&identity) {
                     return Ok(key.clone());
                 }
-                let name = canonical_key(&path)?
+                let name = crate::canonical::key(&path)?
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>();
@@ -38,7 +41,7 @@ impl Capture<'_> {
                     call: self.call.clone(),
                     name,
                 });
-                self.anonymous.insert(cell.clone(), key.clone());
+                self.anonymous.insert(identity, key.clone());
                 self.roots.push((key.clone(), cell, construction));
                 Ok(key)
             }
@@ -234,8 +237,8 @@ mod tests {
         assert!(matches!(&outputs[1],Output::Alias(path)if path==&vec![Key::Return(0)]));
         let restored: Vec<Output> = decode(&encode(&outputs).unwrap()).unwrap();
         assert_eq!(
-            canonical_key(&outputs).unwrap(),
-            canonical_key(&restored).unwrap()
+            crate::canonical::key(&outputs).unwrap(),
+            crate::canonical::key(&restored).unwrap()
         );
         assert!(cache_names(&outputs).is_empty());
     }
@@ -373,14 +376,14 @@ pub(super) fn project(
     db: &Store,
     output: &Output,
 ) -> Result<MemoValue<CellInput>> {
-    fn reference(db: &Store, key: &CellNameKey) -> Result<CellInput> {
+    fn reference(db: &Store, key: &CellNameKey) -> Result<(CellInput, Option<DeclarationLocation>)> {
         if key.call_output() {
             let binding = db
                 .cell_get_name(&key)?
                 .ok_or("memo output name is absent")?;
-            return Ok(CellInput::Cell(binding.cell));
+            return Ok((CellInput::Cell(binding.cell), binding.metadata.construction().cloned()));
         }
-        Ok(CellInput::Name(key.clone()))
+        Ok((CellInput::Name(key.clone()), None))
     }
 
     Ok(match output {
@@ -389,11 +392,17 @@ pub(super) fn project(
             shape,
             view,
             ..
-        } => MemoValue::Symbolic {
-            input: reference(db, key)?,
-            shape: *shape,
-            view: view.clone(),
-            construction: None,
+        } => {
+            let (input, construction) = reference(db, key)?;
+            MemoValue::Symbolic {
+                input,
+                shape: *shape,
+                view: view.clone(),
+                construction: match shape {
+                    crate::lua_boundary::LogicalShape::Metric => construction,
+                    crate::lua_boundary::LogicalShape::Dimension => None,
+                },
+            }
         },
         Output::Argument(slot) => MemoValue::Argument(*slot),
         Output::Namespace(view) => MemoValue::Namespace(view.clone()),
@@ -403,7 +412,7 @@ pub(super) fn project(
             unit,
             annotated,
         } => MemoValue::Fact {
-            dtype: reference(db, dtype)?,
+            dtype: reference(db, dtype)?.0,
             literal: literal.clone(),
             unit: *unit,
             annotated: *annotated,

@@ -60,7 +60,7 @@ for accessor in cell_formula cell_result cell_result_required formula result req
       internal="\\b(store|self|physical)\\s*\\.\\K${accessor}(?=\\()"
       ;;
     cell|read)
-      pattern="\\b(store|fetch|read_fetch|source_fetch|reader|cells|CURRENT_CELLS)\\s*\\.\\K${accessor}(?=\\()"
+      pattern="\\b(store|fetch|read_fetch|source_fetch|reader|cells)\\s*\\.\\K${accessor}(?=\\()"
       internal=$pattern
       if [[ $accessor == cell ]]; then
         internal="\\b(store|self|fetch|reader|cells)\\s*\\.\\Kcell(?=\\()"

@@ -105,10 +105,10 @@ end,'materialized_as')
 function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end
-local publish=require('typeql.native').file_access(function(path,receiver,name,value)
+local publish=require('typeql.native').file_access(function(path,receiver,name,value,site)
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   local q=qualified[receiver];local domain=q and q.receiver or receiver
-  return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil)
+  return require('typeql.runtime.declarations').publish_metric(domain,name,value,q and q.namespace,path,q~=nil,site)
 end,'publishing a metric')
 
 ---@class TypeQLDeclareOptions
@@ -139,7 +139,20 @@ function methods.with_namespace(receiver,site,dimension,namespace)
   qualified[q]={receiver=receiver,namespace=namespace}
   return q
 end
-function M.publish(receiver,name,value) return publish(receiver,name,value) end
+-- Receiver revisions (including fields prepared on a local image) are
+-- invocation-local. A qualified view must follow its copied receiver.
+function M.detached_dimension(value,clone)
+  local view=qualified[value]
+  if view then return methods.with_namespace(clone(view.receiver),nil,true,clone(view.namespace)) end
+  local declarations=require('typeql.runtime.declarations')
+  local nominal=declarations.detached_nominal(value,clone)
+  if nominal then return nominal end
+  local result=sets.detached(value)
+  ds[result]=ds[value]
+  declarations.copy_capture(value,result)
+  return result
+end
+function M.publish(receiver,name,value,site) return publish(receiver,name,value,site) end
 function M.member(receiver,key)
   local namespace=M.qualified_namespace(receiver)
   local scope=namespace and require('typeql.namespaces').state(namespace)

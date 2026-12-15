@@ -26,6 +26,8 @@ pub(crate) enum Lookup {
     DiscriminatedInverse { selected: CellId },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+// Storage identifies the flattened expression map by these two wire names.
+#[serde(rename = "Expr")]
 pub(crate) enum Expr {
     Input(CellId),
     Apply {
@@ -37,7 +39,8 @@ pub(crate) enum Expr {
         receiver: CellId,
         lookup: Lookup,
     },
-    Node(Box<Expression<Expr, Source, Source>>),
+    #[serde(rename = "Node")]
+    Node(#[serde(deserialize_with = "crate::formula::fields::node")] Box<Expression<Expr, Source, Source>>),
     /// Unresolved physical alternatives, with no preferred input.
     ImplementationChoice(Vec<CellId>),
 }

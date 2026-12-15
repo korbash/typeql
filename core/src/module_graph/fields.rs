@@ -210,6 +210,7 @@ impl Graph {
             name,
             domain,
             location,
+            anchor,
             access_path,
             qualified,
         } = declaration;
@@ -280,11 +281,14 @@ impl Graph {
                         reference: reference.clone(),
                         exported_at: None,
                         publication: Publication {
+                            anchor: anchor.into(),
                             definition: location.clone(),
                             doc: match explicit_doc {
                                 Some(text) => PublicationDoc::Explicit(text),
                                 None => {
-                                    PublicationDoc::source(c.store.source_documentation(&location)?)
+                                    PublicationDoc::source(
+                                        c.store.source_documentation(&location, anchor)?,
+                                    )
                                 }
                             },
                         },

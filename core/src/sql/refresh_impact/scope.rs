@@ -482,7 +482,7 @@ fn shared_reference_edges_are_relative_to_the_receiving_fact() -> Result<()> {
     use crate::semantic_plan::identity::MetricDeclKey;
     refresh_reads::tests::model(|store, root, fields| {
         let mut local = LocalCells::new();
-        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
         let mut add = |formula| -> Result<CellId> {
             let (id, cell) = store.temporary_cell(&mut evaluator, &mut local, formula)?;
             assert!(

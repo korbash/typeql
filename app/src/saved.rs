@@ -363,6 +363,7 @@ impl From<&Explorer> for EditorExplorer {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditorProbe {
     pub(crate) expression: String,
+    pub(crate) access: Option<typeql_core::read_model::SourceAccess>,
     pub(crate) declaration: Option<ExportSite>,
     pub(crate) reference: Option<Reference>,
 }
@@ -415,6 +416,9 @@ impl EditorRead {
             };
             EditorProbe {
                 expression: expression.into(),
+                access: syntax::access_offset(source, syntax)
+                    .or_else(|| declaration.as_ref().map(|_| syntax.identifier_offset))
+                    .and_then(|offset| typeql_core::read_model::SourceAccess::at(source, offset)),
                 declaration,
                 reference,
             }
@@ -442,12 +446,18 @@ impl EditorRead {
         source: &str,
         explorer: Option<&Explorer>,
     ) -> Self {
+        let reference =
+            syntax::saved_namespace_reference(source, syntax.receiver_end, &syntax.receiver);
+        // Keep qualified views on their own selection path.
+        let access = match &reference {
+            Some(Reference::LocalDimension { .. }) => syntax.read_offset.and_then(|offset| {
+                typeql_core::read_model::SourceAccess::receiver_at(source, offset)
+            }),
+            _ => None,
+        };
         let probe = Some(EditorProbe {
-            reference: syntax::saved_namespace_reference(
-                source,
-                syntax.receiver_end,
-                &syntax.receiver,
-            ),
+            access,
+            reference,
             expression: syntax.receiver,
             declaration: None,
         });

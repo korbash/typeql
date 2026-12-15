@@ -3,6 +3,7 @@ use super::*;
 use crate::formula::ExpressionKind;
 
 mod facts;
+mod transport;
 
 /// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`
 /// with `columns`, as Lua sends the publication of a local table.
@@ -31,6 +32,22 @@ fn row_fixture(mut records: Vec<Value>) -> Value {
         json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}),
     );
     super::identity_tests::proven_fixture(json!({ "records": records }))
+}
+
+#[test]
+fn transport_references_end_with_the_command() -> Result<()> {
+    use crate::{Engine, Transaction};
+    for finish in [Transaction::Commit, Transaction::Abort] {
+        let mut engine = Engine::memory()?;
+        engine.command(Transaction::Begin)?;
+        engine.saved_names_begin("model")?;
+        append_fixture(&engine, row_fixture(Vec::new()))?;
+        assert!(engine.transport_reference_count() > 0);
+        engine.saved_names_finish()?;
+        engine.command(finish)?;
+        assert_eq!(engine.transport_reference_count(), 0);
+    }
+    Ok(())
 }
 
 #[test]
@@ -72,8 +89,7 @@ fn published_changes_are_canonical_and_survive_the_physical_codec() -> Result<()
         let store = &crate::context::current().store;
         let tables = store.published_bindings(BindingKind::Table)?;
         assert_eq!(tables.len(), 1);
-        let bytes = crate::storage::canonical_key(&tables[0].1)?;
-        let physical: PhysicalBinding = rmp_serde::from_slice(&bytes).unwrap();
+        let physical: PhysicalBinding = crate::storage::test_support::roundtrip(&tables[0].1)?;
         let Contract::Representation(table) = physical.contract else { panic!("table expected") };
         assert_eq!(table.fill, Fill::Changes(Changes {
             input: Address {database:"raw".into(), table:"Deals".into()},
@@ -418,7 +434,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     owner.command(crate::Transaction::Commit).unwrap();
 
     let published = owner.published().unwrap();
-    let store = crate::storage::Store::reader(&published).unwrap();
+    let store = published.reader().unwrap();
     let before = store.stats();
     let selector = crate::read_model::InspectSelector::Name {
         namespace: "fixture".into(),
@@ -529,9 +545,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
         .unwrap();
     assert_eq!(snapshot(&engine), original);
     engine.command(crate::Transaction::Commit).unwrap();
-    let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
-        engine.0.store.clone(),
-    )));
+    let reader = crate::Engine::for_store(engine.0.store.clone());
     assert_eq!(snapshot(&reader), original);
 }
 
@@ -733,7 +747,7 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
         })
         .unwrap();
     engine.command(crate::Transaction::Commit).unwrap();
-    let store = crate::storage::Store::reader(&engine.published().unwrap()).unwrap();
+    let store = engine.published().unwrap().reader().unwrap();
     for (name, cell) in entries {
         assert_eq!(
             store.cell_name("fixtures", name).unwrap().unwrap().cell,

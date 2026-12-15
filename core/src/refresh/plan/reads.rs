@@ -13,15 +13,21 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{Action, Address, Discovery, RefreshPlan};
 
-fn reads_for(target: &Target, dialect: Dialect) -> RefreshReads {
-    RefreshReads::new(address(&target.definition.address), dialect)
-}
-
 fn exclude(reads: &mut RefreshReads, scan: String) {
     reads.dependencies.insert(scan, vec![reads.target.clone()]);
 }
 
 impl Planner<'_> {
+    /// Apply the requested target's lag to every upstream leg, including
+    /// independence proofs of intermediate targets and pinned replays.
+    fn reads_for(&self, target: &Target, dialect: Dialect) -> RefreshReads {
+        let mut reads = RefreshReads::new(address(&target.definition.address), dialect);
+        if matches!(self.table.representation.fill, Fill::Refresh(_)) {
+            reads.max_lag = self.table.representation.max_lag;
+        }
+        reads
+    }
+
     fn scans(&self, target: &Target, reads: &RefreshReads) -> Result<Vec<String>> {
         refresh_reads::sources(
             self.store,
@@ -34,7 +40,7 @@ impl Planner<'_> {
 
     pub(super) fn sources(&self, dialect: &str) -> Result<Inputs> {
         let sql_dialect = Dialect::try_from(dialect)?;
-        let mut reads = reads_for(&self.target, sql_dialect);
+        let mut reads = self.reads_for(&self.target, sql_dialect);
         if self.base_only {
             for table in self.tables.derived() {
                 exclude(&mut reads, address(&table.address));
@@ -131,7 +137,7 @@ impl Planner<'_> {
                 continue;
             }
             let target = table.resolve(self.store)?;
-            let mut reads = reads_for(&target, dialect);
+            let mut reads = self.reads_for(&target, dialect);
             for ancestor in &path {
                 exclude(&mut reads, ancestor.clone());
             }
@@ -152,7 +158,7 @@ impl Planner<'_> {
         use typeql_protocol::refresh::Stage;
 
         let dialect = Dialect::try_from(plan.request.dialect.as_str())?;
-        let mut new = reads_for(&self.target, dialect);
+        let mut new = self.reads_for(&self.target, dialect);
         new.bound_catalogs = Some(plan.definition.catalogs.keys().cloned().collect());
         let mut old = new.clone();
         let mut changed_keys = BTreeMap::new();

@@ -248,8 +248,8 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         let direct =
             kernel::apply_many(receiver, vec![(target_key, None)], false, &e.builtins).unwrap();
         assert_eq!(
-            crate::storage::canonical_key(&direct.expression).unwrap(),
-            crate::storage::canonical_key(&p.expression).unwrap()
+            crate::canonical::key(&direct.expression).unwrap(),
+            crate::canonical::key(&p.expression).unwrap()
         );
         let changed = check(&other_value, &target_cell);
         let changed_result = evaluate(&mut e, &changed, &cells);

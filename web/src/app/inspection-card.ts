@@ -1,7 +1,8 @@
-import { navigationAddress } from '../../shared/address';
+import { navigationAddress, objectAddress } from '../../shared/address';
+import type { ViewOptions } from '../../shared/explorer';
 import { namespaceHint } from './namespace-resolution';
 import { Component, input, output } from '@angular/core';
-import { JsonPipe, NgTemplateOutlet } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
 import type { Inspection, InspectionLink, RelatedModel } from '../../shared/inspection';
 import { SemanticExplorer } from './semantic-explorer';
 import { TypeExpression } from './type-expression';
@@ -9,8 +10,13 @@ import { TypeReference } from './type-reference';
 import { LuaCode } from './lua-code';
 import { LiteralVariants, variantsOf } from './literal-variants';
 
+export function inspectionSource(document: Inspection, view: ViewOptions['formulaView']) {
+  if (document.saved) return view === 'source' ? document.sourceCode : undefined;
+  return document.usageCode || document.sourceCode;
+}
+
 @Component({
-  selector: 'model-inspection', standalone: true, imports: [JsonPipe, NgTemplateOutlet, SemanticExplorer, TypeExpression, TypeReference, LuaCode, LiteralVariants],
+  selector: 'model-inspection', standalone: true, imports: [NgTemplateOutlet, SemanticExplorer, TypeExpression, TypeReference, LuaCode, LiteralVariants],
   template: `
     <section class="inspection-card" aria-label="Описание dimension или метрики">
       <header class="inspection-header">
@@ -32,7 +38,6 @@ import { LiteralVariants, variantsOf } from './literal-variants';
       @if (parentUrl()) { <a class="inspection-parent" [href]="parentUrl()" (click)="follow($event, parentUrl())">↑ {{ parentName() }}</a> }
       <ng-content />
       @if (document().saved) { <p>Логическое объявление. SQL и данные пока недоступны.</p> }
-      @if (document().cellFormula; as formula) { <details><summary>Формула ячейки</summary><pre>{{ formula | json }}</pre></details> }
       @if (literalVariants().length) { <literal-variants [document]="document()" /> }
       @if (!relationshipsPending() && hasRelated()) {
         <section class="related-models" aria-label="Связанные dimensions и метрики">
@@ -71,11 +76,37 @@ import { LiteralVariants, variantsOf } from './literal-variants';
       }
       <div class="inspection-workspace">
       <div class="inspection-main">
-      @if (mainCode(); as code) {
+      @let expression = document().formula;
+      @let snippet = codeSource();
+      @if (document().saved || expression?.code || snippet?.code) {
         <section class="computation-code" aria-label="Вычисление данных">
-          <div class="code-heading"><h2>{{ document().usageCode ? 'В месте использования' : document().kind === 'metric' && document().formula ? 'Выражение' : 'Объявление' }}</h2><span>Lua</span></div>
-          <lua-code [code]="code" [source]="codeSource()" />
-          @if (codeSource(); as source) { <div class="code-location">{{ source.path }}:{{ source.focusLine }}</div> }
+          <div class="code-heading">
+            @if (document().saved) {
+              <h2>Формула</h2>
+              <div class="view-tabs" role="group" aria-label="Представление формулы">
+                @for (view of formulaViews; track view.key) {
+                  <button type="button" [class.selected]="formulaView() === view.key" [attr.aria-pressed]="formulaView() === view.key"
+                    (click)="showFormula(view.key)">{{ view.title }}</button>
+                }
+              </div>
+            } @else {
+              <h2>{{ document().usageCode ? 'В месте использования' : expression ? 'Выражение' : 'Объявление' }}</h2>
+            }
+            <span>{{ snippet || formulaView() === 'source' ? 'Lua' : expression?.language }}</span>
+          </div>
+          @if (snippet?.code) {
+            <lua-code [code]="snippet.code" [source]="snippet" />
+          } @else if (formulaView() === 'source') {
+            <p class="formula-note" role="status">Исходный код недоступен.</p>
+          } @else if (expression?.code) {
+            <pre class="lua-source formula-source" tabindex="0" aria-label="Формула TypeQL"><code>{{ expression.code }}</code></pre>
+            @if (expression.truncated) {
+              <p class="formula-note" role="status">Формула показана частично.</p>
+            }
+            <ng-container *ngTemplateOutlet="dependencies; context: { $implicit: expression.dependencies }" />
+          } @else {
+            <p class="formula-note" role="status">Формула недоступна.</p>
+          }
         </section>
       }
       @if (!relationshipsPending() && document().metrics.length) {
@@ -84,11 +115,15 @@ import { LiteralVariants, variantsOf } from './literal-variants';
           @for (entry of document().metrics; track $index) {
             <div class="metric-entry">
               <div class="metric-entry-heading">
-                <a class="metric-name" [title]="namespaceHint(entry)" [href]="metricUrl(entry)" (click)="follow($event, metricUrl(entry))">{{ entry.displayName || entry.name }}</a>
+                @if (metricUrl(entry); as href) {
+                  <a class="metric-name" [title]="namespaceHint(entry)" [href]="href" (click)="follow($event, href)">{{ entry.displayName || entry.name }}</a>
+                } @else {
+                  <span class="metric-name" [title]="namespaceHint(entry)">{{ entry.displayName || entry.name }}</span>
+                }
                 <span class="metric-type"><ng-container *ngTemplateOutlet="typeLinks; context: { $implicit: entry }" /></span>
                 <span class="metric-description">{{ entry.description }} @if (entry.origin) { <small>{{ entry.applicability }} · {{ entry.origin }} @if (entry.projection?.length) { · .{{ entry.projection.join(".") }} }</small> } @if (entry.error) { <small role="alert">{{ entry.error }}</small> }</span>
               </div>
-              <ng-container *ngTemplateOutlet="formula; context: { $implicit: entry }" />
+              @if (!document().saved) { <ng-container *ngTemplateOutlet="formula; context: { $implicit: entry }" /> }
             </div>
           }
         </div>
@@ -119,6 +154,17 @@ import { LiteralVariants, variantsOf } from './literal-variants';
     <ng-template #typeLinks let-entry>
       <type-expression [links]="entry.types" [objectUrl]="objectUrl()" (navigate)="navigate.emit($event)" />
     </ng-template>
+    <ng-template #dependencies let-links>
+      @if (links.length) {
+        <div class="metric-dependencies"><span>Зависит от</span>
+          @for (dependency of links; track $index) {
+            @if (dependency.saved || !document().saved && dependency.path) {
+              <a [href]="url(dependency)" (click)="follow($event, url(dependency))">{{ dependency.displayName || dependency.name }}</a>
+            } @else { <span>{{ dependency.displayName || dependency.name }}</span> }
+          }
+        </div>
+      }
+    </ng-template>
     <ng-template #formula let-entry>
       @if (entry.formula?.code) {
         <details class="metric-code">
@@ -130,14 +176,7 @@ import { LiteralVariants, variantsOf } from './literal-variants';
               <span class="formula-label">Выражение TypeQL</span>
               <lua-code [code]="entry.formula.code" />
             }
-            @if (entry.formula.dependencies.length) {
-              <div class="metric-dependencies"><span>Зависит от</span>
-                @for (dependency of entry.formula.dependencies; track $index) {
-                  @if (dependency.path) { <a [href]="url(dependency)" (click)="follow($event, url(dependency))">{{ dependency.name }}</a> }
-                  @else { <span>{{ dependency.name }}</span> }
-                }
-              </div>
-            }
+            <ng-container *ngTemplateOutlet="dependencies; context: { $implicit: entry.formula.dependencies }" />
             @if (!entry.sourceCode && entry.definition; as definition) {
               <div class="source-location">{{ definition.path.replace('./', '') }}:{{ definition.line }}</div>
             }
@@ -199,18 +238,32 @@ export class InspectionCard {
     return d.types;
   }
   literalVariants() { return variantsOf(this.document()); }
-  codeSource() { return this.document().usageCode || this.document().sourceCode; }
-  mainCode() {
-    const d = this.document();
-    return d.usageCode?.code || d.sourceCode?.code || d.formula?.code;
+  formulaView = input<ViewOptions['formulaView']>();
+  readonly formulaViews = [
+    { key: 'compact', title: 'Краткая' },
+    { key: 'expanded', title: 'Раскрытая' },
+    { key: 'source', title: 'Исходный код' },
+  ] as const;
+  showFormula(view: NonNullable<ViewOptions['formulaView']>) {
+    if (this.formulaView() === view) return;
+    const url = new URL(location.href);
+    if (view === 'compact') url.searchParams.delete('formulaView');
+    else url.searchParams.set('formulaView', view);
+    this.navigate.emit(url.pathname + url.search);
   }
+  codeSource() { return inspectionSource(this.document(), this.formulaView()); }
   objectUrl = input('');
   navigate = output<string>();
   parameterNames(fn: Inspection) { return fn.parameters?.filter(p => !p.hasDefault && p.default === undefined).map(p => p.name).join(', ') || ''; }
   hasRelated() { return this.relatedGroups.some(group => !!this.document().related?.[group.key].length); }
   inspectOnly() { return new URLSearchParams(location.search).get('inspect') === '1'; }
-  url(link: InspectionLink) { return navigationAddress(link.path,this.objectUrl(),{inspect:this.inspectOnly()?'1':undefined,ref:link.path?undefined:link.reference}); }
+  url(link: InspectionLink) {
+    if (link.saved) return objectAddress({ saved: link.saved }) + '?inspect=1';
+    return navigationAddress(link.path,this.objectUrl(),{inspect:this.inspectOnly()?'1':undefined,ref:link.path?undefined:link.reference});
+  }
   metricUrl(entry: Inspection) {
+    if (entry.saved) return this.url(entry);
+    if (this.document().saved) return '';
     const reference=new URLSearchParams(location.search).get('ref');
     return entry.path ? this.url(entry) : navigationAddress(undefined,this.objectUrl(),{metric:entry.member || entry.name,ref:reference,inspect:reference || this.inspectOnly()?'1':undefined});
   }

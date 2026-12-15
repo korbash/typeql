@@ -55,7 +55,7 @@ impl BaseIdentity {
     pub(crate) fn key(&self) -> Result<String> {
         Ok(format!(
             "base:{}",
-            hex(&crate::storage::canonical_key(self)?)
+            hex(&crate::canonical::key(self)?)
         ))
     }
 }

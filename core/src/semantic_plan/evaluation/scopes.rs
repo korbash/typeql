@@ -13,14 +13,14 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         scope: &crate::scope::FileScope,
-        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut name: impl ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let mut includes = std::collections::BTreeSet::new();
         let (_, checked) = crate::scope::visible_names(scope, None, |namespace, _| {
             let mut views = Vec::new();
             // Only includes are read here; metrics need not be loaded.
-            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceIncludes {
+            for NameBinding { key, cell, .. } in name.bindings(&CellNameKey::NamespaceIncludes {
                 namespace: namespace.clone(),
             })? {
                 if matches!(key, CellNameKey::Include { .. }) {
@@ -54,7 +54,7 @@ impl Evaluator {
         &self,
         formula: &CellFormula,
         import: &crate::scope::Import,
-        mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        mut name: impl ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let scope = crate::scope::FileScope {

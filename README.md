@@ -6,14 +6,16 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 
 [Быстрый запуск в Zed](STARTUP.md) — сборка и подключение LSP.
 
-The SDK is being migrated. [Language semantics](docs/semantics.md),
-[target architecture](docs/architecture.md) and the [migration plan](docs/migration-plan.md)
-define the approved target; existing runnable examples may still use earlier APIs.
-The target uses named base properties, receiver-scoped metric names, tables with
-forward column formulas and inferred recovery. Documentation approval is not implementation status.
+[Language semantics](docs/semantics.md) defines the public contract.
+[Architecture](docs/architecture.md) describes the target engine.
+[SQL generation](docs/sql-generation.md) refines its planning and printing rules.
+See the [Lua/Rust boundary](docs/lua-rust-boundary.md) for the path from a saved
+file to a query against the published revision.
 
-The [engine design proposal](docs/engine-design.md) covers Lua execution, incremental
-analysis and SQL planning, with a [phased rollout and verification plan](docs/engine-rollout.md).
+Track implementation and verification in the [architecture review](docs/architecture-review-plan.md)
+and [SQL plan](docs/sql-generation-plan.md). The [migration plan](docs/migration-plan.md),
+[engine design proposal](docs/engine-design.md) and [rollout](docs/engine-rollout.md)
+include earlier design stages and their test scenarios.
 
 The [SQLite refresh walkthrough](docs/materialization-refresh-guide.md) shows
 how to ingest snapshots and deltas, preview a plan and inspect the resulting
@@ -52,7 +54,8 @@ decision without publishing data.
 - `spec/` and `examples/`: independent SDK tests and models
   ([built-in types](docs/builtin_dimensions.md)).
 - `editors/zed/`: Zed extension; `sdk.json`: SDK compatibility metadata.
-- `docs/`: SDK reference — [semantics](docs/semantics.md) and [architecture](docs/architecture.md) are the source of truth; `.tangled/`: CI; `.agents/`: contributor workflows.
+- `docs/` contains the SDK reference, implementation plans and historical results.
+- `.tangled/` holds CI configuration and `.agents/` holds contributor workflows.
 
 Snowflake is the only production SQL dialect and warehouse backend. SQLite
 translation in the development checks is a test oracle, not an SDK backend.
@@ -463,9 +466,11 @@ Non-Linux native CPU counters are currently unavailable (zero); wall time is por
 ## Distribution
 
 The complete SDK is a relocatable directory containing the typeql executable with
-embedded Lua, Lua SDK sources, prebuilt Angular and editor artifacts. CLI scripts,
-LSP and HTTP all execute Lua in a separate typeql worker process; Rust EngineHost
-owns the database. Set TYPEQL_SOURCE_REVISION to the exact source commit, then run
+embedded Lua, Lua SDK sources, prebuilt Angular and editor artifacts. The Rust
+workspace owner manages the database and delegates model execution to a Lua
+worker. Saved-model requests from CLI, LSP and HTTP wait for pending changes
+to be built, then read the published model without executing Lua. Set TYPEQL_SOURCE_REVISION to
+the exact source commit, then run
 cargo run --manifest-path tools/typeql-dev/Cargo.toml -- package.
 Output: dist/typeql-OS-ARCH, with version metadata and SHA-256 checksums.
 Users of a built package need the binary's platform libraries, but no Lua, Cargo,
@@ -568,7 +573,7 @@ the active SDK.
 
 Every saved Lua file under the resolved `typeql.json` directory is part of the
 model, including subdirectories. Service directories and the installed SDK are
-excluded. Model files have a global `tq`. Publish a Lua helper as
+excluded. Model files have a global `tq` and no `require`. Publish a Lua helper as
 `tq.namespace('acme.helpers').build = function(...) ... end`, then import its
 namespace at file scope with `local helpers = tq.use('acme.helpers')` and call
 `helpers.build(...)`. Use `typeql sql FILE.lua` to compile the returned view

@@ -79,7 +79,7 @@ impl Graph {
                         else {
                             return Ok(true);
                         };
-                        let mut fetch = crate::storage::CURRENT_CELLS;
+                        let mut fetch = c.store.fetch();
                         let source = source::for_cell(&cell, &mut fetch)?;
                         // An explicit decoder view addresses implementation rows even when filtered.
                         Ok(!source.execution_local_identity())
@@ -89,8 +89,25 @@ impl Graph {
         }
     }
 
+    /// A metric key includes its domain and can move after a rebind. A
+    /// closure or memo roots the actual declaration cell so that the normal
+    /// replacement wave moves the result as well. Object aliases keep their
+    /// public name and introduce no extra semantic cell.
+    pub(crate) fn retained_reference(&self, reference: DimensionInput) -> Result<CellInput> {
+        match self.returned_reference(reference.clone())? {
+            CellInput::Name(crate::storage::CellNameKey::Metric { .. }) => {
+                self.syntax_cell(reference).map(CellInput::Cell)
+            }
+            input => Ok(input),
+        }
+    }
+
     pub(crate) fn returned_reference(&self, reference: DimensionInput) -> Result<CellInput> {
         match reference {
+            DimensionInput::Capture { key, published } => match published {
+                Some(name) => Ok(CellInput::Name(name)),
+                None => Self::captured_cell(&key).map(CellInput::Cell),
+            },
             DimensionInput::Name { key } => Ok(CellInput::Name(key)),
             DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
             DimensionInput::Builtin { .. }
@@ -101,7 +118,7 @@ impl Graph {
                 &mut complete,
             )?)),
             DimensionInput::Address(address) if address.starts_with("@typeql:") => {
-                let value = self.address_value(&address)?;
+                let value = self.read_address(&address)?;
                 match value {
                     AddressValue::Published { key, .. } => Ok(CellInput::Name(key.clone())),
                     _ => Ok(CellInput::Cell(
@@ -109,17 +126,26 @@ impl Graph {
                     )),
                 }
             }
-            DimensionInput::Address(address) => {
-                Err(format!("invalid graph reference {address}").into())
-            }
+            DimensionInput::Address(_) => Err("invalid graph reference".into()),
         }
     }
 
+    fn captured_cell(key: &crate::storage::CellNameKey) -> Result<CellId> {
+        crate::context::with(|c| {
+            c.store.cell_get_name(key)?
+                .map(|binding| binding.cell)
+                .ok_or_else(|| "missing captured Lua declaration".into())
+        })
+    }
+
     pub(crate) fn syntax_cell(&self, reference: DimensionInput) -> Result<CellId> {
+        if let DimensionInput::Capture { key, .. } = &reference {
+            return Self::captured_cell(key);
+        }
         if let DimensionInput::Address(address) = &reference {
             if address.starts_with("@typeql:") {
                 return self
-                    .address_value(address)?
+                    .read_address(address)?
                     .cell()
                     .cloned()
                     .ok_or_else(|| "expected a logical reference".into());
@@ -148,7 +174,8 @@ impl Graph {
         if let Some(value) = self.values.get(root) {
             return Ok(value);
         }
-        Err(format!("unresolved graph reference {key}").into())
+        // A constructor can persist this message in an Error formula.
+        Err("unresolved graph reference".into())
     }
 
     pub(super) fn declared_type(

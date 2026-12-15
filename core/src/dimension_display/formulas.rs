@@ -1,5 +1,5 @@
 //! Resolve presentation in the request file's scope, before planning SQL.
-use super::{file_scope_key, Result};
+use super::Result;
 use crate::dimensions::Ranking;
 use crate::semantic_plan::{
     evaluation::Evaluator,
@@ -42,6 +42,7 @@ impl DisplayFormulas {
 
     pub(crate) fn prepare(
         store: &Store,
+        plans: &crate::sql::planner::PlanCache,
         root: &CellId,
         columns: &[(String, Option<CellId>)],
         path: Option<&str>,
@@ -50,11 +51,12 @@ impl DisplayFormulas {
         let mut formulas = Self::default();
         let mut resolver = Resolver {
             store,
+            plans,
             local,
             has_settings: store.has_display_values(),
-            evaluator: crate::module_graph::cell_evaluator()?,
+            evaluator: Evaluator::new(&store.sdk_types())?,
             scope: AccessScope {
-                key: file_scope_key(store, path),
+                key: store.names().file_scope_key(path.unwrap_or("")),
                 qualified: false,
             },
             visiting: HashSet::new(),
@@ -104,6 +106,7 @@ fn cannot_display(column: &str) -> crate::CoreError {
 
 struct Resolver<'a> {
     store: &'a Store,
+    plans: &'a crate::sql::planner::PlanCache,
     local: &'a mut LocalCells,
     has_settings: bool,
     evaluator: Evaluator,
@@ -206,7 +209,9 @@ impl Resolver<'_> {
             operation: Operation::Set(SetRecipe::Structural(dtype.clone())),
             inputs: vec![],
         };
-        let (cell, _) = self.store.temporary_cell(&mut self.evaluator, self.local, receiver)?;
+        let (cell, _) =
+            self.plans
+                .projection_cell(self.store, &mut self.evaluator, self.local, receiver)?;
         let mut interface = Interface::new(self.scope.clone());
         interface.name = Some("id".into());
         let lookup = CellFormula {
@@ -215,7 +220,7 @@ impl Resolver<'_> {
         };
         let selected = self.evaluator.select_decision(
             &lookup,
-            |key| self.store.cell_selector_bindings(key),
+            self.store.names(),
             CellOverlay {
                 store: self.store,
                 local: self.local,

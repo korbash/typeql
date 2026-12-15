@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==24, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==25, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 -- A coroutine stack ends at its body. Rust records the resuming call site so a
 -- diagnostic raised inside the coroutine reports the line that resumed it.
@@ -16,15 +16,21 @@ local function resumed(co,...)
   return table.unpack(values,2,values.n)
 end
 coroutine.resume=resumed
+-- A wrapped thread has the same lifetime as a directly captured coroutine.
+-- Do not retain the wrapper or inspect SDK upvalues when copying a closure.
+local wrapped_coroutines=setmetatable({},{__mode='k'})
+function M.wrapped_coroutine(fn) return wrapped_coroutines[fn] end
 function coroutine.wrap(body)
   local co=create(body)
-  return function(...)
+  local function step(...)
     local values=table.pack(resumed(co,...))
     if values[1] then return table.unpack(values,2,values.n) end
     if status(co)=='dead' then close(co) end
     if type(values[2])=='string' then error(values[2],2) end
     error(values[2],0)
   end
+  wrapped_coroutines[step]=true
+  return step
 end
 local error_mt={__tostring=function(self) return tostring(self.message) end}
 local function failure(message,code)
@@ -66,6 +72,7 @@ M.max_formula_depth=native.max_formula_depth
 M.budget_leave=native.budget_leave
 M.project_chunk=native.project_chunk
 M.clone_callable=native.clone_callable
+M.capture_callable=native.capture_callable
 M.method_construction=native.method_construction
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
 M.file_use=native.file_use
@@ -151,35 +158,36 @@ package.searchers[2]=function(name)
 end
 -- Construction references can precede the namespace assignment that supplies
 -- their address. Hold only the notifications that depend on those references.
-function M.nominal_references(send)
+function M.nominal_references(send,address_fields)
+  address_fields=address_fields or {}
   local current={roots={}}
   local pending,waiting={},{}
+  local function waiting_for(ref)
+    return type(ref)=='string' and waiting[ref:gsub(':type$',''):gsub(':receiver$','')]
+  end
   local function ready(record)
     -- Waiting changes between attempts. Within one attempt visit shared
     -- syntax once, including all children that mark roots as referenced.
     local seen={}
     local function known(value)
-      if type(value)=="table" then
-        if seen[value]~=nil then return seen[value] end
-        local complete=true
-        for _,child in pairs(value) do if not known(child) then complete=false end end
-        seen[value]=complete
-        return complete
-      end
-      if type(value)=="string" then
-        local dependency=waiting[(value:gsub(":type$",""):gsub(":receiver$",""))]
-        if dependency then
-          if type(dependency)=="table" then dependency.referenced=true end
-          return false
+      if seen[value]~=nil then return seen[value] end
+      local complete=true
+      local addresses=address_fields[value]
+      for key,child in next,value do
+        if addresses and addresses[key] then
+          local dependency=waiting_for(child)
+          if dependency then
+            if type(dependency)=="table" then dependency.referenced=true end
+            complete=false
+          end
+        elseif type(child)=='table' and not known(child) then
+          complete=false
         end
       end
-      return true
+      seen[value]=complete
+      return complete
     end
-    local complete=true
-    for key,value in pairs(record) do
-      if key~='ref' and not known(value) then complete=false end
-    end
-    return complete
+    return known(record)
   end
   local function send_ready(record)
     if record.ref then waiting[record.ref]=nil end
@@ -216,9 +224,10 @@ function M.nominal_references(send)
     roots[#roots+1]=root
     waiting[root.ref]=root
   end
-  function channel.finish_scope(scope)
-    if scope and scope~=current then return end
-    for _,root in ipairs(current.roots) do
+  local function finish_roots(first)
+    local roots=current.roots
+    for i=first,#roots do
+      local root=roots[i]
       if not root.bound then
         if root.referenced then
           channel.append{kind='sdk',name='unpublished_dimension',ref=root.ref,location=root.location}
@@ -228,7 +237,23 @@ function M.nominal_references(send)
         end
       end
     end
+    for i=#roots,first,-1 do roots[i]=nil end
     drain()
+  end
+  function channel.memo_checkpoint()
+    return {first=#current.roots+1,tail=pending[#pending]}
+  end
+  channel.waiting_for=waiting_for
+  function channel.finish_memo(checkpoint)
+    -- A declaration waiting for a publication outside this call belongs to
+    -- the enclosing scope. Never save a partial list of the call's effects.
+    if #pending>0 and pending[#pending]~=checkpoint.tail then return false end
+    finish_roots(checkpoint.first)
+    return #pending==0 or pending[#pending]==checkpoint.tail
+  end
+  function channel.finish_scope(scope)
+    if scope and scope~=current then return end
+    finish_roots(1)
     current=current.parent or {roots={}}
   end
   function channel.cancel_scope(scope)

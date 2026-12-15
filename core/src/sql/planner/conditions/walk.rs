@@ -166,8 +166,14 @@ struct Walk<'a> {
     evaluator: &'a mut Evaluator,
     contexts: Vec<Context>,
     context_ids: HashMap<Rows, usize>,
-    visited: HashSet<(CellId, Option<usize>)>,
-    populations: HashMap<(String, usize), usize>,
+    /// Whether this expression read any outer premises in its context.
+    visited: HashMap<(CellId, Option<usize>), bool>,
+    /// None denotes a walk which never consulted the filters above it.
+    /// A context-sensitive walk is cached only under its exact chain.
+    populations: HashMap<(String, Option<usize>), usize>,
+    /// An enclosing walk may only be shared if no nested reader requested
+    /// premises. Memo hits for context-sensitive work propagate that demand.
+    reader_checks: usize,
     /// Interned chains of filter predicates: chain `n > 0` is
     /// `chains[n - 1]` = (parent chain, predicate); the chain 0 is empty.
     chains: Vec<(usize, CellId)>,
@@ -220,8 +226,9 @@ pub(in crate::sql::planner) fn collect(
             evaluator: &mut *evaluator,
             contexts: Vec::new(),
             context_ids: HashMap::new(),
-            visited: HashSet::new(),
+            visited: HashMap::new(),
             populations: HashMap::new(),
+            reader_checks: 0,
             chains: Vec::new(),
             chain_ids: HashMap::new(),
             chain_premises: HashMap::new(),
@@ -352,6 +359,7 @@ impl Walk<'_> {
     /// asks: those of its population (`Evaluator::source_premises`, the
     /// planner's owner too) and of a stage restriction.
     fn facts(&mut self, context: usize) -> Result<Arc<FilterAssumptions>> {
+        self.reader_checks += 1;
         if let Some(known) = &self.contexts[context].facts {
             return Ok(known.clone());
         }
@@ -372,6 +380,7 @@ impl Walk<'_> {
     /// The premises of the filters of a chain, each computed once from its
     /// parent's (a chain of `n` filters costs `n` premises, not `n²`).
     fn chain_facts(&mut self, chain: usize) -> Result<Arc<FilterAssumptions>> {
+        self.reader_checks += 1;
         let mut pending = Vec::new();
         let mut current = chain;
         let mut facts = loop {
@@ -402,10 +411,18 @@ impl Walk<'_> {
     fn population(&mut self, formula: &CellFormula, source: &Source, above: &Above) -> Result<usize> {
         crate::interrupt::planning_charge(1)?;
         let key = self.key(source, formula)?;
-        let walked = (key.clone(), above.chain);
+        let mut walked = (key.clone(), None);
         if let Some(&known) = self.populations.get(&walked) {
             return Ok(known);
         }
+        walked.1 = Some(above.chain);
+        if let Some(&known) = self.populations.get(&walked) {
+            self.reader_checks += 1;
+            return Ok(known);
+        }
+        let before = self.reader_checks;
+        #[cfg(test)]
+        crate::interrupt::count_work(crate::interrupt::WorkKind::PopulationDemandWalks);
         let (mut keys, image) = match source {
             // A population with a selected implementation is read from it.
             _ if !matches!(source, Source::Read { .. }) && self.record(&key)?.is_some() => {
@@ -476,6 +493,9 @@ impl Walk<'_> {
         };
         keys.insert(key.clone());
         let id = self.context(Rows::Population(key), Context { keys, image, source: Some(source.clone()), chain: 0, facts: None });
+        if self.reader_checks == before {
+            walked.1 = None;
+        }
         self.populations.insert(walked, id);
         Ok(id)
     }
@@ -685,9 +705,24 @@ impl Walk<'_> {
     /// walk does not know).
     fn visit(&mut self, cell: &CellId, context: Option<usize>) -> Result<()> {
         crate::interrupt::planning_charge(1)?;
-        if !self.visited.insert((*cell, context)) {
+        let key = (*cell, context);
+        if let Some(&sensitive) = self.visited.get(&key) {
+            self.reader_checks += usize::from(sensitive);
             return Ok(());
         }
+        // An unfinished visit is conservatively context-sensitive. Reusing
+        // a completed scalar expression (e.g. id + id) needn't invalidate
+        // the population cache when neither read consulted outer premises.
+        self.visited.insert(key, true);
+        let before = self.reader_checks;
+        self.visit_body(cell, context)?;
+        if self.reader_checks == before {
+            self.visited.insert(key, false);
+        }
+        Ok(())
+    }
+
+    fn visit_body(&mut self, cell: &CellId, context: Option<usize>) -> Result<()> {
         let (formula, value) = fetch!(self).read(cell)?;
         // A stored formula of a record is demanded of it; the walk does not
         // go inside (its inputs, if it is computed, are its request).
@@ -977,11 +1012,11 @@ impl Walk<'_> {
         let records = self.held_records(context)?;
         let mut holds = false;
         if !records.is_empty() {
-            let resolved = crate::semantic_plan::values::resolve_source(source, formula, fetch!(self) as &mut dyn ReadCells)?;
-            if let Source::Nominal { domain } = resolved {
+            let resolved = crate::semantic_plan::source::resolve(source, formula, fetch!(self) as &mut dyn ReadCells)?;
+            if let Some(domain) = resolved.nominal_domain() {
                 for record in records.iter() {
                     if let Some(target) = &record.target {
-                        if super::super::materializations::holds_facts_of(target, &domain)? {
+                        if super::super::materializations::holds_facts_of(target, domain)? {
                             holds = true;
                             break;
                         }
@@ -1055,14 +1090,10 @@ impl Walk<'_> {
         let Some(source) = crate::semantic_plan::values::population_of(completed.value) else {
             return Ok(());
         };
-        let resolved = crate::semantic_plan::values::resolve_source(&source, &set_formula, fetch!(self) as &mut dyn ReadCells)?;
-        let members = match resolved {
-            Source::Union(members) => members,
-            single => vec![single],
-        };
-        for member in members {
-            if let Source::Filter { predicate, .. } = member {
-                self.expression(&set_formula, &predicate, None)?;
+        let resolved = crate::semantic_plan::source::resolve(&source, &set_formula, fetch!(self) as &mut dyn ReadCells)?;
+        for member in resolved.ordered_alternatives()? {
+            if let Some((_, predicate)) = member.filter() {
+                self.expression(&set_formula, predicate, None)?;
             }
         }
         Ok(())
@@ -1174,18 +1205,10 @@ impl Walk<'_> {
     /// Whether the current fact of `context` is a fact of the window's
     /// population (its filters aside: a fact outside it finds no row).
     fn holds(&mut self, formula: &CellFormula, population: &Source, context: usize) -> Result<bool> {
-        let mut base = population.clone();
-        loop {
-            match crate::semantic_plan::values::resolve_source(&base, formula, fetch!(self) as &mut dyn ReadCells)? {
-                Source::Filter { input, .. } => base = *input,
-                other => {
-                    base = other;
-                    break;
-                }
-            }
-        }
-        let base = self.key(&base, formula)?;
-        Ok(self.contexts[context].keys.contains(&base))
+        let resolved = crate::semantic_plan::source::resolve(
+            population, formula, fetch!(self) as &mut dyn ReadCells,
+        )?;
+        Ok(self.contexts[context].keys.contains(resolved.unfiltered().address()))
     }
 }
 

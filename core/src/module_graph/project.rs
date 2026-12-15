@@ -25,11 +25,7 @@ impl Graph {
             },
             inputs: vec![],
         };
-        let formula = cell_evaluator()?.select(
-            &recipe,
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
+        let formula = select_declaration(&recipe)?.formula;
         let cell = complete_at(formula, location, Vec::new(), name.unwrap_or(""))?;
         crate::context::with(|c| {
             let module = c
@@ -57,12 +53,24 @@ impl Graph {
     }
 
     pub(crate) fn name_fact(&mut self, fact: crate::lua_boundary::NameFact) -> Result<()> {
+        let operands = self.read_operands(&fact);
+        self.install_fact(fact)?;
+        if let Some((output, inputs)) = operands {
+            self.trace_operands(&output, inputs)?;
+        }
+        Ok(())
+    }
+    fn install_fact(&mut self, fact: crate::lua_boundary::NameFact) -> Result<()> {
         use crate::lua_boundary::NameFact;
         match fact {
+            NameFact::OtherRead { path, field } => self.other_read(path, field),
             NameFact::Dimension(declaration) => self.dimension(declaration),
             NameFact::Binary(binary) => self.binary(binary),
             NameFact::Unary(unary) => self.unary(unary),
             NameFact::Member(member) => self.member(member),
+            NameFact::UnusedRead { input, location } => {
+                self.keep_local_check(self.syntax_cell(input)?, &location)
+            }
             NameFact::Call(call) => self.call(call),
             NameFact::Sdk(construction) => self.sdk(construction),
             NameFact::Export(declaration) => self.export(declaration),
@@ -115,14 +123,12 @@ impl Graph {
                         Err(error) if !error.invalidates_command() => {
                             // §7.2: the default namespace of a file is set once.
                             let first = c.store.cell_get_name(&key)?;
-                            let message = match first.as_ref().and_then(|first| first.metadata.definition()) {
-                                Some(first) => format!(
-                                    "the default namespace of {path} is already set at line {}; tq.set_default_namespace is called once per file",
-                                    first.line
-                                ),
-                                None => error.to_string(),
+                            let message = if first.is_some() {
+                                "tq.set_default_namespace is called once per file".into()
+                            } else {
+                                error.to_string()
                             };
-                            complete_at(
+                            complete_at_subject(
                                 CellFormula {
                                     operation: Operation::Error(message),
                                     inputs: vec![],
@@ -132,7 +138,7 @@ impl Graph {
                                     .into_iter()
                                     .flat_map(|first| first.metadata.related(None))
                                     .collect(),
-                                "",
+                                crate::storage::DiagnosticSubject::Name(key),
                             )?;
                             return Ok(());
                         }
@@ -186,12 +192,7 @@ impl Graph {
                 consumer,
                 ordinal,
                 location,
-            } => self.validate_import_options(
-                &consumer,
-                format!("view {}:{}#{ordinal}", location.path, location.line),
-                &view,
-                &location,
-            ),
+            } => self.validate_import_options(&consumer, ordinal, &view, &location),
         }
     }
     fn file_scope(&self, path: String, scope: crate::lua_boundary::ExecutedScope) -> Result<()> {
@@ -211,14 +212,11 @@ impl Graph {
                 .collect(),
         };
         scope.canonicalize();
-        let formula = cell_evaluator()?.select(
-            &CellFormula {
-                operation: Operation::Scope(scope.clone()),
-                inputs: vec![],
-            },
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
+        let formula = select_declaration(&CellFormula {
+            operation: Operation::Scope(scope.clone()),
+            inputs: vec![],
+        })?
+        .formula;
         let location = DeclarationLocation {
             path: path.clone(),
             line: 1,
@@ -285,67 +283,10 @@ impl Graph {
         })?;
         Ok(())
     }
-    pub(crate) fn visible_types(
-        &self,
-        path: &str,
-    ) -> Result<
-        Vec<(
-            String,
-            crate::semantic_plan::Type,
-            Option<DeclarationLocation>,
-        )>,
-    > {
-        use crate::semantic_plan::values::StaticType;
-        let scope = self
-            .existing_scope_at(path)?
-            .map(|(_, scope)| scope)
-            .unwrap_or_default();
-        let (names, _) = self.object_scope_names(&scope)?;
-        let mut visible = BTreeMap::<String, std::collections::BTreeSet<CellId>>::new();
-        let mut options = Vec::new();
-        for (key, name) in names {
-            if let Some(binding) = crate::context::with(|c| c.store.cell_get_name(&key))? {
-                visible
-                    .entry(name.clone())
-                    .or_default()
-                    .insert(binding.cell.clone());
-                options.push((name.clone(), binding));
-            }
-        }
-        let mut entries = Vec::new();
-        for (name, binding) in options {
-            if visible[&name].len() != 1 {
-                continue;
-            }
-            let result = crate::context::with(|c| c.store.require_result(&binding.cell))?;
-            if let StaticType::Set(dtype) = result.r#type {
-                entries.push((name, dtype, binding.metadata.definition().cloned()));
-            }
-        }
-        Ok(entries)
-    }
-    pub(crate) fn namespace_names(
-        &self,
-        namespace: &str,
-        views: Vec<crate::scope::View>,
-    ) -> Result<Vec<String>> {
-        let scope = crate::scope::FileScope {
-            imports: vec![crate::scope::Import {
-                namespace: namespace.into(),
-                views,
-            }],
-        };
-        let (names, _) = self.file_scope_names(&scope)?;
-        Ok(names
-            .into_iter()
-            .map(|(_, name)| name)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect())
-    }
     fn export(&mut self, declaration: crate::lua_boundary::ExportDeclaration) -> Result<()> {
         let reference = declaration.reference.clone();
         let location = declaration.location.clone();
+        let anchor = declaration.anchor;
         let name = declaration.name.clone().unwrap_or_default();
         let namespace = match self.values.get(&declaration.namespace) {
             Some(
@@ -403,6 +344,7 @@ impl Graph {
                                     NameProvenance::Export {
                                         kind: NameKind::Export,
                                         publication: Publication {
+                                            anchor: anchor.into(),
                                             definition: location.clone(),
                                             doc: PublicationDoc::Undocumented,
                                         },
@@ -431,7 +373,7 @@ impl Graph {
             AddressValue::FieldDestination { namespace, fields } => {
                 (namespace.clone(), Some(fields.as_str()))
             }
-            AddressValue::Cell(cell) => {
+            AddressValue::Cell(cell) | AddressValue::Traced { cell, .. } => {
                 if let Some(message) = self.error_message(cell)? {
                     return Err(message.into());
                 }
@@ -512,6 +454,7 @@ impl Graph {
                             NameProvenance::Export {
                                 kind: NameKind::Export,
                                 publication: Publication {
+                                    anchor: declaration.anchor.into(),
                                     definition: location.clone(),
                                     doc: PublicationDoc::Undocumented,
                                 },
@@ -549,6 +492,7 @@ impl Graph {
                             NameProvenance::Export {
                                 kind: NameKind::Function,
                                 publication: Publication {
+                                    anchor: declaration.anchor.into(),
                                     definition: location.clone(),
                                     doc: PublicationDoc::Undocumented,
                                 },
@@ -619,8 +563,11 @@ impl Graph {
         crate::context::with(|c| {
             let origin = c.store.name_owner(Some(location))?;
             let publication = Publication {
+                anchor: declaration.anchor.into(),
                 definition: location.clone(),
-                doc: PublicationDoc::source(c.store.source_documentation(location)?),
+                doc: PublicationDoc::source(
+                    c.store.source_documentation(location, declaration.anchor)?,
+                ),
             };
             let metadata = if let Some(previous) = c
                 .store
@@ -653,6 +600,7 @@ impl Graph {
                                 reference: declaration.reference.clone(),
                                 exported_at: None,
                                 publication: Publication {
+                                    anchor: declaration.anchor.into(),
                                     definition: location.clone(),
                                     doc: PublicationDoc::Undocumented,
                                 },
@@ -693,7 +641,7 @@ impl Graph {
     fn validate_import_options(
         &self,
         consumer: &str,
-        validation: String,
+        occurrence: u64,
         import: &crate::scope::Import,
         location: &DeclarationLocation,
     ) -> Result<()> {
@@ -704,36 +652,29 @@ impl Graph {
         }) {
             return Ok(());
         }
-        let formula = cell_evaluator()?.select(
-            &CellFormula {
-                operation: Operation::ImportOptions {
-                    consumer: consumer.into(),
-                    import: import.clone(),
-                    unknown: Vec::new(),
-                },
-                inputs: vec![],
+        let formula = select_declaration(&CellFormula {
+            operation: Operation::ImportOptions {
+                consumer: consumer.into(),
+                import: import.clone(),
+                unknown: Vec::new(),
             },
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
+            inputs: vec![],
+        })?
+        .formula;
         let cell = complete_at(formula, location, Vec::new(), consumer)?;
         crate::context::with(|c| {
-            let module = c
-                .store
-                .saved_name_context()
-                .map(|(module, _)| module)
-                .unwrap_or_else(|| c.store.module_namespace(&location.path));
+            let owner = c.store.name_owner(Some(location))?;
             c.store.cell_put_name(
-                &Key::MetricValidation {
-                    module,
-                    namespace: import.namespace.clone(),
-                    name: Some(validation),
+                &Key::ViewValidation {
+                    module: owner.declared_by.clone(),
+                    call: c.store.current_call_key(),
+                    occurrence,
                 },
                 &CellName {
                     source: None,
                     cell,
                     metadata: NameMetadata::new(
-                        c.store.name_owner(Some(location))?,
+                        owner,
                         NameProvenance::MetricValidation(location.clone()),
                     ),
                 },
