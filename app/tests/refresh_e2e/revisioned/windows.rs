@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 const HISTORY_WINDOW: &str = r#"
 local w = H:materialized_as{
     database="dwh", table="PREDECESSORS", refresh={mode="incremental"}}
-w.ID = H.id
-w.REV = H.revision
+w.id = H.id
+w.revision = H.revision
 w.PREV_REV = H.revision:lag{partition_by=H.key, order_by=H.revision}
 w.PREV_AMOUNT = H.amount:lag{partition_by=H.key, order_by=H.revision}
 dwh.PREDECESSORS = w
@@ -68,7 +68,7 @@ fn inserting_between_revisions_rewrites_the_successor_but_not_current() {
         let expected = predecessors(&cut);
         for flags in [&[][..], &["--full"]] {
             let run = c.run("PREDECESSORS", flags);
-            c.assert_rows("PREDECESSORS", "ID,REV,PREV_REV,PREV_AMOUNT", 2, &expected);
+            c.assert_rows("PREDECESSORS", "id,revision,PREV_REV,PREV_AMOUNT", 2, &expected);
             if flags.is_empty() && matches!(batch, 3 | 4) {
                 assert_eq!(run.plan.action, Action::Incremental);
                 let counts = &run.receipt.counters;

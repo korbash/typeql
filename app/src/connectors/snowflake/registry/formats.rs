@@ -227,15 +227,14 @@ pub(super) fn load(
             )
             .into());
         }
-        formats.insert(
-            schema_version,
-            HistorySchema {
-                version,
-                address,
-                layout,
-                columns,
-            },
-        );
+        let schema = HistorySchema {
+            version,
+            address,
+            layout,
+            columns,
+        };
+        schema.validate_state_columns()?;
+        formats.insert(schema_version, schema);
     }
     if formats.len() != selected.len() {
         return Err(format!("missing SCHEMAS format for {source}").into());

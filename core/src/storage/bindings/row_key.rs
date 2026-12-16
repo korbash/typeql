@@ -461,6 +461,17 @@ fn history_key(
     use crate::semantic_plan::evaluation::Evaluator;
     let paths = key_paths(history)?;
     let columns = projections(history, members, false, fetch)?;
+    if matches!(
+        history.kind,
+        crate::history::Kind::History | crate::history::Kind::Branch(_)
+    ) && explicit.is_some_and(|key| {
+        key.len() != 2
+            || !["id", "revision"]
+                .iter()
+                .all(|role| key.iter().any(|k| k == role))
+    }) {
+        return Err("history row key requires the exact columns id and revision".into());
+    }
     let mut parts = Vec::new();
     let mut missing = BTreeMap::new();
     for (index, path) in paths.into_iter().enumerate() {

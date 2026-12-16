@@ -959,6 +959,13 @@ SQL не должен читать движущееся `current` после ф�
 остановиться до получения свидетельства. Нельзя судить об успехе по
 видимой строке или максимальному номеру поставки.
 
+Для уже завершённых запусков протокола v2 с прежними именами колонок
+(`ID`, `REV`) доступен `--recover` по исходному `plan_id`. Он сверяет
+сохранённый план, исходные форматы и квитанцию. Для нового приёма,
+расчёта и проверки релиза подготовьте раскладку с `id` и `revision`
+по [§1](#1-контракт-lua). Сохраните исходные манифесты и квитанции.
+После смены имён пересчитайте хэши новых частей с учётом порядка колонок.
+
 При `--verify-release` проверить одну сборку, область и профиль, совместимость
 определений, общие срезы предков, все разделы, историю и позиции по
 подтверждениям. Сверить хранимые данные с закреплёнными свидетельствами.
@@ -1221,101 +1228,3 @@ totals.TOTAL    = shop.PayingBuyers.total
 totals.DEALS    = shop.PayingBuyers.deals
 dwh.BUYER_TOTALS = totals
 ```
-
-## Прежняя раскладка тестовых данных SDK
-
-<details>
-<summary>Совместимость с проверками SDK, использующими имена ID и REV</summary>
-
-Эти два блока `lua target` читают существующие тесты SQLite и Snowflake.
-Они воспроизводят формат до фиксации имён. Для новых входов и таблиц
-истории используйте [контракт §1](#1-контракт-lua). Переход старой
-тестовой базы на него требует одновременного изменения её DDL,
-отображений и проверок в коде SDK.
-
-```lua target
-local history = tq.namespace("history")
-local identity = tq.namespace("identity")
-local shop = tq.namespace("shop")
-local dwh = tq.namespace("dwh")
-tq.set_default_namespace(shop)
-tq.use(shop)
-
-local UserState = tq.history{id = tq.Integer, revision = tq.Integer}
-local UserV1 = UserState(1)
-UserV1:declare("name", tq.String)
-history.User = tq.one_of{UserV1, UserState("deleted")}
-identity.User = history.User.key:image()
-shop.User = history.User:current()
-
-local DealState = tq.history{id = tq.Integer, revision = tq.Integer}
-local V1, V2 = DealState(1), DealState(2)
-for _, V in ipairs{V1, V2} do
-    V:declare("buyer", identity.User)
-    V:declare("amount", tq.Number | nil)
-    V:declare("status", tq.String)
-end
-history.Deal = tq.one_of{V1, V2, DealState("deleted")}
-identity.Deal = history.Deal.key:image()
-shop.Deal = history.Deal:current()
-
-local U = history.User
-local users = U:materialized_as {
-    database = "dwh", table = "USER_HISTORY",
-    changes = {input = {database = "raw", table = "USERS"}},
-}
-users.ID = U.id
-users.REV = U.revision
-users.VERSION = U.version
-users.GENERATION = U.batch.generation
-users.BATCH_ID = U.batch.id
-users.NAME = U.name
-dwh.USER_HISTORY = users
-
-local H = history.Deal
-local states = H:materialized_as {
-    database = "dwh", table = "DEAL_HISTORY",
-    changes = {input = {database = "raw", table = "DEALS"}},
-}
-states.ID = H.id
-states.REV = H.revision
-states.VERSION = H.version
-states.GENERATION = H.batch.generation
-states.BATCH_ID = H.batch.id
-states.BUYER_ID = H.buyer.id
-states.AMOUNT = H.amount
-states.STATUS = H.status
-dwh.DEAL_HISTORY = states
-
-local Deal = shop.Deal
-local current = Deal:materialized_as {
-    database = "dwh", table = "DEALS",
-    refresh = {mode = "incremental"},
-}
-current.ID = Deal.id
-current.VERSION = Deal.version
-current.BUYER_ID = Deal.buyer.id
-current.AMOUNT = Deal.amount
-current.STATUS = Deal.status
-dwh.DEALS = current
-```
-
-```lua target
-local Paid = Deal:filter(Deal.status:eq("paid"))
-local key = Paid.buyer.id
-local Buyers = key:image{"buyer_id"}
-Buyers.total = Paid.amount:sum{by = key}
-Buyers.deals = Paid:count{by = key}
-shop.PayingBuyers = Buyers
-
-local totals = shop.PayingBuyers:materialized_as {
-    database = "dwh", table = "BUYER_TOTALS",
-    refresh = {mode = "incremental", every = tq.hours(1)},
-}
-totals.BUYER_ID = shop.PayingBuyers.buyer_id
-totals.TOTAL    = shop.PayingBuyers.total
-totals.DEALS    = shop.PayingBuyers.deals
-dwh.BUYER_TOTALS = totals
-```
-
-</details>

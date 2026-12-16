@@ -258,6 +258,7 @@ pub(super) fn check_patch(db: &Connection, d: &Definition, batch: u64) -> Result
 // changed first batch must fail even when the row count is identical.
 fn digest(db: &Connection, receipt: &RefreshReceipt) -> Result<String> {
     let d = &receipt.definition;
+    discovery::stored_columns(db, d)?;
     let schema = quote(&d.address.database);
     let journal = Address {
         database: d.address.database.clone(),

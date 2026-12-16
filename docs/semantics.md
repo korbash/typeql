@@ -7,7 +7,7 @@
 
 Математические записи в блоках `text` не задают синтаксис Lua API.
 Блоки `lua target` в [контракте фактов](fact-contracts.md)
-и [обновлении](materialization-refresh.md) описывают API истории.
+и `lua history` в [обновлении](materialization-refresh.md) описывают API истории.
 [Руководство SQLite](materialization-refresh-history.md) показывает приём поставок.
 
 ---

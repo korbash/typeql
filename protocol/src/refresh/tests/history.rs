@@ -6,9 +6,9 @@ fn schema(version: u64, name: &str) -> HistorySchema {
         version,
         address: address(&format!("part{version}")),
         layout: Default::default(),
-        columns: BTreeMap::from([("ID".into(), "KEY".into())]),
+        columns: BTreeMap::from([("id".into(), "id".into())]),
     };
-    for column in ["_batch_id", "KEY", "REV"] {
+    for column in ["_batch_id", "id", "revision"] {
         schema.layout.insert(
             column.into(),
             SchemaColumn {
@@ -86,8 +86,8 @@ fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
         identity: "family".into(),
-        key: vec!["ID".into()],
-        revision: "REV".into(),
+        key: vec!["id".into()],
+        revision: "revision".into(),
         version: "V".into(),
         generation: "GEN".into(),
         batch_id: "B".into(),
@@ -103,10 +103,11 @@ fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
         ]),
     };
     let def = &mut plan.definition;
-    def.key.push(h.revision.clone());
+    def.key = vec!["id".into(), "revision".into()];
+    def.slots[0].name = "id".into();
     def.slots[0].ty = "int".into();
     for (name, ty, nullable) in [
-        ("REV", "int", false),
+        ("revision", "int", false),
         ("V", "int", true),
         ("GEN", "text", false),
         ("B", "int", false),
@@ -212,6 +213,46 @@ fn state_wire_is_explicit_and_sealed_independently_of_legacy_deliveries() {
 }
 
 #[test]
+fn legacy_v2_history_is_recoverable_by_exact_id_but_cannot_be_executed() {
+    let (mut plan, mut receipt) = history(1);
+    let def = &mut plan.definition;
+    let h = def.history.as_mut().unwrap();
+    h.key = vec!["ID".into()];
+    h.revision = "REV".into();
+    def.key = vec!["ID".into(), "REV".into()];
+    def.slots[0].name = "ID".into();
+    def.slots[1].name = "REV".into();
+    let discovery = plan.request.discovery.as_mut().unwrap();
+    let input = &mut discovery.intervals[0];
+    let formats = discovery.history.as_mut().unwrap();
+    for schema in formats.formats.values_mut() {
+        for (role, legacy) in [("id", "ID"), ("revision", "REV")] {
+            let col = schema.layout.remove(role).unwrap();
+            schema.layout.insert(legacy.into(), col);
+        }
+        schema.columns.remove("id");
+        schema.columns.insert("ID".into(), "ID".into());
+    }
+    input.batches = formats.summaries(&input.to.address).unwrap();
+    plan.seal();
+    receipt.definition = plan.definition.clone();
+    receipt.plan_id = plan.plan_id.clone();
+    receipt.history = plan.history_evidence().unwrap();
+    let lookup = RecoveryRequest {
+        version: HISTORY_VERSION,
+        plan_id: plan.plan_id.clone(),
+        target: plan.request.target.clone(),
+        scope: receipt.scope.clone(),
+        dialect: plan.request.dialect.clone(),
+    };
+    lookup.accept(&plan, &receipt).unwrap();
+    assert!(plan.validate().is_err());
+    assert!(plan.accept(&receipt).is_err());
+    receipt.history.as_mut().unwrap().digest = fingerprint(&"tampered");
+    assert!(lookup.accept(&plan, &receipt).is_err());
+}
+
+#[test]
 fn snapshot_requires_exact_branch_set_and_immutable_data_even_with_equal_counts() {
     let (mut plan, mut receipt) = history(2);
     let raw = plan.request.discovery.as_ref().unwrap().intervals[0]
@@ -256,14 +297,14 @@ fn snapshot_requires_exact_branch_set_and_immutable_data_even_with_equal_counts(
                 .get_mut(&20)
                 .unwrap()
                 .columns
-                .insert("REV".into(), "REV".into());
+                .insert("revision".into(), "revision".into());
         },
         |r| {
             r.formats
                 .get_mut(&20)
                 .unwrap()
                 .layout
-                .get_mut("REV")
+                .get_mut("revision")
                 .unwrap()
                 .nullable = true;
         },
@@ -319,17 +360,108 @@ fn profile_checks_quoted_names_and_branch_carriers_even_on_empty_deliveries() {
     p.definition
         .validate_history_schema(&schema, profile)
         .unwrap();
-    schema.columns.insert("ID".into(), "key".into());
+    schema.columns.insert("id".into(), "key".into());
     assert!(p
         .definition
         .validate_history_schema(&schema, profile)
         .is_err());
-    schema.columns.insert("ID".into(), "KEY".into());
-    schema.layout.get_mut("REV").unwrap().ty = "DOUBLE".into();
+    schema.columns.insert("id".into(), "id".into());
+    schema.layout.get_mut("revision").unwrap().ty = "DOUBLE".into();
     assert!(p
         .definition
         .validate_history_schema(&schema, profile)
         .is_err());
+}
+
+#[test]
+fn history_names_are_exact_even_for_empty_deleted_parts_and_sqlite_aliases() {
+    let (plan, _) = history(0);
+    for profile in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
+        let validate = |s: &HistorySchema| plan.definition.validate_history_schema(s, profile);
+        let mut valid = schema(0, "");
+        if profile == SchemaProfile::Snowflake {
+            for c in valid.layout.values_mut() {
+                c.ty = "NUMBER(38,0)".into();
+            }
+        }
+        validate(&valid).unwrap();
+        for name in ["id", "revision", "_batch_id"] {
+            let mut changed = valid.clone();
+            let col = changed.layout.remove(name).unwrap();
+            assert!(validate(&changed).is_err());
+            changed.layout.insert(name.to_uppercase(), col);
+            assert!(validate(&changed).is_err());
+            let mut nullable = valid.clone();
+            nullable.layout.get_mut(name).unwrap().nullable = true;
+            assert!(validate(&nullable).is_err());
+        }
+        for (role, raw) in [("id", "ID"), ("id", "other"), ("revision", "other")] {
+            let mut changed = valid.clone();
+            changed
+                .layout
+                .insert("other".into(), valid.layout["id"].clone());
+            changed.columns.insert(role.into(), raw.into());
+            assert!(validate(&changed).is_err());
+        }
+    }
+}
+
+#[test]
+fn history_number_keys_keep_one_carrier_across_empty_parts() {
+    for role in ["id", "revision"] {
+        let (mut plan, _) = history(0);
+        let slot = plan
+            .definition
+            .slots
+            .iter_mut()
+            .find(|s| s.name == role)
+            .unwrap();
+        slot.ty = "decimal".into();
+        let input = plan.request.discovery.as_ref().unwrap().intervals[0]
+            .to
+            .clone();
+        let mut prefix = registry(&mut plan).clone();
+        let check = |r: &HistoryRegistry| {
+            r.validate_prefix(&plan.definition, &input, SchemaProfile::Sqlite)
+        };
+        let set_type = |r: &mut HistoryRegistry, ty: &str| {
+            r.formats
+                .get_mut(&40)
+                .unwrap()
+                .layout
+                .get_mut(role)
+                .unwrap()
+                .ty = ty.into();
+        };
+        set_type(&mut prefix, "INT");
+        check(&prefix).unwrap();
+        set_type(&mut prefix, "REAL");
+        assert!(check(&prefix).unwrap_err().contains(role));
+    }
+}
+
+#[test]
+fn history_definition_cannot_rename_a_key_even_with_consistent_slots() {
+    let (plan, _) = history(0);
+    for role in ["id", "revision"] {
+        let mut d = plan.definition.clone();
+        let renamed = role.to_uppercase();
+        let slot = d.slots.iter_mut().find(|s| s.name == role).unwrap();
+        slot.name = renamed.clone();
+        *d.key.iter_mut().find(|k| k.as_str() == role).unwrap() = renamed.clone();
+        let h = d.history.as_mut().unwrap();
+        if role == "id" {
+            h.key[0] = renamed;
+        } else {
+            h.revision = renamed;
+        }
+        assert!(d
+            .history
+            .as_ref()
+            .unwrap()
+            .validate(&d, Validation::Current)
+            .is_err());
+    }
 }
 
 fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
@@ -593,7 +725,7 @@ fn history_branch_migration_preserves_every_old_projection_and_checks_new_predic
     p.migration.backfill.push(key.name.clone());
     p.seal();
     assert!(p.validate().is_err());
-    p.migration.copies.insert(key.name, "ID".into());
+    p.migration.copies.insert(key.name, "id".into());
     p.seal();
     p.validate().unwrap();
 }

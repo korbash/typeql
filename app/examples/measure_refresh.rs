@@ -329,7 +329,7 @@ fn main() -> Result<()> {
     match env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => series(refresh::model(), measure),
         [flag] if flag == "--history" => series(
-            refresh::model_from("```lua target\n"),
+            refresh::model_from("```lua history\n"),
             measure_history::measure,
         ),
         _ => Err("usage: measure_refresh [--history]".into()),

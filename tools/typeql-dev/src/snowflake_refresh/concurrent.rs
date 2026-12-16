@@ -34,7 +34,7 @@ BEGIN
         END IF;
         IF (waiter IS NOT NULL AND waiter <> '' AND CURRENT_TRANSACTION() = holder) THEN
             UPDATE USER_HISTORY SET NAME='during_execute'
-             WHERE ID=7 AND VERSION=1 AND NAME='u7';
+             WHERE "id"=7 AND VERSION=1 AND NAME='u7';
             IF (COALESCE(SQLROWCOUNT, 0) = 1) THEN
                 COMMIT; RETURN waiter;
             END IF;
@@ -81,7 +81,7 @@ impl Suite {
         });
 
         // Also restore after lost SQL API replies or a failed CLI process.
-        let row = "SELECT NAME FROM USER_HISTORY WHERE ID=7 AND VERSION=1";
+        let row = r#"SELECT NAME FROM USER_HISTORY WHERE "id"=7 AND VERSION=1"#;
         let changed = self.scalar(row)? == "during_execute";
         if changed {
             change_check(&self.backend, "during_execute", "u7")?;

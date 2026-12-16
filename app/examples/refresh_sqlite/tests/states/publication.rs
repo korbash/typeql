@@ -30,9 +30,9 @@ fn an_initial_snapshot_is_invisible_until_the_whole_manifest_commits() -> Result
             assert!(!f.0.path.exists());
         };
         if history {
-            db.execute_batch("UPDATE LIVE SET REV='unfinished'")?;
+            db.execute_batch("UPDATE LIVE SET revision='unfinished'")?;
             absent();
-            db.execute_batch("UPDATE LIVE SET REV=1")?;
+            db.execute_batch("UPDATE LIVE SET revision=1")?;
         } else {
             db.execute_batch("UPDATE EVENTS SET _op='unfinished'")?;
             absent();
@@ -79,12 +79,12 @@ fn two_publishers_reconcile_a_lost_reply_without_a_second_delivery() -> Result<(
             source.execute_batch("INSERT INTO LIVE VALUES(77,2,2,10)")?;
             (
                 "LIVE",
-                "ID=10 AND REV=2 AND V=77",
+                "id=10 AND revision=2 AND V=77",
                 format!(
                     "SELECT 'raw.EVENTS',2,0,8,'delta',0,2,'[0,1]',0,'{}'
                  UNION ALL SELECT 'raw.EVENTS',2,1,4,'delta',0,2,'[0,1]',1,'{}'",
                     hash(&[]),
-                    hash(&[&[10, 2, 77, 2]])
+                    hash(&[&[77, 2, 10, 2]])
                 ),
             )
         } else {
@@ -193,7 +193,7 @@ fn unpublished_rows_cannot_invalidate_or_change_either_cut() -> Result<()> {
             [
                 "INSERT INTO LIVE VALUES(9,3,3,10)",
                 "INSERT INTO LIVE VALUES(x'00',2,'unfinished',10)",
-                "UPDATE LIVE SET V=8,REV=2 WHERE _batch_id=2",
+                "UPDATE LIVE SET V=8,revision=2 WHERE _batch_id=2",
                 "DELETE FROM LIVE WHERE _batch_id=2",
             ]
         } else {
@@ -225,7 +225,7 @@ fn published_number_in_an_undeclared_branch_or_old_table_blocks_the_cut() -> Res
         if old_table {
             raw.execute_batch(
                 "CREATE TABLE NEXT(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL,
-                                   REV INTEGER NOT NULL, ID INTEGER NOT NULL);
+                                   revision INTEGER NOT NULL, id INTEGER NOT NULL);
                  INSERT INTO SCHEMAS SELECT source,5,version,'NEXT',layout,columns
                    FROM SCHEMAS WHERE schema_version=4",
             )?;

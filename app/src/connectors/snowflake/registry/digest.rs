@@ -213,8 +213,8 @@ mod tests {
             7,
             r#"{
             "_batch_id":{"type":"NUMBER(38,0)","nullable":false},
-            "ID":{"type":"NUMBER(38,0)","nullable":false},
-            "REV":{"type":"NUMBER(38,0)","nullable":false},
+            "id":{"type":"NUMBER(38,0)","nullable":false},
+            "revision":{"type":"NUMBER(38,0)","nullable":false},
             "NOTE":{"type":"VARCHAR","nullable":true}
         }"#,
         )

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 mod publication;
 
 // Every column of this fixture is an INTEGER. Include the service column
-// in canonical name order (ID, REV, [V,] _batch_id), not declaration order.
+// in canonical name order ([V,] _batch_id, id, revision), not declaration order.
 fn hash(rows: &[&[i64]]) -> String {
     fn h(value: &str) -> String {
         format!("{:x}", Sha256::digest(value.as_bytes()))
@@ -36,29 +36,30 @@ fn fixture() -> Result<(Fixture, RefreshPlan)> {
         CREATE TABLE BATCHES(source,batch_id,version,schema_version,kind,breaking,
                              published_at,parts,rows,content_hash);
         CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns);
-        CREATE TABLE GONE(_batch_id INTEGER NOT NULL, REV INTEGER NOT NULL, ID INTEGER NOT NULL);
-        CREATE TABLE LIVE(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, REV INTEGER NOT NULL, ID INTEGER NOT NULL);
+        CREATE TABLE GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+        CREATE TABLE LIVE(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
         INSERT INTO SCHEMAS VALUES('raw.EVENTS',8,0,'GONE',
-          '{"_batch_id":{"type":"INTEGER","nullable":false},"REV":{"type":"INTEGER","nullable":false},"ID":{"type":"INTEGER","nullable":false}}',
-          '{"ID":"ID"}');
+          '{"_batch_id":{"type":"INTEGER","nullable":false},"revision":{"type":"INTEGER","nullable":false},"id":{"type":"INTEGER","nullable":false}}',
+          '{"id":"id"}');
         INSERT INTO SCHEMAS SELECT source,4,1,'LIVE',
-          json_set(layout,'$.V',json('{"type":"INTEGER","nullable":false}')),'{"ID":"ID","V":"V"}' FROM SCHEMAS;
+          json_set(layout,'$.V',json('{"type":"INTEGER","nullable":false}')),'{"id":"id","V":"V"}' FROM SCHEMAS;
         INSERT INTO LIVE VALUES(42,1,1,10);
     "#)?;
     db.execute(
         "INSERT INTO BATCHES VALUES
           ('raw.EVENTS',1,1,4,'snapshot',0,'2026-01-01T00:00:00.000000007Z','[0,1]',1,?1),
           ('raw.EVENTS',1,0,8,'snapshot',0,'2026-01-01T00:00:00.000000007Z','[0,1]',0,?2)",
-        [hash(&[&[10, 1, 42, 1]]), hash(&[])],
+        [hash(&[&[42, 1, 10, 1]]), hash(&[])],
     )?;
     let mut plan = f.plan();
     plan.version = HISTORY_VERSION;
-    plan.definition.key.push("REV".into());
+    plan.definition.key = vec!["id".into(), "revision".into()];
+    plan.definition.slots[0].name = "id".into();
     plan.definition.refresh_semantics = Some(RefreshSemantics::V2);
     plan.definition.slots.extend([
         Slot {
             nullable: false,
-            ..slot("REV")
+            ..slot("revision")
         },
         Slot {
             nullable: false,
@@ -73,8 +74,8 @@ fn fixture() -> Result<(Fixture, RefreshPlan)> {
     ]);
     plan.definition.history = Some(HistoryContract {
         identity: "events".into(),
-        key: vec!["ID".into()],
-        revision: "REV".into(),
+        key: vec!["id".into()],
+        revision: "revision".into(),
         version: "VER".into(),
         generation: "GEN".into(),
         batch_id: "FIRST_ID".into(),
@@ -103,15 +104,15 @@ fn bound(f: &Fixture, mut plan: RefreshPlan) -> Result<RefreshPlan> {
         plan.jobs.push(Job {
             id: format!("check{id}"),
             role: JobRole::Check,
-            sql: format!("SELECT * FROM temp.{source} WHERE REV IS NULL"),
+            sql: format!("SELECT * FROM temp.{source} WHERE revision IS NULL"),
         });
         plan.jobs.push(Job {
             id: format!("patch{id}"),
             role: JobRole::Patch { batch: Some(id) },
             sql: format!(
                 "SELECT DISTINCT 0 AS was_present, 1 AS is_present, {fields}
-                 FROM temp.{source} r LEFT JOIN temp._tq_old o ON o.ID=r.ID AND o.REV=r.REV
-                 WHERE o.ID IS NULL"
+                 FROM temp.{source} r LEFT JOIN temp._tq_old o ON o.id=r.id AND o.revision=r.revision
+                 WHERE o.id IS NULL"
             ),
         });
     }
@@ -166,6 +167,63 @@ fn multipart_manifest_checks_presence_metadata_ownership_and_layout() -> Result<
 }
 
 #[test]
+fn empty_deleted_part_requires_exact_non_null_catalog_columns() -> Result<()> {
+    for (name, declared) in [
+        ("ID", "INTEGER NOT NULL"),
+        ("id", "INTEGER"),
+        ("id", "INTEGER PRIMARY KEY"),
+        ("REVISION", "INTEGER NOT NULL"),
+        ("revision", "INTEGER"),
+    ] {
+        let (f, plan) = fixture()?;
+        let other = if name.eq_ignore_ascii_case("id") {
+            "revision"
+        } else {
+            "id"
+        };
+        // Make SCHEMAS match the altered DDL. The catalog comparison alone
+        // cannot detect that this empty part violates the history contract.
+        f.source()?.execute_batch(&format!(r#"
+            ALTER TABLE GONE RENAME TO OLD_GONE;
+            CREATE TABLE GONE(_batch_id INTEGER NOT NULL, {other} INTEGER NOT NULL, {name} {declared});
+            UPDATE SCHEMAS SET layout = (
+                SELECT json_group_object(name, json_object('type', type, 'nullable',
+                    json(CASE WHEN "notnull" THEN 'false' ELSE 'true' END)))
+                FROM pragma_table_info('GONE')
+            ) WHERE version=0;
+        "#))?;
+        let error = f.discover(plan).unwrap_err();
+        assert!(error.to_string().contains("NOT NULL"), "{error}");
+        assert!(!f.0.path.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_empty_history_still_requires_both_declared_not_null_constraints() -> Result<()> {
+    for name in ["id", "revision"] {
+        let (f, plan) = fixture()?;
+        let raw = f.source()?;
+        raw.execute_batch("DELETE FROM LIVE")?;
+        raw.execute("UPDATE BATCHES SET rows=0, content_hash=?", [hash(&[])])?;
+        f.execute(bound(&f, plan.clone())?)?;
+        let db = f.current()?;
+        let ddl: String =
+            db.query_row("SELECT sql FROM sqlite_schema WHERE name='T'", [], |r| {
+                r.get(0)
+            })?;
+        let weaker = ddl.replace(
+            &format!("{} INTEGER NOT NULL", quote(name)),
+            &format!("{} INTEGER", quote(name)),
+        );
+        assert_ne!(ddl, weaker);
+        db.execute_batch(&format!("ALTER TABLE T RENAME TO original; {weaker}"))?;
+        assert!(f.discover(plan).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_names_only_conflict_with_actual_batch_registries() -> Result<()> {
     let (f, mut plan) = fixture()?;
     f.execute(bound(&f, plan.clone())?)?;
@@ -204,8 +262,8 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
          ('raw.EVENTS',2,1,4,'delta',1,123,'[0,1]',3,?1),
          ('raw.EVENTS',2,0,8,'delta',1,123,'[0,1]',1,?2)",
         [
-            hash(&[&[10, 1, 42, 2], &[11, 7, 12, 2], &[11, 7, 12, 2]]),
-            hash(&[&[11, 8, 2]]),
+            hash(&[&[42, 2, 10, 1], &[12, 2, 11, 7], &[12, 2, 11, 7]]),
+            hash(&[&[2, 11, 8]]),
         ],
     )?;
     let db = connection()?;
@@ -222,9 +280,9 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
     let rows = db.query_row(
         &format!(
             "SELECT count(*) FROM temp.{delivery} WHERE GEN=? AND FIRST_ID=2 AND _batch_id=2
-          AND ID_COPY IS ID AND REV_COPY IS REV AND VER_COPY IS VER
+          AND id_COPY IS id AND revision_COPY IS revision AND VER_COPY IS VER
           AND FIRST_ID_COPY IS FIRST_ID AND GEN_COPY IS GEN
-          AND ((VER IS NULL AND V IS NULL AND REV=8) OR (VER=1 AND V IS NOT NULL))"
+          AND ((VER IS NULL AND V IS NULL AND revision=8) OR (VER=1 AND V IS NOT NULL))"
         ),
         [&raw_input.to.generation],
         |r| r.get::<_, u64>(0),
@@ -248,7 +306,7 @@ fn crash_replay_prefix_and_recovery_keep_deleted_and_first_batch() -> Result<()>
         "INSERT INTO BATCHES VALUES
          ('raw.EVENTS',2,1,4,'delta',0,2,'[0,1]',1,?1),
          ('raw.EVENTS',2,0,8,'delta',0,2,'[0,1]',1,?2)",
-        [hash(&[&[10, 1, 42, 2]]), hash(&[&[10, 10, 2]])],
+        [hash(&[&[42, 2, 10, 1]]), hash(&[&[2, 10, 10]])],
     )?;
     let first = bound(&f, plan.clone())?;
     assert_eq!(
@@ -259,7 +317,7 @@ fn crash_replay_prefix_and_recovery_keep_deleted_and_first_batch() -> Result<()>
     let prior = f.execute(first.clone())?;
     let second = bound(&f, plan.clone())?;
     for (original, modified) in [
-        ("WHERE o.ID IS NULL", "WHERE 0"),
+        ("WHERE o.id IS NULL", "WHERE 0"),
         ("r.GEN AS new_GEN", "'unknown' AS new_GEN"),
     ] {
         let mut missing = second.clone();
@@ -295,7 +353,7 @@ fn crash_replay_prefix_and_recovery_keep_deleted_and_first_batch() -> Result<()>
     assert_eq!(committed, f.execute(second)?);
     let seen: Vec<(i64, Option<i64>, i64)> = f
         .current()?
-        .prepare("SELECT REV, VER, FIRST_ID FROM T ORDER BY REV")?
+        .prepare("SELECT revision, VER, FIRST_ID FROM T ORDER BY revision")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     assert_eq!(seen, vec![(1, Some(1), 1), (10, None, 2)]);
@@ -307,7 +365,7 @@ fn crash_replay_prefix_and_recovery_keep_deleted_and_first_batch() -> Result<()>
     raw.execute("UPDATE LIVE SET V=1 WHERE _batch_id=1", [])?;
     raw.execute(
         "UPDATE BATCHES SET content_hash=? WHERE batch_id=1 AND version=1",
-        [hash(&[&[10, 1, 1, 1]])],
+        [hash(&[&[1, 1, 10, 1]])],
     )?;
     assert!(f
         .discover(plan.clone())
@@ -325,7 +383,7 @@ fn crash_replay_prefix_and_recovery_keep_deleted_and_first_batch() -> Result<()>
         .to_string()
         .contains("shared state batch"));
     let db = f.current()?;
-    db.execute("UPDATE T SET REV=11 WHERE VER IS NULL", [])?;
+    db.execute("UPDATE T SET revision=11 WHERE VER IS NULL", [])?;
     assert!(f
         .discover(plan)
         .unwrap_err()
@@ -360,8 +418,8 @@ fn reset_requires_the_complete_old_queue_and_keeps_all_generations() -> Result<(
     let raw = f.source()?;
     raw.execute_batch(
         "PRAGMA journal_mode=WAL;
-         CREATE TABLE NEW_GONE(_batch_id INTEGER NOT NULL, REV INTEGER NOT NULL, ID INTEGER NOT NULL);
-         CREATE TABLE NEW_LIVE(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, REV INTEGER NOT NULL, ID INTEGER NOT NULL);
+         CREATE TABLE NEW_GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+         CREATE TABLE NEW_LIVE(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
          INSERT INTO SCHEMAS SELECT 'raw.NEXT',schema_version,version,'NEW_'||input_table,layout,columns FROM SCHEMAS;
          INSERT INTO NEW_GONE VALUES(1,2,10);"
     )?;
@@ -370,7 +428,7 @@ fn reset_requires_the_complete_old_queue_and_keeps_all_generations() -> Result<(
          ('raw.NEXT',1,0,8,'snapshot',0,3,'[0,1]',1,?1),
          ('raw.NEXT',1,1,4,'snapshot',0,3,'[0,1]',0,?2),
          ('raw.EVENTS',2,1,4,'delta',0,2,'[1]',0,?2)",
-        [hash(&[&[10, 2, 1]]), hash(&[])],
+        [hash(&[&[1, 10, 2]]), hash(&[])],
     )?;
     let mut next = plan.clone();
     next.definition.input = Some(address("raw", "NEXT"));
@@ -410,7 +468,7 @@ fn reset_requires_the_complete_old_queue_and_keeps_all_generations() -> Result<(
     assert_ne!(published.publication.generation, old.publication.generation);
     let managed = f.current()?;
     let batch_generations: Vec<String> = managed
-        .prepare("SELECT GEN FROM T ORDER BY REV")?
+        .prepare("SELECT GEN FROM T ORDER BY revision")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     assert_eq!(
@@ -456,7 +514,7 @@ fn empty_transitions_pin_approvals_and_keep_superseded_formats_immutable() -> Re
     let raw = f.source()?;
     let first = f.execute(bound(&f, plan.clone())?)?;
     raw.execute_batch(
-        "CREATE TABLE NEXT(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, REV INTEGER NOT NULL, ID INTEGER NOT NULL);
+        "CREATE TABLE NEXT(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
          INSERT INTO SCHEMAS SELECT source,9,version,'NEXT',layout,columns FROM SCHEMAS WHERE version=1;"
     )?;
     raw.execute(
@@ -519,8 +577,8 @@ fn competing_state_executions_share_one_receipt_and_first_batch() -> Result<()> 
          ('raw.EVENTS',2,1,4,'delta',0,2,'[1]',3,?1),
          ('raw.EVENTS',3,0,8,'delta',0,3,'[0]',1,?2)",
         [
-            hash(&[&[10, 1, 42, 2], &[10, 2, 50, 2], &[10, 2, 50, 2]]),
-            hash(&[&[10, 3, 3]]),
+            hash(&[&[42, 2, 10, 1], &[50, 2, 10, 2], &[50, 2, 10, 2]]),
+            hash(&[&[3, 10, 3]]),
         ],
     )?;
     let prepared = bound(&f, plan.clone())?;
@@ -546,7 +604,7 @@ fn competing_state_executions_share_one_receipt_and_first_batch() -> Result<()> 
     });
     let count: (i64, i64, i64) = f.current()?.query_row(
         "SELECT (SELECT count(*) FROM _tq_publications),
-                (SELECT count(*) FROM T WHERE REV=FIRST_ID),
+                (SELECT count(*) FROM T WHERE revision=FIRST_ID),
                 (SELECT count(*) FROM T_CHANGES WHERE version=1)",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

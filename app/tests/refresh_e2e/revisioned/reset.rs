@@ -47,7 +47,7 @@ fn new_generation_keeps_all_revisions_first_batches_and_old_receipts() {
     let retained = || {
         rows(
             &c.dwh,
-            "SELECT * FROM DEAL_HISTORY WHERE REV <= 30 ORDER BY ID, REV",
+            "SELECT * FROM DEAL_HISTORY WHERE revision <= 30 ORDER BY id, revision",
         )
     };
     let previous = retained();
@@ -119,7 +119,7 @@ fn replacing_a_deleted_key_blocks_release_even_without_an_expected_id() {
     assert_eq!(
         c.dwh
             .execute(
-                "UPDATE DEAL_HISTORY SET ID = 99 WHERE ID = 19 AND REV = 7 AND VERSION IS NULL",
+                "UPDATE DEAL_HISTORY SET id = 99 WHERE id = 19 AND revision = 7 AND VERSION IS NULL",
                 [],
             )
             .unwrap(),
@@ -168,8 +168,8 @@ fn introducing_a_new_version_preserves_the_original_branches() {
     let retained = || {
         rows(
             &c.dwh,
-            "SELECT ID, REV, VERSION, GENERATION, BATCH_ID, BUYER_ID, AMOUNT, STATUS
-         FROM DEAL_HISTORY ORDER BY ID, REV",
+            "SELECT id, revision, VERSION, GENERATION, BATCH_ID, BUYER_ID, AMOUNT, STATUS
+         FROM DEAL_HISTORY ORDER BY id, revision",
         )
     };
     let before = retained();
@@ -196,7 +196,7 @@ history.Deal = tq.one_of{V1, V2, V3, DealState("deleted")}"#,
     assert_eq!(retained(), before);
     assert!(rows(
         &c.dwh,
-        "SELECT ID FROM DEAL_HISTORY WHERE CURRENCY IS NOT NULL"
+        "SELECT id FROM DEAL_HISTORY WHERE CURRENCY IS NOT NULL"
     )
     .is_empty());
 }

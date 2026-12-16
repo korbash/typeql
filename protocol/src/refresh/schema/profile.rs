@@ -42,6 +42,7 @@ impl Address {
     }
 }
 
+#[derive(PartialEq, Eq)]
 enum Carrier {
     Integer,
     Real,
@@ -178,6 +179,13 @@ impl SchemaProfile {
             "variant" => "VARIANT",
             _ => return None,
         })
+    }
+
+    pub(super) fn same_carrier(self, left: &str, right: &str) -> bool {
+        match self {
+            Self::Snowflake => left == right,
+            Self::Sqlite => sqlite(left) == sqlite(right),
+        }
     }
 
     pub(super) fn lossless(self, declared: &str, direct: bool, target: &str) -> bool {

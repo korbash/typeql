@@ -56,7 +56,7 @@ fn ordinary_table(db: &Connection, address: &Address) -> Result<Physical> {
     if !ordinary {
         return Err("registry: missing or non-table state input".into());
     }
-    inspect(db, address)
+    inspect_columns(db, address, true)
 }
 
 fn load(
@@ -137,18 +137,14 @@ fn load(
         formats::check_layout(row.get_ref(4)?.as_str()?, &physical, source, id)?;
         let columns = formats::unique::<String>(row.get_ref(5)?.as_str()?)
             .map_err(|_| "registry: invalid SCHEMAS columns mapping")?;
-        if !names(&physical.ordered).contains("_batch_id") {
-            return Err("registry: missing _batch_id in state input".into());
-        }
-        formats.insert(
-            id,
-            HistorySchema {
-                version,
-                address,
-                layout: physical.layout,
-                columns,
-            },
-        );
+        let schema = HistorySchema {
+            version,
+            address,
+            layout: physical.layout,
+            columns,
+        };
+        schema.validate_state_columns()?;
+        formats.insert(id, schema);
     }
     if let Some(id) = selected.iter().find(|id| !formats.contains_key(id)) {
         return Err(format!("registry: missing SCHEMAS format {id}").into());

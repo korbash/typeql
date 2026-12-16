@@ -45,7 +45,7 @@ impl Cut {
                 };
                 for mut row in rows(
                     raw,
-                    &format!("SELECT ID,REV,{fields} FROM {table} WHERE _batch_id={batch}"),
+                    &format!("SELECT id,revision,{fields} FROM {table} WHERE _batch_id={batch}"),
                 ) {
                     let [Integer(id), Integer(rev)] = row[..2] else {
                         panic!("invalid key")
@@ -119,7 +119,7 @@ impl Cut {
             .collect::<Vec<_>>();
         c.assert_rows(
             "DEAL_HISTORY",
-            "ID,REV,BATCH_ID,VERSION,BUYER_ID,AMOUNT,STATUS,GENERATION",
+            "id,revision,BATCH_ID,VERSION,BUYER_ID,AMOUNT,STATUS,GENERATION",
             2,
             &expected,
         );

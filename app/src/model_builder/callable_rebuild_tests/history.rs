@@ -7,9 +7,9 @@ mod verification;
 mod sql;
 mod storage;
 
-fn examples<const N: usize>(source: &'static str) -> [&'static str; N] {
+fn examples<const N: usize>(source: &'static str, marker: &str) -> [&'static str; N] {
     source
-        .split("```lua target\n")
+        .split(marker)
         .skip(1)
         .map(|block| block.split_once("```").expect("closed Lua example").0)
         .collect::<Vec<_>>()
@@ -18,11 +18,17 @@ fn examples<const N: usize>(source: &'static str) -> [&'static str; N] {
 }
 
 fn facts() -> [&'static str; 5] {
-    examples(include_str!("../../../../docs/fact-contracts.md"))
+    examples(
+        include_str!("../../../../docs/fact-contracts.md"),
+        "```lua target\n",
+    )
 }
 
 fn refresh() -> [&'static str; 2] {
-    examples(include_str!("../../../../docs/materialization-refresh.md"))
+    examples(
+        include_str!("../../../../docs/materialization-refresh.md"),
+        "```lua history\n",
+    )
 }
 
 fn saved(p: &mut Project) -> PublishedModel {

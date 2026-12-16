@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct HistoryContract {
     /// Stable family identity, independent of the set of live branches.
     pub identity: String,
-    /// Ordered ID columns. The state row key additionally contains revision.
+    /// The physical ID is a single column named id. The row key also includes revision.
     pub key: Vec<String>,
     pub revision: String,
     pub version: String,
@@ -28,7 +28,7 @@ pub struct HistorySchema {
     pub address: Address,
     /// All physical columns, including _batch_id, revision and unused columns.
     pub layout: BTreeMap<String, SchemaColumn>,
-    /// Only ID and payload slots. The revision is read under its bound name.
+    /// Only id (mapped to itself) and payload slots. Read revision by its exact name.
     pub columns: BTreeMap<String, String>,
 }
 
@@ -291,7 +291,13 @@ impl Definition {
 }
 
 impl HistoryContract {
-    pub(super) fn validate(&self, d: &Definition) -> Result<(), String> {
+    pub(super) fn validate(&self, d: &Definition, validation: Validation) -> Result<(), String> {
+        if validation == Validation::Current {
+            require(
+                self.key == ["id"] && self.revision == "revision",
+                "history requires exact id and revision columns",
+            )?;
+        }
         let slots = d
             .slots
             .iter()

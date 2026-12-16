@@ -17,16 +17,16 @@ const SECOND: &str = "VALUES
 // earliest delivery. A tombstone participates in MAX before the live filter.
 const REFERENCE: &str = r#"
 WITH raw_states AS (
- SELECT "_batch_id" b,ID,REV,1 v,BUYER_ID,AMOUNT,STATUS,NULL::DECFLOAT DISCOUNT FROM IN_DEALS_11
- UNION ALL SELECT "_batch_id",ID,REV,1,BUYER_ID,PRICE,STATUS,NULL FROM IN_DEALS_21
- UNION ALL SELECT "_batch_id",ID,REV,2,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM IN_DEALS_12
- UNION ALL SELECT "_batch_id",ID,REV,NULL,NULL,NULL,NULL,NULL FROM IN_DEALS_10
+ SELECT "_batch_id" b,"id","revision",1 v,BUYER_ID,AMOUNT,STATUS,NULL::DECFLOAT DISCOUNT FROM IN_DEALS_11
+ UNION ALL SELECT "_batch_id","id","revision",1,BUYER_ID,PRICE,STATUS,NULL FROM IN_DEALS_21
+ UNION ALL SELECT "_batch_id","id","revision",2,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM IN_DEALS_12
+ UNION ALL SELECT "_batch_id","id","revision",NULL,NULL,NULL,NULL,NULL FROM IN_DEALS_10
 ), states AS (
- SELECT MIN(b) BATCH_ID, ID, REV, v VERSION, BUYER_ID, AMOUNT, STATUS, DISCOUNT
+ SELECT MIN(b) BATCH_ID, "id", "revision", v VERSION, BUYER_ID, AMOUNT, STATUS, DISCOUNT
  FROM raw_states WHERE b <= @cut GROUP BY ALL
-), latest AS (SELECT ID, MAX(REV) REV FROM states GROUP BY ID),
+), latest AS (SELECT "id", MAX("revision") "revision" FROM states GROUP BY "id"),
 live AS (
- SELECT ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM states JOIN latest USING(ID,REV)
+ SELECT "id" ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM states JOIN latest USING("id","revision")
  WHERE VERSION IS NOT NULL
 ), totals AS (
  SELECT BUYER_ID,SUM(AMOUNT) TOTAL,COUNT(*) DEALS FROM live WHERE STATUS='paid' GROUP BY BUYER_ID
@@ -167,10 +167,10 @@ impl Suite {
         for (name, fields, reference) in [
             (
                 "DEAL_HISTORY",
-                "ID,REV,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT,BATCH_ID",
+                r#""id","revision",VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT,BATCH_ID"#,
                 "SELECT * FROM states",
             ),
-            ("DEAL_IDS", "ID", "SELECT DISTINCT ID FROM states"),
+            ("DEAL_IDS", "ID", r#"SELECT DISTINCT "id" ID FROM states"#),
             (
                 "DEALS",
                 "ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT",
@@ -341,7 +341,7 @@ impl Suite {
         self.assertion("exact_journal",&format!(r#"
             (SELECT COUNT(*) FROM DEALS_CHANGES WHERE "old_AMOUNT"='{A}'::DECFLOAT
                AND "new_AMOUNT"='{B}'::DECFLOAT AND "key_ID"=9007199254740992)=1
-            AND (SELECT COUNT(*) FROM DEAL_HISTORY WHERE ID=9007199254740992 AND REV IN ({A},{B}))=2"#))
+            AND (SELECT COUNT(*) FROM DEAL_HISTORY WHERE "id"=9007199254740992 AND "revision" IN ({A},{B}))=2"#))
     }
 
     fn race(&self) -> Result<()> {
@@ -457,8 +457,8 @@ impl Suite {
         self.apply("dwh.LIVE_USERS", &[])?;
         self.assertion(
             "nanoseconds",
-            "(SELECT COUNT(*)=3 AND MAX(REV)=TO_TIMESTAMP_TZ('2026-01-01T10:00:00.000000003+00:00')
-            FROM USER_HISTORY WHERE ID=7) AND NOT EXISTS(SELECT * FROM LIVE_USERS WHERE ID=7)
+            "(SELECT COUNT(*)=3 AND MAX(\"revision\")=TO_TIMESTAMP_TZ('2026-01-01T10:00:00.000000003+00:00')
+            FROM USER_HISTORY WHERE \"id\"=7) AND NOT EXISTS(SELECT * FROM LIVE_USERS WHERE ID=7)
             AND EXISTS(SELECT * FROM DEALS WHERE BUYER_ID=7)",
         )?;
         Ok(())
@@ -617,8 +617,9 @@ dwh.AUDIT = audit
         // the maximum revision or erase older accepted states.
         let snapshot = |fields: &str, condition: &str| {
             format!(
-            "{} SELECT 1,ID,REV{fields} FROM states JOIN latest USING(ID,REV) WHERE {condition}",
-            REFERENCE.replace("@cut","12"))
+                r#"{} SELECT 1,"id","revision"{fields} FROM states JOIN latest USING("id","revision") WHERE {condition}"#,
+                REFERENCE.replace("@cut", "12")
+            )
         };
         self.batch(
             "REPLAY",
@@ -677,10 +678,10 @@ mod tests {
         for name in ["BUYER_TOTALS", "DEALS", "DEAL_HISTORY", "DEAL_IDS"] {
             assert!(!REFERENCE.contains(&format!("FROM {name}")));
         }
-        let query = comparison(8, "DEALS", "ID", "SELECT DISTINCT ID FROM states");
+        let query = comparison(8, "DEALS", "ID", r#"SELECT DISTINCT "id" ID FROM states"#);
         assert_eq!(query.matches(" MINUS ").count(), 2);
         assert!(query.contains("b <= 8"));
         assert_eq!(query.matches("COUNT(*) n").count(), 2);
-        assert!(query.contains("MAX(REV)"));
+        assert!(query.contains(r#"MAX("revision")"#));
     }
 }

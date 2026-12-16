@@ -15,6 +15,7 @@ impl Run {
         scope: &AccessScope,
         database: &str,
         row: &[Option<String>],
+        lookup: Option<&RecoveryRequest>,
     ) -> Result<Self> {
         let [Some(rev), Some(target), Some(address), Some(generation), Some(version), Some(id), Some(plan), Some(receipt), Some(written), Some(hash)] =
             row
@@ -43,7 +44,10 @@ impl Run {
             return Err("refresh: inconsistent Snowflake run archive or scope".into());
         }
         receipt.validate_history_evidence()?;
-        plan.accept(&receipt)?;
+        match lookup {
+            Some(request) => request.accept(&plan, &receipt)?,
+            None => plan.accept(&receipt)?,
+        }
         Ok(Self {
             plan,
             receipt,
@@ -72,14 +76,14 @@ impl Run {
     }
 }
 
-fn runs(db: &Db, predicate: &str) -> Result<Vec<Run>> {
+fn runs(db: &Db, predicate: &str, lookup: Option<&RecoveryRequest>) -> Result<Vec<Run>> {
     db.query(&format!(
         "SELECT REV, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
                 WRITTEN::INTEGER, STATE_HASH
          FROM _TQ_RUNS WHERE {predicate} ORDER BY REV"
     ))?
     .iter()
-    .map(|row| Run::decode(&db.scope, &db.database, row))
+    .map(|row| Run::decode(&db.scope, &db.database, row, lookup))
     .collect()
 }
 
@@ -90,14 +94,17 @@ pub(in super::super) fn replay(
     if lookup.dialect != "snowflake" || db.scope != lookup.scope {
         return Err("refresh: wrong recovery dialect or scope".into());
     }
-    let mut found = runs(db, &format!("PLAN_ID = {}", lit(&lookup.plan_id)))?;
+    let mut found = runs(
+        db,
+        &format!("PLAN_ID = {}", lit(&lookup.plan_id)),
+        Some(lookup),
+    )?;
     let Some(run) = found.pop() else {
         return Ok(None);
     };
     if !found.is_empty() {
         return Err("refresh: ambiguous archived plan ID".into());
     }
-    lookup.accept(&run.plan, &run.receipt)?;
     Ok(Some((run.plan, run.receipt)))
 }
 
@@ -110,6 +117,7 @@ fn exact(db: &Db, p: &Position) -> Result<Run> {
             lit(&p.generation),
             p.version,
         ),
+        None,
     )?;
     let run = found
         .pop()
@@ -139,7 +147,7 @@ impl Archive {
         let mut writes = Vec::new();
         let mut positions = BTreeSet::new();
         let mut ids = BTreeSet::new();
-        for run in runs(db, &predicate)?.into_iter().map(Rc::new) {
+        for run in runs(db, &predicate, None)?.into_iter().map(Rc::new) {
             let receipt = &run.receipt;
             if receipt.definition.address != *address
                 || target.is_some_and(|t| t != receipt.definition.target)

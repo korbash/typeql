@@ -36,7 +36,7 @@ impl FixedFactRole {
 }
 
 impl Definition {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, validation: Validation) -> Result<(), String> {
         let names = self.slots.iter().map(|s| &s.name).collect::<BTreeSet<_>>();
         require(
             self.address.valid()
@@ -70,7 +70,7 @@ impl Definition {
             "invalid scalar key proof or mismatched key slot",
         )?;
         if let Some(history) = &self.history {
-            history.validate(self)?;
+            history.validate(self, validation)?;
         }
         if let Some(fact) = &self.fact {
             let required = |name: &String, ty: &str| {
@@ -315,13 +315,17 @@ fn validate_physical<'a>(
 
 impl RefreshPlan {
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for(Validation::Current)
+    }
+
+    fn validate_for(&self, validation: Validation) -> Result<(), String> {
         let mut copy = self.clone();
         copy.seal();
         require(
             self.version == self.definition.protocol_version() && self.plan_id == copy.plan_id,
             "stale or invalid refresh plan",
         )?;
-        self.definition.validate()?;
+        self.definition.validate(validation)?;
         if self.definition.history.is_some() {
             require(
                 self.mode == Mode::Ingest && (self.action.executable() || self.jobs.is_empty()),
@@ -419,7 +423,7 @@ impl RefreshPlan {
         )?;
         let mut expected = BTreeSet::new();
         for d in &self.check_definitions {
-            d.validate()?;
+            d.validate(validation)?;
             require(
                 checks.contains(&d.address) && expected.insert(&d.address),
                 "unexpected or repeated integrity definition",
@@ -443,7 +447,7 @@ impl RefreshPlan {
             "invalid or duplicate refresh job",
         )?;
         if let Some(discovery) = &req.discovery {
-            self.validate_pins(discovery)?;
+            self.validate_pins(discovery, validation)?;
             if self.action.executable() {
                 self.validate_execution(discovery)?;
             }
@@ -462,7 +466,7 @@ impl RefreshPlan {
             self.request.discovery.is_none() && self.plan_id == discovery.plan_id,
             "discovery does not match the static plan",
         )?;
-        self.validate_pins(discovery)
+        self.validate_pins(discovery, Validation::Current)
     }
 
     pub fn accept_unavailable(
@@ -486,7 +490,7 @@ impl RefreshPlan {
         )
     }
 
-    fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {
+    fn validate_pins(&self, discovery: &Discovery, validation: Validation) -> Result<(), String> {
         require(
             discovery.version == self.version
                 && self.request.scope.as_ref() == Some(&discovery.scope)
@@ -497,7 +501,7 @@ impl RefreshPlan {
         let target = &self.definition.address;
         let profile = SchemaProfile::try_from(self.request.dialect.as_str())?;
         if let Some(previous) = &discovery.previous {
-            previous.definition.validate()?;
+            previous.definition.validate(validation)?;
             previous.validate_history_evidence()?;
             require(
                 previous.scope == discovery.scope
@@ -581,6 +585,7 @@ impl RefreshPlan {
                     definition,
                     &interval.publications,
                     &mut proofs,
+                    validation,
                 )?;
             } else {
                 require(
@@ -602,7 +607,7 @@ impl RefreshPlan {
                     "unexpected raw batches on state input",
                 )?;
                 if let Some(definition) = &interval.definition {
-                    definition.validate()?;
+                    definition.validate(validation)?;
                     require(
                         definition.address == *address,
                         "input definition address mismatch",
@@ -640,7 +645,7 @@ impl RefreshPlan {
                 .chain(&self.check_definitions)
                 .chain(proofs.values().map(|p| &p.definition)),
         )?;
-        self.validate_schema_changes(discovery)
+        self.validate_schema_changes(discovery, validation)
     }
 
     // The compiler proves which projections depend on each missing input.
@@ -1024,7 +1029,15 @@ impl RefreshPlan {
     }
 
     pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
-        self.validate()?;
+        self.accept_for(receipt, Validation::Current)
+    }
+
+    pub(super) fn accept_for(
+        &self,
+        receipt: &RefreshReceipt,
+        validation: Validation,
+    ) -> Result<(), String> {
+        self.validate_for(validation)?;
         let d = self
             .request
             .discovery
@@ -1215,6 +1228,7 @@ fn validate_publications<'a>(
     definition: &Definition,
     publications: impl IntoIterator<Item = &'a AppliedInput>,
     shared: &mut BTreeMap<&'a Position, &'a AppliedInput>,
+    validation: Validation,
 ) -> Result<(), String> {
     let mut incoming = std::iter::once(to)
         .chain(ancestors)
@@ -1223,7 +1237,7 @@ fn validate_publications<'a>(
     let mut nodes = BTreeMap::new();
     for applied in publications {
         let p = &applied.publication;
-        applied.definition.validate()?;
+        applied.definition.validate(validation)?;
         unique_positions(&applied.positions, &p.address)?;
         require(
             p.version > 0

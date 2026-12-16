@@ -138,6 +138,7 @@ impl ReleaseRequest {
                 &r.definition,
                 cut.iter().copied(),
                 &mut proofs,
+                Validation::Current,
             )?;
             let mut lineage = Lineage::new(profile);
             require(

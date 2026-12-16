@@ -10,6 +10,13 @@ enum Input {
 }
 
 impl Input {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Operations => "ID",
+            Self::States => "id",
+        }
+    }
+
     fn target(self) -> &'static str {
         match self {
             Self::Operations => "DEALS",
@@ -77,8 +84,9 @@ impl Input {
             rows(
                 &c.dwh,
                 &format!(
-                    "SELECT ID,CAST(AMOUNT AS INTEGER) FROM {} ORDER BY ID",
-                    self.target()
+                    "SELECT {key},CAST(AMOUNT AS INTEGER) FROM {} ORDER BY {key}",
+                    self.target(),
+                    key = self.key()
                 )
             ),
             (1..=id as i64)
@@ -102,7 +110,7 @@ fn edits_before_publication_are_invisible_in_both_protocols() {
             ),
             Input::States => (
                 "INSERT INTO DEALS_V1 VALUES(2,18,'draft',-1,x'ff','unfinished')",
-                "UPDATE DEALS_V1 SET REV=1,BUYER_ID=7,AMOUNT=20,STATUS='paid' WHERE _batch_id=2",
+                "UPDATE DEALS_V1 SET revision=1,BUYER_ID=7,AMOUNT=20,STATUS='paid' WHERE _batch_id=2",
                 "DEALS_V1"
             ),
         };
@@ -153,7 +161,10 @@ fn published_gap_blocks_advancement_in_both_protocols() {
             rows(&c.dwh, "SELECT * FROM _tq_heads ORDER BY target")
         );
         assert_eq!(
-            rows(&c.dwh, &format!("SELECT ID FROM {}", input.target())),
+            rows(
+                &c.dwh,
+                &format!("SELECT {} FROM {}", input.key(), input.target())
+            ),
             vec![vec![Integer(17)]]
         );
     }

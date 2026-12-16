@@ -31,8 +31,8 @@ pub fn schema(db: &Connection) {
                 _ => ", BUYER_ID INTEGER NOT NULL, AMOUNT REAL, STATUS TEXT NOT NULL",
             };
             db.execute_batch(&format!(
-                "CREATE TABLE {name}(_batch_id INTEGER NOT NULL, ID INTEGER NOT NULL,
-                    REV INTEGER NOT NULL{fields})"
+                "CREATE TABLE {name}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+                    revision INTEGER NOT NULL{fields})"
             ))
             .unwrap();
             db.execute(
@@ -40,7 +40,7 @@ pub fn schema(db: &Connection) {
                  SELECT ?1, ?2, ?3, ?4,
                     json_group_object(name, json_object('type', type, 'nullable',
                         json(CASE WHEN "notnull" THEN 'false' ELSE 'true' END))),
-                    json_group_object(name, name) FILTER (WHERE name NOT IN ('REV','_batch_id'))
+                    json_group_object(name, name) FILTER (WHERE name NOT IN ('revision','_batch_id'))
                  FROM pragma_table_info(?4)"#,
                 params![format!("raw.{source}"), 10 + version, version, name],
             )

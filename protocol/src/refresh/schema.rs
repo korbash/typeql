@@ -223,10 +223,14 @@ impl Definition {
 impl RefreshPlan {
     /// Recompute the same ordered decisions as the planner. A static proposal
     /// can receive a blocking discovery, but cannot yet contain decisions.
-    pub(super) fn validate_schema_changes(&self, state: &Discovery) -> Result<(), String> {
-        let expected = self
-            .definition
-            .schema_changes(state, &self.request.dialect)?;
+    pub(super) fn validate_schema_changes(
+        &self,
+        state: &Discovery,
+        validation: Validation,
+    ) -> Result<(), String> {
+        let expected =
+            self.definition
+                .schema_changes_for(state, &self.request.dialect, validation)?;
         let confirmations = state
             .schemas
             .as_ref()

@@ -105,6 +105,11 @@ pub(super) fn observe_history(
         [base.to_str().ok_or("initial path")?],
     )?;
     db.execute("ATTACH ? AS dwh", [managed.to_str().ok_or("managed path")?])?;
+    stage_history(&db, &plan["definition"]["address"]["table"])?;
+    observe_jobs(&db, plan, target)
+}
+
+fn stage_history(db: &Connection, target: &Value) -> Result<()> {
     let input = |table: &str| Address {
         database: "dwh".into(),
         table: table.into(),
@@ -112,7 +117,7 @@ pub(super) fn observe_history(
     let users = input("USER_HISTORY");
     let states = input("DEAL_HISTORY");
     let deals = input("DEALS");
-    let old = match plan["definition"]["address"]["table"].as_str() {
+    let old = match target.as_str() {
         Some("DEALS") => "ID, VERSION, BUYER_ID, AMOUNT, STATUS FROM initial.DEALS",
         Some("BUYER_TOTALS") => "BUYER_ID, TOTAL, DEALS FROM initial.BUYER_TOTALS",
         _ => return Err("unexpected derived table".into()),
@@ -120,11 +125,11 @@ pub(super) fn observe_history(
     db.execute_batch(&format!(
         "CREATE TEMP VIEW {} AS SELECT {old};
          CREATE TEMP VIEW {} AS SELECT * FROM initial.USER_HISTORY;
-         CREATE TEMP TABLE {} (ID, REV);
+         CREATE TEMP TABLE {} (id, revision);
          CREATE TEMP VIEW {} AS SELECT * FROM initial.DEAL_HISTORY WHERE BATCH_ID = 1;
-         CREATE TEMP TABLE {} AS SELECT ID, REV FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;
+         CREATE TEMP TABLE {} AS SELECT id, revision FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;
          CREATE TEMP VIEW {} AS SELECT * FROM initial.DEALS;
-         CREATE TEMP TABLE {} AS SELECT ID FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;",
+         CREATE TEMP TABLE {} AS SELECT id AS ID FROM initial.DEAL_HISTORY WHERE BATCH_ID = 2;",
         Stage::Old.name(),
         Stage::Before(&users).name(),
         Stage::Changed(&users).name(),
@@ -133,7 +138,34 @@ pub(super) fn observe_history(
         Stage::Before(&deals).name(),
         Stage::Changed(&deals).name(),
     ))?;
-    observe_jobs(&db, plan, target)
+    Ok(())
+}
+
+#[test]
+fn history_replay_distinguishes_state_keys_from_current_ids() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "ATTACH ':memory:' AS initial;
+         CREATE TABLE initial.USER_HISTORY(id INTEGER NOT NULL, revision INTEGER NOT NULL);
+         CREATE TABLE initial.DEAL_HISTORY(id INTEGER NOT NULL, revision INTEGER NOT NULL, BATCH_ID INTEGER);
+         CREATE TABLE initial.DEALS(ID, VERSION, BUYER_ID, AMOUNT, STATUS);
+         INSERT INTO initial.DEAL_HISTORY VALUES (17,10,1),(17,20,2);",
+    )?;
+    stage_history(&db, &json!("DEALS"))?;
+    for (table, columns) in [
+        ("USER_HISTORY", vec!["id", "revision"]),
+        ("DEAL_HISTORY", vec!["id", "revision"]),
+        ("DEALS", vec!["ID"]),
+    ] {
+        let changed = Stage::Changed(&Address {
+            database: "dwh".into(),
+            table: table.into(),
+        })
+        .name();
+        let query = db.prepare(&format!("SELECT * FROM {changed}"))?;
+        assert_eq!(query.column_names(), columns);
+    }
+    Ok(())
 }
 
 fn observe_jobs(db: &Connection, plan: &Value, target: &mut Value) -> Result<()> {

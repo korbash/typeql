@@ -10,6 +10,14 @@ pub const VERSION: u32 = 1;
 /// schema fingerprints and unordered, typed content hashes.
 pub const HISTORY_VERSION: u32 = 2;
 
+// Only an exact lookup of an already committed plan may use the previous
+// v2 column naming rules. This choice never comes from a wire field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Validation {
+    Current,
+    Recovery,
+}
+
 /// Call with deterministic inputs (ordered collections, stable field order).
 pub fn fingerprint(value: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(value).expect("serializable refresh metadata");
@@ -69,7 +77,7 @@ impl RecoveryRequest {
         {
             return Err("refresh recovery does not match the requested run".into());
         }
-        plan.accept(receipt)
+        plan.accept_for(receipt, Validation::Recovery)
     }
 }
 

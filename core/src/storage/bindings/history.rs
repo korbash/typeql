@@ -95,7 +95,7 @@ pub(crate) fn materialized_domain(
     };
     if source != cell {
         domain.cell = history::unwrapped(cell, fetch)?;
-        if domain.kind == Kind::History {
+        if matches!(domain.kind, Kind::History | Kind::Branch(_)) {
             domain.kind = Kind::Filtered;
         }
     }
@@ -148,6 +148,24 @@ pub(super) fn projections(
     }
     for copies in found.values_mut() {
         copies.sort_by_key(|index| &members[*index].0);
+    }
+    // A table of states (managed or read-only) has a physical identity
+    // independent of aliases or declaration order. Derived slices, known
+    // keys and current() retain their ordinary choice of columns.
+    if matches!(domain.kind, Kind::History | Kind::Branch(_)) {
+        if domain.id.product_layout(&null)?.is_some() {
+            return Err(
+                "history requires a lossless single id column; split composite IDs are unsupported"
+                    .into(),
+            );
+        }
+        for name in ["id", "revision"] {
+            let copies = found.entry(vec![name.to_owned()]).or_default();
+            let index = copies.iter().position(|&i| members[i].0 == name).ok_or_else(|| {
+                format!("history requires a direct binding of {name} to the exact NOT NULL column {name}")
+            })?;
+            copies.swap(0, index);
+        }
     }
     Ok(found)
 }

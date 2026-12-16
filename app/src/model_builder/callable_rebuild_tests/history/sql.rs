@@ -7,8 +7,8 @@ const STORAGE: &str = r#"
 local dwh=tq.namespace("physical")
 local U=history.User
 local users=U:materialized_as{database="dwh",table="PEOPLE"}
-users.WHO=U.id
-users.SEQ=U.revision
+users.id=U.id
+users.revision=U.revision
 users.V=U.version
 users.G=U.batch.generation
 users.B=U.batch.id
@@ -16,8 +16,8 @@ users.NAME=U.name
 dwh.People=users
 local H=history.Deal
 local t=H:materialized_as{database="dwh",table="EVENTS"}
-t.NUM=H.id
-t.SEQ=H.revision
+t.id=H.id
+t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
 t.B=H.batch.id
@@ -35,12 +35,12 @@ fn database() -> Connection {
     db.execute_batch(
         "
         ATTACH ':memory:' AS dwh;
-        CREATE TABLE dwh.PEOPLE(WHO INTEGER,SEQ INTEGER,V INTEGER,G TEXT,B INTEGER,NAME TEXT);
+        CREATE TABLE dwh.PEOPLE(id INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER,NAME TEXT);
         INSERT INTO dwh.PEOPLE VALUES
             (7,1,1,1,1,'Gone'),(7,2,NULL,1,2,NULL),
             (8,1,1,1,1,'Old'),(8,2,NULL,1,2,NULL),(8,3,1,1,3,'Back'),
             (17,1,1,1,1,'Known'),(31,1,NULL,1,1,NULL);
-        CREATE TABLE dwh.EVENTS(NUM INTEGER,SEQ INTEGER,V INTEGER,G TEXT,B INTEGER,
+        CREATE TABLE dwh.EVENTS(id INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER,
                                WHO INTEGER,A INTEGER,D INTEGER,C TEXT);
         INSERT INTO dwh.EVENTS VALUES
             (17,10,1,1,1,7,100,NULL,NULL),
@@ -202,12 +202,12 @@ fn state_reference_selects_the_exact_revision_including_for_deleted_users() {
     db.execute_batch(
         "
         CREATE VIEW dwh.USER_HISTORY AS
-            SELECT WHO ID,SEQ REV,V VERSION,G GENERATION,B BATCH_ID,NAME FROM PEOPLE;
+            SELECT id,revision,V VERSION,G GENERATION,B BATCH_ID,NAME FROM PEOPLE;
         CREATE VIEW dwh.DEAL_HISTORY AS
-            SELECT NUM ID,SEQ REV,V VERSION,G GENERATION,B BATCH_ID,WHO BUYER_ID,
+            SELECT id,revision,V VERSION,G GENERATION,B BATCH_ID,WHO BUYER_ID,
                    WHO USER_ID,CASE WHEN WHO IS NOT NULL THEN 1 END USER_REV,
                    A AMOUNT,CASE WHEN V IS NOT NULL THEN 'paid' END STATUS FROM EVENTS
-            WHERE NUM IN (17,18,20,21);
+            WHERE id IN (17,18,20,21);
     ",
     )
     .unwrap();

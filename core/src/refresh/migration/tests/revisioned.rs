@@ -3,9 +3,10 @@ use typeql_protocol::refresh::HistoryContract;
 
 fn history() -> Definition {
     let mut d = source();
-    d.key.push("REV".into());
+    d.key = vec!["id".into(), "revision".into()];
+    d.slots[0].name = "id".into();
     d.refresh_semantics = Some(RefreshSemantics::V2);
-    for role in ["REV", "GENERATION", "BATCH_ID", "VERSION"] {
+    for role in ["revision", "GENERATION", "BATCH_ID", "VERSION"] {
         d.slots.push(Slot {
             nullable: role == "VERSION",
             ..slot(role, role)
@@ -13,8 +14,8 @@ fn history() -> Definition {
     }
     d.history = Some(HistoryContract {
         identity: "deal.id:Integer,revision:Integer".into(),
-        key: vec!["ID".into()],
-        revision: "REV".into(),
+        key: vec!["id".into()],
+        revision: "revision".into(),
         version: "VERSION".into(),
         generation: "GENERATION".into(),
         batch_id: "BATCH_ID".into(),
@@ -59,7 +60,7 @@ fn reset_requires_the_complete_history_identity_and_an_initial_snapshot() {
     changed
         .slots
         .iter_mut()
-        .find(|s| s.name == "REV")
+        .find(|s| s.name == "revision")
         .unwrap()
         .ty = "Time".into();
     assert_eq!(reset(&changed), Action::MigrationRequired);

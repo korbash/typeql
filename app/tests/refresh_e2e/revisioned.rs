@@ -15,7 +15,7 @@ use Event::{Deleted, Live};
 pub(super) fn model() -> String {
     let source = include_str!("../../../docs/materialization-refresh.md");
     let blocks: Vec<_> = source
-        .split("```lua target\n")
+        .split("```lua history\n")
         .skip(1)
         .map(|block| block.split_once("```").unwrap().0)
         .take(2)

@@ -96,7 +96,8 @@ fn archive_binds_each_lookup_column_and_original_dialect() {
         ]
     };
     let original = row(&plan, &receipt);
-    let decode = |values: &[Option<String>]| archive::Run::decode(&receipt.scope, "DB", values);
+    let decode =
+        |values: &[Option<String>]| archive::Run::decode(&receipt.scope, "DB", values, None);
     assert_eq!(decode(&original).unwrap().receipt, receipt);
     for column in 0..original.len() {
         let mut changed = original.clone();

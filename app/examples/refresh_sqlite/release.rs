@@ -91,18 +91,19 @@ fn validate_layout(db: &Connection, d: &Definition) -> Result<()> {
     )?;
     // ALTER ADD COLUMN can put slots after updated_at and may leave a
     // mandatory slot physically nullable during backfill. Check the values.
-    let mut columns = discovery::schema(db, a)?
-        .into_iter()
-        .collect::<BTreeMap<_, _>>();
+    let mut columns = discovery::stored_columns(db, d)?;
     if !strict
-        || columns.remove("updated_at").as_deref() != Some("INTEGER")
+        || columns
+            .remove("updated_at")
+            .is_none_or(|c| c.ty != "INTEGER")
         || columns.len() != d.slots.len()
     {
         return Err(format!("refresh: incompatible table layout for {}", d.target).into());
     }
     let mut nulls = vec!["updated_at IS NULL".to_owned()];
     for slot in &d.slots {
-        if columns.remove(&slot.name).as_deref() != Some(storage::affinity(slot)?) {
+        let ty = storage::affinity(slot)?;
+        if columns.remove(&slot.name).is_none_or(|c| c.ty != ty) {
             return Err(format!("refresh: incompatible column {}.{}", d.target, slot.name).into());
         }
         if !slot.nullable {

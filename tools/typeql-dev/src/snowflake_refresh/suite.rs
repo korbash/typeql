@@ -420,7 +420,7 @@ fn change_check(backend: &Backend, before: &str, after: &str) -> Result<()> {
     let rows = (backend.query)(&format!(
         "EXECUTE IMMEDIATE $$ DECLARE affected NUMBER; BEGIN
         BEGIN TRANSACTION; UPDATE _TQ_LOCK SET REV=REV+1;
-        UPDATE USER_HISTORY SET NAME='{after}' WHERE ID=7 AND VERSION=1 AND NAME='{before}';
+        UPDATE USER_HISTORY SET NAME='{after}' WHERE \"id\"=7 AND VERSION=1 AND NAME='{before}';
         affected:=SQLROWCOUNT; COMMIT; RETURN affected;
         EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE; END; $$"
     ))?;

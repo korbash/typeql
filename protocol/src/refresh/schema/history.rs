@@ -2,13 +2,46 @@
 //! delivery. In particular an empty part still has a physical schema.
 use super::*;
 
+impl HistorySchema {
+    /// Called on catalog-attested layouts before scanning, and independently
+    /// on the wire. SQLite's identifier folding must not accept case aliases.
+    pub fn validate_state_columns(&self) -> Result<(), String> {
+        for name in ["_batch_id", "id", "revision"] {
+            if self.layout.get(name).is_none_or(|column| column.nullable) {
+                return Err(format!(
+                    "history input requires exact NOT NULL column {name}"
+                ));
+            }
+        }
+        require(
+            self.columns.get("id").is_some_and(|name| name == "id")
+                && !self.columns.contains_key("revision")
+                && !self.columns.contains_key("_batch_id"),
+            "history requires id mapped to id and reads revision and _batch_id directly",
+        )
+    }
+}
+
 impl Definition {
     pub fn validate_history_schema(
         &self,
         schema: &HistorySchema,
         profile: SchemaProfile,
     ) -> Result<(), String> {
+        self.check_history_schema(schema, profile, Validation::Current)
+    }
+
+    fn check_history_schema(
+        &self,
+        schema: &HistorySchema,
+        profile: SchemaProfile,
+        validation: Validation,
+    ) -> Result<(), String> {
         let history = self.history.as_ref().ok_or("missing history contract")?;
+        history.validate(self, validation)?;
+        if validation == Validation::Current {
+            schema.validate_state_columns()?;
+        }
         let fields = history
             .branches
             .get(&schema.version)
@@ -92,7 +125,7 @@ impl HistoryRegistry {
             "invalid full history prefix",
         )?;
         validate_batches(0, &self.summaries(&position.address)?)?;
-        self.validate_formats(def, &position.address, profile)?;
+        self.validate_formats(def, &position.address, profile, Validation::Current)?;
         for schema in self.formats.values() {
             def.validate_history_schema(schema, profile)?;
         }
@@ -104,6 +137,7 @@ impl HistoryRegistry {
         def: &Definition,
         source: &Address,
         profile: SchemaProfile,
+        validation: Validation,
     ) -> Result<(), String> {
         let history = def.history.as_ref().ok_or("missing history contract")?;
         let mut selected = BTreeSet::new();
@@ -142,6 +176,19 @@ impl HistoryRegistry {
             selected.len() == self.formats.len(),
             "missing or unused history schema",
         )?;
+        // Per-slot losslessness alone permits both INTEGER and REAL for
+        // Number in SQLite. A family must use one carrier for each role,
+        // including Deleted and the preceding format of every branch.
+        if validation == Validation::Current {
+            for name in ["id", "revision"] {
+                let mut types = self.formats.values().filter_map(|s| s.layout.get(name));
+                if let Some(first) = types.next() {
+                    if types.any(|c| !profile.same_carrier(&first.ty, &c.ty)) {
+                        return Err(format!("inconsistent physical history type for {name}"));
+                    }
+                }
+            }
+        }
         let reserved = [
             profile.key(&def.address),
             profile.key(&def.address.batches()),
@@ -183,6 +230,7 @@ impl Definition {
         &self,
         discovery: &Discovery,
         profile: SchemaProfile,
+        validation: Validation,
     ) -> Result<Vec<SchemaChange>, String> {
         require(
             discovery.schemas.is_none() && discovery.version == HISTORY_VERSION,
@@ -214,7 +262,7 @@ impl Definition {
             },
             "previous formats do not match accepted history evidence",
         )?;
-        registry.validate_formats(self, source, profile)?;
+        registry.validate_formats(self, source, profile, validation)?;
         let mut previous = registry.previous.clone();
         let mut changes = Vec::new();
         let mut checks = BTreeMap::new();
@@ -245,7 +293,7 @@ impl Definition {
                 let (current, proof) = checks.entry(part.schema_version).or_insert_with(|| {
                     (
                         schema.reference(source, part.schema_version),
-                        self.validate_history_schema(schema, profile),
+                        self.check_history_schema(schema, profile, validation),
                     )
                 });
                 // A repeated format from an earlier publication also needs

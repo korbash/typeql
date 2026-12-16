@@ -91,8 +91,17 @@ impl Definition {
         discovery: &Discovery,
         dialect: &str,
     ) -> Result<Vec<SchemaChange>, String> {
+        self.schema_changes_for(discovery, dialect, Validation::Current)
+    }
+
+    pub(super) fn schema_changes_for(
+        &self,
+        discovery: &Discovery,
+        dialect: &str,
+        validation: Validation,
+    ) -> Result<Vec<SchemaChange>, String> {
         if self.history.is_some() {
-            return self.history_changes(discovery, SchemaProfile::try_from(dialect)?);
+            return self.history_changes(discovery, SchemaProfile::try_from(dialect)?, validation);
         }
         require(
             discovery.history.is_none(),

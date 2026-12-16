@@ -48,8 +48,8 @@ fn batch(db: &mut Connection, case: Case, batch: i64) -> Result<()> {
 // order so duplicates, missing rows and unexpected extra rows are observable.
 fn verify(db: &Connection, case: Case, generation: &str) -> Result<()> {
     let mut states = db.prepare(
-        "SELECT ID, REV, VERSION, GENERATION, BATCH_ID, BUYER_ID, AMOUNT, STATUS
-         FROM DEAL_HISTORY ORDER BY ID, REV",
+        "SELECT id, revision, VERSION, GENERATION, BATCH_ID, BUYER_ID, AMOUNT, STATUS
+         FROM DEAL_HISTORY ORDER BY id, revision",
     )?;
     let mut current =
         db.prepare("SELECT ID, VERSION, BUYER_ID, AMOUNT, STATUS FROM DEALS ORDER BY ID")?;
@@ -214,7 +214,7 @@ pub(super) fn measure(project: &Project, case: Case, run: usize) -> Result<()> {
 
 #[test]
 fn deliveries_keep_first_batches_and_only_changed_revisions() -> Result<()> {
-    let model = super::refresh::model_from("```lua target\n");
+    let model = super::refresh::model_from("```lua history\n");
     assert!(model.contains("dwh.DEAL_HISTORY") && model.contains("dwh.BUYER_TOTALS"));
     for case in super::CASES {
         let mut db = Connection::open_in_memory()?;
@@ -240,13 +240,13 @@ fn deliveries_keep_first_batches_and_only_changed_revisions() -> Result<()> {
         // cross-check the Rust oracle, without running the SDK or its adapter.
         db.execute_batch(
             "CREATE TEMP TABLE DEAL_HISTORY AS
-               SELECT ID, REV, 1 AS VERSION, 'test' AS GENERATION,
+               SELECT id, revision, 1 AS VERSION, 'test' AS GENERATION,
                       min(_batch_id) AS BATCH_ID, BUYER_ID, AMOUNT, STATUS
-                 FROM DEALS_V1 GROUP BY ID, REV, BUYER_ID, AMOUNT, STATUS;
+                 FROM DEALS_V1 GROUP BY id, revision, BUYER_ID, AMOUNT, STATUS;
              CREATE TEMP TABLE DEALS AS
                SELECT h.* FROM DEAL_HISTORY h
-                 JOIN (SELECT ID, max(REV) AS REV FROM DEAL_HISTORY GROUP BY ID)
-                 USING (ID, REV);
+                 JOIN (SELECT id, max(revision) AS revision FROM DEAL_HISTORY GROUP BY id)
+                 USING (id, revision);
              CREATE TEMP TABLE BUYER_TOTALS AS
                SELECT BUYER_ID, sum(AMOUNT) AS TOTAL, count(*) AS DEALS
                  FROM DEALS WHERE STATUS='paid' GROUP BY BUYER_ID;",

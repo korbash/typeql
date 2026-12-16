@@ -326,9 +326,9 @@ mod tests {
 
     fn fixture() -> (Vec<Slot>, HistoryContract, HistorySchema) {
         let slots = [
-            ("Id", "key"),
+            ("id", "key"),
             ("KEY_COPY", "key"),
-            ("REV", "revision"),
+            ("revision", "revision"),
             ("V", "version"),
             ("V2", "version"),
             ("G", "generation"),
@@ -341,13 +341,13 @@ mod tests {
             name: name.into(),
             ty: "int".into(),
             formula: formula.into(),
-            nullable: true,
+            nullable: matches!(name, "V" | "V2" | "A" | "A2"),
         })
         .collect();
         let contract = HistoryContract {
             identity: "family".into(),
-            key: vec!["Id".into()],
-            revision: "REV".into(),
+            key: vec!["id".into()],
+            revision: "revision".into(),
             version: "V".into(),
             generation: "G".into(),
             batch_id: "B".into(),
@@ -366,8 +366,8 @@ mod tests {
             },
             layout: Default::default(),
             columns: [
-                ("Id".into(), "i\"d".into()),
-                ("A".into(), "amount".into()),
+                ("id".into(), "id".into()),
+                ("A".into(), "am\"ount".into()),
                 ("A2".into(), "AMOUNT".into()),
             ]
             .into(),
@@ -380,7 +380,7 @@ mod tests {
         let (slots, h, mut schema) = fixture();
         assert_eq!(
             projection(&slots, &h, &schema, "G").unwrap(),
-            r#""i""d", "i""d", "REV", 1, 1, 'G', "_batch_id", "amount", "AMOUNT""#
+            r#""id", "id", "revision", 1, 1, 'G', "_batch_id", "am""ount", "AMOUNT""#
         );
         schema.columns.remove("A2");
         assert!(projection(&slots, &h, &schema, "G").is_err());
@@ -390,10 +390,10 @@ mod tests {
     fn deleted_keeps_key_revision_and_first_delivery() {
         let (slots, h, mut schema) = fixture();
         schema.version = 0;
-        schema.columns.retain(|name, _| name == "Id");
+        schema.columns.retain(|name, _| name == "id");
         assert_eq!(
             projection(&slots, &h, &schema, "G").unwrap(),
-            r#""i""d", "i""d", "REV", NULL, NULL, 'G', "_batch_id", NULL, NULL"#
+            r#""id", "id", "revision", NULL, NULL, 'G', "_batch_id", NULL, NULL"#
         );
         schema.columns.clear();
         assert!(projection(&slots, &h, &schema, "G").is_err());

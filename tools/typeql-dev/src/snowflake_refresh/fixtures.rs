@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn model(schema: &str) -> String {
     let contract = include_str!("../../../../docs/materialization-refresh.md");
     let mut source = contract
-        .split("```lua target\n")
+        .split("```lua history\n")
         .skip(1)
         .take(2)
         .map(|s| s.split_once("```").unwrap().0)
@@ -66,8 +66,8 @@ fn format(source: &str, version: u64, schema: u64) -> Format {
     let users = source == "IN_USERS";
     let mut slots = vec![
         ("_batch_id", INT),
-        ("ID", INT),
-        ("REV", if users { TS } else { INT }),
+        ("id", INT),
+        ("revision", if users { TS } else { INT }),
     ];
     if version != 0 {
         if users {
@@ -94,7 +94,7 @@ fn format(source: &str, version: u64, schema: u64) -> Format {
         };
         let nullable = name == "AMOUNT";
         layout[raw] = json!({"type":ty,"nullable":nullable});
-        if !matches!(name, "_batch_id" | "REV") {
+        if !matches!(name, "_batch_id" | "revision") {
             columns[name] = raw.into();
         }
         let required = if nullable { "" } else { " NOT NULL" };
@@ -271,8 +271,14 @@ mod tests {
         let second = format("IN_DEALS", 1, 21);
         assert_eq!(second.columns["AMOUNT"], "PRICE");
         assert_eq!(first.layout["AMOUNT"], second.layout["PRICE"]);
-        assert_eq!(second.layout["REV"]["nullable"], false);
-        assert_eq!(format("IN_DEALS", 0, 10).columns, json!({"ID":"ID"}));
-        assert_eq!(format("IN_USERS", 1, 11).layout["REV"]["type"], TS);
+        assert_eq!(second.layout["revision"]["nullable"], false);
+        let deleted = format("IN_DEALS", 0, 10);
+        assert_eq!(deleted.columns, json!({"id":"id"}));
+        for column in ["id", "revision"] {
+            assert!(deleted
+                .ddl
+                .contains(&format!(r#""{column}" {INT} NOT NULL"#)));
+        }
+        assert_eq!(format("IN_USERS", 1, 11).layout["revision"]["type"], TS);
     }
 }

@@ -79,6 +79,12 @@ pub(super) fn schema(db: &Connection, address: &Address) -> Result<Schema> {
 }
 
 fn inspect(db: &Connection, address: &Address) -> Result<Physical> {
+    inspect_columns(db, address, false)
+}
+
+// Histories require a declared NOT NULL on both columns even when no
+// states have arrived yet. A rowid alias can synthesize a missing ID.
+fn inspect_columns(db: &Connection, address: &Address, history: bool) -> Result<Physical> {
     let mut query = db.prepare(
         r#"SELECT name, type, hidden, "notnull", pk FROM pragma_table_xinfo(?1, ?2) ORDER BY cid"#,
     )?;
@@ -113,7 +119,7 @@ fn inspect(db: &Connection, address: &Address) -> Result<Physical> {
     // INTEGER PRIMARY KEY DESC and composite keys have a separate index.
     if let [key] = primary.as_slice() {
         let col = layout.get_mut(key).expect("primary column inspected");
-        if col.nullable && col.ty.eq_ignore_ascii_case("INTEGER") {
+        if !history && col.nullable && col.ty.eq_ignore_ascii_case("INTEGER") {
             col.nullable = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1,?2) WHERE origin='pk')",
                 [&address.table, &address.database],
@@ -122,6 +128,27 @@ fn inspect(db: &Connection, address: &Address) -> Result<Physical> {
         }
     }
     Ok(Physical { ordered, layout })
+}
+
+pub(super) fn stored_columns(
+    db: &Connection,
+    d: &Definition,
+) -> Result<BTreeMap<String, SchemaColumn>> {
+    let columns = inspect_columns(db, &d.address, d.history.is_some())?.layout;
+    if d.history.is_some() {
+        for name in ["id", "revision"] {
+            let slot = d
+                .slots
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or("missing history key slot")?;
+            let ty = storage::affinity(slot)?;
+            if columns.get(name).is_none_or(|c| c.nullable || c.ty != ty) {
+                return Err(format!("refresh: {} requires {name} {ty} NOT NULL", d.target).into());
+            }
+        }
+    }
+    Ok(columns)
 }
 
 fn row_columns(schema: &Schema) -> String {
