@@ -17,16 +17,16 @@ and [SQL plan](docs/sql-generation-plan.md). The [migration plan](docs/migration
 [engine design proposal](docs/engine-design.md) and [rollout](docs/engine-rollout.md)
 include earlier design stages and their test scenarios.
 
-If your service supplies data to TypeQL, see the
-[batch publication contract](docs/materialization-refresh-producer.md)
-for staging rows, validating a delivery, publishing it in `BATCHES`
-and retrying after a failure.
-
-The planned [TypeQL Server](docs/typeql-server.md) will manage releases
-from `main`, validate physical data and publish batches on behalf of loaders.
-See the [proposed HTTP contract](docs/typeql-server-batches.md) and
-[implementation plan](docs/typeql-server-plan.md). The current standalone
-SDK still expects the supplier to publish batches.
+In a shared installation, a loader can only append source rows to its open
+draft through the approved interface. Once all writes have committed, it
+must call [`POST /api/v1/batches/publish`](docs/typeql-server-batches.md).
+After a `202` response, the loader can save `Location` and exit without
+polling. Only `200 published` confirms publication.
+[TypeQL Server](docs/typeql-server.md) validates each delivery, records it
+in `BATCHES` and manages releases from `main`.
+[Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-прежнем-автономном-режиме)
+is limited to the standalone SDK, migration and local tests. The Snowflake
+profile is for tests only until [acceptance S6](docs/typeql-server-plan.md#s6-установка-и-сквозная-приёмка).
 
 Follow the [SQLite history walkthrough](docs/materialization-refresh-history.md)
 to ingest a snapshot and deltas, inspect a deletion, check late and repeated
