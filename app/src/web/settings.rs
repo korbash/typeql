@@ -25,13 +25,19 @@ pub struct Settings {
     pub preview_dir: PathBuf,
     pub static_dir: PathBuf,
     pub snowflake: SnowflakeConfig,
+    pub read_scope: Option<typeql_protocol::refresh::AccessScope>,
+    pub read_sqlite: Option<PathBuf>,
+    pub read_raw_sqlite: Option<PathBuf>,
     pub execution: ExecutionLimits,
 }
 /// Files read after the project's typeql.json, lowest precedence first; the process
 /// environment (source `environment`) overrides all of them.
 pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
 /// Variables read by [`Settings`]; the Explorer request of a client carries them.
-pub const ENVIRONMENT_VARIABLES: [&str; 15] = [
+pub const ENVIRONMENT_VARIABLES: [&str; 18] = [
+    "TYPEQL_READ_RAW_SQLITE",
+    "TYPEQL_READ_SCOPE",
+    "TYPEQL_READ_SQLITE",
     "PORT",
     "TYPEQL_PREVIEW_DIR",
     "SNOWFLAKE_ACCOUNT",
@@ -138,7 +144,41 @@ impl Settings {
         }
         let execution = ExecutionLimits::resolve(project.as_deref(), &env)?;
         let previews = get("TYPEQL_PREVIEW_DIR");
+        let read_scope = env
+            .get("TYPEQL_READ_SCOPE")
+            .map(|(scope, _)| {
+                serde_json::from_str(scope)
+                    .map_err(|_| ApiError::new(500, "Invalid TYPEQL_READ_SCOPE"))
+            })
+            .transpose()?;
+        let read_sqlite = env
+            .get("TYPEQL_READ_SQLITE")
+            .map(|(path, _)| PathBuf::from(path));
+        let read_raw_sqlite = env
+            .get("TYPEQL_READ_RAW_SQLITE")
+            .map(|(path, _)| PathBuf::from(path));
+        if read_raw_sqlite
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute() || read_sqlite.is_none())
+        {
+            return Err(ApiError::new(
+                500,
+                "TYPEQL_READ_RAW_SQLITE requires an absolute path and TYPEQL_READ_SQLITE",
+            ));
+        }
+        if read_sqlite
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute() || read_scope.is_none())
+        {
+            return Err(ApiError::new(
+                500,
+                "TYPEQL_READ_SQLITE requires an absolute path and TYPEQL_READ_SCOPE",
+            ));
+        }
         Ok(Self {
+            read_scope,
+            read_sqlite,
+            read_raw_sqlite,
             preview_dir: resolve(
                 &root,
                 if previews.is_empty() {

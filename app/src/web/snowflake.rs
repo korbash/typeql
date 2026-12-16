@@ -605,6 +605,66 @@ impl Snowflake {
     }
 }
 impl QueryBackend for Snowflake {
+    fn active_release<'a>(
+        &'a self,
+        scope: &'a typeql_protocol::refresh::AccessScope,
+        cancel: CancellationToken,
+    ) -> BackendFuture<'a> {
+        Box::pin(async move {
+            let invalid = || {
+                ApiError::new(
+                    503,
+                    "Нет активного релиза для настроенной области Snowflake",
+                )
+            };
+            if self.config.database.is_empty()
+                || self.config.schema.is_empty()
+                || self.config.role != scope.role
+            {
+                return Err(invalid());
+            }
+            let setting = self
+                .statement(
+                    "SHOW PARAMETERS LIKE 'QUOTED_IDENTIFIERS_IGNORE_CASE' IN SESSION",
+                    json!({}),
+                    None,
+                    cancel.clone(),
+                )
+                .await?;
+            if !matches!(setting.as_array().map(Vec::as_slice), Some([row])
+                if row[0] == "QUOTED_IDENTIFIERS_IGNORE_CASE"
+                    && row[1].as_str().is_some_and(|value| value.eq_ignore_ascii_case("false")))
+            {
+                return Err(ApiError::new(
+                    503,
+                    "Snowflake requires QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE",
+                ));
+            }
+            let rows = self.statement(
+                "SELECT RELEASE, MANIFEST, CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() \
+                 FROM TQ_SERVER_RELEASES JOIN TQ_SERVER_ACTIVE USING (RELEASE) \
+                 WHERE SCOPE = ? AND PROFILE = 'snowflake' LIMIT 2",
+                json!({"1":{"type":"TEXT","value":serde_json::to_string(scope).map_err(ApiError::internal)?}}),
+                None, cancel,
+            ).await?;
+            let [row] = rows.as_array().ok_or_else(invalid)?.as_slice() else {
+                return Err(invalid());
+            };
+            if row[2] != self.config.database
+                || row[3] != self.config.schema
+                || row[4] != scope.role
+            {
+                return Err(invalid());
+            }
+            let manifest: Value = serde_json::from_str(row[1].as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            if row[0] != manifest["release"] {
+                return Err(invalid());
+            }
+            Ok(manifest)
+        })
+    }
+
     fn databases(&self) -> ApiResult<Value> {
         if self.config.account.is_empty() || self.config.database.is_empty() {
             return Err(ApiError::new(

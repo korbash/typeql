@@ -6,7 +6,7 @@ pub use typeql_protocol::refresh::{Address, HistoryContract, SchemaPolicy};
 
 pub mod migration;
 mod plan;
-pub(crate) use plan::history_definition;
+pub(crate) use plan::{history_definition, ReadPin};
 pub(crate) mod states;
 pub mod transitions;
 

@@ -8,6 +8,13 @@ pub type BackendFuture<'a> = Pin<Box<dyn Future<Output = ApiResult<Value>> + Sen
 
 pub trait QueryBackend: Send + Sync {
     fn databases(&self) -> ApiResult<Value>;
+    fn active_release<'a>(
+        &'a self,
+        _scope: &'a typeql_protocol::refresh::AccessScope,
+        _cancel: CancellationToken,
+    ) -> BackendFuture<'a> {
+        Box::pin(async { Err(super::ApiError::new(503, "Release metadata unavailable")) })
+    }
     fn execute<'a>(
         &'a self,
         database: String,

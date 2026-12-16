@@ -11,7 +11,7 @@ use rusqlite::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::fs::{File, TryLockError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use typeql_protocol::refresh::{RefreshPlan, RefreshReceipt, SchemaProfile};
 
 fn encode(v: &impl Serialize) -> Result<String> {
@@ -184,6 +184,12 @@ impl Journal {
         self.transaction(Self::current)
     }
 
+    /// Called under the target's writer lock. Check the generation before
+    /// any merge or publication, including a reused physical database.
+    pub(crate) fn verify_generation(&self, db: &Connection, generation: &str) -> Result<()> {
+        writer::verify(db, &self.installation, generation)
+    }
+
     pub fn path(&self) -> Result<PathBuf> {
         self.transaction(|tx| generation(&self.config, &pinned_generation(tx)?))
     }
@@ -197,15 +203,29 @@ impl Journal {
         build: &Build,
         pin: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
+        self.pin_initial(build, pin, false, |path| Connection::open(path).map_err(db))
+    }
+
+    pub(super) fn pin_initial(
+        &self,
+        build: &Build,
+        pin: impl FnOnce(&Transaction<'_>) -> Result<()>,
+        adopting: bool,
+        initialize: impl FnOnce(&Path) -> Result<Connection>,
+    ) -> Result<()> {
         build.validate()?;
         self.transaction(|tx| {
+            let pinned = Self::pinned(tx)?;
             if Self::current(tx)?.is_some()
-                || Self::pinned(tx)?.as_ref().is_some_and(|b| b != build)
+                || pinned.as_ref().is_some_and(|b| adopting || b != build)
             {
                 return Err("server: initial main is already pinned or opened".into());
             }
             Self::idle(tx)?;
-            if Self::pinned(tx)?.is_none() {
+            if pinned.is_none() {
+                if adopting != super::adopt::pending(tx)? {
+                    return Err("server: unfinished SQLite import, retry --adopt-sqlite".into());
+                }
                 let release = uuid::Uuid::new_v4().simple().to_string();
                 tx.execute("INSERT INTO tq_server_generation VALUES (1,?)", [&release])
                     .map_err(db)?;
@@ -217,7 +237,7 @@ impl Journal {
                 // Bootstrap alone may create an empty generation. Later opens
                 // use read/write without CREATE, even after losing a mount.
                 let path = generation(&self.config, &release)?;
-                let initial = Connection::open(path).map_err(db)?;
+                let initial = initialize(&path)?;
                 writer::register_generation(tx, &initial, &release)?;
             }
             pin(tx)?;
@@ -509,34 +529,46 @@ pub fn status(config: &Config) -> Result<serde_json::Value> {
         let active = Journal::current(tx)?;
         let pinned = Journal::pinned(tx)?;
         let pending = Journal::pending(tx)?;
-        let last = tx
-            .query_row(
-                "SELECT receipt FROM tq_server_operations WHERE receipt IS NOT NULL
-            ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(db)?
-            .as_deref()
-            .map(decode::<RefreshReceipt>)
-            .transpose()?;
-        let cancelled = tx
-            .query_row(
-                "SELECT plan_id FROM tq_server_operations WHERE cancelled
-            ORDER BY rowid DESC LIMIT 1",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(db)?;
+        // These are installation-wide records. Read each operation's own
+        // build and release rather than attributing it to today's pointer.
+        let latest = |sql: &str| -> Result<Option<(String, String, String)>> {
+            let row = tx
+                .query_row(sql, [], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+                })
+                .optional()
+                .map_err(db)?;
+            let Some((build, release, data)) = row else {
+                return Ok(None);
+            };
+            Ok(Some((decode::<Build>(&build)?.build_id, release, data)))
+        };
+        let success = latest(
+            "SELECT build, release, receipt FROM tq_server_operations WHERE receipt IS NOT NULL
+             ORDER BY rowid DESC LIMIT 1",
+        )?;
+        let last_success = match success {
+            Some((build, release, data)) => {
+                let r = decode::<RefreshReceipt>(&data)?;
+                Some(serde_json::json!({
+                    "build_id":build, "release_id":release,
+                    "target":r.definition.target, "plan_id":r.plan_id, "completed_at":r.completed_at
+                }))
+            }
+            None => None,
+        };
+        let cancelled = latest(
+            "SELECT build, release, plan_id FROM tq_server_operations WHERE cancelled
+             ORDER BY rowid DESC LIMIT 1",
+        )?;
         Ok(serde_json::json!({
             "project": config.project, "active":active, "pinned":pinned,
+            "adoption_pending":super::adopt::pending(tx)?,
+            "scheduler":super::scheduler::status(tx,config)?,
             "pending":pending.map(|p|p.plan.plan_id),
-            "last_success":last.map(|r|serde_json::json!({
-                "target":r.definition.target, "plan_id":r.plan_id, "completed_at":r.completed_at
-            })),
-            "last_failure":cancelled.map(|id|serde_json::json!({
+            "last_success":last_success,
+            "last_failure":cancelled.map(|(build, release, id)|serde_json::json!({
+                "build_id":build, "release_id":release,
                 "plan_id":id, "reason":"no_committed_publication"
             }))
         }))

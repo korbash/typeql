@@ -130,3 +130,109 @@ fn validate_layout(db: &Connection, d: &Definition) -> Result<()> {
     }
     Ok(())
 }
+
+impl Settings {
+    /// Read the precise release prefix, including all physical columns
+    /// and repetitions. The observed digests come directly from the SQL
+    /// hash aggregate, independently of the supplier's manifest.
+    pub fn history_inputs(
+        &self,
+        snapshot: &ReleaseSnapshot,
+    ) -> std::result::Result<Vec<typeql_core::statistics::HistoryInput>, String> {
+        self.read_inputs(snapshot).map_err(|e| e.to_string())
+    }
+
+    fn read_inputs(
+        &self,
+        snapshot: &ReleaseSnapshot,
+    ) -> Result<Vec<typeql_core::statistics::HistoryInput>> {
+        if self.scope != snapshot.scope {
+            return Err("refresh: release scope mismatch".into());
+        }
+        let mut inputs = BTreeMap::new();
+        let mut db = connection()?;
+        let mut heads = snapshot
+            .heads
+            .iter()
+            .filter(|h| h.definition.history.is_some())
+            .peekable();
+        let Some(first) = heads.peek() else {
+            return Ok(vec![]);
+        };
+        let managed = first.definition.address.database.clone();
+        db.execute(
+            "ATTACH DATABASE ? AS ?",
+            params![read_only(&self.path)?, managed],
+        )?;
+        let raw = self
+            .raw
+            .as_deref()
+            .ok_or("refresh: missing SQLite source")?;
+        db.execute(
+            "ATTACH DATABASE ? AS ?",
+            params![read_only(raw)?, self.registry.database],
+        )?;
+        let tx = db.transaction()?;
+        for head in heads {
+            let [source] = head.positions.as_slice() else {
+                return Err("refresh: missing history position".into());
+            };
+            if source.address.database != self.registry.database
+                || source.generation != fingerprint(&source.address)
+                || Some(&source.address) != head.definition.input.as_ref()
+            {
+                return Err("refresh: inconsistent history position".into());
+            }
+            let address = &head.definition.address;
+            if address.database != managed {
+                return Err("refresh: expected a single managed SQLite database".into());
+            }
+            // Reset keeps all earlier observations in the relational catalogue.
+            // One source prefix cannot prove the other generations' contents.
+            let history = head
+                .definition
+                .history
+                .as_ref()
+                .ok_or("missing history contract")?;
+            let foreign_generation: bool = tx.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE GENERATION IS NOT ?1)
+                         OR EXISTS(SELECT 1 FROM {} WHERE {} IS NOT ?1)",
+                    table(&address.batches()),
+                    table(address),
+                    quote(&history.generation)
+                ),
+                [&source.generation],
+                |row| row.get(0),
+            )?;
+            if foreign_generation {
+                return Err("refresh: SQLite verification requires the authenticated prefixes of all retained history generations, earlier generation evidence is unavailable".into());
+            }
+            let prefix = discovery::states::discover(
+                &tx,
+                &self.registry,
+                &head.definition,
+                discovery::Window {
+                    after: 0,
+                    through: source.version,
+                    recheck: true,
+                },
+            )?;
+            if prefix.registry.batches.last().map(|b| b.batch_id) != Some(source.version) {
+                return Err("registry: missing history prefix".into());
+            }
+            let value = typeql_core::statistics::HistoryInput {
+                profile: SchemaProfile::Sqlite,
+                source: source.clone(),
+                registry: prefix.registry,
+                observed: prefix.observed,
+            };
+            if let Some(prior) = inputs.insert(source.address.clone(), value) {
+                if prior.source != *source {
+                    return Err("refresh: inconsistent history boundaries".into());
+                }
+            }
+        }
+        Ok(inputs.into_values().collect())
+    }
+}

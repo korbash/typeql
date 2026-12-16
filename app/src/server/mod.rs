@@ -1,10 +1,17 @@
 //! Server control plane. There is deliberately no HTTP entry point for
 //! accepting a plan, running a check or opening a release.
+pub mod adopt;
+pub mod batches;
 mod config;
 mod database;
+pub mod deploy;
 mod http;
 mod journal;
+#[path = "../../examples/refresh_sqlite/mod.rs"]
+pub mod refresh_sqlite;
+pub mod scheduler;
 mod writer;
+pub(crate) use writer::check_generation;
 pub use writer::{check_writer, register_generation};
 
 pub use config::{generation, Build, Config, ConsumerRepository, Loader};
@@ -31,7 +38,8 @@ pub fn start(config: &Config) -> Result<Journal> {
 pub fn reconcile(config: &Config, journal: &Journal) -> Result<()> {
     let path = journal.path()?;
     let runner = Runner::new(config, Some(&path))?;
-    journal.recover(&runner)
+    journal.recover(&runner)?;
+    journal.transaction(crate::release::active).map(drop)
 }
 
 pub fn check(config: &Config) -> Result<()> {

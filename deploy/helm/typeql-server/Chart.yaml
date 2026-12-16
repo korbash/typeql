@@ -1,0 +1,6 @@
+apiVersion: v2
+name: typeql-server
+description: TypeQL Server, a single SQLite writer per installation
+type: application
+version: 0.1.0
+kubeVersion: ">=1.29.0-0"

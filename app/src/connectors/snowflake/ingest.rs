@@ -310,7 +310,10 @@ fn append(
     let source = format!("(SELECT {} FROM {patch})", fields.join(", "));
     if let Some(publication) = publication {
         p.dml(derived::insert_log(d, publication, &source));
-        p.dml(format!("INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, CURRENT_TIMESTAMP() FROM {source}", table(&d.address)));
+        p.dml(format!(
+            "INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, :tq_written_at FROM {source}",
+            table(&d.address)
+        ));
     } else {
         p.dml(format!(
             "INSERT INTO {} ({columns}) SELECT {columns} FROM {source}",
@@ -323,6 +326,35 @@ fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_write_instant_for_all_batches_in_a_publication() {
+        let (plan, receipt) = inputs::tests::publication();
+        let mut p = Program::default();
+        for id in [1, 2] {
+            append(
+                &mut p,
+                &plan.definition,
+                Some(&receipt.publication),
+                id,
+                "SELECT 1",
+                "ID",
+            )
+            .unwrap();
+        }
+        p.counts("2".into(), "0".into(), "0".into(), "2".into(), "2".into());
+        let sql = p.render(8, &plan.plan_id, 2, None).unwrap();
+        let stamp = "tq_written_at := CURRENT_TIMESTAMP();";
+        assert_eq!(sql.matches(stamp).count(), 1);
+        assert!(sql.find(stamp).unwrap() > sql.find("WHERE REV=8").unwrap());
+        let writes = sql.split_once(stamp).unwrap().1;
+        assert_eq!(
+            writes
+                .matches("UPDATED_AT) SELECT ID, :tq_written_at")
+                .count(),
+            2
+        );
+    }
 
     fn fixture() -> (Vec<Slot>, HistoryContract, HistorySchema) {
         let slots = [

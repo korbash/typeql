@@ -1,0 +1,503 @@
+#!/usr/bin/env bash
+# Static checks of the typeql-server chart: helm lint and helm template on
+# valid values and on values broken one way at a time. Needs bash, helm,
+# grep, awk and cmp; uses jq when present. Never contacts a cluster and
+# ignores the user's helm configuration, plugins and repositories.
+#
+#   deploy/helm/test.sh
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+chart=$here/typeql-server
+fixtures=$here/tests
+kube=1.29.0
+# Objects of the release "typeql".
+server=typeql-typeql-server
+
+command -v helm >/dev/null || {
+    echo "test.sh: helm is required" >&2
+    exit 2
+}
+work=$(mktemp -d "${TMPDIR:-/tmp}/tq-helm-test.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export KUBECONFIG=/dev/null
+export HELM_CACHE_HOME=$work/helm/cache HELM_CONFIG_HOME=$work/helm/config
+export HELM_DATA_HOME=$work/helm/data HELM_PLUGINS=$work/helm/plugins
+export HELM_REGISTRY_CONFIG=$work/helm/registry.json
+export HELM_REPOSITORY_CACHE=$work/helm/repository
+export HELM_REPOSITORY_CONFIG=$work/helm/repositories.yaml
+
+failures=0
+pass() {
+    printf 'ok    %s\n' "$1"
+}
+fail() {
+    printf 'FAIL  %s\n' "$1"
+    failures=$((failures + 1))
+}
+
+render() {
+    local name=$1
+    shift
+    helm template typeql "$chart" --namespace typeql --kube-version "$kube" "$@" \
+        >"$work/$name.yaml" 2>"$work/$name.err"
+}
+
+lint_args=()
+if helm lint --help 2>/dev/null | grep -q -- '--kube-version'; then
+    lint_args=(--kube-version "$kube")
+fi
+lint() {
+    helm lint --strict "${lint_args[@]}" "$chart" "$@" >"$work/lint.out" 2>&1
+}
+
+has() {
+    if grep -Eq -- "$3" "$2"; then pass "$1"; else fail "$1"; fi
+}
+lacks() {
+    if grep -Eq -- "$3" "$2"; then fail "$1"; else pass "$1"; fi
+}
+# The variable's next line in the pod spec must be valueFrom.
+from_secret() {
+    if grep -A1 -E "^ +- name: $3\$" "$2" | grep -q 'valueFrom:'; then pass "$1"; else fail "$1"; fi
+}
+# The line after a match of $3 must match $4.
+then_line() {
+    if grep -A1 -E -- "$3" "$2" | grep -Eq -- "$4"; then pass "$1"; else fail "$1"; fi
+}
+kinds_of() {
+    grep -E '^kind: ' "$1" | sort | tr '\n' ' '
+}
+# Prints the rendered object of kind $2 named $3.
+doc_of() {
+    awk -v kind="$2" -v want="$3" '
+        function flush() { if (k && n) printf "%s", doc; doc = ""; k = 0; n = 0 }
+        /^---/ { flush(); next }
+        { doc = doc $0 "\n" }
+        $0 == "kind: " kind { k = 1 }
+        $0 == "  name: " want { n = 1 }
+        END { flush() }' "$1"
+}
+# Prints config.json of the ConfigMap named $2.
+config_of() {
+    doc_of "$1" ConfigMap "$2" | awk '
+        /^  config\.json: \|/ { inside = 1; next }
+        inside && /^    / { print substr($0, 5); next }
+        inside { exit }'
+}
+
+# Expects rendering of the minimal values plus the override on stdin to fail
+# with an error that mentions the pattern.
+refuses() {
+    local name=$1 pattern=$2
+    shift 2
+    cat >"$work/$name.values.yaml"
+    if render "$name" -f "$fixtures/minimal.yaml" -f "$work/$name.values.yaml" "$@"; then
+        fail "refuses $name: rendered without error"
+    elif grep -Eqi -- "$pattern" "$work/$name.err"; then
+        pass "refuses $name"
+    else
+        fail "refuses $name: unexpected error: $(cat "$work/$name.err")"
+    fi
+}
+
+for values in minimal full; do
+    if lint -f "$fixtures/$values.yaml"; then
+        pass "lint --strict accepts $values values"
+    else
+        fail "lint --strict rejects $values values: $(cat "$work/lint.out")"
+    fi
+done
+if lint; then
+    fail "lint accepts the chart without required values"
+else
+    pass "lint refuses the chart without required values"
+fi
+
+if render minimal -f "$fixtures/minimal.yaml" --set initialize=true; then
+    r=$work/minimal.yaml
+    kinds=$(kinds_of "$r")
+    if [[ $kinds == 'kind: ConfigMap kind: ConfigMap kind: Job kind: Service kind: StatefulSet ' ]]; then
+        pass "renders the server, its Service and ConfigMap, and the init hook"
+    else
+        fail "renders unexpected objects: $kinds"
+    fi
+    doc_of "$r" StatefulSet "$server" >"$work/sts.yaml"
+    doc_of "$r" Job "$server-init" >"$work/job.yaml"
+    s=$work/sts.yaml j=$work/job.yaml
+    lacks "no hooks or volume templates create PVCs" "$r" 'kind: PersistentVolumeClaim|volumeClaimTemplates'
+    for object in "$s" "$j"; do
+        name=$(basename "$object" .yaml)
+        has "$name: image pinned by digest" "$object" 'image: "registry\.example\.com/typeql-server@sha256:[0-9a-f]{64}"$'
+        has "$name: non-root pod" "$object" 'runAsNonRoot: true'
+        has "$name: read-only root filesystem" "$object" 'readOnlyRootFilesystem: true'
+        has "$name: no privilege escalation" "$object" 'allowPrivilegeEscalation: false'
+        has "$name: all capabilities dropped" "$object" 'drop: \["ALL"\]'
+        has "$name: RuntimeDefault seccomp profile" "$object" 'type: RuntimeDefault'
+        has "$name: no service account token" "$object" 'automountServiceAccountToken: false'
+        has "$name: journal at /var/lib/typeql-server" "$object" 'mountPath: /var/lib/typeql-server$'
+        has "$name: existing journal claim" "$object" 'claimName: "typeql-journal"$'
+        has "$name: existing raw claim" "$object" 'claimName: "typeql-raw"$'
+        then_line "$name: existing export claim mounted read-only" "$object" 'claimName: "typeql-main"$' 'readOnly: true$'
+    done
+    has "sts: one replica" "$s" '^  replicas: 1$'
+    if [[ $(grep -c 'path: /livez$' "$s") == 2 ]]; then
+        pass "sts: startup and liveness on /livez"
+    else
+        fail "sts: expected both startup and liveness on /livez"
+    fi
+    has "sts: readiness on /readyz" "$s" 'path: /readyz'
+    lacks "sts: no init or command probes" "$s" 'initContainers|--init|--check|exec:'
+    then_line "sts: raw path set by the chart" "$s" 'name: TYPEQL_REFRESH_RAW$' 'value: "/var/lib/typeql-raw/raw.db"$'
+    then_line "sts: raw claim writable" "$s" 'claimName: "typeql-raw"$' 'readOnly: false$'
+    then_line "sts: raw mount writable" "$s" 'mountPath: /var/lib/typeql-raw$' 'readOnly: false$'
+    then_line "sts: export at /etc/typeql-server/main read-only" "$s" 'mountPath: /etc/typeql-server/main$' 'readOnly: true$'
+    lacks "sts: no ConfigMap holds the export" "$s" '^ +name: typeql-main$'
+    from_secret "sts: loader token from its Secret" "$s" TYPEQL_LOADER_EVENTS
+
+    has "init: pre-install hook" "$j" '^    helm\.sh/hook: pre-install$'
+    lacks "init: never on upgrade, rollback or delete" "$r" 'helm\.sh/hook: .*(upgrade|rollback|delete)'
+    has "init: runs --init" "$j" 'args: \["--config", "/etc/typeql-server/config/config\.json", "--init"\]$'
+    has "init: one attempt" "$j" '^  backoffLimit: 0$'
+    has "init: no restart" "$j" '^      restartPolicy: Never$'
+    has "init: failed Job kept for its log" "$j" 'hook-delete-policy: before-hook-creation,hook-succeeded$'
+    lacks "init: no loader tokens" "$j" 'secretKeyRef|TYPEQL_LOADER'
+    has "init: pod outside the Service selector" "$j" 'app\.kubernetes\.io/name: typeql-server-init$'
+    then_line "init: raw claim read-only" "$j" 'claimName: "typeql-raw"$' 'readOnly: true$'
+    then_line "init: raw mount read-only" "$j" 'mountPath: /var/lib/typeql-raw$' 'readOnly: true$'
+
+    config_of "$r" "$server-config" >"$work/minimal.json"
+    config_of "$r" "$server-init" >"$work/minimal-init.json"
+    if [[ -s $work/minimal.json ]] && cmp -s "$work/minimal.json" "$work/minimal-init.json"; then
+        pass "init: the server's exact config"
+    else
+        fail "init: config differs from the server's"
+    fi
+    has "config: fixed journal path" "$work/minimal.json" '"journal": "/var/lib/typeql-server/typeql-server\.sqlite"'
+    has "config: SQLite profile" "$work/minimal.json" '"profile": "sqlite"'
+    has "config: attestation in the mounted export" "$work/minimal.json" '"repository": "/etc/typeql-server/main/main\.json"'
+    has "config: separate reader role" "$work/minimal.json" '"role": "reader"'
+    has "config: IPv4 listener" "$work/minimal.json" '"listen": "0\.0\.0\.0:8080"'
+    has "config: token by variable name" "$work/minimal.json" '"token_env": "TYPEQL_LOADER_EVENTS"'
+    lacks "config: no Secret references" "$work/minimal.json" 'typeql-loader-events|secretKeyRef'
+    has "config: packaged SQLite refresh executor by default" "$work/minimal.json" \
+        '"adapter": "/opt/typeql/sdk/bin/typeql-refresh-sqlite"'
+    has "config: packaged SQLite data-tests executor by default" "$work/minimal.json" \
+        '"data_tests": "/opt/typeql/sdk/bin/typeql-data-tests-sqlite"'
+    lacks "config: no data test period by default" "$work/minimal.json" 'data_tests_every'
+    lacks "config: no PR adapter by default" "$work/minimal.json" 'pull_requests'
+    if command -v jq >/dev/null; then
+        if jq -e 'keys == ["adapter", "data_tests", "journal", "listen", "loaders", "profile", "project", "read_scope", "repository", "scope"]' \
+            "$work/minimal.json" >/dev/null; then
+            pass "config: JSON with exactly the server's fields"
+        else
+            fail "config: not JSON or unexpected fields"
+        fi
+        if jq -e '(.scope | keys) == ["connection", "policy", "role"]
+                and (.read_scope | keys) == ["connection", "policy", "role"]
+                and .read_scope.role != .scope.role' "$work/minimal.json" >/dev/null; then
+            pass "config: complete writer and reader scopes with different roles"
+        else
+            fail "config: incomplete scopes or a shared role"
+        fi
+    fi
+else
+    fail "renders minimal values: $(cat "$work/minimal.err")"
+fi
+
+without_init() {
+    local case_name=$1
+    shift
+    if render "$case_name" -f "$fixtures/minimal.yaml" "$@"; then
+        local r=$work/$case_name.yaml
+        lacks "$case_name: no init hook or managed PVC" "$r" 'helm.sh/hook|--init|kind: Job|volumeClaimTemplates|kind: PersistentVolumeClaim'
+        has "$case_name: existing journal claim" "$r" 'claimName: "typeql-journal"$'
+    else
+        fail "renders $case_name: $(cat "$work/$case_name.err")"
+    fi
+}
+without_init default
+without_init reinstall --set initialize=false
+without_init upgrade --is-upgrade --set initialize=true
+
+if render full -f "$fixtures/full.yaml" --set initialize=true; then
+    r=$work/full.yaml
+    doc_of "$r" StatefulSet "$server" >"$work/full-sts.yaml"
+    doc_of "$r" Job "$server-init" >"$work/full-job.yaml"
+    s=$work/full-sts.yaml j=$work/full-job.yaml
+    config_of "$r" "$server-config" >"$work/full.json"
+    has "config: dual-stack listener" "$work/full.json" '"listen": "\[::\]:9090"'
+    has "config: packaged refresh executor" "$work/full.json" '"adapter": "/opt/typeql/sdk/bin/typeql-refresh-sqlite"'
+    has "config: packaged data-tests executor" "$work/full.json" '"data_tests": "/opt/typeql/sdk/bin/typeql-data-tests-sqlite"'
+    has "config: data test period" "$work/full.json" '"data_tests_every": 3600'
+    has "config: external trusted PR adapter" "$work/full.json" '"pull_requests": "/opt/queue/trusted-pr"'
+    has "sts: trusted PR adapter mount" "$s" 'mountPath: /opt/queue$'
+    then_line "sts: PR adapter read only" "$s" 'claimName: typeql-pr-adapter$' 'readOnly: true$'
+    has "config: second loader" "$work/full.json" '"token_env": "TYPEQL_LOADER_USERS"'
+    lacks "config: no Secret references" "$work/full.json" 'typeql-loader-|secretKeyRef'
+    has "config: attestation file in the export" "$work/full.json" '"repository": "/etc/typeql-server/main/attestation\.json"'
+    has "config: reader connection" "$work/full.json" '"connection": "sqlite-fixture-read"'
+    has "sts: container port follows server.port" "$s" 'containerPort: 9090'
+    for object in "$s" "$j"; do
+        name=$(basename "$object" .yaml)
+        then_line "$name: export from the existing claim, read-only" "$object" 'claimName: "typeql-main-export"$' 'readOnly: true$'
+        has "$name: attached journal claim" "$object" 'claimName: "typeql-journal-ssd"$'
+        has "$name: attached input claim" "$object" 'claimName: "typeql-raw-ssd"$'
+        has "$name: all local volumes on the same node" "$object" 'kubernetes\.io/hostname: fixture-node$'
+    done
+    has "sts: image pull secret" "$s" '- name: registry-pull$'
+    from_secret "sts: second loader token from its Secret" "$s" TYPEQL_LOADER_USERS
+    has "sts: adapter setting" "$s" 'value: "/var/lib/typeql-raw/supplier\.sqlite"'
+    has "sts: adapter time zone" "$s" 'value: "UTC"'
+    has "sts: extra volume mounted" "$s" 'mountPath: /etc/approvals$'
+    has "init: tolerates the server's taint" "$j" 'value: typeql$'
+    has "init: image pull secret" "$j" '- name: registry-pull$'
+    lacks "init: no extra volumes or adapter settings" "$j" 'approvals|TYPEQL_REFRESH|/opt/queue'
+    if command -v jq >/dev/null; then
+        if jq -e . "$work/full.json" >/dev/null; then pass "config: full values give JSON"; else fail "config: full values give invalid JSON"; fi
+    fi
+else
+    fail "renders full values: $(cat "$work/full.err")"
+fi
+
+refuses missing-digest 'digest' <<'EOF'
+image:
+  digest: ""
+EOF
+refuses tag-instead-of-digest 'digest' <<'EOF'
+image:
+  digest: latest
+EOF
+refuses tagged-repository 'repository' <<'EOF'
+image:
+  repository: registry.example.com/typeql-server:1.0
+EOF
+refuses second-replica 'replicas' <<'EOF'
+replicas: 2
+EOF
+refuses snowflake-profile 'profile' <<'EOF'
+server:
+  profile: snowflake
+EOF
+refuses non-boolean-initialize 'initialize' <<'EOF'
+initialize: "yes"
+EOF
+refuses inline-token 'token' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [raw.EVENTS]
+      secret: {name: typeql-loader-events, key: token}
+      token: 0123456789abcdef0123456789abcdef01234567
+EOF
+refuses lowercase-token-variable 'tokenEnv' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: loader-token
+      sources: [raw.EVENTS]
+      secret: {name: typeql-loader-events, key: token}
+EOF
+refuses duplicate-token-variable 'already set' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [raw.EVENTS]
+      secret: {name: typeql-loader-events, key: token}
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [raw.USERS]
+      secret: {name: typeql-loader-users, key: token}
+EOF
+refuses token-in-server-variable 'already set' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_REFRESH_SQLITE
+      sources: [raw.EVENTS]
+      secret: {name: typeql-loader-events, key: token}
+EOF
+refuses removed-secret-env 'secretEnv' <<'EOF'
+secretEnv:
+  - name: ADAPTER_DB_PASSWORD
+    secret: {name: adapter-db, key: password}
+EOF
+refuses reserved-variable 'env[./]0[./]name' <<'EOF'
+env:
+  - name: TMPDIR
+    value: /var/tmp
+EOF
+refuses reserved-server-variable 'env[./]0[./]name' <<'EOF'
+env:
+  - name: TYPEQL_SERVER_TICKET
+    value: fixed
+EOF
+refuses credential-in-env 'env[./]0[./]name' <<'EOF'
+env:
+  - name: ADAPTER_DB_PASSWORD
+    value: not-a-real-password
+EOF
+refuses fault-injection-variable 'env[./]0[./]name' <<'EOF'
+env:
+  - name: TYPEQL_REFRESH_FAIL
+    value: execute
+EOF
+refuses duplicate-adapter-variable 'already set' <<'EOF'
+env:
+  - name: TZ
+    value: UTC
+  - name: TZ
+    value: GMT
+EOF
+refuses env-value-from 'valueFrom' <<'EOF'
+env:
+  - name: TZ
+    value: UTC
+    valueFrom:
+      secretKeyRef: {name: adapter-db, key: path}
+EOF
+refuses relative-adapter 'adapter' <<'EOF'
+server:
+  adapter: bin/refresh-sqlite
+EOF
+refuses wildcard-source 'sources' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: ["raw.*"]
+      secret: {name: typeql-loader-events, key: token}
+EOF
+refuses unqualified-source 'sources' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [EVENTS]
+      secret: {name: typeql-loader-events, key: token}
+EOF
+refuses loader-without-sources 'sources' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: []
+      secret: {name: typeql-loader-events, key: token}
+EOF
+refuses period-without-data-tests 'dataTests' <<'EOF'
+server:
+  dataTests: ""
+  dataTestsEvery: 60
+EOF
+refuses missing-data-tests 'dataTests' <<'EOF'
+server:
+  dataTests: ""
+EOF
+refuses relative-data-tests 'dataTests' <<'EOF'
+server:
+  dataTests: tests/run
+EOF
+refuses project-pr-adapter 'pullRequests' <<'EOF'
+server:
+  pullRequests: /etc/typeql-server/main/queue
+EOF
+refuses relative-pr-adapter 'pullRequests' <<'EOF'
+server:
+  pullRequests: bin/queue
+EOF
+refuses unclean-pr-adapter 'pullRequests' <<'EOF'
+server:
+  pullRequests: /opt/../tmp/queue
+EOF
+refuses export-in-config-map 'configMap' <<'EOF'
+export:
+  configMap: typeql-main
+EOF
+refuses export-without-claim 'claim' <<'EOF'
+export:
+  claim: ""
+EOF
+refuses empty-adapter 'adapter' <<'EOF'
+server:
+  adapter: ""
+EOF
+refuses export-file-outside 'file' <<'EOF'
+export:
+  file: ../main.json
+EOF
+refuses missing-read-scope 'readScope' <<'EOF'
+server:
+  readScope: null
+EOF
+refuses shared-reader-role 'differ' <<'EOF'
+server:
+  readScope:
+    role: writer
+EOF
+refuses incomplete-read-scope 'policy' <<'EOF'
+server:
+  readScope:
+    policy: ""
+EOF
+# Trailing no-break space (UTF-8 C2 A0), which Rust's trim removes.
+refuses padded-reader-role 'role' < <(printf 'server:\n  readScope:\n    role: "reader\302\240"\n')
+refuses journal-override 'journal' <<'EOF'
+server:
+  journal: /data/typeql-server.sqlite
+EOF
+refuses missing-journal-claim 'claim' <<'EOF'
+persistence:
+  claim: ""
+EOF
+refuses missing-raw-claim 'claim' <<'EOF'
+raw:
+  claim: ""
+EOF
+refuses journal-as-raw 'distinct claims' <<'EOF'
+raw:
+  claim: typeql-journal
+EOF
+refuses raw-as-export 'distinct claims' <<'EOF'
+export:
+  claim: typeql-raw
+EOF
+refuses extra-journal 'reuse' <<'EOF'
+extraVolumes:
+  - name: other
+    persistentVolumeClaim:
+      claimName: typeql-journal
+EOF
+refuses raw-override 'env[./]0[./]name' <<'EOF'
+env:
+  - name: TYPEQL_REFRESH_RAW
+    value: /data/raw.db
+EOF
+refuses raw-outside-claim 'file' <<'EOF'
+raw:
+  file: ../other.db
+EOF
+refuses shared-access-mode 'accessMode' <<'EOF'
+persistence:
+  accessMode: ReadWriteMany
+EOF
+refuses mount-inside-journal 'overlaps' <<'EOF'
+extraVolumeMounts:
+  - name: other
+    mountPath: /var/lib/typeql-server/raw
+EOF
+refuses mount-over-parent 'overlaps' <<'EOF'
+extraVolumeMounts:
+  - name: other
+    mountPath: /var/lib
+EOF
+refuses privileged-port 'port' <<'EOF'
+server:
+  port: 80
+EOF
+refuses padded-project 'project' <<'EOF'
+server:
+  project: " fixture"
+EOF
+refuses old-kubernetes 'kubeVersion' --kube-version 1.28.0 <<'EOF'
+{}
+EOF
+
+if ((failures)); then
+    echo "$failures chart check(s) failed" >&2
+    exit 1
+fi
+echo "all chart checks passed"

@@ -3,6 +3,7 @@
 mod oracle;
 #[path = "../../examples/support/history.rs"]
 pub(super) mod producer;
+mod scheduler;
 mod supplier;
 mod windows;
 

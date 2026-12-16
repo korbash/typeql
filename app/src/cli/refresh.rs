@@ -16,7 +16,7 @@ use typeql_protocol::refresh::{
     AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest, SchemaProfile,
 };
 
-mod release;
+pub(crate) mod release;
 
 pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect sqlite|snowflake] [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
     usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
@@ -109,7 +109,7 @@ fn read_scope(file: &Path) -> Result<AccessScope> {
     Ok(scope)
 }
 
-fn saved_plan(
+pub(crate) fn saved_plan(
     model: &ModelBuilder,
     request: &RefreshRequest,
     base_only: bool,
@@ -130,20 +130,20 @@ fn saved_plan(
 
 // Retry a rejected managed cut only once, before any execution. The
 // independent proposal must discover all its pins afresh.
-fn prepare(
+pub(crate) fn prepare(
     mut request: RefreshRequest,
-    executable: Option<&Path>,
+    discover: Option<impl Fn(&RefreshPlan) -> Result<Option<typeql_protocol::refresh::Discovery>>>,
     mut plan: impl FnMut(&RefreshRequest, bool) -> Result<RefreshPlan>,
 ) -> Result<RefreshPlan> {
     let mut base_only = false;
     loop {
         request.discovery = None;
         let candidate = plan(&request, base_only)?;
-        let Some(program) = executable.filter(|_| candidate.action.executable()) else {
+        let Some(discover) = discover.as_ref().filter(|_| candidate.action.executable()) else {
             return Ok(candidate);
         };
         let can_retry = !base_only && candidate.read_strategy == ReadStrategy::Managed;
-        if let Some(discovery) = refresh_runner::discover(program, &candidate)? {
+        if let Some(discovery) = discover(&candidate)? {
             request.discovery = Some(discovery);
             let bound = plan(&request, base_only)?;
             if !can_retry || bound.input_issue.is_none() {
@@ -187,12 +187,16 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         (plan, Some(receipt))
     } else {
         let model = ModelBuilder::shared(workspace)?;
-        let plan = prepare(request, program, |request, base_only| {
-            let start = Instant::now();
-            let result = saved_plan(&model, request, base_only);
-            elapsed += start.elapsed();
-            result
-        })?;
+        let plan = prepare(
+            request,
+            program.map(|p| move |plan: &RefreshPlan| refresh_runner::discover(p, plan)),
+            |request, base_only| {
+                let start = Instant::now();
+                let result = saved_plan(&model, request, base_only);
+                elapsed += start.elapsed();
+                result
+            },
+        )?;
         let receipt = program
             .filter(|_| !options.preview && plan.action.executable())
             .map(|program| refresh_runner::execute(program, &plan))

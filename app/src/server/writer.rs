@@ -37,7 +37,7 @@ pub fn register_generation(tx: &Transaction<'_>, target: &Connection, release: &
     verify(target, &installation, release)
 }
 
-fn verify(target: &Connection, installation: &str, release: &str) -> Result<()> {
+pub(super) fn verify(target: &Connection, installation: &str, release: &str) -> Result<()> {
     target
         .query_row(
             "SELECT 1 FROM _tq_server_generation
@@ -46,6 +46,21 @@ fn verify(target: &Connection, installation: &str, release: &str) -> Result<()> 
             |_| Ok(()),
         )
         .map_err(|_| "server: SQLite generation identity mismatch".into())
+}
+
+/// A persisted pointer does not prove that the same file is still mounted.
+/// Resolve its sibling under this exact journal, without creating anything.
+pub(crate) fn check_generation(tx: &Transaction<'_>, release: &str) -> Result<()> {
+    let path = tx
+        .path()
+        .ok_or("server: expected a SQLite installation path")?;
+    let path = super::config::generation_path(Path::new(path), release)?;
+    let target = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| "server: SQLite generation unavailable")?;
+    verify(&target, &installation(tx)?, release)
 }
 
 pub(super) fn open(config: &Config, tx: &Transaction<'_>) -> Result<Connection> {

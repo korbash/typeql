@@ -2,8 +2,8 @@
 //! for (after, through] and the last format of each branch go on the wire.
 //! Recheck the accepted prefix against its own immutable manifests and raw
 //! bytes. Future parts, including parts not published yet, remain invisible.
+use super::super::states::encoded_formats;
 use super::*;
-use crate::states::encoded_formats;
 use history_hash::Part;
 
 #[cfg(test)]
@@ -44,6 +44,7 @@ pub(crate) struct Prefix {
     pub published_at: u64,
     pub published_at_nanos: u32,
     pub available_through: Option<u64>,
+    pub observed: BTreeMap<u64, BTreeMap<u64, String>>,
 }
 
 fn ordinary_table(db: &Connection, address: &Address) -> Result<Physical> {
@@ -63,7 +64,7 @@ fn load(
     db: &Connection,
     registry: &Address,
     source: &str,
-    through: u64,
+    selected: BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, HistorySchema>> {
     let schemas = Address {
         database: registry.database.clone(),
@@ -98,7 +99,6 @@ fn load(
     {
         return Err("registry: invalid state BATCHES or SCHEMAS layout".into());
     }
-    let selected = selected_versions(db, registry, source, through)?;
     if selected.is_empty() {
         return Err("registry: no published initial snapshot".into());
     }
@@ -143,7 +143,9 @@ fn load(
             layout: physical.layout,
             columns,
         };
-        schema.validate_state_columns()?;
+        schema
+            .validate_state_columns()
+            .map_err(|why| format!("registry: {why}"))?;
         formats.insert(id, schema);
     }
     if let Some(id) = selected.iter().find(|id| !formats.contains_key(id)) {
@@ -264,7 +266,8 @@ pub(crate) fn discover(
 ) -> Result<Prefix> {
     let input = d.input.as_ref().ok_or("registry: missing state input")?;
     let source = input.scan();
-    let mut formats = load(db, registry, &source, window.through)?;
+    let selected = selected_versions(db, registry, &source, window.through)?;
+    let mut formats = load(db, registry, &source, selected)?;
     register(db)?;
     let mut statement = db.prepare(&format!(
         "WITH published AS (
@@ -300,6 +303,7 @@ pub(crate) fn discover(
     let mut pending = Vec::new();
     let mut used = BTreeSet::new();
     let mut observed = 0;
+    let mut digests = BTreeMap::new();
     let mut time = (0, 0);
     let mut next = rows.next()?;
     while let Some(row) = next {
@@ -317,6 +321,7 @@ pub(crate) fn discover(
             .into());
         }
         let (mut batch, declared) = part(row, id, &formats)?;
+        let mut hashes = BTreeMap::from([(batch.parts[0].version, row.get::<_, String>(11)?)]);
         next = rows.next()?;
         while let Some(row) = next.filter(|r| r.get::<_, u64>(1).ok() == Some(id)) {
             let (mut other, versions) = part(row, id, &formats)?;
@@ -329,6 +334,7 @@ pub(crate) fn discover(
             {
                 return Err(format!("registry: inconsistent parts at batch {id}").into());
             }
+            hashes.insert(other.parts[0].version, row.get::<_, String>(11)?);
             batch.parts.append(&mut other.parts);
             next = rows.next()?;
         }
@@ -363,6 +369,7 @@ pub(crate) fn discover(
             }
         } else {
             used.extend(batch.parts.iter().map(|p| p.schema_version));
+            digests.insert(id, hashes);
             pending.push(batch);
         }
     }
@@ -389,6 +396,7 @@ pub(crate) fn discover(
     used.extend(previous.values().map(|s| s.schema_version));
     formats.retain(|version, _| used.contains(version));
     Ok(Prefix {
+        observed: digests,
         registry: HistoryRegistry {
             formats,
             previous,
@@ -398,5 +406,147 @@ pub(crate) fn discover(
         published_at: time.0,
         published_at_nanos: time.1,
         available_through: (last > observed).then_some(last),
+    })
+}
+
+/// A private, single-number observation. The synthetic rows below exist
+/// only as CTEs in the hash query. Ordinary discovery cannot see them.
+#[derive(Clone, Debug)]
+pub(crate) struct Draft {
+    pub batch: HistoryBatch,
+    pub formats: BTreeMap<u64, HistorySchema>,
+}
+
+pub(crate) fn observe(
+    db: &Connection,
+    registry: &Address,
+    request: &publish::PublishRequest,
+    time: Duration,
+) -> Result<Draft> {
+    let source = &request.source;
+    let selected = request.parts.iter().map(|p| p.schema_version).collect();
+    let formats = load(db, registry, source, selected)?;
+    let names = formats
+        .values()
+        .map(|f| f.address.table.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    // Include old and not-yet-used tables of this supplier. An unlisted
+    // branch or an extra physical representation is never a second draft.
+    let mut other = db.prepare(&format!(
+        "SELECT DISTINCT input_table FROM {}.SCHEMAS WHERE source=? COLLATE NOCASE",
+        quote(&registry.database)
+    ))?;
+    for name in other.query_map([source], |r| r.get::<_, String>(0))? {
+        let name = name?;
+        if !names.contains(&name.to_ascii_lowercase()) {
+            let address = Address {
+                database: registry.database.clone(),
+                table: name,
+            };
+            let extra: bool = db.query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM {} WHERE _batch_id=?)",
+                    table(&address)
+                ),
+                [request.batch_id],
+                |row| row.get(0),
+            )?;
+            if extra {
+                return Err("registry: undeclared state part".into());
+            }
+        }
+    }
+
+    register(db)?;
+    let mut query = db.prepare(&format!(
+        "WITH numbers(batch_id) AS (VALUES(?1)), published AS (
+            SELECT ?1 batch_id, json_extract(value,'$.version') version,
+                   json_extract(value,'$.schema_version') schema_version FROM json_each(?2)
+         ), observed AS (
+            SELECT version,count(*) AS physical_rows,
+                   _tq_state_digest(h ORDER BY h) AS digest,max(invalid) AS invalid
+              FROM ({}) GROUP BY version
+         )
+         SELECT p.version,p.schema_version,ifnull(o.physical_rows,0),ifnull(o.digest,?3),
+                ifnull(o.invalid,0)
+         FROM published p LEFT JOIN observed o USING(version) ORDER BY p.version",
+        scans(&formats)
+    ))?;
+    let mut rows = query.query(params![
+        request.batch_id,
+        serde_json::to_string(&request.parts)?,
+        Part::default().digest()
+    ])?;
+    let mut parts = Vec::new();
+    while let Some(row) = rows.next()? {
+        let part = HistoryPart {
+            version: row.get(0)?,
+            schema_version: row.get(1)?,
+            rows: row.get(2)?,
+            content_hash: row.get(3)?,
+        };
+        if row.get::<_, bool>(4)?
+            || formats
+                .get(&part.schema_version)
+                .is_none_or(|f| f.version != part.version)
+        {
+            return Err("registry: wrong _batch_id or version".into());
+        }
+        parts.push(part);
+    }
+    Ok(Draft {
+        batch: HistoryBatch {
+            batch_id: request.batch_id,
+            kind: request.kind,
+            breaking: request.breaking,
+            published_at: time.as_secs(),
+            published_at_nanos: time.subsec_nanos(),
+            parts,
+        },
+        formats,
+    })
+}
+
+pub(crate) fn with_draft(
+    db: &Connection,
+    registry: &Address,
+    d: &Definition,
+    window: Window,
+    draft: &Draft,
+) -> Result<Prefix> {
+    let id = draft.batch.batch_id;
+    if id <= window.after || id > window.through {
+        return Err("stale: wait for previous history deliveries".into());
+    }
+    let mut history = if id == 1 {
+        HistoryRegistry::default()
+    } else {
+        let mut prefix = discover(
+            db,
+            registry,
+            d,
+            Window {
+                through: id - 1,
+                ..window
+            },
+        )?;
+        let last = prefix
+            .registry
+            .batches
+            .last()
+            .map_or(window.after, |b| b.batch_id);
+        if last != id - 1 || prefix.available_through.is_some() {
+            return Err("stale: unexpected history predecessor".into());
+        }
+        std::mem::take(&mut prefix.registry)
+    };
+    history.batches.push(draft.batch.clone());
+    history.formats.extend(draft.formats.clone());
+    Ok(Prefix {
+        registry: history,
+        observed: BTreeMap::new(),
+        published_at: draft.batch.published_at,
+        published_at_nanos: draft.batch.published_at_nanos,
+        available_through: None,
     })
 }

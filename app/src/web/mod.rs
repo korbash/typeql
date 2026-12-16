@@ -9,6 +9,7 @@ pub(crate) mod owned;
 mod query;
 pub use query::bind_sql;
 mod query_backend;
+mod release;
 pub use query_backend::{BackendFuture, QueryBackend};
 pub mod settings;
 pub mod snowflake;
@@ -145,6 +146,9 @@ impl App {
             .await
     }
     fn databases(&self) -> ApiResult<Value> {
+        if self.settings.read_sqlite.is_some() {
+            return Ok(json!([{"id":"sqlite","name":"SQLite","engine":"sqlite"}]));
+        }
         if let Some(value) = self.databases.get() {
             return Ok(value.clone());
         }
@@ -309,7 +313,14 @@ async fn route(
     };
     let result = match (get, post, path) {
         (true, _, "/api/session") => {
-            json!({"token":app.token,"defaultDatabaseId":if app.settings.snowflake.database.is_empty(){Value::Null}else{json!(app.settings.snowflake.database)},"maxRows":app.settings.execution.max_rows()})
+            let database = if app.settings.read_sqlite.is_some() {
+                json!("sqlite")
+            } else if app.settings.snowflake.database.is_empty() {
+                Value::Null
+            } else {
+                json!(app.settings.snowflake.database)
+            };
+            json!({"token":app.token,"defaultDatabaseId":database,"maxRows":app.settings.execution.max_rows()})
         }
         (true, _, "/api/code/files") => code::list(&app.settings)?,
         (true, _, "/api/code/file") => {
@@ -391,13 +402,21 @@ async fn route(
                 };
                 (selector, target)
             };
-            let mut preview = app
-                .explore(ExplorerRequest::Compile(DisplayRequest {
-                    max_lag: None,
-                    selector: target,
-                    scope: None,
-                }))
-                .await?;
+            let display = DisplayRequest {
+                max_lag: match input.get("max_lag") {
+                    Some(value) => Some(integer(value).ok_or_else(|| ApiError::new(400, "Invalid max_lag in seconds"))?),
+                    None => None,
+                },
+                selector: target,
+                scope: None,
+            };
+            let mut permit = None;
+            let (mut preview, pin) = if path == "/api/execute" && app.settings.read_scope.is_some() {
+                permit = Some(app.query_permit()?);
+                app.compile_release(display, cancel.clone()).await?
+            } else {
+                (app.explore(ExplorerRequest::Compile(display)).await?, None)
+            };
             if let Some(version) = preview["version"].as_u64() {
                 preview["generation"] = json!(version.to_string());
                 preview["title"] = selector["path"].clone();
@@ -433,7 +452,7 @@ async fn route(
                 let available = app.databases()?;
                 let available = available.as_array().unwrap();
                 let database = input["database"].as_str().or_else(|| {
-                    if !app.settings.snowflake.database.is_empty() {
+                    if app.settings.read_sqlite.is_none() && !app.settings.snowflake.database.is_empty() {
                         Some(app.settings.snowflake.database.as_str())
                     } else if available.len() == 1 {
                         available[0]["id"].as_str()
@@ -461,9 +480,10 @@ async fn route(
                 if !input["parameters"].is_object() {
                     return Err(ApiError::new(400, "Ожидаются значения параметров"));
                 }
-                let permit = app.queries.clone().try_acquire_owned().map_err(|_| {
-                    ApiError::new(429, "Уже выполняются три запроса. Дождитесь результата.")
-                })?;
+                let permit = match permit {
+                    Some(permit) => permit,
+                    None => app.query_permit()?,
+                };
                 let backend = app.backend.clone();
                 let parameters = input["parameters"].clone();
                 // Detached cleanup survives the HTTP future being dropped. The
@@ -471,6 +491,9 @@ async fn route(
                 app.sql_tasks
                     .spawn(async move {
                         let _permit = permit;
+                        if let Some(pin) = pin {
+                            return pin.execute(backend, database, preview, parameters, limit, cancel).await;
+                        }
                         backend
                             .execute(database, preview, parameters, limit, cancel)
                             .await

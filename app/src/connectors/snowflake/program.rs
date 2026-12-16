@@ -130,6 +130,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
 tq_ok BOOLEAN;
 tq_example VARCHAR;
+tq_written_at TIMESTAMP_TZ(9);
 tq_ms NUMBER;
 ",
         );
@@ -196,6 +197,9 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
             .ok_or("refresh: missing write counters")?;
         let n = jobs + totals.len();
         let mut sql = self.begin(rev, n)?;
+        // A refresh can append several deliveries in separate statements.
+        // All rows written by this one publication have the same timestamp.
+        sql.push_str("tq_written_at := CURRENT_TIMESTAMP();\n");
         writeln!(
             sql,
             "SELECT COUNT(*)=0 INTO :tq_ok FROM _TQ_RUNS WHERE PLAN_ID={};

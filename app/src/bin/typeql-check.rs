@@ -111,6 +111,9 @@ fn main() {
 fn native_timestamp_fixture() -> Result<(), String> {
     let root = std::env::current_dir().map_err(|error| error.to_string())?;
     let settings = Settings::load(&root).map_err(|error| error.message)?;
+    if settings.read_scope.is_some() {
+        return Err("The native timestamp fixture requires a standalone connection".into());
+    }
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)

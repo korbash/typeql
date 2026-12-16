@@ -1,0 +1,106 @@
+# One TypeQL Server installation: a single writer with its SQLite journal.
+# See docs/typeql-server-install.md in the TypeQL SDK.
+#
+# No secret belongs here. Loader tokens come from existing Kubernetes Secrets
+# referenced by name and key.
+
+image:
+  # Registry path without a tag, for example registry.example.com/typeql-server.
+  repository: ""
+  # Digest of the image that deploy/image/build.sh built and checked for one
+  # SDK revision, for example sha256:<64 hex digits>.
+  digest: ""
+  # Names of existing image pull Secrets.
+  pullSecrets: []
+
+# Export of the consumer's protected main: an existing PersistentVolumeClaim
+# that only its trusted exporter writes, mounted read-only at
+# /etc/typeql-server/main. "file" at the top of the claim is the attestation
+# {"commit", "tree", "sdk", "build_id"}; the commit content lies next to it in
+# a directory named after "tree". Keep every exported tree needed by an
+# active release or a pending deployment.
+export:
+  claim: ""
+  file: main.json
+
+# Existing, dedicated journal claim. Use a block-backed filesystem with
+# reliable SQLite locking, preferably ReadWriteOncePod for a supported CSI
+# driver. This volume contains the journal, writer lock, projects and every
+# tq_release_*.sqlite generation. Helm never creates or deletes a claim.
+persistence:
+  claim: ""
+
+# Existing supplier database, including SCHEMAS and BATCHES. The server
+# writes the registry. Mount all three claims on the same node. For local
+# storage, pre-bind them there or use WaitForFirstConsumer.
+raw:
+  claim: ""
+  file: raw.db
+
+# Pass --set initialize=true only on the first helm install with a new,
+# empty journal claim. The pre-install Job runs --init once. Upgrades,
+# restarts and ordinary reinstalls never create a journal.
+initialize: false
+
+server:
+  project: ""
+  # This server version supports only SQLite.
+  profile: sqlite
+  # Opaque identities of the writer's database scope, never credentials.
+  scope:
+    connection: ""
+    role: ""
+    policy: ""
+  # Separate reader scope of the shared release. Its role must differ from
+  # scope.role. The journal records project, profile, scope and readScope on
+  # the first start; changing them later needs a new installation.
+  readScope:
+    connection: ""
+    role: ""
+    policy: ""
+  # Refresh executor inside the container: by default the SQLite executor
+  # that the image packages with the server.
+  adapter: /opt/typeql/sdk/bin/typeql-refresh-sqlite
+  # 0.0.0.0 for IPv4, :: for dual-stack or IPv6 pods.
+  bindAddress: 0.0.0.0
+  port: 8080
+  # Each loader may publish only to its sources. Its token, at least 32
+  # visible ASCII characters, comes from an existing Secret.
+  loaders: []
+  #  - tokenEnv: TYPEQL_LOADER_EVENTS
+  #    sources: [raw.EVENTS]
+  #    secret:
+  #      name: typeql-loader-events
+  #      key: token
+  # Data-tests executor inside the container: by default the packaged SQLite
+  # executor. The server checks every release candidate with it before
+  # opening, even when scheduled checks are disabled.
+  dataTests: /opt/typeql/sdk/bin/typeql-data-tests-sqlite
+  # Interval in seconds, passed as data_tests_every when positive; needs
+  # dataTests. 0 leaves it unset.
+  dataTestsEvery: 0
+  # Optional consumer-supplied executable for the trusted PR queue.
+  # Mount the adapter and its configuration outside the exported project.
+  pullRequests: ""
+
+# Settings for the executors. The server starts the refresh executor with a
+# cleared environment and forwards only these names, so the schema admits
+# only them; no secret belongs here. The server itself adds
+# TYPEQL_REFRESH_SQLITE, TYPEQL_REFRESH_SCOPE, TYPEQL_SERVER_JOURNAL and
+# TYPEQL_SERVER_TICKET. The chart sets TYPEQL_REFRESH_RAW from raw.file.
+env: []
+
+service:
+  port: 8080
+
+tmpSizeLimit: 1Gi
+terminationGracePeriodSeconds: 30
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Additional volumes, e.g. a ConfigMap for TYPEQL_REFRESH_SCHEMA_APPROVALS.
+# Keep mounts outside the chart-owned paths.
+extraVolumes: []
+extraVolumeMounts: []

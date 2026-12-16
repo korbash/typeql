@@ -96,6 +96,16 @@ pub(super) fn prepare(
     contract: &HistoryContract,
     bound: &Discovery,
 ) -> Result<()> {
+    stage(db, d, contract, bound, true)
+}
+
+pub(super) fn stage(
+    db: &Connection,
+    d: &Definition,
+    contract: &HistoryContract,
+    bound: &Discovery,
+    record: bool,
+) -> Result<()> {
     let registry = bound
         .history
         .as_ref()
@@ -107,7 +117,7 @@ pub(super) fn prepare(
         return Err("refresh: missing batch summaries".into());
     }
     let catalogue = table(&d.address.batches());
-    if bound.previous.is_none() {
+    if record && bound.previous.is_none() {
         db.execute_batch(&format!(
             "CREATE TABLE {catalogue}(
                  GENERATION TEXT NOT NULL, BATCH_ID INTEGER NOT NULL,
@@ -135,23 +145,24 @@ pub(super) fn prepare(
         roles.insert(&slot.formula, role);
     }
     for (batch, summary) in registry.batches.iter().zip(&input.batches) {
-        let kind = match batch.kind {
-            BatchKind::Snapshot => "snapshot",
-            BatchKind::Delta => "delta",
-        };
-        db.execute(
-            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?,?)"),
-            params![
-                input.to.generation,
-                batch.batch_id,
-                history::instant(summary)?,
-                batch.breaking,
-                kind,
-                serde_json::to_string(batch)?,
-                encoded_formats(batch, &registry.formats)?
-            ],
-        )?;
-
+        if record {
+            let kind = match batch.kind {
+                BatchKind::Snapshot => "snapshot",
+                BatchKind::Delta => "delta",
+            };
+            db.execute(
+                &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?,?)"),
+                params![
+                    input.to.generation,
+                    batch.batch_id,
+                    history::instant(summary)?,
+                    batch.breaking,
+                    kind,
+                    serde_json::to_string(batch)?,
+                    encoded_formats(batch, &registry.formats)?
+                ],
+            )?;
+        }
         // Use an untyped staging table. UNION views can borrow affinity
         // from an arbitrary arm and turn an exact integer into a REAL.
         // Keep duplicates and every revision until the compiler checks them.

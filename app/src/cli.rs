@@ -10,7 +10,7 @@ use typeql_core::read_model::{
 };
 use typeql_protocol::protocol::SavedAddress;
 
-mod refresh;
+pub(crate) mod refresh;
 mod statistics;
 
 pub use refresh::REFRESH_USAGE;

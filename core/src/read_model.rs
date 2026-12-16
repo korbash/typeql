@@ -164,7 +164,7 @@ impl PublishedModel {
                     .map(ExplorerOutput::Dimension)
             }
             ExplorerRequest::Compile(request) => {
-                crate::dimension_display::compile(store, &self.plans, request, options.as_ref())
+                crate::dimension_display::compile(store, &self.plans, request, options.as_ref().map(crate::sql::planner::Planning::Cost))
                     .map(Box::new)
                     .map(ExplorerOutput::Compiled)
             }

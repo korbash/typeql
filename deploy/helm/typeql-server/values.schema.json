@@ -1,0 +1,218 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "typeql-server values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "export", "initialize", "server", "persistence", "raw", "service"],
+  "definitions": {
+    "identifier": {
+      "description": "Non-empty, without control characters or surrounding spaces.",
+      "type": "string",
+      "pattern": "^[^\\p{Z}\\p{Cc}](?:[^\\p{Cc}]*[^\\p{Z}\\p{Cc}])?$"
+    },
+    "accessScope": {
+      "description": "Opaque identities of a database scope, never credentials.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connection", "role", "policy"],
+      "properties": {
+        "connection": {"$ref": "#/definitions/identifier"},
+        "role": {"$ref": "#/definitions/identifier"},
+        "policy": {"$ref": "#/definitions/identifier"}
+      }
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/[^\\p{Cc}]*$"
+    },
+    "objectName": {
+      "description": "Name of an existing ConfigMap, Secret or claim.",
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "fileName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[-_a-zA-Z0-9][-._a-zA-Z0-9]*$"
+    },
+    "objectKey": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[-._a-zA-Z0-9]+$"
+    },
+    "secretRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "key"],
+      "properties": {
+        "name": {"$ref": "#/definitions/objectName"},
+        "key": {"$ref": "#/definitions/objectKey"}
+      }
+    },
+    "quantity": {
+      "type": "string",
+      "pattern": "^[0-9]+(?:\\.[0-9]+)?(?:Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
+    }
+  },
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest", "pullSecrets"],
+      "properties": {
+        "repository": {
+          "description": "Registry path without a tag or digest.",
+          "type": "string",
+          "pattern": "^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*$"
+        },
+        "digest": {
+          "description": "Image digest; tags are not accepted.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "pullSecrets": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/objectName"}
+        }
+      }
+    },
+    "export": {
+      "description": "Read-only export of protected main in an existing PersistentVolumeClaim.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim", "file"],
+      "properties": {
+        "claim": {
+          "description": "Existing PersistentVolumeClaim with the attestation and the commit content.",
+          "$ref": "#/definitions/objectName"
+        },
+        "file": {"$ref": "#/definitions/fileName"}
+      }
+    },
+    "initialize": {
+      "description": "Run the one-time pre-install initialization of the journal.",
+      "type": "boolean"
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project", "profile", "scope", "readScope", "adapter", "bindAddress",
+        "port", "loaders", "dataTests", "dataTestsEvery"
+      ],
+      "properties": {
+        "project": {"$ref": "#/definitions/identifier"},
+        "profile": {
+          "description": "Snowflake is not available in this server version.",
+          "enum": ["sqlite"]
+        },
+        "scope": {"$ref": "#/definitions/accessScope"},
+        "readScope": {
+          "description": "Reader scope of the shared release; its role differs from scope.role.",
+          "$ref": "#/definitions/accessScope"
+        },
+        "adapter": {
+          "description": "Refresh executor inside the container; the image packages /opt/typeql/sdk/bin/typeql-refresh-sqlite.",
+          "$ref": "#/definitions/absolutePath"
+        },
+        "bindAddress": {"enum": ["0.0.0.0", "::"]},
+        "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+        "loaders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tokenEnv", "sources", "secret"],
+            "properties": {
+              "tokenEnv": {
+                "description": "Environment variable that receives the token.",
+                "type": "string",
+                "pattern": "^[A-Z_][A-Z0-9_]*$"
+              },
+              "sources": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "description": "Qualified input such as raw.EVENTS, without wildcards.",
+                  "type": "string",
+                  "pattern": "^[^.*\\p{Z}\\p{Cc}](?:[^.*\\p{Cc}]*[^.*\\p{Z}\\p{Cc}])?(?:\\.[^.*\\p{Z}\\p{Cc}](?:[^.*\\p{Cc}]*[^.*\\p{Z}\\p{Cc}])?)+$"
+                }
+              },
+              "secret": {"$ref": "#/definitions/secretRef"}
+            }
+          }
+        },
+        "dataTests": {
+          "description": "Absolute path of the data-tests executor. The image includes /opt/typeql/sdk/bin/typeql-data-tests-sqlite.",
+          "$ref": "#/definitions/absolutePath"
+        },
+        "pullRequests": {
+          "description": "Optional absolute path to the consumer's trusted PR adapter.",
+          "type": "string",
+          "pattern": "^(?:/[^\\p{Cc}]+)?$"
+        },
+        "dataTestsEvery": {
+          "description": "Seconds between data test runs; 0 leaves data_tests_every unset.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "env": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value"],
+        "properties": {
+          "name": {
+            "description": "Names the server forwards to the adapter, except those the chart or the image own and the fault injection TYPEQL_REFRESH_FAIL.",
+            "enum": [
+              "TYPEQL_REFRESH_BATCHES", "TYPEQL_REFRESH_MAX_BATCHES",
+              "TYPEQL_REFRESH_PAUSED_AT", "TYPEQL_REFRESH_SCHEMA_APPROVALS",
+              "TYPEQL_REFRESH_DELIVERY", "LANG", "LC_ALL", "TZ"
+            ]
+          },
+          "value": {"type": "string"}
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim"],
+      "properties": {
+        "claim": {"$ref": "#/definitions/objectName"}
+      }
+    },
+    "raw": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claim", "file"],
+      "properties": {
+        "claim": {"$ref": "#/definitions/objectName"},
+        "file": {"$ref": "#/definitions/fileName"}
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "tmpSizeLimit": {"$ref": "#/definitions/quantity"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+    "resources": {"type": "object"},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array", "items": {"type": "object"}},
+    "affinity": {"type": "object"},
+    "extraVolumes": {"type": "array", "items": {"type": "object"}},
+    "extraVolumeMounts": {"type": "array", "items": {"type": "object"}}
+  }
+}

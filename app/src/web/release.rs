@@ -1,0 +1,120 @@
+//! Shared installations consult the database on every execution, including
+//! a repeat of an unchanged preview. The model owner only receives the pin.
+use super::{code::worker_error, ApiError, ApiResult, App, DisplayRequest, QueryBackend};
+use crate::saved::SavedRequest;
+use serde_json::Value;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+use typeql_protocol::{read_manifest::ReadManifest, refresh::SchemaProfile};
+
+mod sqlite;
+#[cfg(test)]
+mod tests;
+
+pub(super) struct Pin {
+    manifest: ReadManifest,
+    sqlite: Option<rusqlite::Connection>,
+}
+
+impl App {
+    pub(super) fn query_permit(&self) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
+        self.queries
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::new(429, "Уже выполняются три запроса. Дождитесь результата."))
+    }
+
+    pub(super) async fn compile_release(
+        &self,
+        request: DisplayRequest,
+        cancel: CancellationToken,
+    ) -> ApiResult<(Value, Option<Pin>)> {
+        let scope = self
+            .settings
+            .read_scope
+            .clone()
+            .ok_or_else(|| ApiError::new(503, "Missing read scope"))?;
+        let pin = if let Some(path) = self.settings.read_sqlite.clone() {
+            let raw = self.settings.read_raw_sqlite.clone();
+            tokio::task::spawn_blocking(move || sqlite::pin(&path, &scope, raw.as_deref()))
+                .await
+                .map_err(ApiError::internal)??
+        } else {
+            let backend = self.backend.clone();
+            let database = self.settings.snowflake.database.clone();
+            self.sql_tasks
+                .spawn(async move {
+                    let value = backend.active_release(&scope, cancel).await?;
+                    let manifest: ReadManifest = serde_json::from_value(value).map_err(|_| {
+                        ApiError::new(503, "Invalid release manifest; check SDK compatibility")
+                    })?;
+                    manifest
+                        .validate(
+                            &scope,
+                            SchemaProfile::Snowflake,
+                            typeql_core::ENGINE_HASH,
+                            &database,
+                        )
+                        .map_err(|error| ApiError::new(503, error))?;
+                    Ok::<_, ApiError>(Pin {
+                        manifest,
+                        sqlite: None,
+                    })
+                })
+                .await
+                .map_err(ApiError::internal)??
+        };
+        let mut available = pin.manifest.clone();
+        if pin.sqlite.is_some() {
+            available.bindings.retain(|b| {
+                b.managed
+                    || (self.settings.read_raw_sqlite.is_some()
+                        && b.address.database.eq_ignore_ascii_case("raw"))
+            });
+        }
+        let request = SavedRequest::CompileRelease {
+            request: Box::new(request),
+            manifest: Box::new(available),
+            database: self.settings.snowflake.database.clone(),
+        };
+        // Include the pin in the queue key as well as bypassing the core
+        // physical plan pool. Two overlapping requests may see different heads.
+        let key = self.request_key(&request)?;
+        let result = self
+            .queue
+            .run(key, move |contexts| {
+                contexts
+                    .workspace
+                    .evaluate_saved(&contexts.settings.root, request)
+                    .map_err(worker_error)?
+                    .wire()
+                    .map_err(ApiError::internal)
+            })
+            .await?;
+        Ok((result, Some(pin)))
+    }
+}
+
+impl Pin {
+    pub(super) async fn execute(
+        self,
+        backend: Arc<dyn QueryBackend>,
+        database: String,
+        preview: Value,
+        parameters: Value,
+        limit: usize,
+        cancel: CancellationToken,
+    ) -> ApiResult<Value> {
+        let mut result = match self.sqlite {
+            Some(db) => sqlite::execute(db, preview, parameters, limit, cancel).await?,
+            None => {
+                backend
+                    .execute(database, preview, parameters, limit, cancel)
+                    .await?
+            }
+        };
+        result["release"] = self.manifest.release.into();
+        result["commit"] = self.manifest.commit.into();
+        Ok(result)
+    }
+}

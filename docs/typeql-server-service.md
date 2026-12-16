@@ -9,15 +9,21 @@
 
 ## Первый запуск
 
-Сервер входит в штатный выпуск SDK как `bin/typeql-server`. Для проверки
-из исходников соберите также пример исполнителя.
+Сервер входит в штатный выпуск SDK как `bin/typeql-server`. Используйте
+сервер и оба исполнителя SQLite из одного пакета. До старта подготовьте
+[аттестацию защищённой main](typeql-server-releases.md#доверенное-дерево).
+В новой установке с пустым входом выполните следующие команды.
 
 ```sh
-cargo build --manifest-path app/Cargo.toml --bin typeql-server --example refresh_sqlite
-app/target/debug/typeql-server --config /srv/typeql/config.json --init
-app/target/debug/typeql-server --config /srv/typeql/config.json --check
-app/target/debug/typeql-server --config /srv/typeql/config.json
+typeql-server --config /srv/typeql/config.json --init
+typeql-server --config /srv/typeql/config.json --check
+typeql-server --config /srv/typeql/config.json
 ```
+
+При переносе работающего входа после `--init`, до `--check` и первого
+старта сервиса выполните [импорт SQLite](typeql-server-publish.md#перенос-работающего-входа).
+После [публикации снимка](typeql-server-publish.md) или переноса
+[откройте первый релиз](typeql-server-releases.md#первый-запуск-и-восстановление).
 
 Пример файла `/srv/typeql/config.json` для локального стенда с установленным
 исполнителем. Используйте абсолютные пути в доступных каталогах.
@@ -30,7 +36,8 @@ app/target/debug/typeql-server --config /srv/typeql/config.json
   "read_scope": {"connection": "local-shop", "role": "reader", "policy": "all"},
   "repository": "/srv/typeql/export/main.json",
   "journal": "/srv/typeql/state/typeql-server.sqlite",
-  "adapter": "/srv/typeql/bin/refresh_sqlite",
+  "adapter": "/srv/typeql/bin/typeql-refresh-sqlite",
+  "data_tests": "/srv/typeql/bin/typeql-data-tests-sqlite",
   "listen": "127.0.0.1:8080",
   "loaders": [{"token_env": "SHOP_LOADER_TOKEN", "sources": ["raw.USERS"]}]
 }
@@ -59,14 +66,16 @@ app/target/debug/typeql-server --config /srv/typeql/config.json
   Поставьте TLS на внешней границе. Читатели и загрузчики не должны иметь
   доступа к файлам состояния, исполняемым программам сервера и секретам.
   В SQLite доступ к файлу даёт возможность обойти правила приложения.
-- Необязательные `data_tests` и `data_tests_every` задают абсолютный путь
-  исполнителя проверок и положительный интервал в секундах.
-  Интервал требует настроенного исполнителя.
+- Для открытия релиза задайте в `data_tests` абсолютный путь исполнителя
+  проверок. Положительный интервал `data_tests_every` в секундах включает
+  дополнительные проверки по расписанию.
+- Для [выпуска из очереди PR](typeql-server-deploy.md) укажите в
+  `pull_requests` абсолютный путь доверенного адаптера репозитория.
 
 Только `--init` создаёт журнал. Выполните команду один раз в новой установке.
 Повторная инициализация при существующем журнале или файлах поколений
 запрещена. При потере журнала восстановите каталог из согласованной копии.
-Все остальные команды открывают существующий файл без создания.
+Обычный запуск открывает существующий файл без создания.
 
 `--check` проверяет доступность журнала, поколения, настроек доступа и
 восстанавливает незавершённое обновление. При первом запуске он также
@@ -88,7 +97,7 @@ app/target/debug/typeql-server --config /srv/typeql/config.json
 приём первого снимка до открытия. Доступность аналитики определяется
 указателем открытого релиза. HTTP не принимает служебные задания,
 SQL, планы, запросы обновлений, запуск проверок данных и деплой.
-При отсутствии обработчика публикации запрос завершается с 503.
+При недоступности состояния установки публикация завершается с 503.
 
 ## Смена экземпляра
 

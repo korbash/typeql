@@ -652,6 +652,14 @@ impl Worker {
                 };
                 Ok(SavedReply::RefreshPlan(Box::new(plan)))
             }
+            SavedRequest::ReadBindings { profile } => {
+                let (build, bindings) = host.published()?.read_bindings(profile)?;
+                Ok(SavedReply::ReadBindings { build, bindings })
+            }
+            SavedRequest::CompileRelease { request, manifest, database } => {
+                let projection = host.published()?.compile_release(*request, &manifest, &database)?;
+                Ok(SavedReply::Explorer(crate::saved::wire(projection)?))
+            }
             SavedRequest::RefreshRelease {
                 scope,
                 dialect,

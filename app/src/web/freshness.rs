@@ -54,6 +54,9 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
     hash.update(
         json!([
             settings.identity(),
+            settings.read_scope,
+            settings.read_sqlite,
+            settings.read_raw_sqlite,
             settings.library,
             settings.snowflake.account,
             settings.snowflake.user,

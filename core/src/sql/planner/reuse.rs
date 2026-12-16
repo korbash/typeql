@@ -281,7 +281,9 @@ pub(super) fn compile(
     // Resolution failures must follow the ordinary planner's diagnostic
     // ordering. Never consult a previous plan on an incomplete request.
     let key = match &formulas {
-        Ok(formulas) if store.can_reuse_plan() => Some(Projection::new(view, formulas, request)),
+        Ok(formulas) if request.release.is_none() && store.can_reuse_plan() => {
+            Some(Projection::new(view, formulas, request))
+        }
         _ => None,
     };
     if let Some(key) = &key {

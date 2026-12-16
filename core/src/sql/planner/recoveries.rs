@@ -135,16 +135,20 @@ impl Attempt<'_> {
         let store = self.store();
         let mut eligible = Vec::new();
         for (binding, recovery) in store.recovery_candidates(population, false)? {
-            let (record, excluded) = match self.independent {
-                None => store.recovery_for_lag(recovery, self.request.max_lag)?,
-                Some(allowed) => store.recovery_for_reads(
+            let (record, excluded) = match (self.independent, self.request.release) {
+                (None, None) => store.recovery_for_lag(recovery, self.request.max_lag)?,
+                (independent, release) => store.recovery_for_reads(
                     recovery,
                     self.request.max_lag,
-                    Some(&|source| allowed.permits(source)),
+                    Some(&|source| independent.is_none_or(|i| i.permits(source))
+                        && release.is_none_or(|pin| pin.permits(source))),
                 )?,
             };
             self.excluded_lag(excluded);
-            if let Some(record) = record {
+            if let Some(mut record) = record {
+                if self.request.release.is_some_and(|pin| !pin.restrict(&mut record)) {
+                    continue;
+                }
                 eligible.push((binding, record));
             }
         }

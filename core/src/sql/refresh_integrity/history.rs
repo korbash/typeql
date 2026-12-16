@@ -429,7 +429,7 @@ pub(super) fn checks(
                 if incoming
                     && filtered_result.is_none()
                     && owner.kind != Kind::Filtered
-                    && (reference.kind != Kind::Current || owner.cell != source.domain.cell)
+                    && (reference.kind != Kind::Current || !owner.same_states(&source.domain))
                 {
                     continue;
                 }

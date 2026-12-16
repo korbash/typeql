@@ -9,8 +9,8 @@ pub use typeql_protocol::protocol;
 mod native_lsp;
 mod refresh_runner;
 pub mod requests;
-mod saved;
 pub mod server;
+mod saved;
 pub mod syntax;
 pub mod tool_bridge;
 pub mod web;
@@ -27,6 +27,8 @@ pub mod lua_worker;
 mod local_transport;
 
 pub mod journal;
+#[path = "server/release.rs"]
+pub mod release;
 
 // The shared SQL fixture adapter also builds in examples and integration tests.
 #[cfg(test)]

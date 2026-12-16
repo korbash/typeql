@@ -282,6 +282,17 @@ pub fn bind_parameters(preview: &Value, values: &Value) -> ApiResult<BoundQuery>
     })
 }
 
+pub(super) fn sqlite_parameter(spec: &Value, value: &Value) -> ApiResult<rusqlite::types::Value> {
+    let parameter = parameter(spec, value)?;
+    let invalid = || ApiError::new(400, "Invalid SQLite parameter");
+    Ok(match parameter.kind {
+        "BOOLEAN" => (parameter.value == "true").into(),
+        "FIXED" => parameter.value.parse::<i64>().map_err(|_| invalid())?.into(),
+        "REAL" => parameter.value.parse::<f64>().map_err(|_| invalid())?.into(),
+        _ => parameter.value.into(),
+    })
+}
+
 pub fn select(sql: &str) -> bool {
     super::matches(r"(?i)^(?:SELECT|WITH)\b", sql.trim())
 }

@@ -36,7 +36,36 @@ pub(crate) fn exchange<R: serde::de::DeserializeOwned>(
     manifest: &(impl serde::Serialize + Sync),
     executable: &Path,
 ) -> Result<R, String> {
-    let mut child = Command::new(executable)
+    exchange_with(manifest, &mut Command::new(executable))
+}
+
+pub(crate) fn exchange_at(
+    config: &crate::server::Config,
+    db: &Path,
+    manifest: &StatisticsManifest,
+    executable: &Path,
+) -> Result<CompletedRun, String> {
+    let scope = serde_json::to_string(&manifest.scope).map_err(|e| e.to_string())?;
+    let command = &mut Command::new(executable);
+    config.configure_adapter(command);
+    command
+        .env("TYPEQL_REFRESH_SQLITE", db)
+        .env("TYPEQL_REFRESH_SCOPE", scope)
+        .env(
+            "TYPEQL_DATA_TESTS_SLICE",
+            manifest
+                .slice
+                .as_deref()
+                .ok_or("missing verification slice")?,
+        );
+    exchange_with(manifest, command)
+}
+
+fn exchange_with<R: serde::de::DeserializeOwned>(
+    manifest: &(impl serde::Serialize + Sync),
+    command: &mut Command,
+) -> Result<R, String> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Neither the report nor CLI diagnostics may contain driver logs.
@@ -75,14 +104,13 @@ pub(crate) fn redact(completed: &mut CompletedRun) {
     }
 }
 
-fn publish(
+pub(crate) fn accept(
     manifest: &StatisticsManifest,
-    mut completed: CompletedRun,
-    output: &Path,
+    completed: &mut CompletedRun,
 ) -> Result<AcceptanceReport, String> {
-    redact(&mut completed);
+    redact(completed);
     let report = manifest.accept(
-        &completed,
+        completed,
         &AcceptanceContext {
             scope: manifest.scope.clone(),
             slice: manifest.slice.clone(),
@@ -112,6 +140,15 @@ fn publish(
     }) {
         return Err("adapter returned inconsistent jobs or invalid counters".into());
     }
+    Ok(report)
+}
+
+fn publish(
+    manifest: &StatisticsManifest,
+    mut completed: CompletedRun,
+    output: &Path,
+) -> Result<AcceptanceReport, String> {
+    let report = accept(manifest, &mut completed)?;
     save(
         output,
         &SavedRun {

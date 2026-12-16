@@ -12,11 +12,12 @@ pub(in super::super) fn prefix(db: &Db, source: &str) -> Result<Vec<HistoryBatch
 
 /// Read the same formats for the original publication and all retries. Never
 /// trust a digest from the caller or skip a physical table for an empty part.
+/// None denotes a proven part mismatch. Errors leave the outcome unknown.
 pub(in super::super) fn measure(
     db: &Db,
     input: &Address,
     batch: &mut HistoryBatch,
-) -> Result<BTreeMap<u64, HistorySchema>> {
+) -> Result<Option<BTreeMap<u64, HistorySchema>>> {
     let schemas = formats::check_registries(db)?;
     let source = input.scan();
     let formats = formats::load(
@@ -35,7 +36,7 @@ pub(in super::super) fn measure(
             .get(&part.schema_version)
             .ok_or("missing draft format")?;
         if schema.version != part.version || !selected.insert(schema.address.table.as_str()) {
-            return Err("registry: unexpected or duplicate draft part".into());
+            return Ok(None);
         }
         let relation = format!(r#"{} WHERE "_batch_id"={id}"#, table(&schema.address));
         let result = db.query(&digest_sql(&relation, &schema.layout)?)?;
@@ -64,16 +65,18 @@ pub(in super::super) fn measure(
             table: name.into(),
         };
         check_addresses(db, [&address])?;
-        if name.contains('.')
-            || !db
-                .query(&format!(
-                    r#"SELECT 1 FROM {} WHERE "_batch_id"={id} LIMIT 1"#,
-                    table(&address)
-                ))?
-                .is_empty()
+        if name.contains('.') {
+            return Err("registry: invalid draft table name".into());
+        }
+        if !db
+            .query(&format!(
+                r#"SELECT 1 FROM {} WHERE "_batch_id"={id} LIMIT 1"#,
+                table(&address)
+            ))?
+            .is_empty()
         {
-            return Err("registry: undeclared draft part".into());
+            return Ok(None);
         }
     }
-    Ok(formats)
+    Ok(Some(formats))
 }

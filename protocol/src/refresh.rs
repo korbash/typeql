@@ -137,6 +137,7 @@ pub struct AccessScope {
 
 mod address;
 mod history;
+pub mod publish;
 pub use address::Address;
 pub use history::{
     HistoryBatch, HistoryContract, HistoryEvidence, HistoryPart, HistoryRegistry, HistorySchema,

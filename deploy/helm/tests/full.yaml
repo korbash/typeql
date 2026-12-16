@@ -1,0 +1,90 @@
+# Every option of the chart. Names refer to objects the operator creates;
+# no value here is a secret.
+image:
+  repository: registry.example.com:5000/data/typeql-server
+  digest: sha256:0b1f5a6c8e2d4f7a9c3e5b7d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a
+  pullSecrets: [registry-pull]
+export:
+  claim: typeql-main-export
+  file: attestation.json
+server:
+  project: fixture
+  scope:
+    connection: sqlite-fixture
+    role: writer
+    policy: all
+  readScope:
+    connection: sqlite-fixture-read
+    role: reader
+    policy: published
+  adapter: /opt/typeql/sdk/bin/typeql-refresh-sqlite
+  bindAddress: "::"
+  port: 9090
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [raw.EVENTS, raw.EVENT_TYPES]
+      secret:
+        name: typeql-loader-events
+        key: token
+    - tokenEnv: TYPEQL_LOADER_USERS
+      sources: [raw.USERS]
+      secret:
+        name: typeql-loader-users
+        key: token
+  dataTests: /opt/typeql/sdk/bin/typeql-data-tests-sqlite
+  dataTestsEvery: 3600
+  pullRequests: /opt/queue/trusted-pr
+env:
+  - name: TYPEQL_REFRESH_BATCHES
+    value: raw.BATCHES
+  - name: TYPEQL_REFRESH_DELIVERY
+    value: coordinated
+  - name: TYPEQL_REFRESH_SCHEMA_APPROVALS
+    value: /etc/approvals/approved.json
+  - name: TZ
+    value: UTC
+persistence:
+  claim: typeql-journal-ssd
+raw:
+  claim: typeql-raw-ssd
+  file: supplier.sqlite
+service:
+  port: 80
+tmpSizeLimit: 512Mi
+terminationGracePeriodSeconds: 60
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+nodeSelector:
+  kubernetes.io/hostname: fixture-node
+tolerations:
+  - key: dedicated
+    operator: Equal
+    value: typeql
+    effect: NoSchedule
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: [amd64]
+extraVolumes:
+  - name: queue
+    persistentVolumeClaim:
+      claimName: typeql-pr-adapter
+      readOnly: true
+  - name: approvals
+    configMap:
+      name: typeql-approvals
+extraVolumeMounts:
+  - name: queue
+    mountPath: /opt/queue
+    readOnly: true
+  - name: approvals
+    mountPath: /etc/approvals
+    readOnly: true

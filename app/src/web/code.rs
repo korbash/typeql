@@ -43,7 +43,7 @@ impl Contexts {
             .map_err(|error| worker_error(error.into()))
     }
 }
-fn worker_error(error: RequestFailure) -> ApiError {
+pub(super) fn worker_error(error: RequestFailure) -> ApiError {
     match error.reason {
         FailureReason::InputsChanged => {
             ApiError::new(409, "Входы изменились во время запроса. Повторите запрос.")

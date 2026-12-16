@@ -3,6 +3,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+mod adoption;
 mod publication;
 
 // Every column of this fixture is an INTEGER. Include the service column
@@ -92,8 +93,12 @@ fn fixture() -> Result<(Fixture, RefreshPlan)> {
     Ok((f, plan))
 }
 
-fn bound(f: &Fixture, mut plan: RefreshPlan) -> Result<RefreshPlan> {
+fn bound(f: &Fixture, plan: RefreshPlan) -> Result<RefreshPlan> {
     let d = f.discover(plan.clone())?;
+    bind(plan, d)
+}
+
+fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
     plan.schema_changes = plan.definition.schema_changes(&d, &plan.request.dialect)?;
     for batch in &d.intervals[0].batches {
         let id = batch.batch_id;
@@ -275,7 +280,7 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
     assert_eq!(raw_input.batches[1].rows, 4);
     assert!(raw_input.breaking);
     let d = &plan.definition;
-    crate::states::prepare(&db, d, d.history.as_ref().unwrap(), &cut)?;
+    super::super::states::prepare(&db, d, d.history.as_ref().unwrap(), &cut)?;
     let delivery = quote(&Stage::Delivery(2).name());
     let rows = db.query_row(
         &format!(

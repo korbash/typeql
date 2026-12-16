@@ -172,6 +172,7 @@ struct Fixture {
     stale: Cell<bool>,
     corrupt: Cell<bool>,
     unguarded: Cell<bool>,
+    extra_part: Cell<bool>,
     reject: Cell<bool>,
     writes: RefCell<Vec<String>>,
 }
@@ -297,10 +298,14 @@ impl Fixture {
                         .collect());
                 }
                 if sql.starts_with("SELECT 1 FROM") {
-                    return Ok(vec![]);
+                    return Ok(if s.extra_part.get() {
+                        vec![row(&["1"])]
+                    } else {
+                        vec![]
+                    });
                 }
                 if sql.starts_with("SELECT DISTINCT INPUT_TABLE") {
-                    return Ok(vec![row(&["T0"]), row(&["T1"])]);
+                    return Ok(vec![row(&["T0"]), row(&["T1"]), row(&["unused"])]);
                 }
                 if sql.starts_with("SELECT COALESCE(SUM") {
                     return Ok(vec![row(&[
@@ -423,6 +428,22 @@ fn validation_applies_the_unconsumed_prefix_to_scratch_before_the_draft() {
     let scratch = quote(&Stage::Old.name());
     assert!(sql[previous_patch..next_check].contains(&format!("INSERT INTO {scratch}")));
     assert!(next_check < sql.find("INSERT INTO _TQ_BATCH_LOG").unwrap());
+}
+
+#[test]
+fn an_undeclared_physical_part_rejects_a_draft_and_conflicts_on_replay() {
+    let f = Rc::new(Fixture::default());
+    f.extra_part.set(true);
+    let b = record().batch;
+    for (published, expected) in [
+        (false, PublishError::Rejected),
+        (true, PublishError::Conflict),
+    ] {
+        f.committed.set(published);
+        let error = run(&f.db(), &request(&b), bind).unwrap_err();
+        assert_eq!(error.downcast_ref::<PublishError>(), Some(&expected));
+    }
+    assert!(f.writes.borrow().is_empty());
 }
 
 #[test]

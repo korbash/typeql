@@ -134,7 +134,7 @@ impl<P: BatchPublisher> Http<P> {
 fn probe(config: &Config, journal: &Journal) -> Result<Value> {
     reconcile(config, journal)?;
     journal.transaction(|tx| {
-        let active = Journal::current(tx)?;
+        let active = crate::release::active(tx)?.map(|opened| opened.build);
         let build = active
             .clone()
             .or(Journal::pinned(tx)?)
@@ -157,6 +157,13 @@ pub async fn serve(config: Config, publisher: impl BatchPublisher) -> Result<()>
         "typeql-server listening on {}",
         listener.local_addr().map_err(|e| e.to_string())?
     );
+    tokio::spawn(super::scheduler::run(
+        config.clone(),
+        crate::release::Active,
+    ));
+    if config.pull_requests.is_some() {
+        tokio::spawn(super::deploy::run(config.clone()));
+    }
     let (state_tx, state) = watch::channel(None);
     let service = Arc::new(Http {
         tokens,

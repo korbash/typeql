@@ -14,6 +14,16 @@ pub(super) fn run(
     } else {
         history::prepare(db, plan, bound, settings)?;
     }
+    execute_jobs(db, plan, bound, settings)
+}
+
+pub(super) fn execute_jobs(
+    db: &Connection,
+    plan: &RefreshPlan,
+    bound: &Discovery,
+    settings: &Settings,
+) -> Result<Vec<JobResult>> {
+    let d = &plan.definition;
     let old = bound
         .previous
         .as_ref()
@@ -25,7 +35,7 @@ pub(super) fn run(
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
             JobRole::Check => {
-                check(db, &job.id, sql, &d.key)?;
+                check_row(db, &job.id, sql, &d.key, d.history.as_ref())?;
                 0
             }
             JobRole::Candidates { slot } => {
@@ -91,6 +101,29 @@ fn materialize(db: &Connection, name: &str, sql: &str) -> Result<u64> {
 }
 
 pub(super) fn check(db: &Connection, id: &str, sql: &str, keys: &[String]) -> Result<()> {
+    check_row(db, id, sql, keys, None)
+}
+
+#[derive(Debug)]
+pub(super) struct FailedCheck {
+    diagnostic: String,
+    pub violation: publish::Violation,
+}
+
+impl std::fmt::Display for FailedCheck {
+    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+        out.write_str(&self.diagnostic)
+    }
+}
+impl std::error::Error for FailedCheck {}
+
+fn check_row(
+    db: &Connection,
+    id: &str,
+    sql: &str,
+    keys: &[String],
+    layout: Option<&HistoryContract>,
+) -> Result<()> {
     use rusqlite::types::ValueRef;
     let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
     let mut rows = query.query([])?;
@@ -140,7 +173,46 @@ pub(super) fn check(db: &Connection, id: &str, sql: &str, keys: &[String]) -> Re
             sample.push(format!("{label}={value}"));
         }
         let id: String = id.chars().take(128).collect();
-        return Err(format!("check: {id} {}", sample.join(", ")).into());
+        let diagnostic = format!("check: {id} {}", sample.join(", "));
+        if let Some(h) = layout {
+            // HTTP diagnostics may expose the sender's key, never a payload
+            // sample or the contents of a related integrity input.
+            let field = |name: &str| {
+                let key = format!("new_{name}");
+                match row.get_ref(key.as_str()).ok()? {
+                    ValueRef::Null => Some(serde_json::Value::Null),
+                    ValueRef::Integer(n) => Some(n.into()),
+                    ValueRef::Real(n) => Some(n.into()),
+                    ValueRef::Text(s) if s.len() <= 256 => {
+                        Some(std::str::from_utf8(s).ok()?.into())
+                    }
+                    _ => None,
+                }
+            };
+            let version =
+                field(&h.version).and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
+            let violation = publish::Violation {
+                error: if reason.is_empty() {
+                    "integrity check failed".into()
+                } else {
+                    reason.chars().take(256).collect()
+                },
+                version,
+                id: h.key.first().and_then(|k| field(k)),
+                revision: field(&h.revision),
+                column: reason
+                    .split_once(" for ")
+                    .map(|(_, column)| column.to_owned())
+                    .or_else(|| reason.strip_prefix("missing ").map(str::to_owned)),
+                ..Default::default()
+            };
+            return Err(FailedCheck {
+                diagnostic,
+                violation,
+            }
+            .into());
+        }
+        return Err(diagnostic.into());
     }
     Ok(())
 }

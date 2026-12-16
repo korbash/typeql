@@ -290,7 +290,7 @@ impl Planner<'_> {
                 continue;
             }
             if let Some((db, table)) = source.storage.table() {
-                let scan = crate::storage::bindings::constraints::scan(db, table);
+                let scan = self.attempt.scan(&source.name, db, table)?;
                 return Ok(Some(RelationRef::Batches(scan)));
             }
         }

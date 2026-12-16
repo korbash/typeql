@@ -43,11 +43,13 @@ fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
 // Cargo target and installed name. Build, stage and verify the same set.
-const RELEASE_BINARIES: [(&str, &str); 4] = [
+const RELEASE_BINARIES: [(&str, &str); 6] = [
     ("typeql-lsp", "typeql"),
     ("typeql-check", "typeql-check"),
     ("typeql-refresh-snowflake", "typeql-refresh-snowflake"),
     ("typeql-server", "typeql-server"),
+    ("typeql-refresh-sqlite", "typeql-refresh-sqlite"),
+    ("typeql-data-tests-sqlite", "typeql-data-tests-sqlite"),
 ];
 
 fn build(sdk: &Path, release: bool) -> Result<()> {
@@ -337,5 +339,37 @@ mod tests {
         assert!(error.to_string().contains(name));
         assert!(error.to_string().contains("0 passed"));
         assert!(verify_exact_test("", name).is_err());
+    }
+
+    #[test]
+    fn deployment_names_only_packaged_executables() {
+        // The server image holds the package at /opt/typeql/sdk. The chart,
+        // its examples, the image check and the install guide may name there
+        // only executables that every release builds, verifies and packages.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = vec![root.join("docs/typeql-server-install.md")];
+        walk(&root.join("deploy"), &mut files).unwrap();
+        let prefix = "/opt/typeql/sdk/bin/";
+        let mut named = 0;
+        for file in &files {
+            let text = fs::read_to_string(file).unwrap();
+            for (at, _) in text.match_indices(prefix) {
+                let name: String = text[at + prefix.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    .collect();
+                // A shell variable is checked when its script runs.
+                if name.is_empty() {
+                    continue;
+                }
+                assert!(
+                    RELEASE_BINARIES.iter().any(|&(_, packaged)| packaged == name),
+                    "{} names {prefix}{name}, which no release packages",
+                    file.display()
+                );
+                named += 1;
+            }
+        }
+        assert!(named > 0, "no deployment file names a packaged executable");
     }
 }

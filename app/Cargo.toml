@@ -97,6 +97,18 @@ name = "typeql-check"
 path = "src/bin/typeql-check.rs"
 required-features = ["sql-check"]
 
+# The two SQLite executors shipped in the server image.
+[[bin]]
+name = "typeql-refresh-sqlite"
+path = "src/bin/typeql-refresh-sqlite.rs"
+test = false
+
+[[bin]]
+name = "typeql-data-tests-sqlite"
+path = "src/bin/typeql-data-tests-sqlite.rs"
+required-features = ["sql-check"]
+test = false
+
 [dependencies.rusqlite]
 version = "0.40.2"
 default-features = false

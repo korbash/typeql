@@ -1385,9 +1385,7 @@ impl Planner<'_> {
                         )
                     };
                 (
-                    ReadStorage::Table(crate::storage::bindings::constraints::scan(
-                        &database, &table,
-                    )),
+                    ReadStorage::Table(self.attempt.scan(&source.name, &database, &table)?),
                     key,
                     scalar_key,
                 )
@@ -1529,8 +1527,20 @@ impl Planner<'_> {
         Ok(Some(RelationRef::Cte(name)))
     }
 
+    fn check_column(&self, binding: &str, name: &str) -> Result<()> {
+        if self.attempt.request.release.is_some_and(|pin| !pin.permits_column(binding, name)) {
+            return Err(super::Failure::NoStorage {
+                message: format!("excluded release column {name}"),
+                population: binding.into(),
+                definition: None,
+            });
+        }
+        Ok(())
+    }
+
     /// The stored value of a column as it is, without reading its kinds.
     pub(super) fn raw_column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
+        self.check_column(binding, name)?;
         let read = self
             .reads
             .get_mut(binding)
@@ -1549,6 +1559,7 @@ impl Planner<'_> {
 
     /// A stored column of a read, demanded from its CTE.
     pub(super) fn column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
+        self.check_column(binding, name)?;
         let read = self
             .reads
             .get_mut(binding)

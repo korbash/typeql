@@ -147,13 +147,18 @@ impl Failure {
     }
 }
 
+pub(crate) enum Planning<'a> {
+    Cost(&'a crate::statistics::PlanningOptions),
+    Release(&'a crate::refresh::ReadPin),
+}
+
 /// The SQL of a display request. A form the planner does not translate is
 /// an error of the request.
 pub(crate) fn compile(
     store: &Store,
     plans: &PlanCache,
     max_lag: Option<u64>,
-    options: Option<&crate::statistics::PlanningOptions>,
+    options: Option<Planning<'_>>,
     view: View<'_>,
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: LocalCells,
@@ -161,10 +166,15 @@ pub(crate) fn compile(
     let _planning = Phase::Planning.enter();
     // A display error follows ordinary M1–M3 diagnostic ordering. The
     // experimental search deadline must not mask that diagnosis.
-    let statistics = options
-        .filter(|_| formulas.is_ok())
-        .map(crate::statistics::QueryStatistics::new);
-    let query = QueryContext::projection(store, max_lag, statistics.as_ref());
+    let statistics = match options {
+        Some(Planning::Cost(options)) if formulas.is_ok() => Some(crate::statistics::QueryStatistics::new(options)),
+        _ => None,
+    };
+    let mut query = QueryContext::projection(store, max_lag, statistics.as_ref());
+    if let Some(Planning::Release(pin)) = options {
+        query.dialect = pin.profile;
+        query.release = Some(pin);
+    }
     reuse::compile(query, plans, &view, formulas, temporary).map_err(Failure::into_error)
 }
 
@@ -499,7 +509,7 @@ fn compile_metrics_for(
             population_place: None,
             diagnostic_path: None,
         };
-        compile(store, plans, max_lag, options, view, formulas, temporary)
+        compile(store, plans, max_lag, options.map(Planning::Cost), view, formulas, temporary)
     })
 }
 

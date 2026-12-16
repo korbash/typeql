@@ -17,6 +17,8 @@ mod availability;
 mod definition;
 mod reads;
 mod release;
+mod reader;
+pub(crate) use reader::ReadPin;
 #[cfg(test)]
 mod tests;
 mod windows;

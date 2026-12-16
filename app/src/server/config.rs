@@ -70,6 +70,8 @@ pub struct Config {
     pub data_tests: Option<PathBuf>,
     #[serde(default)]
     pub data_tests_every: Option<u64>,
+    #[serde(default)]
+    pub pull_requests: Option<PathBuf>,
 }
 
 fn valid(s: &str) -> bool {
@@ -151,6 +153,10 @@ impl Config {
         if !self.repository.is_absolute()
             || !self.adapter.is_absolute()
             || self.data_tests.as_ref().is_some_and(|p| !p.is_absolute())
+            || self
+                .pull_requests
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
             || self.data_tests_every == Some(0)
             || self.data_tests_every.is_some() && self.data_tests.is_none()
         {
@@ -207,16 +213,21 @@ impl Config {
 }
 
 pub fn generation(config: &Config, release: &str) -> Result<PathBuf> {
-    if config.profile != SchemaProfile::Sqlite
-        || release.len() != 32
+    if config.profile != SchemaProfile::Sqlite {
+        return Err("server: invalid SQLite generation".into());
+    }
+    generation_path(&config.journal, release)
+}
+
+pub(super) fn generation_path(journal: &Path, release: &str) -> Result<PathBuf> {
+    if release.len() != 32
         || !release
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     {
         return Err("server: invalid SQLite generation".into());
     }
-    let dir = config
-        .journal
+    let dir = journal
         .parent()
         .ok_or("server: missing journal directory")?;
     Ok(dir.join(format!("tq_release_{release}.sqlite")))

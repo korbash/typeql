@@ -118,7 +118,8 @@ fn replay(db: &Db, req: &Request, manifest: &HistoryBatch) -> Result<HistoryBatc
         return Err(PublishError::Conflict.into());
     }
     let mut measured = manifest.clone();
-    let formats = draft::measure(db, &saved.input.address, &mut measured)?;
+    let formats =
+        draft::measure(db, &saved.input.address, &mut measured)?.ok_or(PublishError::Conflict)?;
     if measured != *manifest || formats != saved.formats {
         return Err(PublishError::Conflict.into());
     }
@@ -244,7 +245,7 @@ fn submit(
     let mut batch = req.batch.clone();
     batch.published_at = 0;
     batch.published_at_nanos = 0;
-    let formats = draft::measure(db, &input.address, &mut batch)?;
+    let formats = draft::measure(db, &input.address, &mut batch)?.ok_or(PublishError::Rejected)?;
     if !req.matches(&batch) {
         return Err(PublishError::Rejected.into());
     }

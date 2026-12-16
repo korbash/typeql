@@ -1,0 +1,27 @@
+# Smallest valid installation with the packaged SQLite executors. Names refer
+# to objects the operator creates; no value here is a secret.
+image:
+  repository: registry.example.com/typeql-server
+  digest: sha256:0b1f5a6c8e2d4f7a9c3e5b7d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a
+export:
+  claim: typeql-main
+persistence:
+  claim: typeql-journal
+raw:
+  claim: typeql-raw
+server:
+  project: fixture
+  scope:
+    connection: sqlite-fixture
+    role: writer
+    policy: all
+  readScope:
+    connection: sqlite-fixture
+    role: reader
+    policy: all
+  loaders:
+    - tokenEnv: TYPEQL_LOADER_EVENTS
+      sources: [raw.EVENTS]
+      secret:
+        name: typeql-loader-events
+        key: token

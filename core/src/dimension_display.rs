@@ -145,7 +145,7 @@ pub(crate) fn compile(
     store: &Store,
     plans: &PlanCache,
     request: DisplayRequest,
-    options: Option<&crate::statistics::PlanningOptions>,
+    options: Option<crate::sql::planner::Planning<'_>>,
 ) -> Result<CompiledProjection> {
     let max_lag = request.max_lag;
     let (root, scope, returned) = resolve_target(store, request)?;
@@ -160,7 +160,7 @@ fn compile_resolved(
     scope: &DisplayScope,
     returned_place: Option<DeclarationLocation>,
     max_lag: Option<u64>,
-    options: Option<&crate::statistics::PlanningOptions>,
+    options: Option<crate::sql::planner::Planning<'_>>,
 ) -> Result<CompiledProjection> {
     let _phase = crate::interrupt::Phase::Projection.enter();
     let location = returned_place
@@ -334,7 +334,7 @@ fn compile_projection(
     store: &Store,
     plans: &PlanCache,
     max_lag: Option<u64>,
-    options: Option<&crate::statistics::PlanningOptions>,
+    options: Option<crate::sql::planner::Planning<'_>>,
     mut display: Projection,
     returned_location: Option<String>,
 ) -> Result<CompiledProjection> {

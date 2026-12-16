@@ -202,6 +202,12 @@ impl StatisticsInput {
     deny_unknown_fields
 )]
 pub(crate) enum SavedRequest {
+    ReadBindings { profile: typeql_protocol::refresh::SchemaProfile },
+    CompileRelease {
+        request: Box<typeql_core::read_model::DisplayRequest>,
+        manifest: Box<typeql_protocol::read_manifest::ReadManifest>,
+        database: String,
+    },
     Editor(EditorRead),
     Diagnostic { path: String },
     Check,
@@ -247,6 +253,7 @@ pub(crate) enum SavedRequest {
     deny_unknown_fields
 )]
 pub(crate) enum SavedReply {
+    ReadBindings { build: String, bindings: Vec<typeql_protocol::read_manifest::ReadBinding> },
     // Presentation replies are encoded before crossing the workspace-owner channel.
     Editor(Value),
     Diagnostic(DiagnosticReport),
@@ -289,6 +296,7 @@ impl SavedReply {
             Self::DataTests(reply) => wire(reply),
             Self::RefreshPlan(reply) => wire(reply),
             Self::RefreshRelease(reply) => wire(reply),
+            Self::ReadBindings { build, bindings } => Ok(json!({"build": build, "bindings": bindings})),
             Self::StatisticsManifest(reply) => wire(reply),
             Self::VerificationManifest(reply) => wire(reply),
             Self::OriginalManifestRequired => Err("Missing statistics manifest".into()),

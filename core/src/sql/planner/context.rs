@@ -19,6 +19,7 @@ pub(super) struct QueryContext<'a> {
     pub store: &'a Store,
     pub dialect: crate::sql::relation::Dialect,
     pub max_lag: Option<u64>,
+    pub release: Option<&'a crate::refresh::ReadPin>,
     pub statistics: Option<&'a crate::statistics::QueryStatistics<'a>>,
     pub mode: Mode,
     pub started: Instant,
@@ -33,6 +34,7 @@ impl<'a> QueryContext<'a> {
             store,
             dialect: crate::sql::relation::Dialect::Snowflake,
             max_lag: None,
+            release: None,
             statistics: None,
             mode,
             started,
@@ -89,6 +91,13 @@ impl<'a> Attempt<'a> {
     }
     pub fn store(&self) -> &'a Store {
         self.request.store
+    }
+
+    pub(super) fn scan(&self, name: &str, database: &str, table: &str) -> Result<String, CoreError> {
+        match self.request.release {
+            Some(pin) => pin.scan(name, database, table),
+            None => Ok(crate::storage::bindings::constraints::scan(database, table)),
+        }
     }
     pub fn into_trial(self) -> Trial {
         self.trial.unwrap().into_inner()

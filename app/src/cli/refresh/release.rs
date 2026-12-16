@@ -43,7 +43,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
     })
 }
 
-fn saved(
+pub(crate) fn saved(
     model: &ModelBuilder,
     scope: &AccessScope,
     dialect: &str,
