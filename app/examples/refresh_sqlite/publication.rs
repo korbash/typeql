@@ -172,6 +172,52 @@ impl Settings {
         self.existing(&tx, request)
     }
 
+    /// Recover a synchronous correction from the public manifest and the
+    /// immutable server receipt, even if its row counts differ from a failed
+    /// attempt. This does not publish or change the queue.
+    pub fn confirmed_batch(&self, source: &str, generation: &str, batch_id: u64) -> Result<bool> {
+        let mut db = self.open_raw()?;
+        let tx = db.transaction()?;
+        let database = &self.registry.database;
+        if !storage::exists(&tx, database, "_tq_published")? {
+            return Ok(false);
+        }
+        let record: Option<String> = tx
+            .query_row(
+                &format!(
+                    "SELECT manifest FROM {}._tq_published WHERE source=? AND batch_id=?",
+                    quote(database)
+                ),
+                params![source, batch_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(record) = record else {
+            return Ok(false);
+        };
+        let batch: HistoryBatch = serde_json::from_str(&record)?;
+        let request = PublishRequest {
+            source: source.into(),
+            generation: generation.into(),
+            batch_id,
+            kind: batch.kind,
+            breaking: batch.breaking,
+            parts: batch
+                .parts
+                .into_iter()
+                .map(|p| publish::RequestedPart {
+                    version: p.version,
+                    schema_version: p.schema_version,
+                    expected_rows: p.rows,
+                })
+                .collect(),
+        };
+        Ok(matches!(
+            self.existing(&tx, &request)?,
+            Some(PublishReply::Published { .. })
+        ))
+    }
+
     fn existing(&self, db: &Connection, request: &PublishRequest) -> Result<Option<PublishReply>> {
         let database = &self.registry.database;
         let schema = quote(database);

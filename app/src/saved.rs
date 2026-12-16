@@ -206,6 +206,8 @@ pub(crate) enum SavedRequest {
     CompileRelease {
         request: Box<typeql_core::read_model::DisplayRequest>,
         manifest: Box<typeql_protocol::read_manifest::ReadManifest>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        predecessors: Vec<typeql_protocol::read_manifest::ReadManifest>,
         database: String,
     },
     Editor(EditorRead),

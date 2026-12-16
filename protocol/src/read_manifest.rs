@@ -39,6 +39,86 @@ pub struct ReadBinding {
     pub max_lag: Option<u64>,
 }
 
+/// Public projection of the owner's approved slot. It contains neither
+/// archive locations nor information about candidates or the server journal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnowflakeRoute {
+    pub generation: String,
+    pub writer_schema: String,
+    pub reader_schema: String,
+    /// External publications can only point into this installation's input schema.
+    pub source_schema: String,
+    /// Earlier opened generation IDs, oldest first. An abandoned slot is private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predecessors: Vec<String>,
+}
+
+impl SnowflakeRoute {
+    pub fn validate(&self, database: &str, control: &str) -> Result<(), String> {
+        let valid =
+            |v: &str| !v.trim().is_empty() && v.trim() == v && !v.chars().any(char::is_control);
+        let mut ids = std::collections::BTreeSet::from([&self.generation]);
+        if !valid(&self.generation)
+            || self
+                .predecessors
+                .iter()
+                .any(|id| !valid(id) || !ids.insert(id))
+            || [
+                database,
+                control,
+                &self.writer_schema,
+                &self.reader_schema,
+                &self.source_schema,
+            ]
+            .iter()
+            .any(|s| !valid(s) || s.contains('.') || s.chars().count() > 255)
+            || self.writer_schema == self.reader_schema
+            || self.writer_schema == control
+            || self.reader_schema == control
+            || self.source_schema == control
+            || self.source_schema == self.writer_schema
+            || self.source_schema == self.reader_schema
+        {
+            return Err("invalid Snowflake generation or schemas".into());
+        }
+        Ok(())
+    }
+
+    /// Validate both halves of each managed path, resolving two-part
+    /// declarations in the same database used by the reader and publisher.
+    pub fn check_bindings(
+        &self,
+        m: &ReadManifest,
+        database: &str,
+        control: &str,
+    ) -> Result<(), String> {
+        self.validate(database, control)?;
+        let writer = format!("{database}.{}.", self.writer_schema);
+        let reader = format!("{database}.{}.", self.reader_schema);
+        let source = format!("{database}.{}.", self.source_schema);
+        let key = |a: &Address| SchemaProfile::Snowflake.resolved_key(a, database);
+        for b in &m.bindings {
+            let logical = key(&b.address);
+            let physical = key(&b.physical);
+            let valid = if b.managed {
+                !b.address.table.contains('.')
+                    && b.address.table == b.physical.table
+                    && logical.strip_prefix(&writer) == Some(b.address.table.as_str())
+                    && physical.strip_prefix(&reader) == Some(b.address.table.as_str())
+            } else {
+                logical == physical
+                    && !b.address.table.contains('.')
+                    && logical.strip_prefix(&source) == Some(b.address.table.as_str())
+            };
+            if !valid {
+                return Err(format!("invalid Snowflake release mapping for {logical}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ReadManifest {
     /// Resolve two-part Snowflake paths in the same context as execution.
     /// An alias, including one spelled with a different case on SQLite,

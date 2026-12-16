@@ -5,6 +5,7 @@ use crate::saved::{SavedReply, SavedRequest};
 use crate::workspace::Workspace;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use typeql_protocol::refresh::Address;
 
 fn walk(root: &Path, mut visit: impl FnMut(&Path, &Path) -> Result<()>) -> Result<()> {
     if !root.symlink_metadata().map_err(error)?.is_dir() {
@@ -187,19 +188,49 @@ pub(super) fn manifest(
     model: &ModelBuilder,
     request: &ReleaseRequest,
 ) -> Result<ReadManifest> {
+    let database = format!("tq_release_{}", candidate.generation);
+    let locate = |physical: &Address| {
+        let mut physical = physical.clone();
+        physical.database = database.clone();
+        Ok(physical)
+    };
+    let release = &candidate.release;
+    read_manifest(
+        config,
+        &candidate.build,
+        release,
+        model,
+        request,
+        "",
+        locate,
+    )
+}
+
+/// Bind the reader manifest of one release of `build`. `locate` maps the
+/// saved physical address of every managed target into that release, and
+/// `database` resolves two-part Snowflake paths as execution does.
+pub fn read_manifest(
+    config: &Config,
+    build: &Build,
+    release: &str,
+    model: &ModelBuilder,
+    request: &ReleaseRequest,
+    database: &str,
+    locate: impl Fn(&Address) -> Result<Address>,
+) -> Result<ReadManifest> {
     let profile = config.profile;
     let scope = config
         .read_scope
         .as_ref()
         .ok_or("release: configure a separate reader scope")?;
     let SavedReply::ReadBindings {
-        build,
+        build: saved,
         mut bindings,
     } = model.execute_saved(SavedRequest::ReadBindings { profile }, || false)?
     else {
         return Err("unexpected saved read bindings".into());
     };
-    if build != candidate.build.build_id || build != request.build {
+    if saved != build.build_id || saved != request.build {
         return Err("stale: cannot mix read bindings with a different build".into());
     }
     let mut missing = request.targets.clone();
@@ -210,7 +241,7 @@ pub(super) fn manifest(
                 binding.name
             ));
         }
-        binding.physical.database = format!("tq_release_{}", candidate.generation);
+        binding.physical = locate(&binding.physical)?;
     }
     if !missing.is_empty() {
         return Err("release: missing managed read bindings".into());
@@ -220,10 +251,10 @@ pub(super) fn manifest(
         sdk: typeql_core::ENGINE_HASH.into(),
         scope: scope.clone(),
         profile,
-        release: candidate.release.clone(),
-        commit: candidate.build.commit.clone(),
+        release: release.into(),
+        commit: build.commit.clone(),
         bindings,
     };
-    manifest.validate(scope, profile, typeql_core::ENGINE_HASH, "")?;
+    manifest.validate(scope, profile, typeql_core::ENGINE_HASH, database)?;
     Ok(manifest)
 }

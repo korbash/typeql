@@ -10,6 +10,7 @@ mod adapter;
 pub use adapter::{enqueue, once, report, run};
 
 mod log;
+pub mod snowflake;
 mod sqlite;
 #[cfg(test)]
 mod tests;

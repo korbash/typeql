@@ -82,6 +82,21 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         .unwrap();
     }
 
+    /// Leave with a reportable refusal instead of an exception. The message
+    /// must start with a prefix that `execute::check_failure` reports.
+    pub(super) fn guard(&mut self, expr: &str, message: &str) {
+        writeln!(
+            self.body,
+            "tq_ok := COALESCE(({expr}), FALSE);
+IF (NOT tq_ok) THEN
+    ROLLBACK;
+    RETURN {};
+END IF;",
+            lit(message)
+        )
+        .unwrap();
+    }
+
     pub(super) fn job(&mut self, rows: impl Into<String>) {
         let n = self.jobs;
         self.jobs += 1;
@@ -126,7 +141,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
 
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
-    fn begin(&self, rev: u64, n: usize) -> Result<String, &'static str> {
+    fn begin(&self, rev: u64, n: usize, lock: &'static str) -> Result<String, &'static str> {
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -156,12 +171,12 @@ tq_ms NUMBER;
         writeln!(
             sql,
             "BEGIN TRANSACTION;
-UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV={rev};
+UPDATE {lock} SET REV=REV+1 WHERE REV={rev};
 IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN
     ROLLBACK;
     RETURN 'stale: Snowflake writer advanced revision';
 END IF;
-SELECT COUNT(*)=1 AND MAX(REV)={rev}+1 INTO :tq_ok FROM _TQ_LOCK;
+SELECT COUNT(*)=1 AND MAX(REV)={rev}+1 INTO :tq_ok FROM {lock};
 IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         )
         .unwrap();
@@ -177,7 +192,17 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
     /// State changes and batch publication share the refresh writer's CAS.
     /// Neither operation may mint a refresh receipt or an entry in _TQ_RUNS.
     pub(super) fn server_transaction(&self, rev: u64) -> Result<String, &'static str> {
-        let mut sql = self.begin(rev, self.jobs)?;
+        self.commit(rev, "_TQ_LOCK")
+    }
+
+    /// Enqueueing the next request must not wait on a draft validation,
+    /// invalidate it, or confer any right to write the publication tables.
+    pub(super) fn queue_transaction(&self, rev: u64) -> Result<String, &'static str> {
+        self.commit(rev, "_TQ_PUBLISH_LOCK")
+    }
+
+    fn commit(&self, rev: u64, lock: &'static str) -> Result<String, &'static str> {
+        let mut sql = self.begin(rev, self.jobs, lock)?;
         sql.push_str(&self.body);
         sql.push_str("COMMIT;\nRETURN 'committed';\n");
         Ok(Self::finish(sql))
@@ -210,7 +235,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
             .as_ref()
             .ok_or("refresh: missing write counters")?;
         let n = jobs + totals.len();
-        let mut sql = self.begin(rev, n)?;
+        let mut sql = self.begin(rev, n, "_TQ_LOCK")?;
         // A refresh can append several deliveries in separate statements.
         // All rows written by this one publication have the same timestamp.
         sql.push_str("tq_written_at := CURRENT_TIMESTAMP();\n");
@@ -351,6 +376,43 @@ mod tests {
         assert!(p.render(7, "id", 2, None).is_err());
         p.ddl("CREATE TABLE unsafe (N NUMBER)");
         assert!(p.render(7, "id", 1, None).is_err());
+    }
+
+    #[test]
+    fn a_guard_refuses_under_the_lock_before_the_following_writes() {
+        let mut p = Program::default();
+        p.guard("SELECT COUNT(*)=0 FROM marker", "refresh: it's managed");
+        p.dml("INSERT INTO target SELECT 1");
+        p.counts("1".into(), "0".into(), "0".into(), "1".into(), "1".into());
+        let trial = p.render(4, "id", 0, None).unwrap();
+        let commit = p
+            .render(
+                4,
+                "id",
+                0,
+                Some(Commit {
+                    counters: &[1, 0, 0, 1, 1],
+                    archive: "INSERT INTO _TQ_RUNS SELECT 1",
+                    deadline: None,
+                }),
+            )
+            .unwrap();
+        for sql in [trial, commit] {
+            let mut offset = 0;
+            for fragment in [
+                "WHERE REV=4",
+                "tq_ok := COALESCE((SELECT COUNT(*)=0 FROM marker), FALSE);",
+                "ROLLBACK;\n    RETURN ''refresh: it''''s managed'';",
+                "INSERT INTO target SELECT 1",
+            ] {
+                offset += sql[offset..].find(fragment).unwrap() + fragment.len();
+            }
+        }
+        let mut server = Program::default();
+        server.guard("SELECT FALSE", "stale: revoked");
+        server.dml("UPDATE _TQ_SERVER SET BODY='x'");
+        let sql = server.server_transaction(9).unwrap();
+        assert!(sql.find("''stale: revoked''").unwrap() < sql.find("UPDATE _TQ_SERVER").unwrap());
     }
 
     #[test]

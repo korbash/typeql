@@ -106,6 +106,7 @@ impl Journal {
             params![uuid::Uuid::new_v4().to_string(), context],
         )
         .map_err(db)?;
+        super::queue::initialize(config, &tx)?;
         tx.commit().map_err(db)?;
         Self::open(config)
     }
@@ -139,14 +140,26 @@ impl Journal {
     }
 
     pub fn transaction<T>(&self, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        self.checked(TransactionBehavior::Immediate, action)
+    }
+
+    /// A snapshot can coexist with a long publication. In particular probes
+    /// and queue identity checks need no reservation of the release writer.
+    pub(super) fn read<T>(&self, action: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        self.checked(TransactionBehavior::Deferred, action)
+    }
+
+    fn checked<T>(
+        &self,
+        behavior: TransactionBehavior,
+        action: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
         let mut conn =
             Connection::open_with_flags(&self.config.journal, OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .map_err(db)?;
         conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL;")
             .map_err(db)?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = conn.transaction_with_behavior(behavior).map_err(db)?;
         tx.query_row(
             "SELECT 1 FROM tq_server_state WHERE singleton=1 AND installation=?",
             [&self.installation],
@@ -191,7 +204,7 @@ impl Journal {
     }
 
     pub fn path(&self) -> Result<PathBuf> {
-        self.transaction(|tx| generation(&self.config, &pinned_generation(tx)?))
+        self.read(|tx| generation(&self.config, &pinned_generation(tx)?))
     }
 
     pub fn pin_main(&self, build: &Build) -> Result<()> {
@@ -502,11 +515,11 @@ impl Journal {
     }
 
     pub fn recover(&self, database: &impl Database) -> Result<()> {
-        self.transaction(|tx| writer::open(&self.config, tx).map(drop))?;
+        self.read(|tx| writer::open(&self.config, tx).map(drop))?;
         let Some(_writer) = self.process_lock()? else {
             return Ok(());
         };
-        if let Some(pending) = self.transaction(Self::pending)? {
+        if let Some(pending) = self.read(Self::pending)? {
             self.validate(&pending.plan, &pending.release, database)?;
             let receipt = match Self::lookup(database, &pending.plan) {
                 Ok(receipt) => receipt,

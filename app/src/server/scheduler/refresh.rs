@@ -3,9 +3,63 @@ use crate::cli::refresh::{prepare, saved_plan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
-    Action, Address, Mode, RefreshPlan, RefreshReceipt, RefreshRequest, ReleaseRequest,
+    Action, Address, Discovery, Mode, RefreshPlan, RefreshReceipt, RefreshRequest, ReleaseRequest,
     SchemaProfile,
 };
+
+/// The only write path of a bound plan. SQLite records each attempt in its
+/// local journal. Snowflake fences it with the shared writer revision.
+pub(crate) trait Writer {
+    fn bootstrap(&self) -> bool;
+    fn published(&self, source: &Address) -> Result<bool>;
+    fn discover(&self, plan: &RefreshPlan) -> Result<Option<Discovery>>;
+    fn write(&self, plan: &RefreshPlan) -> Result<RefreshReceipt>;
+}
+
+/// A SQLite generation, journaled unless it is a private candidate.
+pub(super) struct Local<'a> {
+    pub config: &'a Config,
+    pub build: &'a Build,
+    pub runner: &'a Runner,
+    pub journal: Option<&'a Journal>,
+    pub bootstrap: bool,
+    pub active: Option<&'a dyn super::ActiveRelease>,
+}
+
+impl Writer for Local<'_> {
+    fn bootstrap(&self) -> bool {
+        self.bootstrap
+    }
+    fn published(&self, source: &Address) -> Result<bool> {
+        published(source)
+    }
+    fn discover(&self, plan: &RefreshPlan) -> Result<Option<Discovery>> {
+        self.runner.discover(plan)
+    }
+
+    fn write(&self, plan: &RefreshPlan) -> Result<RefreshReceipt> {
+        let Some(journal) = self.journal else {
+            return self.runner.execute(plan);
+        };
+        journal.execute_with(self.build, plan, self.runner, |tx| {
+            if let Some(active) = self.active {
+                let selected =
+                    super::current(tx, self.config, active)?.ok_or("release disappeared")?;
+                if selected.build != *self.build
+                    || selected.db != self.runner.path()
+                    || selected.bootstrap != self.bootstrap
+                {
+                    return Err("stale: scheduler release changed before dispatch".into());
+                }
+            } else if Journal::current(tx)?.is_some()
+                || Journal::pinned(tx)?.as_ref() != Some(self.build)
+            {
+                return Err("stale: initial generation already opened".into());
+            }
+            Ok(())
+        })
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Task {
@@ -81,18 +135,16 @@ pub(super) struct Cycle<'a> {
     pub model: &'a ModelBuilder,
     pub build: &'a Build,
     pub request: &'a ReleaseRequest,
-    pub runner: &'a Runner,
-    pub journal: Option<&'a Journal>,
+    pub writer: &'a dyn Writer,
     pub candidate: bool,
     pub bootstrap: bool,
-    pub active: Option<&'a dyn super::ActiveRelease>,
 }
 
 impl Cycle<'_> {
     fn bind(&self, request: RefreshRequest) -> Result<RefreshPlan> {
         let plan = prepare(
             request,
-            Some(|plan: &RefreshPlan| self.runner.discover(plan)),
+            Some(|plan: &RefreshPlan| self.writer.discover(plan)),
             |request, base_only| saved_plan(self.model, request, base_only),
         )?;
         if self.request.targets.get(&plan.definition.target) != Some(&plan.definition.address)
@@ -131,7 +183,8 @@ impl Cycle<'_> {
                 return Ok(advanced);
             }
             if plan.action == Action::FullRequired && !source && !request.full {
-                // A full comparison gets its own fresh set of pins.
+                // A full comparison gets its own fresh set of pins. If it
+                // needs a new generation, check_transition refuses the reset.
                 request.full = true;
                 continue;
             }
@@ -143,26 +196,7 @@ impl Cycle<'_> {
                 plan.action,
                 plan.definition.history.is_some(),
             )?;
-            let receipt = match self.journal {
-                Some(journal) => journal.execute_with(self.build, &plan, self.runner, |tx| {
-                    if let Some(active) = self.active {
-                        let selected = super::current(tx, self.config, active)?
-                            .ok_or("release disappeared")?;
-                        if selected.build != *self.build
-                            || selected.db != self.runner.path()
-                            || selected.bootstrap != self.bootstrap
-                        {
-                            return Err("stale: scheduler release changed before dispatch".into());
-                        }
-                    } else if Journal::current(tx)?.is_some()
-                        || Journal::pinned(tx)?.as_ref() != Some(self.build)
-                    {
-                        return Err("stale: initial generation already opened".into());
-                    }
-                    Ok(())
-                })?,
-                None => self.runner.execute(&plan)?,
-            };
+            let receipt = self.writer.write(&plan)?;
             task.confirm(&plan, &receipt)?;
             advanced |= plan.action != Action::Verify;
             request.reset = false;
@@ -191,7 +225,7 @@ impl Cycle<'_> {
             let plan = saved_plan(self.model, &request, false)?;
             if self.bootstrap && !self.candidate {
                 if let Some(source) = plan.definition.input.as_ref() {
-                    if !published(source)? {
+                    if !self.writer.published(source)? {
                         continue;
                     }
                 } else {
@@ -301,6 +335,9 @@ fn published(source: &Address) -> Result<bool> {
 // SQLite currently supplies just the new prefix for independent verification.
 // Reject that transition before dispatch, including on a private candidate.
 fn check_transition(profile: SchemaProfile, action: Action, history: bool) -> Result<()> {
+    if profile == SchemaProfile::Snowflake && action == Action::Reset {
+        return Err("server: Snowflake reset requires a separate private generation".into());
+    }
     if profile == SchemaProfile::Sqlite && history && action == Action::Reset {
         return Err(
             "SQLite history reset requires independently verified supplier prefixes for every retained generation. Only the current prefix is available".into(),
@@ -312,6 +349,17 @@ fn check_transition(profile: SchemaProfile, action: Action, history: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snowflake_full_comparison_does_not_authorize_a_reset() {
+        let sf = SchemaProfile::Snowflake;
+        for action in [Action::Initial, Action::Full, Action::Incremental] {
+            check_transition(sf, action, false).unwrap();
+        }
+        for history in [true, false] {
+            assert!(check_transition(sf, Action::Reset, history).is_err());
+        }
+    }
 
     #[test]
     fn only_a_history_reset_needs_evidence_for_multiple_supplier_generations() {

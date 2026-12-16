@@ -293,13 +293,15 @@ fn archive_fingerprint(archive: &Archive) -> String {
     )
 }
 
-/// Re-bind the cut to this database and schema. Archive rows are checked
-/// by Archive::read against the original plans, receipts and role.
+pub(super) type Archives = BTreeMap<Address, BTreeMap<u64, Batch>>;
+
+/// Re-bind the cut to this database and schema. A valid release may lag,
+/// in which case there is no common cut for data-test SQL to observe.
 pub(super) fn verification_archives(
     db: &Db,
     request: &ReleaseRequest,
     snapshot: &ReleaseSnapshot,
-) -> Result<BTreeMap<Address, BTreeMap<u64, Batch>>> {
+) -> Result<Option<Archives>> {
     let mut contents = Vec::new();
     let mut accepted = BTreeMap::new();
     for head in &snapshot.heads {
@@ -330,10 +332,58 @@ pub(super) fn verification_archives(
             }
         }
     }
-    if snapshot.pin != release_pin(db, request, &contents)? {
+    let (pin, ordinary) = release_inputs(db, request, &contents)?;
+    if snapshot.pin != pin {
         return Err("data tests: changed publication pin".into());
     }
-    Ok(accepted)
+    Ok(positions_current(db, snapshot, &ordinary).then_some(accepted))
+}
+
+/// ReleaseRequest::accept permits independent roots to lag. A verification
+/// query reads the physical heads together, so even an unchanged result
+/// must have been computed from exactly those positions.
+pub(super) fn positions_current(
+    db: &Db,
+    snapshot: &ReleaseSnapshot,
+    ordinary: &BTreeMap<String, String>,
+) -> bool {
+    let heads = &snapshot.heads;
+    let mut inputs = heads
+        .iter()
+        .flat_map(|h| h.positions.iter().chain(&h.ancestors));
+    let managed = heads
+        .iter()
+        .map(|h| (&h.publication.address, &h.publication))
+        .collect::<BTreeMap<_, _>>();
+    let mut raw = BTreeMap::new();
+    for head in heads {
+        let Some(address) = &head.definition.input else {
+            continue;
+        };
+        let [source] = head.positions.as_slice() else {
+            return false;
+        };
+        // The archive pins the consumed prefix. A newer supplier batch may
+        // legitimately wait for the next scheduled ingestion.
+        if source.address != *address
+            || source.generation != fingerprint(address)
+            || source.version == 0
+            || managed.contains_key(address)
+            || ordinary.contains_key(&key(db, address))
+            || raw
+                .insert(address, source)
+                .is_some_and(|prior| prior != source)
+        {
+            return false;
+        }
+    }
+    inputs.all(|position| {
+        let address = &position.address;
+        if let Some(current) = managed.get(address).or_else(|| raw.get(address)) {
+            return *current == position;
+        }
+        position.version == 1 && ordinary.get(&key(db, address)) == Some(&position.generation)
+    })
 }
 
 pub(super) fn exists_for_verification(db: &Db, address: &Address) -> Result<bool> {
@@ -347,9 +397,17 @@ pub(super) fn release_pin(
     request: &ReleaseRequest,
     contents: &[String],
 ) -> Result<String> {
+    Ok(release_inputs(db, request, contents)?.0)
+}
+
+fn release_inputs(
+    db: &Db,
+    request: &ReleaseRequest,
+    contents: &[String],
+) -> Result<(String, BTreeMap<String, String>)> {
     let managed = db.release_pin(contents);
     if request.ordinary.is_empty() {
-        return Ok(managed);
+        return Ok((managed, BTreeMap::new()));
     }
     check_addresses(db, request.targets.values().chain(&request.ordinary))?;
     let mut ordinary = BTreeMap::new();
@@ -359,11 +417,8 @@ pub(super) fn release_pin(
         }
         ordinary.insert(key(db, a), registry::table_fingerprint(db, a)?);
     }
-    Ok(fingerprint(&(
-        "Snowflake release inputs",
-        managed,
-        ordinary,
-    )))
+    let pin = fingerprint(&("Snowflake release inputs", managed, &ordinary));
+    Ok((pin, ordinary))
 }
 
 pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapshot> {

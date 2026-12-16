@@ -16,6 +16,16 @@ use typeql_protocol::{
     refresh::{Address, SchemaProfile},
 };
 
+mod generations;
+
+fn read_definition(
+    population: &str,
+    equations: &BTreeMap<String, String>,
+    max_lag: Option<u64>,
+) -> Result<String> {
+    digest(&("read_v1", population, equations, max_lag))
+}
+
 impl Table {
     fn read_binding(&self, store: &Store) -> Result<ReadBinding> {
         let rep = &self.representation;
@@ -88,7 +98,7 @@ impl Table {
                 digest(&(eq.target, eq.expression, eq.result.identity(), carriers))?,
             );
         }
-        let definition = digest(&("read_v1", &population, &equations, rep.max_lag))?;
+        let definition = read_definition(&population, &equations, rep.max_lag)?;
         Ok(ReadBinding {
             name: rep.name.clone(),
             address: self.address.clone(),
@@ -122,6 +132,9 @@ fn mismatch(
         return local.managed.then_some("no managed generation");
     }
     if local.population != deployed.population {
+        if !changed_equations(local, deployed).is_empty() {
+            return Some("population, key, predicate or history changed and a read equation no longer matches");
+        }
         return Some("population, key, predicate or history changed");
     }
     if max_lag.is_some_and(|limit| deployed.max_lag.is_none_or(|lag| lag > limit)) {
@@ -167,6 +180,7 @@ impl PublishedModel {
         &self,
         request: DisplayRequest,
         manifest: &ReadManifest,
+        predecessors: &[ReadManifest],
         database: &str,
     ) -> Result<CompiledProjection> {
         manifest.validate(
@@ -175,8 +189,9 @@ impl PublishedModel {
             crate::ENGINE_HASH,
             database,
         )?;
+        let generations = generations::Published::checked(manifest, predecessors, database)?;
         self.with_reader(|store| {
-            let pin = ReadPin::resolve(store, manifest, database, request.max_lag)?;
+            let pin = ReadPin::resolve(store, manifest, &generations, database, request.max_lag)?;
             let result = crate::dimension_display::compile(
                 store, &self.plans, request, Some(Planning::Release(&pin))
             );
@@ -204,6 +219,7 @@ impl ReadPin {
     fn resolve(
         store: &Store,
         manifest: &ReadManifest,
+        generations: &generations::Published<'_>,
         database: &str,
         max_lag: Option<u64>,
     ) -> Result<Self> {
@@ -225,10 +241,12 @@ impl ReadPin {
             crate::interrupt::check()?;
             let local = table.read_binding(store)?;
             let address = key(&local.address);
-            let deployed = deployed.get(&address);
-            let mut reason = match deployed {
-                Some(b) => mismatch(&local, b, max_lag),
-                None => Some("address absent from active manifest"),
+            let (deployed, mut reason) = match deployed.get(&address) {
+                Some(&b) => (Some(b), mismatch(&local, b, max_lag)),
+                None => match generations.relocated(&local, &address) {
+                    Some((b, issue)) => (Some(b), issue.or_else(|| mismatch(&local, b, max_lag))),
+                    None => (None, Some("address absent from active manifest")),
+                },
             };
             let mut partial = false;
             if let Some(b) = deployed.filter(|b| b.managed && reason.is_none()) {

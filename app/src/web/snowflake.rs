@@ -631,6 +631,8 @@ impl Snowflake {
         })
     }
 }
+mod release;
+
 impl QueryBackend for Snowflake {
     fn active_release<'a>(
         &'a self,
@@ -667,28 +669,7 @@ impl QueryBackend for Snowflake {
                     "Snowflake requires QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE",
                 ));
             }
-            let rows = self.statement(
-                "SELECT RELEASE, MANIFEST, CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() \
-                 FROM TQ_SERVER_RELEASES JOIN TQ_SERVER_ACTIVE USING (RELEASE) \
-                 WHERE SCOPE = ? AND PROFILE = 'snowflake' LIMIT 2",
-                json!({"1":{"type":"TEXT","value":serde_json::to_string(scope).map_err(ApiError::internal)?}}),
-                None, cancel,
-            ).await?;
-            let [row] = rows.as_array().ok_or_else(invalid)?.as_slice() else {
-                return Err(invalid());
-            };
-            if row[2] != self.config.database
-                || row[3] != self.config.schema
-                || row[4] != scope.role
-            {
-                return Err(invalid());
-            }
-            let manifest: Value = serde_json::from_str(row[1].as_str().ok_or_else(invalid)?)
-                .map_err(|_| invalid())?;
-            if row[0] != manifest["release"] {
-                return Err(invalid());
-            }
-            Ok(manifest)
+            self.pinned_release(scope, cancel).await
         })
     }
 

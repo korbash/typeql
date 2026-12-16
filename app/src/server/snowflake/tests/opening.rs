@@ -1,0 +1,283 @@
+//! Exercise the actual first-open controller against a deterministic bridge.
+//! Every database commit in this fixture drops the response.
+use super::super::{
+    scheduler::{self, Task, Writer},
+    Bridge,
+};
+use super::*;
+use typeql_core::{
+    datum::Datum,
+    statistics::{CompletedRun, HistoryInput, Outcome, StatisticsManifest},
+};
+use typeql_protocol::refresh::{AppliedInput, ReleaseRequest};
+
+#[derive(Clone)]
+pub(super) struct Model {
+    build: Build,
+    plan: RefreshPlan,
+    manifest: ReadManifest,
+}
+
+impl Memory {
+    pub(super) fn inspect_snapshot(&self, request: ReleaseRequest) -> Result<AdapterResponse> {
+        let mut db = self.0.lock().unwrap();
+        let receipt = db.archive.as_ref().ok_or("missing receipt")?.1.clone();
+        db.inspections += 1;
+        let pin = if db.move_on == Some(db.inspections) {
+            "changed ordinary source"
+        } else {
+            "original"
+        };
+        Ok(AdapterResponse::Release(ReleaseSnapshot {
+            version: VERSION,
+            request_id: fingerprint(&request),
+            scope: request.scope,
+            pin: pin.into(),
+            publications: vec![AppliedInput {
+                publication: receipt.publication.clone(),
+                definition: receipt.definition.clone(),
+                positions: vec![],
+                read_equations: vec![],
+                order_independent: false,
+            }],
+            heads: vec![receipt],
+        }))
+    }
+}
+
+impl Bridge for Memory {
+    type Model = Model;
+    fn proposal(&self, model: &Model, target: &str) -> Result<RefreshPlan> {
+        let mut plan = model.plan.clone();
+        assert_eq!(target, plan.definition.target);
+        plan.request.discovery = None;
+        plan.seal();
+        Ok(plan)
+    }
+    fn main(&self) -> Result<Build> {
+        Ok(self.0.lock().unwrap().model.as_ref().unwrap().build.clone())
+    }
+    fn model(&self, build: &Build) -> Result<Model> {
+        let model = self.0.lock().unwrap().model.clone().unwrap();
+        assert_eq!(&model.build, build);
+        Ok(model)
+    }
+    fn release(
+        &self,
+        model: &Model,
+        build: &Build,
+        snapshot: Option<ReleaseSnapshot>,
+    ) -> Result<ReleaseRequest> {
+        let plan = &model.plan;
+        let request = ReleaseRequest {
+            version: VERSION,
+            dialect: plan.request.dialect.clone(),
+            compiler: plan.compiler.clone(),
+            build: build.build_id.clone(),
+            scope: plan.request.scope.clone().unwrap(),
+            targets: [(
+                plan.definition.target.clone(),
+                plan.definition.address.clone(),
+            )]
+            .into(),
+            ordinary: Default::default(),
+        };
+        if let Some(snapshot) = snapshot {
+            request.accept(&snapshot)?;
+        }
+        Ok(request)
+    }
+    fn refresh(
+        &self,
+        model: &Model,
+        _: &Build,
+        _: &ReleaseRequest,
+        writer: &dyn Writer,
+        candidate: bool,
+        _: Option<&str>,
+    ) -> Result<Vec<Task>> {
+        assert!(candidate && !writer.bootstrap());
+        if self.0.lock().unwrap().archive.is_none() {
+            assert_eq!(writer.write(&model.plan)?, receipt(&model.plan));
+        }
+        Ok(vec![])
+    }
+    fn manifest(
+        &self,
+        model: &Model,
+        _: &Build,
+        release: &str,
+        _: &ReleaseRequest,
+    ) -> Result<ReadManifest> {
+        assert_eq!(model.manifest.release, release);
+        Ok(model.manifest.clone())
+    }
+    fn inputs(&self, build: &Build, release: Option<&str>) -> Result<Vec<Input>> {
+        let db = self.0.lock().unwrap();
+        let mut inputs = Vec::new();
+        for input in db.status.as_ref().unwrap().inputs.values() {
+            inputs.push(Input {
+                contract: release.unwrap_or(&build.build_id).to_owned(),
+                bootstrap: release.is_none(),
+                ..input.clone()
+            });
+        }
+        Ok(inputs)
+    }
+    fn check_current(
+        &self,
+        snapshot: &ReleaseSnapshot,
+        request: &ReleaseRequest,
+        runs: Option<&str>,
+        revision: u64,
+    ) -> Result<bool> {
+        request.accept(snapshot)?;
+        assert_eq!(runs, Some("ARCHIVE"));
+        let db = self.0.lock().unwrap();
+        assert_eq!(db.revision, revision);
+        Ok(!db.lagging)
+    }
+    fn history_inputs(
+        &self,
+        snapshot: &ReleaseSnapshot,
+        revision: u64,
+        runs: Option<&str>,
+        request: &ReleaseRequest,
+    ) -> Result<Vec<HistoryInput>> {
+        request.accept(snapshot)?;
+        assert_eq!(runs, Some("ARCHIVE"));
+        assert_eq!(self.0.lock().unwrap().revision, revision);
+        Ok(vec![])
+    }
+    fn statistics(
+        &self,
+        model: &Model,
+        slice: &str,
+        registries: Vec<HistoryInput>,
+    ) -> Result<StatisticsManifest> {
+        assert!(registries.is_empty());
+        let mut manifest = measurement(0).manifest;
+        manifest.scope = model.plan.request.scope.clone().unwrap();
+        manifest.dialect = "snowflake".into();
+        manifest.slice = Some(slice.to_string());
+        Ok(manifest)
+    }
+    fn data_tests(
+        &self,
+        manifest: &StatisticsManifest,
+        revision: u64,
+        snapshot: &ReleaseSnapshot,
+        runs: Option<&str>,
+        request: &ReleaseRequest,
+    ) -> Result<CompletedRun> {
+        self.history_inputs(snapshot, revision, runs, request)?;
+        assert_eq!(manifest.slice, Some(fingerprint(snapshot)));
+        assert!(!self.0.lock().unwrap().lagging);
+        let violations = self.0.lock().unwrap().violations;
+        let mut run = measurement(violations).run;
+        run.scope = manifest.scope.clone();
+        run.dialect = manifest.dialect.clone();
+        run.slice = manifest.slice.clone();
+        run.results[0].slice = run.slice.clone();
+        Ok(run)
+    }
+}
+
+fn measurement(violations: u64) -> typeql_core::statistics::verification::FullVerification {
+    scheduler::packet(Outcome::Summary {
+        columns: vec!["duplicates".into()],
+        rows: vec![vec![Datum::Unsigned(violations)]],
+    })
+}
+
+fn prepared() -> Fixture {
+    let f = Fixture::new();
+    let service = f.server();
+    let (revision, mut record) = service.initialized().unwrap();
+    // This synthetic model has just a derived target.
+    record.inputs.clear();
+    assert!(service.commit(revision, &record, Change::Inputs).unwrap());
+    f.write_owner(f.owner());
+    f.db.change(|db| {
+        db.model = Some(Model {
+            build: f.build.clone(),
+            plan: f.plan(),
+            manifest: f.manifest(),
+        })
+    });
+    f
+}
+
+#[test]
+fn first_open_survives_lost_replies_and_checks_private_evidence_on_restart() {
+    let f = prepared();
+    let opened = f.server().open_first().unwrap();
+    let again = f.server().open_first().unwrap();
+    assert_eq!(opened, again);
+    f.server().start().unwrap();
+    f.db.change(|db| {
+        assert_eq!((db.grants, db.writes, db.evidence.len()), (1, 1, 1));
+        assert_eq!(db.reader.as_ref(), Some(&opened.manifest));
+        let body: Value = serde_json::from_str(db.evidence.values().next().unwrap()).unwrap();
+        assert_eq!(body["evidence"]["acceptance"]["run_id"], opened.run_id);
+        assert!(body["evidence"]["baseline"].is_object());
+        assert_eq!(body["evidence"]["registries"], json!([]));
+        db.evidence.clear();
+    });
+    assert!(f.server().start().is_err());
+    assert!(f.server().open_first().is_err());
+}
+
+#[test]
+fn a_lagging_head_archives_no_evidence_and_retries_without_another_write() {
+    let f = prepared();
+    f.db.change(|db| db.lagging = true);
+    let error = f.server().open_first().unwrap_err();
+    assert!(error.starts_with("stale:"), "{error}");
+    let (_, record) = f.server().initialized().unwrap();
+    let outcome = record.candidate_check.unwrap().report;
+    assert_eq!(outcome.outcome, scheduler::CheckOutcome::NoEvidence);
+    assert!(outcome.run_id.is_none());
+    f.db.change(|db| {
+        assert!(db.reader.is_none());
+        db.lagging = false;
+    });
+    f.server().open_first().unwrap();
+    f.db.change(|db| assert_eq!((db.writes, db.evidence.len()), (1, 2)));
+}
+
+#[test]
+fn changed_cut_or_failed_checks_never_open_the_reader() {
+    // First pin, before and after the long data tests, and immediately
+    // before activation. A changed ordinary input alone invalidates the cut.
+    for move_on in [Some(2), Some(3), Some(4), None] {
+        let f = prepared();
+        f.db.change(|db| {
+            db.move_on = move_on;
+            db.violations = u64::from(move_on.is_none());
+        });
+        assert!(f.server().open_first().is_err());
+        f.db.change(|db| {
+            assert_eq!((db.writes, db.evidence.len()), (1, 1));
+            assert!(db.reader.is_none());
+            assert!(db.status.as_ref().unwrap().current.is_none());
+        });
+    }
+}
+
+#[test]
+fn opting_in_keeps_the_open_release_and_rejects_a_sync_only_replica() {
+    let mut f = prepared();
+    let old = f.server();
+    old.open_first().unwrap();
+    let (_, original) = old.initialized().unwrap();
+    assert!(!original.publish_queue);
+    f.config.snowflake_queue = true;
+    let enabled = f.server();
+    enabled.start().unwrap();
+    let (_, upgraded) = enabled.initialized().unwrap();
+    assert!(upgraded.publish_queue);
+    assert_eq!(upgraded.active, original.active);
+    assert!(old.start().is_err());
+    enabled.start().unwrap();
+}

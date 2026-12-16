@@ -46,8 +46,12 @@ spec:
           env:
             - name: TMPDIR
               value: /tmp
+            {{- if eq .Values.server.profile "snowflake" }}
+            {{- include "typeql-server.snowflakeEnv" . | nindent 12 }}
+            {{- else }}
             - name: TYPEQL_REFRESH_RAW
               value: {{ printf "/var/lib/typeql-raw/%s" .Values.raw.file | quote }}
+            {{- end }}
             {{- range .Values.server.loaders }}
             - name: {{ .tokenEnv }}
               valueFrom:
@@ -89,7 +93,7 @@ spec:
             - name: config
               mountPath: /etc/typeql-server/config
               readOnly: true
-            {{- include "typeql-server.mounts" (dict "init" false) | nindent 12 }}
+            {{- include "typeql-server.mounts" (dict "Values" .Values "init" false) | nindent 12 }}
             - name: tmp
               mountPath: /tmp
             {{- with .Values.extraVolumeMounts }}

@@ -8,6 +8,7 @@ mod ingest;
 mod inputs;
 mod program;
 pub mod publish;
+pub(crate) mod queue;
 pub mod registry;
 
 pub use db::query;
@@ -60,6 +61,8 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                 .iter()
                 .any(|part| part.is_empty() || part.contains('\0') || part.chars().count() > 255)
             || parts[2].starts_with("_tq_")
+            || parts[2].to_ascii_lowercase().starts_with("_tq_server_")
+            || parts[2].to_ascii_lowercase().starts_with("tq_server_")
             || matches!(
                 parts[2],
                 "_TQ_LOCK"
@@ -69,6 +72,9 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                     | "_TQ_BATCH_LOG"
                     | "_TQ_GUARDS"
                     | "_TQ_OFFERS"
+                    | "_TQ_CHECKS"
+                    | "_TQ_PUBLISH_REQUESTS"
+                    | "_TQ_PUBLISH_LOCK"
             )
         {
             return Err("refresh: invalid or reserved Snowflake address".into());
@@ -231,8 +237,10 @@ fn run(db: Db, request: AdapterRequest) -> Result<AdapterResponse> {
                 }
             }
         }
+        // Writes to a scope managed by TypeQL Server go through publish::refresh.
         AdapterRequest::Execute(plan) => {
-            execute::publish(&db, &plan).map(AdapterResponse::Published)
+            execute::publish(&db, &plan, &execute::Guard::standalone(&db))
+                .map(AdapterResponse::Published)
         }
     }
 }
@@ -300,7 +308,17 @@ mod tests {
         assert!(check_paths("DB", [&lower, &upper, &lower]).is_ok());
         assert!(check_paths("DB", [&lower, &address("DB.s", "t")]).is_err());
         assert!(check_paths("DB", [&lower, &address("DB", "s.t")]).is_err());
-        assert!(check_paths("DB", [&address("DB.s", "_TQ_LOCK")]).is_err());
+        for name in [
+            "_TQ_LOCK",
+            "_TQ_CHECKS",
+            "_TQ_PUBLISH_REQUESTS",
+            "_TQ_PUBLISH_LOCK",
+            "TQ_SERVER_ACTIVE",
+            "tq_server_releases",
+            "_Tq_Server_Future",
+        ] {
+            assert!(check_paths("DB", [&address("DB.s", name)]).is_err());
+        }
         assert_eq!(table(&address("DB.s", "T\"x")), r#""DB"."s"."T""x""#);
     }
     #[test]

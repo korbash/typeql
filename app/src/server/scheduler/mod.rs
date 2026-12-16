@@ -3,6 +3,8 @@
 mod checks;
 mod refresh;
 mod status;
+#[cfg(test)]
+pub(super) use checks::tests::packet;
 pub use checks::{prepare_verification, CheckOutcome, CheckReport, PreparedVerification};
 pub use status::status;
 
@@ -10,8 +12,9 @@ use super::{
     generation, pinned_generation, Build, Config, Database, Journal, Result, Runner, WAKE,
 };
 use crate::{cli::refresh::release as barrier, model_builder::ModelBuilder};
-use refresh::Cycle;
 pub use refresh::Task;
+pub(crate) use refresh::Writer;
+use refresh::{Cycle, Local};
 use rusqlite::Transaction;
 use std::{
     collections::BTreeSet,
@@ -21,7 +24,7 @@ use std::{
 };
 use typeql_protocol::refresh::{ReleaseRequest, ReleaseSnapshot};
 
-fn now() -> Result<u64> {
+pub(crate) fn now() -> Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -85,14 +88,20 @@ pub fn prepare_candidate_with_resets(
         }
         journal.recover(&runner)?;
     }
+    let writer = Local {
+        config,
+        build,
+        runner: &runner,
+        journal: bootstrap.then_some(&journal),
+        bootstrap,
+        active: None,
+    };
     let cycle = Cycle {
         config,
         model,
         build,
         request: &request,
-        runner: &runner,
-        journal: bootstrap.then_some(&journal),
-        active: None,
+        writer: &writer,
         bootstrap,
         candidate: true,
     };
@@ -167,16 +176,22 @@ fn reconcile(
     if explicit.is_some_and(|target| !request.targets.contains_key(target)) {
         return Err("unknown refresh target in the active release".into());
     }
+    let writer = Local {
+        config,
+        build,
+        runner: &runner,
+        journal: Some(&journal),
+        bootstrap: *bootstrap,
+        active: Some(active),
+    };
     let cycle = Cycle {
         config,
         model: &model,
         build,
         request: &request,
-        runner: &runner,
-        journal: Some(&journal),
+        writer: &writer,
         candidate: false,
         bootstrap: *bootstrap,
-        active: Some(active),
     };
     let mut tasks = cycle.refresh(explicit, &BTreeSet::new())?;
     journal.transaction(|tx| {
@@ -197,9 +212,36 @@ fn reconcile(
     Ok(tasks)
 }
 
+/// Refresh a checked release through another write path. The caller owns
+/// admission, recovery and the fence of every write.
+pub(crate) fn refresh_with(
+    config: &Config,
+    model: &ModelBuilder,
+    build: &Build,
+    request: &ReleaseRequest,
+    writer: &dyn Writer,
+    candidate: bool,
+    explicit: Option<&str>,
+) -> Result<Vec<Task>> {
+    let cycle = Cycle {
+        config,
+        model,
+        build,
+        request,
+        writer,
+        candidate,
+        bootstrap: writer.bootstrap(),
+    };
+    cycle.refresh(explicit, &BTreeSet::new())
+}
+
 /// Operator-only. No loader or reader HTTP route can submit this request.
 pub fn run_explicit(config: &Config, target: &str, active: &dyn ActiveRelease) -> Result<Task> {
-    let task = reconcile(config, Some(target), active)?
+    explicit(reconcile(config, Some(target), active)?, target)
+}
+
+pub(crate) fn explicit(tasks: Vec<Task>, target: &str) -> Result<Task> {
+    let task = tasks
         .into_iter()
         .find(|t| t.target == target)
         .ok_or("missing refresh target")?;
@@ -219,32 +261,48 @@ pub async fn run(config: Config, active: impl ActiveRelease + Send + Sync + 'sta
         let settings = config.clone();
         let reader = active.clone();
         let result = tokio::task::spawn_blocking(move || tick(&settings, reader.as_ref())).await;
-        let mut wait = config.data_tests_every.unwrap_or(10).min(10);
-        match result {
-            Ok(Ok(tasks)) => {
-                for task in tasks {
-                    if task.error.is_some() {
-                        eprintln!("typeql-server: refresh blocked for {}", task.target);
-                    } else if let Some(deadline) = task.deadline {
-                        wait = wait.min(deadline.saturating_sub(now().unwrap_or_default()).max(1));
-                    }
-                }
-            }
-            _ => eprintln!("typeql-server: scheduler reconciliation failed"),
+        rest(
+            &config,
+            result.as_ref().ok().and_then(|r| r.as_deref().ok()),
+        )
+        .await;
+    }
+}
+
+/// Wait for the nearest deadline or a publication wakeup. Absent tasks
+/// mean the reconciliation itself failed.
+pub(crate) async fn rest(config: &Config, tasks: Option<&[Task]>) {
+    let mut wait = config.data_tests_every.unwrap_or(10).min(10);
+    let Some(tasks) = tasks else {
+        eprintln!("typeql-server: scheduler reconciliation failed");
+        return sleep(wait).await;
+    };
+    for task in tasks {
+        if task.error.is_some() {
+            eprintln!("typeql-server: refresh blocked for {}", task.target);
+        } else if let Some(deadline) = task.deadline {
+            wait = wait.min(deadline.saturating_sub(now().unwrap_or_default()).max(1));
         }
-        tokio::select! {
-            _=WAKE.notified()=>{},
-            _=tokio::time::sleep(Duration::from_secs(wait))=>{},
-        }
+    }
+    sleep(wait).await
+}
+
+async fn sleep(seconds: u64) {
+    tokio::select! {
+        _=WAKE.notified()=>{},
+        _=tokio::time::sleep(Duration::from_secs(seconds))=>{},
     }
 }
 
 /// A single operator reconciliation uses exactly the daemon's work path.
 pub fn once(config: &Config, active: &dyn ActiveRelease) -> Result<()> {
-    let tasks = tick(config, active)?;
+    report(&tick(config, active)?)
+}
+
+pub(crate) fn report(tasks: &[Task]) -> Result<()> {
     println!(
         "{}",
-        serde_json::to_string(&tasks).map_err(|e| e.to_string())?
+        serde_json::to_string(tasks).map_err(|e| e.to_string())?
     );
     if tasks.iter().any(|t| t.error.is_some()) {
         return Err("one or more refresh jobs are blocked".into());

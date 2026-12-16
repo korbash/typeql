@@ -2,16 +2,28 @@
 //! Each SQL API call can use a new session. All readers and writers share
 //! _TQ_LOCK, and the scheduler also re-inspects the release on both sides.
 use super::{check_addresses, db::Db, inputs, Result as DbResult};
-use std::collections::BTreeMap;
+use inputs::Archives;
 use typeql_core::statistics::{CompletedRun, HistoryInput, StatisticsManifest, FORMAT_VERSION};
-use typeql_protocol::refresh::{fingerprint, Address, Batch, ReleaseRequest, ReleaseSnapshot};
+use typeql_protocol::refresh::{fingerprint, ReleaseRequest, ReleaseSnapshot};
 
 mod history;
 mod jobs;
 #[cfg(test)]
 mod tests;
 
-type Archives = BTreeMap<Address, BTreeMap<u64, Batch>>;
+/// A lagging but valid release is missing evidence, not a failed SQL check.
+pub(crate) fn check_current(
+    snapshot: &ReleaseSnapshot,
+    request: &ReleaseRequest,
+    runs_schema: Option<&str>,
+    expected_rev: u64,
+) -> Result<bool, String> {
+    let db = Db::open_for_generation(&snapshot.scope, runs_schema)
+        .map_err(|_| "data tests: cannot open Snowflake scope")?;
+    pinned(&db, request, snapshot, expected_rev, |_, _| Ok(()))
+        .map(|result| result.is_some())
+        .map_err(|_| "data tests: cannot verify Snowflake input positions".into())
+}
 
 pub(crate) fn history_inputs(
     snapshot: &ReleaseSnapshot,
@@ -24,7 +36,8 @@ pub(crate) fn history_inputs(
     pinned(&db, request, snapshot, expected_rev, |archives, _| {
         history::read(&db, snapshot, archives)
     })
-    .map_err(|_| "data tests: cannot verify Snowflake delivery prefix on this cut".into())
+    .map_err(|_| "data tests: cannot verify Snowflake delivery prefix on this cut")?
+    .ok_or_else(|| "data tests: missing common Snowflake input cut".into())
 }
 
 pub(crate) fn execute(
@@ -40,7 +53,8 @@ pub(crate) fn execute(
     pinned(&db, request, snapshot, expected_rev, |_, now| {
         jobs::run(&db, manifest, now)
     })
-    .map_err(|_| "data tests: unable to verify Snowflake release on this cut".into())
+    .map_err(|_| "data tests: unable to verify Snowflake release on this cut")?
+    .ok_or_else(|| "data tests: missing common Snowflake input cut".into())
 }
 
 fn validate(manifest: &StatisticsManifest, snapshot: &ReleaseSnapshot) -> Result<(), String> {
@@ -62,7 +76,7 @@ fn pinned<T>(
     snapshot: &ReleaseSnapshot,
     expected_rev: u64,
     operation: impl FnOnce(Archives, u64) -> DbResult<T>,
-) -> DbResult<T> {
+) -> DbResult<Option<T>> {
     if !db.coordinated
         || request.dialect != "snowflake"
         || request.compiler != typeql_core::ENGINE_HASH
@@ -71,17 +85,28 @@ fn pinned<T>(
         return Err("data tests: invalid or uncoordinated Snowflake release".into());
     }
     request.accept(snapshot)?;
-    check_addresses(db, request.targets.values().chain(&request.ordinary))?;
+    check_addresses(
+        db,
+        request.targets.values().chain(&request.ordinary).chain(
+            snapshot
+                .heads
+                .iter()
+                .flat_map(|h| h.positions.iter().chain(&h.ancestors).map(|p| &p.address)),
+        ),
+    )?;
     let (rev, now) = db.revision()?;
     if rev != expected_rev {
         return Err("data tests: stale Snowflake revision".into());
     }
     let archives = inputs::verification_archives(db, request, snapshot)?;
-    let result = operation(archives, now / 1000);
+    let current = archives.is_some();
+    let result = archives.map(|a| operation(a, now / 1000)).transpose();
     // Re-reading the archive verifies the original dialect, role, heads
     // and database/schema pin. Reject the entire answer if any writer
     // advanced the revision, including a change only to ordinary inputs.
-    inputs::verification_archives(db, request, snapshot)?;
+    if inputs::verification_archives(db, request, snapshot)?.is_some() != current {
+        return Err("data tests: changed Snowflake input positions".into());
+    }
     db.context()?;
     db.verify_revision(expected_rev)?;
     result

@@ -16,6 +16,8 @@ use std::{
 };
 use typeql_protocol::{read_manifest::VERSION, refresh::AccessScope};
 
+mod reader_generation;
+
 const EVENTS: &str = r#"
 local shop=tq.namespace("shop")
 local dwh=tq.namespace("dwh")
@@ -128,6 +130,7 @@ impl Branch {
                 SavedRequest::CompileRelease {
                     request: Box::new(self.display(max_lag)),
                     manifest: Box::new(manifest.clone()),
+                    predecessors: Vec::new(),
                     database: String::new(),
                 },
                 || false,

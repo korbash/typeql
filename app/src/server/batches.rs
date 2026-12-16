@@ -1,10 +1,15 @@
 //! Loader request boundary. Only a pinned server-owned build may supply the
 //! plans used to validate raw rows. No user-provided SQL, paths or schemas.
+//! SQLite publishes under the local journal. Snowflake publishes through the
+//! guarded adapter, whose protected state pins every input.
 use super::{
     generation, pinned_generation, refresh_sqlite::Settings, BatchPublisher, Build, Config,
     Journal, Result,
 };
-use crate::{cli::refresh::saved_plan, model_builder::ModelBuilder, release};
+use crate::{
+    cli::refresh::saved_plan, connectors::snowflake::publish as adapter,
+    model_builder::ModelBuilder, release,
+};
 use std::sync::Arc;
 
 use typeql_protocol::refresh::{
@@ -12,14 +17,29 @@ use typeql_protocol::refresh::{
     *,
 };
 
+mod snowflake;
 #[cfg(test)]
 mod tests;
 
-type Resolve = dyn Fn(&Config, &Build) -> Result<Arc<ModelBuilder>> + Send + Sync;
+type Resolve<'a> = dyn Fn(&Config, &Build) -> Result<Arc<ModelBuilder>> + Send + Sync + 'a;
+
+/// Snowflake inputs of the whole trusted build, for the controller to pin
+/// with `publish::save_with_inputs` together with its journal. Pass
+/// `release=None` only before the first opening, where an input admits only
+/// snapshot 1, and the open release afterwards. The generation identifies
+/// the input address across releases and the plan seals its static proposal.
+pub(crate) fn snowflake_inputs(
+    config: &Config,
+    build: &Build,
+    release: Option<&str>,
+) -> Result<Vec<adapter::Input>> {
+    let model = release::model(config, build)?;
+    snowflake::inputs(config, &model, build, release)
+}
 
 pub struct Publisher {
     config: Config,
-    resolve: Box<Resolve>,
+    resolve: Box<Resolve<'static>>,
 }
 
 impl Publisher {
@@ -122,29 +142,143 @@ impl Publisher {
         })
     }
 
-    fn respond(&self, sources: &[String], body: &[u8]) -> PublishReply {
+    fn respond(
+        &self,
+        sources: &[String],
+        body: &[u8],
+        attempt: Option<(&str, &str, bool)>,
+    ) -> PublishReply {
         let Some(request) = PublishRequest::parse(body) else {
             return PublishReply::Invalid;
         };
         if !sources.contains(&request.source) {
             return PublishReply::Forbidden;
         }
+        if self.config.profile == SchemaProfile::Snowflake {
+            return snowflake::respond(
+                &self.config,
+                &*self.resolve,
+                &request,
+                super::snowflake::bindings,
+                |delivery, planner| match attempt {
+                    None => adapter::publish(&self.config.scope, delivery, planner),
+                    Some((id, token, recovering)) => adapter::publish_claimed(
+                        &self.config.scope,
+                        delivery,
+                        planner,
+                        id,
+                        token,
+                        recovering,
+                    ),
+                },
+            );
+        }
         self.publish_locked(&request)
             .unwrap_or(PublishReply::Unavailable)
     }
 }
 
+fn status(reply: &PublishReply) -> u16 {
+    match reply {
+        PublishReply::Published { .. } => 200,
+        PublishReply::Invalid => 400,
+        PublishReply::Forbidden => 403,
+        PublishReply::Conflict => 409,
+        PublishReply::Rejected { .. } => 422,
+        PublishReply::Unavailable => 503,
+    }
+}
+
+/// Handover from a direct supplier requires a drained archive. An input
+/// position in the verified active release can unblock a later delivery.
+/// It never supplies a receipt for the legacy batch. Publication of the
+/// next batch still checks the raw rows against the actual archive.
+fn archived(
+    profile: SchemaProfile,
+    input: &Address,
+    positions: &[Position],
+    source: &str,
+    generation: &str,
+    batch: u64,
+) -> bool {
+    let [position] = positions else {
+        return false;
+    };
+    position.address == *input
+        && input.scan() == source
+        && position.generation == fingerprint(input)
+        && match profile {
+            SchemaProfile::Sqlite => generation == "initial",
+            SchemaProfile::Snowflake => position.generation == generation,
+        }
+        && position.version >= batch
+        && batch != 0
+}
+
 impl BatchPublisher for Publisher {
-    fn publish(&self, sources: &[String], body: &[u8]) -> (u16, serde_json::Value) {
-        let reply = self.respond(sources, body);
-        let status = match &reply {
-            PublishReply::Published { .. } => 200,
-            PublishReply::Invalid => 400,
-            PublishReply::Forbidden => 403,
-            PublishReply::Conflict => 409,
-            PublishReply::Rejected { .. } => 422,
-            PublishReply::Unavailable => 503,
+    fn confirmed(&self, source: &str, generation_id: &str, batch: u64) -> bool {
+        let config = &self.config;
+        let covers = |active: &release::Opened| {
+            active.snapshot.scope == config.scope
+                && active.snapshot.heads.iter().any(|head| {
+                    head.definition.history.is_some()
+                        && head.definition.input.as_ref().is_some_and(|input| {
+                            archived(
+                                config.profile,
+                                input,
+                                &head.positions,
+                                source,
+                                generation_id,
+                                batch,
+                            )
+                        })
+                })
         };
-        (status, serde_json::json!(reply))
+        if config.profile == SchemaProfile::Snowflake {
+            if super::snowflake::opened(config)
+                .is_ok_and(|opened| opened.as_ref().is_some_and(covers))
+            {
+                return true;
+            }
+            return adapter::confirmed(
+                &config.scope,
+                &config.project,
+                source,
+                generation_id,
+                batch,
+            )
+            .unwrap_or(false);
+        }
+        let check = || -> Result<bool> {
+            let journal = Journal::open(config)?;
+            journal.read(|tx| {
+                if release::active(tx)?.as_ref().is_some_and(covers) {
+                    return Ok(true);
+                }
+                let path = generation(config, &pinned_generation(tx)?)?;
+                let settings = Settings::server(&path, &config.scope)?;
+                settings
+                    .confirmed_batch(source, generation_id, batch)
+                    .map_err(|e| e.to_string())
+            })
+        };
+        check().unwrap_or(false)
+    }
+
+    fn publish_claimed(
+        &self,
+        sources: &[String],
+        body: &[u8],
+        id: &str,
+        token: &str,
+        recovering: bool,
+    ) -> (u16, serde_json::Value) {
+        let reply = self.respond(sources, body, Some((id, token, recovering)));
+        (status(&reply), serde_json::json!(reply))
+    }
+
+    fn publish(&self, sources: &[String], body: &[u8]) -> (u16, serde_json::Value) {
+        let reply = self.respond(sources, body, None);
+        (status(&reply), serde_json::json!(reply))
     }
 }

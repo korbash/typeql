@@ -1,0 +1,55 @@
+# Test-only Snowflake profile, never for production; see
+# docs/typeql-server-snowflake-install.md. Names are synthetic and refer to
+# objects the operator creates. No value here is a secret: the connection
+# comes from existing Secrets by name and key.
+image:
+  repository: registry.example.com/typeql-server
+  digest: sha256:0b1f5a6c8e2d4f7a9c3e5b7d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a
+export:
+  claim: typeql-main
+persistence:
+  # Working files of the models only; the authority stays in the database.
+  claim: typeql-journal
+server:
+  project: shop
+  profile: snowflake
+  scope:
+    connection: writer
+    role: SERVER
+    policy: internal
+  readScope:
+    connection: reader
+    role: READER
+    policy: all
+  adapter: /opt/typeql/sdk/bin/typeql-refresh-snowflake
+  dataTests: ""
+  dataTestsEvery: 3600
+  loaders:
+    - tokenEnv: TYPEQL_INPUT_TOKEN
+      sources: [RAW.USERS]
+      secret:
+        name: typeql-input-token
+        key: token
+snowflake:
+  mode: test
+  database: EXAMPLE
+  control: CONTROL
+  source: RAW
+  slots:
+    - writer: DATA_1
+      reader: READ_1
+    # A later slot has its own schemas in the same database:
+    # - writer: DATA_2
+    #   reader: READ_2
+    #   runsSchema: RUNS_2
+  # owner.json at the top of its own existing claim. On the export claim,
+  # use claim: typeql-main with a directory outside the exported trees.
+  owner:
+    claim: typeql-owner
+  credentials:
+    account: {name: typeql-snowflake, key: account}
+    user: {name: typeql-snowflake, key: user}
+    warehouse: {name: typeql-snowflake, key: warehouse}
+    privateKey: {name: typeql-snowflake, key: private-key}
+    # Only for an encrypted key.
+    privateKeyPassphrase: {name: typeql-snowflake, key: passphrase}

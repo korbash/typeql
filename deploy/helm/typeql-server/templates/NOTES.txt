@@ -1,4 +1,15 @@
 TypeQL Server {{ include "typeql-server.fullname" . }} runs one writer; never scale it.
+{{- if eq .Values.server.profile "snowflake" }}
+
+Snowflake test profile: only for tests in a dedicated area, not ready for
+production. The authority lives in the database; the claim
+{{ .Values.persistence.claim }} holds only the models' working files and Helm
+never manages it. Pin the build with the command below. After the
+attestation and the first snapshots, open the first release with the same
+command, replacing --check with --open-first:
+  kubectl --namespace {{ .Release.Namespace }} exec {{ include "typeql-server.fullname" . }}-0 -- /opt/typeql/sdk/bin/typeql-server --config /etc/typeql-server/config/config.json --check
+See docs/typeql-server-snowflake-install.md in the TypeQL SDK.
+{{- end }}
 
 Readiness and state:
   kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "typeql-server.fullname" . }} 8080:{{ .Values.service.port }}
@@ -12,8 +23,10 @@ Reasons for an unready pod:
 Only helm install with initialize=true runs the pre-install initialization
 Job. Upgrades and restarts never create a journal. The chart never opens
 a release. Use --open-first after publishing the initial snapshots.
+{{- if ne .Values.server.profile "snowflake" }}
 
 The journal, its writer lock and its generations live on the claim
 {{ .Values.persistence.claim }}, which Helm never manages. To install
 again onto it, set initialize=false. Do not force-delete the pod while its
 node may still run it. See docs/typeql-server-install.md in the TypeQL SDK.
+{{- end }}

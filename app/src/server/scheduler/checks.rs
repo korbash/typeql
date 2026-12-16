@@ -27,7 +27,7 @@ impl CheckOutcome {
         self == Self::Passed
     }
 
-    fn from_report(report: &AcceptanceReport) -> Self {
+    pub(crate) fn from_report(report: &AcceptanceReport) -> Self {
         if report.rejection.is_some()
             || report
                 .jobs
@@ -293,7 +293,7 @@ pub(super) fn scheduled(
     })
 }
 #[cfg(test)]
-mod tests {
+pub(in crate::server) mod tests {
     use super::*;
     use typeql_core::{
         datum::Datum,
@@ -303,7 +303,7 @@ mod tests {
         },
     };
 
-    fn packet(outcome: Outcome) -> FullVerification {
+    pub(in crate::server) fn packet(outcome: Outcome) -> FullVerification {
         let job = Job {
             id: "keys".into(),
             sql: "SELECT COUNT(*) AS duplicates FROM duplicates".into(),

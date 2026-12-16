@@ -23,7 +23,7 @@ use typeql_protocol::{
 mod project;
 #[path = "release/store.rs"]
 mod store;
-pub use project::{attest, model, request, tree_digest};
+pub use project::{attest, model, read_manifest, request, tree_digest};
 pub use store::active;
 pub(crate) use store::copy_generation;
 

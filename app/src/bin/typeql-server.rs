@@ -1,6 +1,7 @@
 use std::path::Path;
 use typeql_lsp::server::{self, Config, Result};
 use typeql_lsp::workspace::Workspace;
+use typeql_protocol::refresh::SchemaProfile;
 
 #[tokio::main]
 async fn main() {
@@ -33,6 +34,16 @@ async fn run() -> Result<()> {
     }
     Workspace::verify_executable()?;
     let config = Config::load(Path::new(file))?;
+    // The Snowflake test profile has its own operator path. Attestation is
+    // independent of the profile and the daemon dispatches by profile itself.
+    if config.profile == SchemaProfile::Snowflake
+        && options.first().is_some_and(|option| option != "--attest")
+    {
+        let options = options.to_vec();
+        return tokio::task::spawn_blocking(move || server::snowflake::command(&config, &options))
+            .await
+            .map_err(|_| "Snowflake control failed".to_string())?;
+    }
     match options {
         [] => server::serve(config.clone(), server::batches::Publisher::new(config)).await,
         [option] if option == "--init" => server::Journal::initialize(&config).map(drop),

@@ -72,6 +72,14 @@ pub struct Config {
     pub data_tests_every: Option<u64>,
     #[serde(default)]
     pub pull_requests: Option<PathBuf>,
+    /// Owner-provisioned schemas. The first entry belongs to bootstrap.
+    #[serde(default)]
+    pub snowflake: Option<Vec<super::deploy::snowflake::Layout>>,
+    #[serde(default)]
+    pub snowflake_owner: Option<PathBuf>,
+    /// Provisioned independently of the synchronous Snowflake journal.
+    #[serde(default)]
+    pub snowflake_queue: bool,
 }
 
 fn valid(s: &str) -> bool {
@@ -83,7 +91,9 @@ impl Config {
     /// Always exclude names bound to HTTP credentials, even on collisions.
     pub fn configure_adapter(&self, command: &mut std::process::Command) {
         command.env_clear();
-        for key in [
+        // Server Snowflake calls run in-process. No child receives the
+        // service role key or any of the supplier credentials.
+        for &key in [
             "PATH",
             "HOME",
             "TMP",
@@ -101,7 +111,9 @@ impl Config {
             "TYPEQL_REFRESH_SCHEMA_APPROVALS",
             "TYPEQL_REFRESH_DELIVERY",
             "TYPEQL_REFRESH_FAIL",
-        ] {
+        ]
+        .iter()
+        {
             if !self
                 .loaders
                 .iter()
@@ -158,7 +170,9 @@ impl Config {
                 .as_ref()
                 .is_some_and(|p| !p.is_absolute())
             || self.data_tests_every == Some(0)
-            || self.data_tests_every.is_some() && self.data_tests.is_none()
+            || self.profile == SchemaProfile::Sqlite
+                && self.data_tests_every.is_some()
+                && self.data_tests.is_none()
         {
             return Err("server: invalid repository, adapter or data test configuration".into());
         }
@@ -183,6 +197,14 @@ impl Config {
         }
         match self.profile {
             SchemaProfile::Sqlite => {
+                if self.snowflake.is_some()
+                    || self.snowflake_owner.is_some()
+                    || self.snowflake_queue
+                {
+                    return Err(
+                        "server: Snowflake configuration requires the Snowflake profile".into(),
+                    );
+                }
                 if !self.journal.is_absolute()
                     || self.journal.file_name() != Some("typeql-server.sqlite".as_ref())
                 {

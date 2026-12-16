@@ -18,7 +18,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 
-{{/* Include all three PVCs on both pods for topology-aware binding. */}}
+{{/*
+Include every claim on both pods for topology-aware binding: the journal,
+the export and either the SQLite input or, for the Snowflake test profile,
+the separate claim of owner.json. That file never shares the writable
+journal claim; on the export claim it reuses the export volume.
+*/}}
 {{- define "typeql-server.volumes" -}}
 - name: journal
   persistentVolumeClaim:
@@ -27,10 +32,19 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
   persistentVolumeClaim:
     claimName: {{ .Values.export.claim | quote }}
     readOnly: true
+{{- if eq .Values.server.profile "snowflake" }}
+{{- if ne .Values.snowflake.owner.claim .Values.export.claim }}
+- name: owner
+  persistentVolumeClaim:
+    claimName: {{ .Values.snowflake.owner.claim | quote }}
+    readOnly: true
+{{- end }}
+{{- else }}
 - name: raw
   persistentVolumeClaim:
     claimName: {{ .Values.raw.claim | quote }}
     readOnly: {{ .init }}
+{{- end }}
 {{- end -}}
 
 {{- define "typeql-server.mounts" -}}
@@ -39,9 +53,19 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 - name: export
   mountPath: /etc/typeql-server/main
   readOnly: true
+{{- if eq .Values.server.profile "snowflake" }}
+{{- $owner := .Values.snowflake.owner }}
+- name: {{ ternary "export" "owner" (eq $owner.claim .Values.export.claim) }}
+  mountPath: /etc/typeql-server/owner
+  {{- with get $owner "directory" }}
+  subPath: {{ . | quote }}
+  {{- end }}
+  readOnly: true
+{{- else }}
 - name: raw
   mountPath: /var/lib/typeql-raw
   readOnly: {{ .init }}
+{{- end }}
 {{- end -}}
 
 {{- define "typeql-server.podSecurityContext" -}}
@@ -63,11 +87,52 @@ capabilities:
 {{- end -}}
 
 {{/*
+Environment of the Snowflake test profile for the server and its init Job.
+Names that must agree with the configuration derive from it: the role is
+the writer's scope role, the schema is the control schema and the registry
+lies in the input schema. The connection comes only from existing Secrets.
+*/}}
+{{- define "typeql-server.snowflakeEnv" -}}
+{{- $sf := .Values.snowflake -}}
+{{- $scope := .Values.server.scope -}}
+- name: TYPEQL_SERVER_SNOWFLAKE
+  value: {{ $sf.mode | quote }}
+- name: TYPEQL_SERVER_LOADERS
+  value: "guarded"
+- name: TYPEQL_REFRESH_SCOPE
+  value: {{ dict "connection" $scope.connection "role" $scope.role "policy" $scope.policy | toJson | quote }}
+- name: TYPEQL_REFRESH_WRITERS
+  value: "serialized"
+- name: TYPEQL_REFRESH_DELIVERY
+  value: "coordinated"
+- name: TYPEQL_REFRESH_BATCHES
+  value: {{ printf "%s.BATCHES" $sf.source | quote }}
+- name: SNOWFLAKE_DATABASE
+  value: {{ $sf.database | quote }}
+- name: SNOWFLAKE_SCHEMA
+  value: {{ $sf.control | quote }}
+- name: SNOWFLAKE_ROLE
+  value: {{ $scope.role | quote }}
+{{- range $pair := list (list "SNOWFLAKE_ACCOUNT" "account") (list "SNOWFLAKE_USER" "user") (list "SNOWFLAKE_WAREHOUSE" "warehouse") (list "SNOWFLAKE_PRIVATE_KEY" "privateKey") (list "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE" "privateKeyPassphrase") }}
+{{- with get $sf.credentials (index $pair 1) }}
+- name: {{ index $pair 0 }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Server configuration. Paths of the journal, the export and the listener are
-fixed by this chart; secrets are referenced only by environment names.
+fixed by this chart; secrets are referenced only by environment names. For
+the Snowflake test profile the journal holds only the models' working files,
+the authority stays in the database, and data_tests is absent.
 */}}
 {{- define "typeql-server.config" -}}
 {{- $s := .Values.server -}}
+{{- $snowflake := eq $s.profile "snowflake" -}}
 {{- $loaders := list -}}
 {{- range $s.loaders -}}
 {{- $loaders = append $loaders (dict "token_env" .tokenEnv "sources" .sources) -}}
@@ -77,16 +142,34 @@ fixed by this chart; secrets are referenced only by environment names.
 {{- $_ := set $config "scope" (dict "connection" $s.scope.connection "role" $s.scope.role "policy" $s.scope.policy) -}}
 {{- $_ := set $config "read_scope" (dict "connection" $s.readScope.connection "role" $s.readScope.role "policy" $s.readScope.policy) -}}
 {{- $_ := set $config "repository" (printf "/etc/typeql-server/main/%s" .Values.export.file) -}}
-{{- $_ := set $config "journal" "/var/lib/typeql-server/typeql-server.sqlite" -}}
+{{- $_ := set $config "journal" (ternary "/var/lib/typeql-server/anchor" "/var/lib/typeql-server/typeql-server.sqlite" $snowflake) -}}
 {{- $_ := set $config "adapter" $s.adapter -}}
 {{- $_ := set $config "listen" (printf "%s:%d" $host (int $s.port)) -}}
 {{- $_ := set $config "loaders" $loaders -}}
+{{- if not $snowflake -}}
 {{- $_ := set $config "data_tests" $s.dataTests -}}
+{{- end -}}
 {{- if $s.pullRequests -}}
 {{- $_ := set $config "pull_requests" $s.pullRequests -}}
 {{- end -}}
 {{- if gt (int64 $s.dataTestsEvery) 0 -}}
 {{- $_ := set $config "data_tests_every" (int64 $s.dataTestsEvery) -}}
+{{- end -}}
+{{- if $snowflake -}}
+{{- $sf := .Values.snowflake -}}
+{{- $slots := list -}}
+{{- range $sf.slots -}}
+{{- $slot := dict "database" $sf.database "control" $sf.control "source" $sf.source "writer" .writer "reader" .reader "runs_schema" nil -}}
+{{- with get . "runsSchema" -}}
+{{- $_ := set $slot "runs_schema" . -}}
+{{- end -}}
+{{- $slots = append $slots $slot -}}
+{{- end -}}
+{{- $_ := set $config "snowflake_owner" "/etc/typeql-server/owner/owner.json" -}}
+{{- $_ := set $config "snowflake" $slots -}}
+{{- if get $sf "publishQueue" -}}
+{{- $_ := set $config "snowflake_queue" true -}}
+{{- end -}}
 {{- end -}}
 {{- toPrettyJson $config -}}
 {{- end -}}
@@ -99,7 +182,13 @@ of the directories the chart owns.
 {{- define "typeql-server.validate" -}}
 {{- $s := .Values.server -}}
 {{- $claims := list .Values.persistence.claim .Values.export.claim .Values.raw.claim -}}
-{{- if ne (len (uniq $claims)) 3 -}}
+{{- $volumes := list "config" "journal" "export" "raw" "tmp" -}}
+{{- $snowflake := eq $s.profile "snowflake" -}}
+{{- if $snowflake -}}
+{{- include "typeql-server.validateSnowflake" . -}}
+{{- $claims = list .Values.persistence.claim .Values.export.claim .Values.snowflake.owner.claim -}}
+{{- $volumes = list "config" "journal" "export" "owner" "tmp" -}}
+{{- else if ne (len (uniq $claims)) 3 -}}
 {{- fail "persistence, export and raw require three distinct claims" -}}
 {{- end -}}
 {{- if eq $s.readScope.role $s.scope.role -}}
@@ -115,6 +204,11 @@ of the directories the chart owns.
 {{- range list "TYPEQL_REFRESH_SQLITE" "TYPEQL_REFRESH_SCOPE" "TYPEQL_SERVER_JOURNAL" "TYPEQL_SERVER_TICKET" -}}
 {{- $_ := set $env . "the server for each adapter process" -}}
 {{- end -}}
+{{- if $snowflake -}}
+{{- range list "TYPEQL_SERVER_SNOWFLAKE" "TYPEQL_SERVER_LOADERS" "TYPEQL_REFRESH_SCOPE" "TYPEQL_REFRESH_WRITERS" "TYPEQL_REFRESH_DELIVERY" "TYPEQL_REFRESH_BATCHES" "SNOWFLAKE_ACCOUNT" "SNOWFLAKE_DATABASE" "SNOWFLAKE_SCHEMA" "SNOWFLAKE_ROLE" "SNOWFLAKE_USER" "SNOWFLAKE_WAREHOUSE" "SNOWFLAKE_PRIVATE_KEY" "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE" -}}
+{{- $_ := set $env . "the Snowflake profile" -}}
+{{- end -}}
+{{- end -}}
 {{- range $s.loaders -}}
 {{- if hasKey $env .tokenEnv -}}
 {{- fail (printf "server.loaders: tokenEnv %s is already set by %s" .tokenEnv (get $env .tokenEnv)) -}}
@@ -128,7 +222,7 @@ of the directories the chart owns.
 {{- $_ := set $env .name "env" -}}
 {{- end -}}
 {{- range .Values.extraVolumes -}}
-{{- if or (has .name (list "config" "journal" "export" "raw" "tmp")) (has (dig "persistentVolumeClaim" "claimName" "" .) $claims) -}}
+{{- if or (has .name $volumes) (has (dig "persistentVolumeClaim" "claimName" "" .) $claims) -}}
 {{- fail "extraVolumes: cannot reuse a chart volume or claim" -}}
 {{- end -}}
 {{- end -}}
@@ -139,8 +233,52 @@ of the directories the chart owns.
 {{- fail (printf "extraVolumeMounts: %s overlaps %s, which the chart owns" $path .) -}}
 {{- end -}}
 {{- end -}}
-{{- if has .name (list "config" "journal" "export" "raw" "tmp") -}}
+{{- if has .name $volumes -}}
 {{- fail "extraVolumeMounts: cannot reuse a chart volume" -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Snowflake profile is only for tests in a dedicated area. The server
+writes the journal claim; owner.json stays read-only on another claim or in
+its own directory of the export claim, outside the exported trees. Every
+slot has its own writer, reader and runs schemas, never the control or input
+schema.
+*/}}
+{{- define "typeql-server.validateSnowflake" -}}
+{{- $sf := get .Values "snowflake" -}}
+{{- if not $sf -}}
+{{- fail "server.profile snowflake is test-only and needs the snowflake block with mode test" -}}
+{{- end -}}
+{{- if ne (toString $sf.mode) "test" -}}
+{{- fail "snowflake.mode: only test is available; this profile is not for production" -}}
+{{- end -}}
+{{- if eq .Values.persistence.claim .Values.export.claim -}}
+{{- fail "persistence and export require distinct claims" -}}
+{{- end -}}
+{{- $owner := $sf.owner -}}
+{{- $directory := toString (get $owner "directory") -}}
+{{- if eq $owner.claim .Values.persistence.claim -}}
+{{- fail "snowflake.owner.claim: keep owner.json off the writable journal claim" -}}
+{{- end -}}
+{{- if eq $owner.claim .Values.export.claim -}}
+{{- if not $directory -}}
+{{- fail "snowflake.owner.directory: name a directory outside the exported trees when owner.claim is the export claim" -}}
+{{- end -}}
+{{- if regexMatch "^[0-9a-f]{64}$" $directory -}}
+{{- fail "snowflake.owner.directory: an exported tree cannot hold owner.json" -}}
+{{- end -}}
+{{- end -}}
+{{- $schemas := list $sf.control $sf.source -}}
+{{- range $sf.slots -}}
+{{- $schemas = append $schemas .writer -}}
+{{- $schemas = append $schemas .reader -}}
+{{- with get . "runsSchema" -}}
+{{- $schemas = append $schemas . -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len (uniq $schemas)) (len $schemas) -}}
+{{- fail "snowflake: the control, input and every slot's writer, reader and runs schemas must be distinct" -}}
 {{- end -}}
 {{- end -}}

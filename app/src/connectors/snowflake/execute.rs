@@ -11,7 +11,43 @@ impl std::fmt::Display for Interrupted {
 }
 impl std::error::Error for Interrupted {}
 
-fn replay(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
+pub(super) const MANAGED: &str =
+    "refresh: server-managed Snowflake scope, writes require TypeQL Server";
+
+/// The write right checked under the writer lock before the first DML of
+/// both the trial and the commit. A refusal rolls back and is reported.
+pub(super) struct Guard {
+    condition: String,
+    refusal: &'static str,
+}
+
+impl Guard {
+    pub(super) fn new(condition: String, refusal: &'static str) -> Self {
+        Self { condition, refusal }
+    }
+
+    /// A standalone CLI or worker writes only a scope without TypeQL Server
+    /// state. An unmanaged scope needs none of the server tables. Every role
+    /// that can write managed tables must be able to see `_TQ_SERVER`.
+    pub(super) fn standalone(db: &Db) -> Self {
+        Self::new(
+            format!(
+                "SELECT COUNT(*)=0 FROM {}.INFORMATION_SCHEMA.TABLES
+                 WHERE TABLE_SCHEMA={} AND TABLE_NAME='_TQ_SERVER'",
+                quote(&db.database),
+                lit(&db.schema)
+            ),
+            MANAGED,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn parts(&self) -> (&str, &'static str) {
+        (&self.condition, self.refusal)
+    }
+}
+
+pub(super) fn replay(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
     let lookup = RecoveryRequest {
         version: plan.version,
         plan_id: plan.plan_id.clone(),
@@ -29,12 +65,12 @@ fn replay(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
     Ok(Some(receipt))
 }
 
-pub(super) fn publish(db: &Db, plan: &RefreshPlan) -> Result<RefreshReceipt> {
+pub(super) fn publish(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<RefreshReceipt> {
     // Committed retries do not need the registry, approvals, or current head.
     if let Some(receipt) = replay(db, plan)? {
         return Ok(receipt);
     }
-    let sql = match prepare(db, plan) {
+    let sql = match prepare(db, plan, guard) {
         Ok(sql) => sql,
         Err(error) => return replay(db, plan)?.ok_or(error),
     };
@@ -57,7 +93,10 @@ fn commit_and_read(db: &Db, plan: &RefreshPlan, sql: &str) -> Result<RefreshRece
 fn check_failure(rows: &db::Rows) -> Result<()> {
     if let [row] = rows.as_slice() {
         if let [Some(example)] = row.as_slice() {
-            if example.starts_with("check: ") || example.starts_with("stale: ") {
+            if ["check: ", "stale: ", "refresh: "]
+                .iter()
+                .any(|prefix| example.starts_with(prefix))
+            {
                 let mut sample = String::new();
                 for c in example.chars().filter(|c| !c.is_control()) {
                     if sample.len() + c.len_utf8() > 1024 {
@@ -72,7 +111,7 @@ fn check_failure(rows: &db::Rows) -> Result<()> {
     Ok(())
 }
 
-fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
+fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     let d = &plan.definition;
     let bound = plan
         .request
@@ -90,6 +129,7 @@ fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
     plan.check_freshness(started / 1000)?;
     let publication = next_position(plan, bound)?;
     let mut p = Program::default();
+    p.guard(&guard.condition, guard.refusal);
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
     let runs = db.runs_table()?;
@@ -357,6 +397,38 @@ mod tests {
             .is::<Interrupted>());
         assert_eq!(replay(&db, &plan).unwrap().unwrap(), r);
         assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn a_refused_write_right_is_reported_and_never_taken_for_a_lost_response() {
+        let (plan, receipt) = inputs::tests::publication();
+        let db = Db::mock(
+            receipt.scope,
+            Box::new(|sql| {
+                if sql.contains("FROM _TQ_RUNS WHERE PLAN_ID") {
+                    return Ok(vec![]);
+                }
+                assert_eq!(sql, "commit block");
+                Ok(vec![vec![Some(MANAGED.into())]])
+            }),
+        );
+        let error = commit_and_read(&db, &plan, "commit block").unwrap_err();
+        assert!(!error.is::<Interrupted>());
+        assert_eq!(error.to_string(), MANAGED);
+    }
+
+    #[test]
+    fn the_standalone_guard_looks_for_server_state_in_the_session_schema() {
+        let (_, receipt) = inputs::tests::publication();
+        let db = Db::mock(receipt.scope, Box::new(|_| panic!("unexpected SQL")));
+        let guard = Guard::standalone(&db);
+        assert!(guard
+            .condition
+            .starts_with("SELECT COUNT(*)=0 FROM \"DB\".INFORMATION_SCHEMA.TABLES"));
+        assert!(guard
+            .condition
+            .ends_with("WHERE TABLE_SCHEMA='CONTROL' AND TABLE_NAME='_TQ_SERVER'"));
+        assert_eq!(guard.refusal, MANAGED);
     }
 
     #[test]

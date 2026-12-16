@@ -5,8 +5,33 @@ use registry::draft;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod evidence;
+mod generation;
+mod release;
+pub use evidence::{check_record, save_check, upper_bounds};
+pub use generation::{abandon_candidate, pin_candidate, Generation};
 mod state;
-pub use state::{load, save, save_with_inputs, Input};
+mod writer;
+pub use release::{active_release, open_release, Release};
+pub use state::{load, save, save_with_inputs, status, Input, Operation, Status};
+pub(super) use state::{open, owner};
+pub use writer::{begin_refresh, end_refresh, refresh, Fence, RefreshError};
+
+/// Report a refusal made before any write. Keep other details out of the
+/// server response and its logs.
+fn reason(error: Box<dyn std::error::Error>, fallback: &str) -> String {
+    let message = error.to_string();
+    let safe = message.len() <= 1024
+        && !message.chars().any(char::is_control)
+        && ["server: ", "release: ", "stale: ", "refresh: ", "check: "]
+            .iter()
+            .any(|prefix| message.starts_with(prefix));
+    if safe {
+        message
+    } else {
+        fallback.into()
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum PublishError {
@@ -103,7 +128,8 @@ fn saved(db: &Db, req: &Request, manifest: &HistoryBatch) -> Result<Confirmation
             .and_then(Option::as_deref)
             .ok_or("missing saved confirmation")?,
     )?;
-    if saved.input.generation != req.generation
+    if !saved.input.valid(db)
+        || saved.input.generation != req.generation
         || saved.input.address.scan() != req.source
         || saved.batch != *manifest
     {
@@ -219,9 +245,11 @@ fn submit(
     rev: u64,
     input: Input,
     mut prefix: Vec<HistoryBatch>,
-    mut planner: impl FnMut(&Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    proof: Option<&str>,
+    mut planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
 ) -> Result<HistoryBatch> {
-    if input.generation != req.generation
+    if !input.valid(db)
+        || input.generation != req.generation
         || input.address.scan() != req.source
         || (input.bootstrap && req.batch.batch_id != 1)
         || (req.batch.batch_id == 1 && req.batch.kind != BatchKind::Snapshot)
@@ -229,7 +257,7 @@ fn submit(
     {
         return Err(PublishError::Conflict.into());
     }
-    let plan = planner(&input, None)?;
+    let plan = planner(rev, &input, None)?;
     plan.validate()?;
     if plan.plan_id != input.plan_id
         || plan.request.scope.as_ref() != Some(&db.scope)
@@ -313,6 +341,11 @@ fn submit(
         .collect::<Vec<_>>();
     let mut p = Program::default();
     p.require(req.guard());
+    if let Some(claim) = proof {
+        // Both the offer and the data DML run under _TQ_LOCK. Read the
+        // claim here too, after acquiring that lock, not only in the worker.
+        p.require(claim);
+    }
     if !pending.is_empty() {
         if !offered {
             let at = record.batch.published_at * 1000
@@ -326,6 +359,8 @@ fn submit(
             if rows != [vec![Some("committed".to_owned())]] {
                 return Err("schema proposal could not be pinned".into());
             }
+        } else {
+            db.verify_revision(rev)?;
         }
         return Err(PublishError::ApprovalRequired(pending).into());
     }
@@ -336,7 +371,7 @@ fn submit(
         ));
     }
 
-    let bound = planner(&record.input, Some(discovery.clone()))?;
+    let bound = planner(rev, &record.input, Some(discovery.clone()))?;
     bound.validate()?;
     if bound.request.discovery.as_ref() != Some(&discovery)
         || bound.compiler != plan.compiler
@@ -376,27 +411,79 @@ fn submit(
 }
 
 fn run(
-    db: &Db,
+    db: &mut Db,
     req: &Request,
-    planner: impl FnMut(&Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+) -> Result<HistoryBatch> {
+    guarded_run(db, req, planner, None)
+}
+
+/// A publication wakes the scheduler. Its grant, completion and first
+/// observation can each move the shared writer revision while a client
+/// immediately replays the batch. Retry only the read phase. Never rerun
+/// planning, an offer, a commit, or the readback of our own transaction.
+const READ_ATTEMPTS: usize = 4;
+
+enum Delivery {
+    Published(HistoryBatch),
+    New(u64, Input, Vec<HistoryBatch>),
+}
+
+fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
+    let mut observed = None;
+    for _ in 0..READ_ATTEMPTS {
+        let (rev, state) = match state::read(db, req.project) {
+            Err(e) if e.is::<db::RevisionChanged>() => continue,
+            outcome => outcome?,
+        };
+        let mut state = state.ok_or("server: missing state")?;
+        db.set_runs_schema(
+            state
+                .slots
+                .primary()
+                .and_then(|slot| slot.runs_schema.as_deref()),
+        )?;
+        guard(db, req)?;
+        let prefix = draft::prefix(db, req.source)?;
+        let original = prefix.iter().find(|b| b.batch_id == req.batch.batch_id);
+        if observed
+            .as_ref()
+            .is_some_and(|first| Some(first) != original)
+        {
+            // A disappearing or changing published manifest is never a
+            // fresh draft, even if a newer revision would allow its number.
+            return Err("server: published manifest changed during replay".into());
+        }
+        let Some(original) = original else {
+            let input = state
+                .inputs
+                .remove(req.source)
+                .ok_or(PublishError::Conflict)?;
+            return Ok(Delivery::New(rev, input, prefix));
+        };
+        let result = replay(db, req, original);
+        if db.revision()?.0 == rev {
+            return result.map(Delivery::Published);
+        }
+        observed = Some(original.clone());
+    }
+    Err(db::RevisionChanged.into())
+}
+
+fn guarded_run(
+    db: &mut Db,
+    req: &Request,
+    planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    proof: Option<&str>,
 ) -> Result<HistoryBatch> {
     if !req.valid() {
         return Err(PublishError::Rejected.into());
     }
-    let (rev, state) = state::read(db, req.project)?;
-    let mut state = state.ok_or("server: missing state")?;
-    guard(db, req)?;
-    let prefix = draft::prefix(db, req.source)?;
-    if let Some(original) = prefix.iter().find(|b| b.batch_id == req.batch.batch_id) {
-        let result = replay(db, req, original);
-        db.verify_revision(rev)?;
-        return result;
-    }
-    let input = state
-        .inputs
-        .remove(req.source)
-        .ok_or(PublishError::Conflict)?;
-    let outcome = submit(db, req, rev, input, prefix, planner);
+    let (rev, input, prefix) = match inspect(db, req)? {
+        Delivery::Published(batch) => return Ok(batch),
+        Delivery::New(rev, input, prefix) => (rev, input, prefix),
+    };
+    let outcome = submit(db, req, rev, input, prefix, proof, planner);
     if outcome.as_ref().is_err_and(|e| {
         matches!(
             e.downcast_ref::<PublishError>(),
@@ -408,15 +495,50 @@ fn run(
     outcome
 }
 
-/// The planner must use the exact trusted build referenced by Input. The
-/// callback runs on the server and is never part of a loader's wire format.
-pub fn publish(
+/// Check a predecessor after an interrupted synchronous correction. A
+/// competing release or changed raw rows invalidate this observation.
+pub(crate) fn confirmed(
     scope: &AccessScope,
-    request: &Request,
-    planner: impl FnMut(&Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    project: &str,
+    source: &str,
+    generation: &str,
+    batch_id: u64,
+) -> Result<bool> {
+    let db = state::open(scope)?;
+    let (rev, stored) = state::read(&db, project)?;
+    if stored.is_none() {
+        return Ok(false);
+    }
+    let prefix = draft::prefix(&db, source)?;
+    let Some(batch) = prefix.iter().find(|b| b.batch_id == batch_id) else {
+        return Ok(false);
+    };
+    let request = Request {
+        project,
+        source,
+        generation,
+        batch,
+    };
+    guard(&db, &request)?;
+    replay(&db, &request, batch)?;
+    db.verify_revision(rev)?;
+    Ok(true)
+}
+
+/// A recovering attempt first fences the previous owner. If the earlier
+/// transaction has entered _TQ_LOCK, the barrier must wait for its outcome.
+/// Otherwise that transaction will observe the replacement claim. Never
+/// hold the queue lock during a data transaction.
+pub(crate) fn publish_claimed(
+    scope: &AccessScope,
+    req: &Request,
+    planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    id: &str,
+    token: &str,
+    recovering: bool,
 ) -> std::result::Result<HistoryBatch, PublishError> {
     state::open(scope)
-        .and_then(|db| run(&db, request, planner))
+        .and_then(|mut db| run_claimed(&mut db, req, planner, id, token, recovering))
         .map_err(|e| {
             e.downcast::<PublishError>()
                 .map(|v| *v)
@@ -424,5 +546,44 @@ pub fn publish(
         })
 }
 
+fn run_claimed(
+    db: &mut Db,
+    req: &Request,
+    planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+    id: &str,
+    token: &str,
+    recovering: bool,
+) -> Result<HistoryBatch> {
+    let proof = super::queue::proof(db, req.project, id, token)?;
+    if recovering {
+        let rev = db.revision()?.0;
+        let mut fence = Program::default();
+        fence.require(proof.clone());
+        let rows = db.query(&fence.server_transaction(rev)?)?;
+        if rows != [vec![Some("committed".to_owned())]] {
+            return Err("server: unconfirmed queue recovery".into());
+        }
+    }
+    guarded_run(db, req, planner, Some(&proof))
+}
+
+/// The planner must use the trusted build at the given global writer revision. The
+/// callback runs on the server and is never part of a loader's wire format.
+pub fn publish(
+    scope: &AccessScope,
+    request: &Request,
+    planner: impl FnMut(u64, &Input, Option<Discovery>) -> std::result::Result<RefreshPlan, String>,
+) -> std::result::Result<HistoryBatch, PublishError> {
+    state::open(scope)
+        .and_then(|mut db| run(&mut db, request, planner))
+        .map_err(|e| {
+            e.downcast::<PublishError>()
+                .map(|v| *v)
+                .unwrap_or(PublishError::Unavailable)
+        })
+}
+
+#[cfg(test)]
+mod fixture;
 #[cfg(test)]
 mod tests;

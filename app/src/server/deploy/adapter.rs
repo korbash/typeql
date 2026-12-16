@@ -111,13 +111,13 @@ fn reason(error: &str) -> &'static str {
     }
 }
 
-struct Adapter<'a> {
+pub(super) struct Adapter<'a> {
     program: std::path::PathBuf,
     config: &'a Config,
 }
 
 impl<'a> Adapter<'a> {
-    fn new(config: &'a Config) -> Result<Self> {
+    pub(super) fn new(config: &'a Config) -> Result<Self> {
         let program = config
             .pull_requests
             .as_deref()

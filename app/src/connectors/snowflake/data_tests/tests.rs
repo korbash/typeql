@@ -5,7 +5,7 @@ use std::cell::Cell;
 use typeql_core::statistics::{
     Check, CheckKind, CheckResult, Counter, CounterSource, Evidence, Job, Outcome, Unit,
 };
-use typeql_protocol::refresh::{AppliedInput, SchemaProfile, VERSION};
+use typeql_protocol::refresh::{Address, AppliedInput, Interval, Position, SchemaProfile, VERSION};
 
 fn row(values: &[&str]) -> Vec<Option<String>> {
     values.iter().map(|value| Some(value.to_string())).collect()
@@ -23,19 +23,55 @@ fn request(snapshot: &ReleaseSnapshot) -> ReleaseRequest {
             .iter()
             .map(|h| (h.definition.target.clone(), h.definition.address.clone()))
             .collect(),
-        ordinary: Default::default(),
+        ordinary: snapshot.heads[0]
+            .positions
+            .iter()
+            .map(|p| p.address.clone())
+            .collect(),
     }
 }
 
 fn fixture(revision_after: u64, counters: Rows) -> (Db, ReleaseSnapshot, StatisticsManifest) {
-    let (plan, head) = inputs::tests::publication();
+    fixture_with_input(revision_after, counters, None)
+}
+
+fn fixture_with_input(
+    revision_after: u64,
+    counters: Rows,
+    stage: Option<Position>,
+) -> (Db, ReleaseSnapshot, StatisticsManifest) {
+    let (mut plan, mut head) = inputs::tests::publication();
+    if let Some(position) = stage {
+        plan.reads.push(position.address.clone());
+        plan.request
+            .discovery
+            .as_mut()
+            .unwrap()
+            .intervals
+            .push(Interval {
+                from: None,
+                to: position.clone(),
+                ancestors: vec![],
+                definition: None,
+                publications: vec![],
+                history: false,
+                breaking: false,
+                lag: None,
+                volume: None,
+                batches: vec![],
+            });
+        plan.seal();
+        head.plan_id = plan.plan_id.clone();
+        head.positions.push(position);
+        plan.accept(&head).unwrap();
+    }
     let hash = "a".repeat(64);
     let writes = vec![fingerprint(&vec![(&plan.plan_id, &hash, &head)])];
     let scope = head.scope.clone();
     let mut snapshot = ReleaseSnapshot {
         version: VERSION,
         scope: scope.clone(),
-        pin: fingerprint(&("DB", "CONTROL", writes)),
+        pin: String::new(),
         request_id: "fixture".into(),
         publications: vec![AppliedInput {
             publication: head.publication.clone(),
@@ -72,7 +108,13 @@ fn fixture(revision_after: u64, counters: Rows) -> (Db, ReleaseSnapshot, Statist
                 return Ok(vec![row(&[&rev.to_string(), "50000"])]);
             }
             if sql.contains("FROM _TQ_RUNS") {
+                if sql.contains("REFERENCE_CODES") {
+                    return Ok(vec![]);
+                }
                 return Ok(vec![archive.clone()]);
+            }
+            if sql.contains("REFERENCE_CODES") {
+                return codes(sql, 'b');
             }
             if sql.starts_with("SELECT CURRENT_DATABASE()") {
                 return Ok(vec![row(&["DB", "CONTROL", "reader"])]);
@@ -93,6 +135,7 @@ fn fixture(revision_after: u64, counters: Rows) -> (Db, ReleaseSnapshot, Statist
             Ok(counters.clone())
         }),
     );
+    snapshot.pin = inputs::release_pin(&db, &request(&snapshot), &writes).unwrap();
     let check = |id: &str, kind, evidence| Check {
         id: id.into(),
         kind,
@@ -153,6 +196,79 @@ fn fixture(revision_after: u64, counters: Rows) -> (Db, ReleaseSnapshot, Statist
     (db, snapshot, manifest)
 }
 
+fn codes(sql: &str, digest: char) -> DbResult<Rows> {
+    if sql.starts_with("DESCRIBE TABLE ") {
+        return Ok(vec![row(&["code", "VARCHAR", "COLUMN", "N"])]);
+    }
+    assert!(sql.contains(" AS DIGEST"));
+    Ok(vec![row(&["7", &digest.to_string().repeat(64)])])
+}
+
+#[test]
+fn ordinary_replaced_between_stage_and_inspect_prevents_sql_even_at_the_same_count() {
+    let address = Address {
+        database: "EXT".into(),
+        table: "REFERENCE_CODES".into(),
+    };
+    for (digest, version, current) in [('a', 1, false), ('b', 1, true), ('b', 2, false)] {
+        let (_, receipt) = inputs::tests::publication();
+        let stage = Db::mock(receipt.scope, Box::new(move |sql| codes(sql, digest)));
+        let position = Position {
+            address: address.clone(),
+            generation: super::super::registry::table_fingerprint(&stage, &address).unwrap(),
+            version,
+        };
+        let (db, snapshot, _) = fixture_with_input(42, vec![], Some(position));
+        let result = pinned(&db, &request(&snapshot), &snapshot, 42, |_, _| {
+            assert!(current, "must not run jobs on a mismatched cut");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(result.is_some(), current);
+    }
+}
+
+#[test]
+fn lagging_current_is_unverifiable_after_either_a_delete_or_a_late_revision() {
+    let (db, mut snapshot, _) = fixture(42, vec![]);
+    let raw = Address {
+        database: "RAW".into(),
+        table: "USERS".into(),
+    };
+    let mut history = snapshot.heads[0].clone();
+    history.definition.input = Some(raw.clone());
+    history.publication.address.table = "H".into();
+    history.publication.version = 2;
+    history.positions = vec![Position {
+        generation: fingerprint(&raw),
+        address: raw,
+        version: 2,
+    }];
+    snapshot.heads[0].positions = vec![history.publication.clone()];
+    snapshot.heads[0].ancestors = history.positions.clone();
+    snapshot.heads.push(history);
+    let current = |s: &ReleaseSnapshot| inputs::positions_current(&db, s, &Default::default());
+    assert!(current(&snapshot));
+    for deleted in [1, 0] {
+        snapshot.heads[1].counters.deleted = deleted;
+        snapshot.heads[0].positions[0].version = 1;
+        snapshot.heads[0].ancestors[0].version = 1;
+        assert!(!current(&snapshot));
+        snapshot.heads[0].positions[0].version = 2;
+        assert!(!current(&snapshot), "stale raw ancestor");
+        snapshot.heads[0].ancestors[0].version = 2;
+        assert!(current(&snapshot));
+    }
+    snapshot.heads[0].positions[0].generation = "other".into();
+    assert!(!current(&snapshot));
+    snapshot.heads[0].positions[0].address.table = "UNKNOWN".into();
+    assert!(!current(&snapshot));
+    snapshot.heads[0].positions[0] = snapshot.heads[1].publication.clone();
+    snapshot.heads[1].positions[0].generation = "other".into();
+    snapshot.heads[0].ancestors = snapshot.heads[1].positions.clone();
+    assert!(!current(&snapshot));
+}
+
 #[test]
 fn pinned_scalar_answers_preserve_failures_and_unknown_watermarks() {
     for count in ["0", "7"] {
@@ -162,7 +278,8 @@ fn pinned_scalar_answers_preserve_failures_and_unknown_watermarks() {
             assert!(history::read(&db, &snapshot, archives)?.is_empty());
             jobs::run(&db, &manifest, now)
         })
-        .unwrap();
+        .unwrap()
+        .expect("common cut");
         assert_eq!(run.observed_at, 50);
         assert_eq!(
             run.sources["DWH.Sales"]

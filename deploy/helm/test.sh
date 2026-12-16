@@ -86,13 +86,13 @@ config_of() {
         inside { exit }'
 }
 
-# Expects rendering of the minimal values plus the override on stdin to fail
+# Expects rendering of the values file $1 plus the override on stdin to fail
 # with an error that mentions the pattern.
-refuses() {
-    local name=$1 pattern=$2
-    shift 2
+refuses_on() {
+    local base=$1 name=$2 pattern=$3
+    shift 3
     cat >"$work/$name.values.yaml"
-    if render "$name" -f "$fixtures/minimal.yaml" -f "$work/$name.values.yaml" "$@"; then
+    if render "$name" -f "$base" -f "$work/$name.values.yaml" "$@"; then
         fail "refuses $name: rendered without error"
     elif grep -Eqi -- "$pattern" "$work/$name.err"; then
         pass "refuses $name"
@@ -100,8 +100,12 @@ refuses() {
         fail "refuses $name: unexpected error: $(cat "$work/$name.err")"
     fi
 }
+# The same on the minimal values.
+refuses() {
+    refuses_on "$fixtures/minimal.yaml" "$@"
+}
 
-for values in minimal full; do
+for values in minimal full snowflake; do
     if lint -f "$fixtures/$values.yaml"; then
         pass "lint --strict accepts $values values"
     else
@@ -258,6 +262,180 @@ if render full -f "$fixtures/full.yaml" --set initialize=true; then
     fi
 else
     fail "renders full values: $(cat "$work/full.err")"
+fi
+
+# The Snowflake profile is explicit and only for tests: one server, the
+# connection from existing Secrets, owner.json read-only. SQLite stays the
+# default.
+for values in minimal full; do
+    lacks "$values: no Snowflake settings without the snowflake block" "$work/$values.yaml" \
+        'SNOWFLAKE_|TYPEQL_SERVER_SNOWFLAKE|TYPEQL_SERVER_LOADERS|typeql-refresh-snowflake|/etc/typeql-server/owner'
+done
+# The configuration agreed with the server, for the example values.
+contract='{"project": "shop", "profile": "snowflake",
+  "scope": {"connection": "writer", "role": "SERVER", "policy": "internal"},
+  "read_scope": {"connection": "reader", "role": "READER", "policy": "all"},
+  "repository": "/etc/typeql-server/main/main.json", "journal": "/var/lib/typeql-server/anchor",
+  "adapter": "/opt/typeql/sdk/bin/typeql-refresh-snowflake", "listen": "0.0.0.0:8080",
+  "loaders": [{"token_env": "TYPEQL_INPUT_TOKEN", "sources": ["RAW.USERS"]}],
+  "data_tests_every": 3600, "snowflake_owner": "/etc/typeql-server/owner/owner.json",
+  "snowflake": [{"database": "EXAMPLE", "control": "CONTROL", "source": "RAW",
+    "writer": "DATA_1", "reader": "READ_1", "runs_schema": null}]}'
+if render snowflake -f "$fixtures/snowflake.yaml" --set initialize=true; then
+    r=$work/snowflake.yaml
+    kinds=$(kinds_of "$r")
+    if [[ $kinds == 'kind: ConfigMap kind: ConfigMap kind: Job kind: Service kind: StatefulSet ' ]]; then
+        pass "snowflake: renders the server, its Service and ConfigMap, and the init hook"
+    else
+        fail "snowflake: renders unexpected objects: $kinds"
+    fi
+    lacks "snowflake: the chart creates no Secret or PVC" "$r" '^kind: (Secret|PersistentVolumeClaim)$|volumeClaimTemplates'
+    doc_of "$r" StatefulSet "$server" >"$work/sf-sts.yaml"
+    doc_of "$r" Job "$server-init" >"$work/sf-init.yaml"
+    s=$work/sf-sts.yaml j=$work/sf-init.yaml
+    for object in "$s" "$j"; do
+        name=$(basename "$object" .yaml)
+        has "$name: image pinned by digest" "$object" 'image: "registry\.example\.com/typeql-server@sha256:[0-9a-f]{64}"$'
+        has "$name: non-root pod" "$object" 'runAsNonRoot: true'
+        has "$name: read-only root filesystem" "$object" 'readOnlyRootFilesystem: true'
+        has "$name: no privilege escalation" "$object" 'allowPrivilegeEscalation: false'
+        has "$name: all capabilities dropped" "$object" 'drop: \["ALL"\]'
+        has "$name: no service account token" "$object" 'automountServiceAccountToken: false'
+        has "$name: working files on the existing claim" "$object" 'claimName: "typeql-journal"$'
+        then_line "$name: export read-only" "$object" 'claimName: "typeql-main"$' 'readOnly: true$'
+        then_line "$name: owner claim read-only" "$object" 'claimName: "typeql-owner"$' 'readOnly: true$'
+        then_line "$name: owner.json mounted read-only" "$object" 'mountPath: /etc/typeql-server/owner$' 'readOnly: true$'
+        lacks "$name: no SQLite input or other writable claim" "$object" 'typeql-raw|TYPEQL_REFRESH_RAW|readOnly: false'
+        then_line "$name: test-only Snowflake mode" "$object" 'name: TYPEQL_SERVER_SNOWFLAKE$' 'value: "test"$'
+        then_line "$name: guarded loaders" "$object" 'name: TYPEQL_SERVER_LOADERS$' 'value: "guarded"$'
+        then_line "$name: serialized writers" "$object" 'name: TYPEQL_REFRESH_WRITERS$' 'value: "serialized"$'
+        then_line "$name: coordinated delivery" "$object" 'name: TYPEQL_REFRESH_DELIVERY$' 'value: "coordinated"$'
+        then_line "$name: registry in the input schema" "$object" 'name: TYPEQL_REFRESH_BATCHES$' 'value: "RAW\.BATCHES"$'
+        then_line "$name: writer scope for the executors" "$object" 'name: TYPEQL_REFRESH_SCOPE$' 'role\\":\\"SERVER\\"'
+        then_line "$name: database of the configuration" "$object" 'name: SNOWFLAKE_DATABASE$' 'value: "EXAMPLE"$'
+        then_line "$name: control schema" "$object" 'name: SNOWFLAKE_SCHEMA$' 'value: "CONTROL"$'
+        then_line "$name: role of the writer scope" "$object" 'name: SNOWFLAKE_ROLE$' 'value: "SERVER"$'
+        for variable in SNOWFLAKE_ACCOUNT SNOWFLAKE_USER SNOWFLAKE_WAREHOUSE SNOWFLAKE_PRIVATE_KEY SNOWFLAKE_PRIVATE_KEY_PASSPHRASE; do
+            from_secret "$name: $variable from its Secret" "$object" "$variable"
+        done
+    done
+    has "sf-sts: one replica" "$s" '^  replicas: 1$'
+    has "sf-sts: runs only the server" "$s" 'args: \["--config", "/etc/typeql-server/config/config\.json"\]$'
+    lacks "sf-sts: no other command or step" "$s" 'command:|initContainers|--init|--check|--open-first|exec:'
+    from_secret "sf-sts: loader token from its Secret" "$s" TYPEQL_INPUT_TOKEN
+    has "sf-init: pre-install hook" "$j" '^    helm\.sh/hook: pre-install$'
+    has "sf-init: runs --init" "$j" 'args: \["--config", "/etc/typeql-server/config/config\.json", "--init"\]$'
+    has "sf-init: one attempt" "$j" '^  backoffLimit: 0$'
+    lacks "sf-init: no loader tokens" "$j" 'TYPEQL_INPUT_TOKEN|typeql-input-token'
+    config_of "$r" "$server-config" >"$work/snowflake.json"
+    config_of "$r" "$server-init" >"$work/snowflake-init.json"
+    if [[ -s $work/snowflake.json ]] && cmp -s "$work/snowflake.json" "$work/snowflake-init.json"; then
+        pass "sf-init: the server's exact config"
+    else
+        fail "sf-init: config differs from the server's"
+    fi
+    has "sf-config: Snowflake profile" "$work/snowflake.json" '"profile": "snowflake"'
+    has "sf-config: journal holds only working files" "$work/snowflake.json" '"journal": "/var/lib/typeql-server/anchor"'
+    has "sf-config: packaged Snowflake executor" "$work/snowflake.json" '"adapter": "/opt/typeql/sdk/bin/typeql-refresh-snowflake"'
+    has "sf-config: owner.json" "$work/snowflake.json" '"snowflake_owner": "/etc/typeql-server/owner/owner\.json"'
+    lacks "sf-config: no async queue by default" "$work/snowflake.json" '"snowflake_queue":'
+    lacks "sf-config: no data-tests executor" "$work/snowflake.json" '"data_tests":'
+    lacks "sf-config: no Secret references" "$work/snowflake.json" 'typeql-snowflake|typeql-input-token|secretKeyRef'
+    if command -v jq >/dev/null; then
+        if jq -e --argjson want "$contract" '. == $want' "$work/snowflake.json" >/dev/null; then
+            pass "sf-config: exactly the agreed configuration"
+        else
+            fail "sf-config: differs from the agreed configuration: $(jq -c . "$work/snowflake.json" 2>&1)"
+        fi
+        scope=$(grep -A1 -E '^ +- name: TYPEQL_REFRESH_SCOPE$' "$s" | sed -n 's/^ *value: //p')
+        if jq -e --argjson env "$(printf '%s' "$scope" | jq -r .)" '.scope == $env' "$work/snowflake.json" >/dev/null 2>&1; then
+            pass "sf-sts: TYPEQL_REFRESH_SCOPE is the writer scope"
+        else
+            fail "sf-sts: TYPEQL_REFRESH_SCOPE differs from the writer scope: $scope"
+        fi
+    fi
+else
+    fail "renders snowflake values: $(cat "$work/snowflake.err")"
+fi
+
+cat >"$work/sf-slots.values.yaml" <<'EOF'
+snowflake:
+  slots:
+    - writer: DATA_1
+      reader: READ_1
+    - writer: DATA_2
+      reader: READ_2
+      runsSchema: RUNS_2
+EOF
+if render sf-queue -f "$fixtures/snowflake.yaml" --set snowflake.publishQueue=true; then
+    config_of "$work/sf-queue.yaml" "$server-config" >"$work/sf-queue.json"
+    has "sf-config: enable the asynchronous queue" "$work/sf-queue.json" '"snowflake_queue": true'
+else
+    fail "renders Snowflake with the asynchronous queue"
+fi
+if render sf-slots -f "$fixtures/snowflake.yaml" -f "$work/sf-slots.values.yaml"; then
+    config_of "$work/sf-slots.yaml" "$server-config" >"$work/sf-slots.json"
+    has "sf-config: later slot with its own schemas" "$work/sf-slots.json" '"writer": "DATA_2"'
+    has "sf-config: later slot with its own runs schema" "$work/sf-slots.json" '"runs_schema": "RUNS_2"'
+    if command -v jq >/dev/null; then
+        if jq -e '[.snowflake[] | [.database, .control, .source, .writer, .reader, .runs_schema]]
+                == [["EXAMPLE", "CONTROL", "RAW", "DATA_1", "READ_1", null],
+                    ["EXAMPLE", "CONTROL", "RAW", "DATA_2", "READ_2", "RUNS_2"]]
+                and all(.snowflake[]; keys == ["control", "database", "reader", "runs_schema", "source", "writer"])' \
+            "$work/sf-slots.json" >/dev/null; then
+            pass "sf-config: slots share the database, control and input schemas"
+        else
+            fail "sf-config: unexpected slots: $(jq -c .snowflake "$work/sf-slots.json" 2>&1)"
+        fi
+    fi
+else
+    fail "renders two Snowflake slots: $(cat "$work/sf-slots.err")"
+fi
+
+cat >"$work/sf-owner.values.yaml" <<'EOF'
+snowflake:
+  owner:
+    claim: typeql-main
+    directory: owner
+EOF
+if render sf-owner -f "$fixtures/snowflake.yaml" -f "$work/sf-owner.values.yaml" --set initialize=true; then
+    for kind in StatefulSet Job; do
+        case $kind in StatefulSet) object=$server ;; Job) object=$server-init ;; esac
+        doc_of "$work/sf-owner.yaml" "$kind" "$object" >"$work/sf-owner-$kind.yaml"
+        o=$work/sf-owner-$kind.yaml
+        then_line "sf-owner $kind: own directory of the export claim" "$o" 'mountPath: /etc/typeql-server/owner$' 'subPath: "owner"$'
+        then_line "sf-owner $kind: directory read-only" "$o" 'subPath: "owner"$' 'readOnly: true$'
+        lacks "sf-owner $kind: no separate owner volume" "$o" 'typeql-owner|^ +- name: owner$'
+        if [[ $(grep -c 'claimName: "typeql-main"$' "$o") == 1 ]]; then
+            pass "sf-owner $kind: one read-only export volume"
+        else
+            fail "sf-owner $kind: expected one export volume"
+        fi
+    done
+else
+    fail "renders owner.json on the export claim: $(cat "$work/sf-owner.err")"
+fi
+
+grep -v 'privateKeyPassphrase' "$fixtures/snowflake.yaml" >"$work/sf-key.values.yaml"
+if render sf-key -f "$work/sf-key.values.yaml"; then
+    lacks "sf-key: passphrase only when configured" "$work/sf-key.yaml" 'SNOWFLAKE_PRIVATE_KEY_PASSPHRASE'
+    from_secret "sf-key: private key from its Secret" "$work/sf-key.yaml" SNOWFLAKE_PRIVATE_KEY
+else
+    fail "renders an unencrypted key: $(cat "$work/sf-key.err")"
+fi
+
+if render sf-pr -f "$fixtures/snowflake.yaml" --set server.pullRequests=/opt/queue/trusted-pr; then
+    config_of "$work/sf-pr.yaml" "$server-config" >"$work/sf-pr.json"
+    has "sf-config: optional trusted PR adapter" "$work/sf-pr.json" '"pull_requests": "/opt/queue/trusted-pr"'
+else
+    fail "renders a Snowflake PR adapter: $(cat "$work/sf-pr.err")"
+fi
+
+if render sf-upgrade -f "$fixtures/snowflake.yaml" --is-upgrade --set initialize=true; then
+    lacks "sf-upgrade: no init hook" "$work/sf-upgrade.yaml" 'helm.sh/hook|--init|kind: Job'
+    has "sf-upgrade: existing claim" "$work/sf-upgrade.yaml" 'claimName: "typeql-journal"$'
+else
+    fail "renders a Snowflake upgrade: $(cat "$work/sf-upgrade.err")"
 fi
 
 refuses missing-digest 'digest' <<'EOF'
@@ -494,6 +672,145 @@ server:
 EOF
 refuses old-kubernetes 'kubeVersion' --kube-version 1.28.0 <<'EOF'
 {}
+EOF
+
+# The Snowflake example broken one way at a time.
+sf=$fixtures/snowflake.yaml
+refuses_on "$sf" snowflake-block-with-sqlite 'profile' <<'EOF'
+server:
+  profile: sqlite
+EOF
+refuses_on "$sf" snowflake-invalid-queue 'publishQueue' <<'EOF'
+snowflake:
+  publishQueue: "true"
+EOF
+refuses_on "$sf" snowflake-production-mode 'mode' <<'EOF'
+snowflake:
+  mode: production
+EOF
+refuses_on "$sf" snowflake-inline-key 'privateKey' <<'EOF'
+snowflake:
+  credentials:
+    privateKey: not-a-real-key
+EOF
+refuses_on "$sf" snowflake-without-key 'privateKey' <<'EOF'
+snowflake:
+  credentials:
+    privateKey: null
+EOF
+refuses_on "$sf" snowflake-password 'password' <<'EOF'
+snowflake:
+  credentials:
+    password: {name: typeql-snowflake, key: password}
+EOF
+refuses_on "$sf" snowflake-sqlite-adapter 'adapter' <<'EOF'
+server:
+  adapter: /opt/typeql/sdk/bin/typeql-refresh-sqlite
+EOF
+refuses_on "$sf" snowflake-data-tests 'dataTests' <<'EOF'
+server:
+  dataTests: /opt/typeql/sdk/bin/typeql-data-tests-sqlite
+EOF
+refuses_on "$sf" snowflake-sqlite-input 'claim' <<'EOF'
+raw:
+  claim: typeql-raw
+EOF
+refuses_on "$sf" snowflake-export-as-journal 'distinct' <<'EOF'
+persistence:
+  claim: typeql-main
+EOF
+refuses_on "$sf" owner-on-journal 'owner' <<'EOF'
+snowflake:
+  owner:
+    claim: typeql-journal
+EOF
+refuses_on "$sf" owner-at-export-root 'directory' <<'EOF'
+snowflake:
+  owner:
+    claim: typeql-main
+EOF
+refuses_on "$sf" owner-in-exported-tree 'directory' <<'EOF'
+snowflake:
+  owner:
+    claim: typeql-main
+    directory: 0b1f5a6c8e2d4f7a9c3e5b7d1f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a
+EOF
+refuses_on "$sf" owner-outside-claim 'directory' <<'EOF'
+snowflake:
+  owner:
+    directory: ../owner
+EOF
+refuses_on "$sf" writer-in-input-schema 'distinct' <<'EOF'
+snowflake:
+  slots:
+    - writer: RAW
+      reader: READ_1
+EOF
+refuses_on "$sf" shared-slot-schema 'distinct' <<'EOF'
+snowflake:
+  slots:
+    - writer: DATA_1
+      reader: READ_1
+    - writer: DATA_1
+      reader: READ_2
+EOF
+refuses_on "$sf" shared-runs-schema 'distinct' <<'EOF'
+snowflake:
+  slots:
+    - writer: DATA_1
+      reader: READ_1
+    - writer: DATA_2
+      reader: READ_2
+      runsSchema: CONTROL
+EOF
+refuses_on "$sf" lowercase-database 'database' <<'EOF'
+snowflake:
+  database: example
+EOF
+refuses_on "$sf" lowercase-role 'server/scope/role' <<'EOF'
+server:
+  scope: {connection: writer, role: server, policy: internal}
+EOF
+refuses_on "$sf" quoted-reader-role 'server/readScope/role' <<'EOF'
+server:
+  readScope: {connection: reader, role: '"Reader"', policy: all}
+EOF
+refuses_on "$sf" quoted-schema 'source' <<'EOF'
+snowflake:
+  source: RAW"; DROP
+EOF
+refuses_on "$sf" chart-owned-delivery 'already set' <<'EOF'
+env:
+  - name: TYPEQL_REFRESH_DELIVERY
+    value: independent
+EOF
+refuses_on "$sf" chart-owned-registry 'already set' <<'EOF'
+env:
+  - name: TYPEQL_REFRESH_BATCHES
+    value: OTHER.BATCHES
+EOF
+refuses_on "$sf" token-in-connection-variable 'already set' <<'EOF'
+server:
+  loaders:
+    - tokenEnv: SNOWFLAKE_PRIVATE_KEY
+      sources: [RAW.USERS]
+      secret: {name: typeql-input-token, key: token}
+EOF
+refuses_on "$sf" extra-owner-volume 'reuse' <<'EOF'
+extraVolumes:
+  - name: owner
+    emptyDir: {}
+EOF
+refuses_on "$sf" extra-owner-claim 'reuse' <<'EOF'
+extraVolumes:
+  - name: other
+    persistentVolumeClaim:
+      claimName: typeql-owner
+EOF
+refuses_on "$sf" mount-over-owner 'overlaps' <<'EOF'
+extraVolumeMounts:
+  - name: other
+    mountPath: /etc/typeql-server/owner
 EOF
 
 if ((failures)); then

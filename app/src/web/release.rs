@@ -11,6 +11,15 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 
+/// Snowflake returns this set from its retained, validated release chain.
+/// Only the current manifest can supply physical addresses to a query.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Releases {
+    manifest: ReadManifest,
+    predecessors: Vec<ReadManifest>,
+}
+
 pub(super) struct Pin {
     manifest: ReadManifest,
     sqlite: Option<rusqlite::Connection>,
@@ -34,18 +43,23 @@ impl App {
             .read_scope
             .clone()
             .ok_or_else(|| ApiError::new(503, "Missing read scope"))?;
-        let pin = if let Some(path) = self.settings.read_sqlite.clone() {
+        let (pin, predecessors) = if let Some(path) = self.settings.read_sqlite.clone() {
             let raw = self.settings.read_raw_sqlite.clone();
-            tokio::task::spawn_blocking(move || sqlite::pin(&path, &scope, raw.as_deref()))
-                .await
-                .map_err(ApiError::internal)??
+            let pin =
+                tokio::task::spawn_blocking(move || sqlite::pin(&path, &scope, raw.as_deref()))
+                    .await
+                    .map_err(ApiError::internal)??;
+            (pin, Vec::new())
         } else {
             let backend = self.backend.clone();
             let database = self.settings.snowflake.database.clone();
             self.sql_tasks
                 .spawn(async move {
                     let value = backend.active_release(&scope, cancel).await?;
-                    let manifest: ReadManifest = serde_json::from_value(value).map_err(|_| {
+                    let Releases {
+                        manifest,
+                        predecessors,
+                    } = serde_json::from_value(value).map_err(|_| {
                         ApiError::new(503, "Invalid release manifest; check SDK compatibility")
                     })?;
                     manifest
@@ -56,10 +70,13 @@ impl App {
                             &database,
                         )
                         .map_err(|error| ApiError::new(503, error))?;
-                    Ok::<_, ApiError>(Pin {
-                        manifest,
-                        sqlite: None,
-                    })
+                    Ok::<_, ApiError>((
+                        Pin {
+                            manifest,
+                            sqlite: None,
+                        },
+                        predecessors,
+                    ))
                 })
                 .await
                 .map_err(ApiError::internal)??
@@ -75,6 +92,7 @@ impl App {
         let request = SavedRequest::CompileRelease {
             request: Box::new(request),
             manifest: Box::new(available),
+            predecessors,
             database: self.settings.snowflake.database.clone(),
         };
         // Include the pin in the queue key as well as bypassing the core

@@ -1,5 +1,7 @@
 # One TypeQL Server installation: a single writer with its SQLite journal.
-# See docs/typeql-server-install.md in the TypeQL SDK.
+# See docs/typeql-server-install.md in the TypeQL SDK. The optional
+# Snowflake profile at the end of this file is only for tests; see
+# docs/typeql-server-snowflake-install.md.
 #
 # No secret belongs here. Loader tokens come from existing Kubernetes Secrets
 # referenced by name and key.
@@ -32,7 +34,8 @@ persistence:
 
 # Existing supplier database, including SCHEMAS and BATCHES. The server
 # writes the registry. Mount all three claims on the same node. For local
-# storage, pre-bind them there or use WaitForFirstConsumer.
+# storage, pre-bind them there or use WaitForFirstConsumer. SQLite only:
+# keep claim empty for the Snowflake test profile.
 raw:
   claim: ""
   file: raw.db
@@ -44,7 +47,8 @@ initialize: false
 
 server:
   project: ""
-  # This server version supports only SQLite.
+  # sqlite by default. snowflake only for tests, and only together with the
+  # snowflake block below; it is not ready for production.
   profile: sqlite
   # Opaque identities of the writer's database scope, never credentials.
   scope:
@@ -59,7 +63,8 @@ server:
     role: ""
     policy: ""
   # Refresh executor inside the container: by default the SQLite executor
-  # that the image packages with the server.
+  # that the image packages with the server. The Snowflake test profile
+  # requires the packaged /opt/typeql/sdk/bin/typeql-refresh-snowflake.
   adapter: /opt/typeql/sdk/bin/typeql-refresh-sqlite
   # 0.0.0.0 for IPv4, :: for dual-stack or IPv6 pods.
   bindAddress: 0.0.0.0
@@ -74,7 +79,8 @@ server:
   #      key: token
   # Data-tests executor inside the container: by default the packaged SQLite
   # executor. The server checks every release candidate with it before
-  # opening, even when scheduled checks are disabled.
+  # opening, even when scheduled checks are disabled. Empty for the
+  # Snowflake test profile, whose configuration has no data_tests.
   dataTests: /opt/typeql/sdk/bin/typeql-data-tests-sqlite
   # Interval in seconds, passed as data_tests_every when positive; needs
   # dataTests. 0 leaves it unset.
@@ -88,6 +94,8 @@ server:
 # only them; no secret belongs here. The server itself adds
 # TYPEQL_REFRESH_SQLITE, TYPEQL_REFRESH_SCOPE, TYPEQL_SERVER_JOURNAL and
 # TYPEQL_SERVER_TICKET. The chart sets TYPEQL_REFRESH_RAW from raw.file.
+# For the Snowflake test profile the chart sets TYPEQL_REFRESH_BATCHES and
+# TYPEQL_REFRESH_DELIVERY itself.
 env: []
 
 service:
@@ -104,3 +112,42 @@ affinity: {}
 # Keep mounts outside the chart-owned paths.
 extraVolumes: []
 extraVolumeMounts: []
+
+# Snowflake profile, only for tests in a dedicated area and never for
+# production. Absent by default. Setting this block requires
+# server.profile: snowflake, server.adapter:
+# /opt/typeql/sdk/bin/typeql-refresh-snowflake, server.dataTests: "" and an
+# empty raw.claim; deploy/helm/tests/snowflake.yaml is a complete example.
+# The journal claim then holds only the models' working files; the
+# authority stays in the database. Names, including both scope roles, are
+# unquoted upper-case Snowflake identifiers. The chart derives
+# SNOWFLAKE_DATABASE, SNOWFLAKE_SCHEMA (the control schema), SNOWFLAKE_ROLE
+# (server.scope.role), TYPEQL_REFRESH_SCOPE and TYPEQL_REFRESH_BATCHES
+# (source.BATCHES), and sets TYPEQL_SERVER_SNOWFLAKE=test,
+# TYPEQL_SERVER_LOADERS=guarded, TYPEQL_REFRESH_WRITERS=serialized and
+# TYPEQL_REFRESH_DELIVERY=coordinated.
+# snowflake:
+#   mode: test
+#   publishQueue: false
+#   database: EXAMPLE
+#   control: CONTROL
+#   source: RAW
+#   # Every slot has its own writer, reader and optional runsSchema
+#   # schemas; all share the database, control and input schemas.
+#   slots:
+#     - writer: DATA_1
+#       reader: READ_1
+#   # Existing claim with owner.json, mounted read-only at
+#   # /etc/typeql-server/owner. On the export claim, name a directory
+#   # outside the exported trees.
+#   owner:
+#     claim: typeql-owner
+#     directory: ""
+#   # Existing Secrets and keys only; the values never belong here.
+#   credentials:
+#     account: {name: typeql-snowflake, key: account}
+#     user: {name: typeql-snowflake, key: user}
+#     warehouse: {name: typeql-snowflake, key: warehouse}
+#     privateKey: {name: typeql-snowflake, key: private-key}
+#     # Only for an encrypted key.
+#     privateKeyPassphrase: {name: typeql-snowflake, key: passphrase}

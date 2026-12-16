@@ -157,7 +157,7 @@ fn live_snowflake_guarded_snapshot() {
         generation: &input.generation,
         batch: &batch,
     };
-    let receipt = publish(&scope, &request, |p, discovery| {
+    let receipt = publish(&scope, &request, |_, p, discovery| {
         assert_eq!(p, &input);
         Ok(plan(&f, &scope, discovery))
     })
@@ -168,7 +168,7 @@ fn live_snowflake_guarded_snapshot() {
     assert!(receipt.published_at > 0);
     let committed = load(&scope, project).unwrap();
     let repeat = || {
-        publish(&scope, &request, |_, _| {
+        publish(&scope, &request, |_, _, _| {
             panic!("retry must use the durable receipt")
         })
     };
@@ -184,7 +184,7 @@ fn live_snowflake_guarded_snapshot() {
         ..request
     };
     assert_eq!(
-        publish(&scope, &changed, |_, _| panic!(
+        publish(&scope, &changed, |_, _, _| panic!(
             "changed retry must not plan"
         )),
         Err(PublishError::Conflict)

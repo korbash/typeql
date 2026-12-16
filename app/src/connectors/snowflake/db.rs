@@ -8,6 +8,19 @@ use crate::web::{
 };
 use std::env;
 
+/// A verified change between two reads of the publication revision.
+/// Only read-only callers can safely restart this observation.
+#[derive(Debug)]
+pub(super) struct RevisionChanged;
+
+impl std::fmt::Display for RevisionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stale: Snowflake publication scope changed, replan")
+    }
+}
+
+impl std::error::Error for RevisionChanged {}
+
 pub(super) type Rows = Vec<Vec<Option<String>>>;
 type Transport = Box<dyn Fn(&str, Option<&[String]>) -> Result<Rows>>;
 
@@ -169,6 +182,10 @@ impl Db {
         Ok(self)
     }
 
+    pub(super) fn runs_schema(&self) -> Option<&str> {
+        self.runs_schema.as_deref()
+    }
+
     pub(super) fn set_runs_schema(&mut self, runs_schema: Option<&str>) -> Result<()> {
         if let Some(schema) = runs_schema {
             self.check_runs_schema(schema)?;
@@ -270,7 +287,7 @@ impl Db {
 
     pub(super) fn verify_revision(&self, rev: u64) -> Result<()> {
         if self.revision()?.0 != rev {
-            return Err("stale: Snowflake publication scope changed, replan".into());
+            return Err(RevisionChanged.into());
         }
         Ok(())
     }

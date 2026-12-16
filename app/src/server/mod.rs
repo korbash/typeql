@@ -7,9 +7,11 @@ mod database;
 pub mod deploy;
 mod http;
 mod journal;
+mod queue;
 #[path = "../../examples/refresh_sqlite/mod.rs"]
 pub mod refresh_sqlite;
 pub mod scheduler;
+pub mod snowflake;
 mod writer;
 pub(crate) use writer::check_generation;
 pub use writer::{check_writer, register_generation};
@@ -27,7 +29,7 @@ pub(crate) static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn start(config: &Config) -> Result<Journal> {
     let journal = Journal::open(config)?;
     if journal
-        .transaction(|tx| Ok(Journal::current(tx)?.or(Journal::pinned(tx)?)))?
+        .read(|tx| Ok(Journal::current(tx)?.or(Journal::pinned(tx)?)))?
         .is_none()
     {
         journal.pin_main(&config.repository.main()?)?;
@@ -39,7 +41,7 @@ pub fn reconcile(config: &Config, journal: &Journal) -> Result<()> {
     let path = journal.path()?;
     let runner = Runner::new(config, Some(&path))?;
     journal.recover(&runner)?;
-    journal.transaction(crate::release::active).map(drop)
+    journal.read(crate::release::active).map(drop)
 }
 
 pub fn check(config: &Config) -> Result<()> {

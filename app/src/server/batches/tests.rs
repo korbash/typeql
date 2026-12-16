@@ -120,11 +120,22 @@ fn http_publication() {
           json_set(layout,'$.NAME',json('{"type":"TEXT","nullable":false}')),'{"id":"id","NAME":"NAME"}' FROM SCHEMAS;
         INSERT INTO LIVE VALUES('Alice',1,5,10),('Bob',2,9,10),('conflict',3,9,10);
     "#).unwrap();
+    // Hold the real publisher inside the journal transaction, before the
+    // raw transaction, until the HTTP client has submitted the next batch.
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex,
+    };
+    let hold = Arc::new(AtomicBool::new(false));
+    let (started, checking) = mpsc::channel();
+    let (resume, released) = mpsc::channel();
     let producer = Publisher {
         config: config.clone(),
         resolve: Box::new({
             let model = model.clone();
             let expected = build.clone();
+            let hold = hold.clone();
+            let released = Mutex::new(released);
             move |config, actual| {
                 if actual != &expected {
                     return Err("different build".into());
@@ -133,6 +144,14 @@ fn http_publication() {
                 let lock = Connection::open(&config.journal).unwrap();
                 lock.busy_timeout(Duration::ZERO).unwrap();
                 assert!(lock.execute_batch("BEGIN IMMEDIATE").is_err());
+                if hold.swap(false, Ordering::SeqCst) {
+                    started.send(()).unwrap();
+                    released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap();
+                }
                 Ok(model.clone())
             }
         }),
@@ -219,10 +238,65 @@ fn http_publication() {
         .unwrap();
     request["batch_id"] = json!(3);
     send(&request, 409);
+    let enqueue = |batch: &Value| {
+        let response = client
+            .post(&endpoint)
+            .bearer_auth("x".repeat(32))
+            .header("Prefer", "respond-async")
+            .json(batch)
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 202);
+        let location = response.headers()["location"].to_str().unwrap().to_string();
+        let body = response.json::<Value>().unwrap();
+        assert_eq!(
+            location,
+            format!(
+                "/api/v1/operations/{}",
+                body["operation_id"].as_str().unwrap()
+            )
+        );
+        location
+    };
+    let poll = |location: &str, wait: u64, expected: u16| {
+        let response = client
+            .get(format!("http://{addr}{location}?wait={wait}"))
+            .bearer_auth("x".repeat(32))
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == 202 {
+            assert_eq!(response.headers()["location"], location);
+        }
+        let body = response.json::<Value>().unwrap();
+        if expected == 202 {
+            assert!(location.ends_with(body["operation_id"].as_str().unwrap()));
+        }
+        body
+    };
     request["batch_id"] = json!(2);
-    send(&request, 200);
+    hold.store(true, Ordering::SeqCst);
+    let second = enqueue(&request);
+    checking.recv_timeout(Duration::from_secs(15)).unwrap();
+    // Readiness and acceptance remain live under the journal reservation.
+    server::reconcile(&config, &journal).unwrap();
+    assert_eq!(enqueue(&request), second);
+    send(&request, 503);
+    assert_eq!(poll(&second, 0, 202)["status"], "checking");
     request["batch_id"] = json!(3);
-    let conflict = send(&request, 422);
+    let third = enqueue(&request);
+    assert_ne!(third, second);
+    assert_eq!(poll(&third, 1, 202)["status"], "queued");
+    let published = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            resume.send(()).unwrap();
+        });
+        poll(&second, 20, 200)
+    });
+    let conflict = poll(&third, 20, 422);
+    assert_eq!(send(&request, 422), conflict);
+    assert_eq!(poll(&second, 0, 200), published);
     assert_eq!(conflict["violations"][0]["id"], 10);
     assert_eq!(conflict["violations"][0]["revision"], 9);
     db.execute_batch(
@@ -236,6 +310,7 @@ fn http_publication() {
     request["breaking"] = json!(true);
     send(&request, 409);
     assert_eq!(send(&first, 200), saved);
+    assert_eq!(poll(&third, 0, 422), conflict);
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM BATCHES", [], |row| row
             .get::<_, usize>(0))
@@ -245,4 +320,35 @@ fn http_publication() {
     server.abort();
     drop(rt);
     model.shutdown();
+}
+
+#[test]
+fn legacy_handover_covers_only_the_accepted_prefix_of_this_input() {
+    let address = Address {
+        database: "raw".into(),
+        table: "USERS".into(),
+    };
+    let raw = Position {
+        address: address.clone(),
+        generation: fingerprint(&address),
+        version: 42,
+    };
+    for (profile, generation) in [
+        (SchemaProfile::Sqlite, "initial"),
+        (SchemaProfile::Snowflake, raw.generation.as_str()),
+    ] {
+        let covers = |positions: &[Position], source, generation: &str, batch| {
+            archived(profile, &address, positions, source, generation, batch)
+        };
+        let prefix = std::slice::from_ref(&raw);
+        assert!(covers(prefix, "raw.USERS", generation, 42));
+        assert!(covers(prefix, "raw.USERS", generation, 40));
+        assert!(!covers(prefix, "raw.USERS", generation, 43));
+        assert!(!covers(prefix, "raw.USERS", "other", 42));
+        assert!(!covers(prefix, "raw.DEALS", generation, 42));
+        assert!(!covers(&[], "raw.USERS", generation, 42));
+        let mut foreign = raw.clone();
+        foreign.generation = "different".into();
+        assert!(!covers(&[foreign], "raw.USERS", generation, 42));
+    }
 }

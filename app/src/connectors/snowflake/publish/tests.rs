@@ -73,7 +73,11 @@ fn proposal() -> RefreshPlan {
     plan
 }
 
-fn bind(input: &Input, discovery: Option<Discovery>) -> std::result::Result<RefreshPlan, String> {
+fn bind(
+    _revision: u64,
+    input: &Input,
+    discovery: Option<Discovery>,
+) -> std::result::Result<RefreshPlan, String> {
     let mut plan = proposal();
     assert_eq!(input.plan_id, plan.plan_id);
     if let Some(state) = discovery {
@@ -101,8 +105,8 @@ fn bind(input: &Input, discovery: Option<Discovery>) -> std::result::Result<Refr
 fn record() -> Confirmation {
     let plan = proposal();
     let input = Input {
+        generation: fingerprint(plan.definition.input.as_ref().unwrap()),
         address: plan.definition.input.unwrap(),
-        generation: "initial".into(),
         bootstrap: true,
         contract: "trusted".into(),
         plan_id: plan.plan_id,
@@ -157,10 +161,12 @@ fn record() -> Confirmation {
 }
 
 fn request(batch: &HistoryBatch) -> Request<'_> {
+    static GENERATION: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| record().input.generation);
     Request {
         project: PROJECT,
         source: SOURCE,
-        generation: "initial",
+        generation: &GENERATION,
         batch,
     }
 }
@@ -169,11 +175,18 @@ fn request(batch: &HistoryBatch) -> Request<'_> {
 struct Fixture {
     revision: Cell<u64>,
     committed: Cell<bool>,
+    move_on_state: Cell<bool>,
+    readbacks: Cell<usize>,
+    corrupt_retry: Cell<bool>,
+    move_readbacks: Cell<usize>,
+    drop_manifest: Cell<bool>,
     stale: Cell<bool>,
     corrupt: Cell<bool>,
+    wrong_receipt_generation: Cell<bool>,
     unguarded: Cell<bool>,
     extra_part: Cell<bool>,
     reject: Cell<bool>,
+    fail_barrier: Cell<bool>,
     writes: RefCell<Vec<String>>,
 }
 
@@ -195,6 +208,7 @@ impl Fixture {
         let state = serde_json::to_string(&state::State {
             journal: "main".into(),
             inputs: [(SOURCE.into(), active)].into(),
+            ..Default::default()
         })
         .unwrap();
         Db::mock(
@@ -205,13 +219,16 @@ impl Fixture {
                     return Ok(vec![row(&[&s.revision.get().to_string(), "20123"])]);
                 }
                 if sql.starts_with("SELECT OWNER_ID") {
+                    if s.move_on_state.replace(false) {
+                        s.revision.set(s.revision.get() + 1);
+                    }
                     return Ok(vec![row(&[&owner, &state])]);
                 }
                 if sql.starts_with("SELECT GENERATION,PROTOCOL FROM _TQ_GUARDS") {
                     return Ok(if s.unguarded.get() {
                         vec![]
                     } else {
-                        vec![row(&["initial", "locked-v1"])]
+                        vec![row(&[&record.input.generation, "locked-v1"])]
                     });
                 }
                 if sql.starts_with("SELECT SOURCE,BATCH_ID") {
@@ -238,7 +255,20 @@ impl Fixture {
                     });
                 }
                 if sql.starts_with("SELECT BODY FROM _TQ_BATCH_LOG") {
-                    return Ok(vec![row(&[&serde_json::to_string(&record)?])]);
+                    s.readbacks.set(s.readbacks.get() + 1);
+                    // An independent writer commits after reading BATCHES,
+                    // while the publisher is checking the original receipt.
+                    if s.readbacks.get() <= s.move_readbacks.get() {
+                        s.revision.set(s.revision.get() + 1);
+                        if s.drop_manifest.get() {
+                            s.committed.set(false);
+                        }
+                    }
+                    let mut body = serde_json::to_value(&record)?;
+                    if s.wrong_receipt_generation.get() {
+                        body["input"]["generation"] = serde_json::json!(fingerprint(&SOURCE));
+                    }
+                    return Ok(vec![row(&[&body.to_string()])]);
                 }
                 if sql.starts_with("DESCRIBE TABLE ") {
                     return Ok(match sql.rsplit('.').next().unwrap().trim_matches('"') {
@@ -310,7 +340,7 @@ impl Fixture {
                 if sql.starts_with("SELECT COALESCE(SUM") {
                     return Ok(vec![row(&[
                         "0",
-                        if s.corrupt.get() {
+                        if s.corrupt.get() || s.corrupt_retry.get() && s.readbacks.get() > 1 {
                             "substitution"
                         } else {
                             EMPTY
@@ -328,6 +358,23 @@ impl Fixture {
                 }
                 if sql.starts_with("EXECUTE IMMEDIATE") {
                     s.writes.borrow_mut().push(sql.into());
+                    if sql.contains("_TQ_PUBLISH_REQUESTS") {
+                        assert!(
+                            sql.find("UPDATE _TQ_LOCK").unwrap()
+                                < sql.find("_TQ_PUBLISH_REQUESTS").unwrap()
+                        );
+                        assert!(!sql.contains("_TQ_PUBLISH_LOCK"));
+                        if sql.contains("former-claim") {
+                            return Err("operation was reassigned".into());
+                        }
+                        if !sql.contains("INSERT INTO _TQ_BATCH_LOG") {
+                            if s.fail_barrier.get() {
+                                return Err("unknown barrier".into());
+                            }
+                            s.revision.set(s.revision.get() + 1);
+                            return Ok(vec![row(&["committed"])]);
+                        }
+                    }
                     if s.stale.get() {
                         s.revision.set(s.revision.get() + 1);
                         return Ok(vec![row(&["stale: Snowflake writer advanced revision"])]);
@@ -356,9 +403,9 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
         part.content_hash.clear();
     }
     let req = request(&batch);
-    assert_eq!(run(&f.db(), &req, bind).unwrap(), original.batch);
+    assert_eq!(run(&mut f.db(), &req, bind).unwrap(), original.batch);
     assert_eq!(
-        run(&f.db(), &req, |_, _| panic!("retry must not replan")).unwrap(),
+        run(&mut f.db(), &req, |_, _, _| panic!("retry must not replan")).unwrap(),
         original.batch
     );
     let writes = f.writes.borrow();
@@ -397,13 +444,108 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
             "{forbidden}"
         );
     }
-    f.corrupt.set(true);
+    f.wrong_receipt_generation.set(true);
     assert_eq!(
-        run(&f.db(), &req, bind)
+        run(&mut f.db(), &req, |_, _, _| panic!("retry must not replan"))
             .unwrap_err()
             .downcast_ref::<PublishError>(),
         Some(&PublishError::Conflict)
     );
+    f.wrong_receipt_generation.set(false);
+    f.corrupt.set(true);
+    assert_eq!(
+        run(&mut f.db(), &req, bind)
+            .unwrap_err()
+            .downcast_ref::<PublishError>(),
+        Some(&PublishError::Conflict)
+    );
+}
+
+#[test]
+fn an_immediate_replay_rechecks_only_the_original_receipt_after_a_refresh() {
+    let f = Rc::new(Fixture::default());
+    let saved = record();
+    let req = request(&saved.batch);
+    assert_eq!(run(&mut f.db(), &req, bind).unwrap(), saved.batch);
+    assert_eq!(f.readbacks.get(), 1);
+    // The successful publication wakes the scheduler. Grant, completion
+    // and the observation can advance REV during this immediate replay.
+    f.move_on_state.set(true);
+    f.move_readbacks.set(3);
+    let result = run(&mut f.db(), &req, |_, _, _| panic!("replay must not plan"));
+    assert_eq!(result.unwrap(), saved.batch);
+    assert_eq!(f.readbacks.get(), 4);
+    assert_eq!(f.writes.borrow().len(), 1);
+}
+
+#[test]
+fn losing_a_manifest_or_a_stable_read_never_turns_replay_into_a_new_publication() {
+    for drop_manifest in [false, true] {
+        let f = Rc::new(Fixture::default());
+        f.committed.set(true);
+        f.move_readbacks.set(usize::MAX);
+        f.drop_manifest.set(drop_manifest);
+        let batch = record().batch;
+        assert!(run(&mut f.db(), &request(&batch), |_, _, _| panic!(
+            "replay must not plan"
+        ))
+        .is_err());
+        assert_eq!(
+            f.readbacks.get(),
+            if drop_manifest { 1 } else { READ_ATTEMPTS }
+        );
+        assert!(f.writes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn replay_measures_again_instead_of_trusting_the_result_from_a_stale_revision() {
+    let f = Rc::new(Fixture::default());
+    f.committed.set(true);
+    f.move_readbacks.set(1);
+    f.corrupt_retry.set(true);
+    let batch = record().batch;
+    let err = run(&mut f.db(), &request(&batch), |_, _, _| {
+        panic!("replay must not plan")
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<PublishError>(),
+        Some(&PublishError::Conflict)
+    );
+    assert_eq!(f.readbacks.get(), 2);
+    assert!(f.writes.borrow().is_empty());
+}
+
+#[test]
+fn a_racing_initial_read_and_then_a_lost_cas_never_send_the_new_batch_twice() {
+    let f = Rc::new(Fixture::default());
+    f.move_on_state.set(true);
+    f.stale.set(true);
+    let batch = record().batch;
+    assert!(run(&mut f.db(), &request(&batch), bind).is_err());
+    assert_eq!(f.revision.get(), 2);
+    assert!(!f.committed.get());
+    assert_eq!(f.readbacks.get(), 0);
+    assert_eq!(f.writes.borrow().len(), 1);
+}
+
+#[test]
+fn no_implicit_retry_after_our_own_unknown_commit() {
+    let f = Rc::new(Fixture::default());
+    let saved = record();
+    let req = request(&saved.batch);
+    f.move_readbacks.set(1);
+    assert!(run(&mut f.db(), &req, bind).is_err());
+    assert_eq!(f.readbacks.get(), 1);
+    assert_eq!(
+        run(&mut f.db(), &req, |_, _, _| panic!(
+            "explicit replay must not plan"
+        ))
+        .unwrap(),
+        saved.batch
+    );
+    assert_eq!(f.writes.borrow().len(), 1);
 }
 
 #[test]
@@ -415,7 +557,7 @@ fn validation_applies_the_unconsumed_prefix_to_scratch_before_the_draft() {
     next.batch_id = 2;
     next.kind = BatchKind::Delta;
     next.parts.truncate(1);
-    let error = run(&f.db(), &request(&next), bind).unwrap_err();
+    let error = run(&mut f.db(), &request(&next), bind).unwrap_err();
     assert_eq!(
         error.downcast_ref::<PublishError>(),
         Some(&PublishError::Rejected)
@@ -440,7 +582,7 @@ fn an_undeclared_physical_part_rejects_a_draft_and_conflicts_on_replay() {
         (true, PublishError::Conflict),
     ] {
         f.committed.set(published);
-        let error = run(&f.db(), &request(&b), bind).unwrap_err();
+        let error = run(&mut f.db(), &request(&b), bind).unwrap_err();
         assert_eq!(error.downcast_ref::<PublishError>(), Some(&expected));
     }
     assert!(f.writes.borrow().is_empty());
@@ -451,12 +593,12 @@ fn a_racing_writer_check_failure_or_unknown_post_commit_state_never_gives_succes
     let req = record();
     let f = Rc::new(Fixture::default());
     f.stale.set(true);
-    assert!(run(&f.db(), &request(&req.batch), bind).is_err());
+    assert!(run(&mut f.db(), &request(&req.batch), bind).is_err());
     assert!(!f.committed.get());
     f.stale.set(false);
     f.reject.set(true);
     assert_eq!(
-        run(&f.db(), &request(&req.batch), bind)
+        run(&mut f.db(), &request(&req.batch), bind)
             .unwrap_err()
             .downcast_ref::<PublishError>(),
         Some(&PublishError::Rejected)
@@ -470,28 +612,28 @@ fn protocols_guard_snapshot_counts_and_bound_model_are_mandatory() {
     let mut b = record().batch;
     let mut db = f.db();
     db.serialized = false;
-    assert!(run(&db, &request(&b), bind).is_err());
+    assert!(run(&mut db, &request(&b), bind).is_err());
     db.serialized = true;
     db.coordinated = false;
-    assert!(run(&db, &request(&b), bind).is_err());
+    assert!(run(&mut db, &request(&b), bind).is_err());
     f.unguarded.set(true);
-    assert!(run(&f.db(), &request(&b), bind).is_err());
+    assert!(run(&mut f.db(), &request(&b), bind).is_err());
     f.unguarded.set(false);
-    assert!(run(&f.db(), &request(&b), |i, d| {
-        let mut plan = bind(i, d)?;
+    assert!(run(&mut f.db(), &request(&b), |r, i, d| {
+        let mut plan = bind(r, i, d)?;
         plan.compiler = "changed".into();
         plan.seal();
         Ok(plan)
     })
     .is_err());
     b.kind = BatchKind::Delta;
-    assert!(run(&f.db(), &request(&b), bind).is_err());
+    assert!(run(&mut f.db(), &request(&b), bind).is_err());
     b.kind = BatchKind::Snapshot;
     b.batch_id = 2;
-    assert!(run(&f.db(), &request(&b), bind).is_err());
+    assert!(run(&mut f.db(), &request(&b), bind).is_err());
     b.batch_id = 1;
     b.parts[0].rows = 1;
-    assert!(run(&f.db(), &request(&b), bind).is_err());
+    assert!(run(&mut f.db(), &request(&b), bind).is_err());
     assert!(f.writes.borrow().is_empty());
 }
 
@@ -557,3 +699,69 @@ fn live_snowflake_server_writer_race() {
 }
 
 mod live;
+
+#[test]
+fn the_planner_uses_the_same_writer_revision_for_both_calls() {
+    let f = Rc::new(Fixture::default());
+    f.revision.set(107);
+    let b = record().batch;
+    let mut calls = Vec::new();
+    run(&mut f.db(), &request(&b), |revision, input, cut| {
+        calls.push((revision, cut.is_some()));
+        bind(revision, input, cut)
+    })
+    .unwrap();
+    assert_eq!(calls, [(107, false), (107, true)]);
+    assert!(f.writes.borrow()[0].contains("WHERE REV=107"));
+}
+
+#[test]
+fn a_reassigned_queue_attempt_is_fenced_before_refusal_and_before_data_dml() {
+    let f = Rc::new(Fixture::default());
+    let id = "c".repeat(32);
+    let b = record().batch;
+    let req = request(&b);
+    // A restart cannot report a refusal on an unconfirmed barrier.
+    f.fail_barrier.set(true);
+    assert!(run_claimed(
+        &mut f.db(),
+        &req,
+        |_, _, _| panic!("planned before barrier"),
+        &id,
+        "current",
+        true
+    )
+    .is_err());
+    assert_eq!(f.revision.get(), 0);
+    f.fail_barrier.set(false);
+    f.reject.set(true);
+    let rejected = run_claimed(&mut f.db(), &req, bind, &id, "current", true).unwrap_err();
+    assert_eq!(
+        rejected.downcast_ref::<PublishError>(),
+        Some(&PublishError::Rejected)
+    );
+    assert_eq!(f.revision.get(), 1);
+    // A resumed old worker sees a corrected draft. Its operation proof
+    // must still fail inside the actual data transaction.
+    f.reject.set(false);
+    assert!(run_claimed(&mut f.db(), &req, bind, &id, "former-claim", false).is_err());
+    assert!(!f.committed.get());
+    let new_id = "d".repeat(32);
+    let receipt = run_claimed(&mut f.db(), &req, bind, &new_id, "corrected", false).unwrap();
+    assert!(f.committed.get());
+    let writes = f.writes.borrow().len();
+    // An ambiguous result on that same worker also requires the barrier
+    // and immutable replay, with no second publication.
+    let replay = run_claimed(
+        &mut f.db(),
+        &req,
+        |_, _, _| panic!("replay replanned"),
+        &new_id,
+        "retry",
+        true,
+    )
+    .unwrap();
+    assert_eq!(receipt, replay);
+    assert_eq!(f.writes.borrow().len(), writes + 1);
+    assert!(!f.writes.borrow().last().unwrap().contains("_TQ_BATCH_LOG"));
+}

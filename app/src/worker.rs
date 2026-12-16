@@ -656,8 +656,18 @@ impl Worker {
                 let (build, bindings) = host.published()?.read_bindings(profile)?;
                 Ok(SavedReply::ReadBindings { build, bindings })
             }
-            SavedRequest::CompileRelease { request, manifest, database } => {
-                let projection = host.published()?.compile_release(*request, &manifest, &database)?;
+            SavedRequest::CompileRelease {
+                request,
+                manifest,
+                predecessors,
+                database,
+            } => {
+                let projection = host.published()?.compile_release(
+                    *request,
+                    &manifest,
+                    &predecessors,
+                    &database,
+                )?;
                 Ok(SavedReply::Explorer(crate::saved::wire(projection)?))
             }
             SavedRequest::RefreshRelease {
