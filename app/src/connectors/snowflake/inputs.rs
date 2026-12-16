@@ -14,6 +14,15 @@ fn key(db: &Db, a: &Address) -> String {
 }
 
 pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discovery> {
+    discover_with_draft(db, plan, time, None)
+}
+
+pub(super) fn discover_with_draft(
+    db: &Db,
+    plan: &RefreshPlan,
+    time: u64,
+    mut draft: Option<Vec<HistoryBatch>>,
+) -> Result<Discovery> {
     let d = &plan.definition;
     let bound = plan.request.discovery.as_ref();
     let archive = Archive::read(db, &d.address, Some(&d.target))?;
@@ -64,7 +73,8 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
                 .transpose()?
                 .unwrap_or_default();
             let prior = archive.as_ref().map(|ar| &ar.head.plan);
-            let (raw, history, through) = registry::discover(db, plan, prior, time, &accepted)?;
+            let (raw, history, through) =
+                registry::discover(db, plan, prior, time, &accepted, draft.take())?;
             discovery.intervals.push(raw);
             discovery.history = Some(history);
             discovery.available_through = through;

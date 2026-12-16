@@ -124,21 +124,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
 
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
-    pub(super) fn render(
-        &self,
-        rev: u64,
-        plan_id: &str,
-        jobs: usize,
-        commit: Option<Commit<'_>>,
-    ) -> Result<String, &'static str> {
-        if self.jobs != jobs {
-            return Err("refresh: incomplete job accounting");
-        }
-        let totals = self
-            .totals
-            .as_ref()
-            .ok_or("refresh: missing write counters")?;
-        let n = jobs + totals.len();
+    fn begin(&self, rev: u64, n: usize) -> Result<String, &'static str> {
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -173,8 +159,46 @@ IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN
     RETURN 'stale: Snowflake writer advanced revision';
 END IF;
 SELECT COUNT(*)=1 AND MAX(REV)={rev}+1 INTO :tq_ok FROM _TQ_LOCK;
-IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;
-SELECT COUNT(*)=0 INTO :tq_ok FROM _TQ_RUNS WHERE PLAN_ID={};
+IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
+        )
+        .unwrap();
+        Ok(sql)
+    }
+
+    pub(super) fn affected(&mut self, n: usize) {
+        self.dml(format!(
+            "IF (COALESCE(SQLROWCOUNT, 0) <> {n}) THEN RAISE tq_rejected; END IF"
+        ));
+    }
+
+    /// State changes and batch publication share the refresh writer's CAS.
+    /// Neither operation may mint a refresh receipt or an entry in _TQ_RUNS.
+    pub(super) fn server_transaction(&self, rev: u64) -> Result<String, &'static str> {
+        let mut sql = self.begin(rev, self.jobs)?;
+        sql.push_str(&self.body);
+        sql.push_str("COMMIT;\nRETURN 'committed';\n");
+        Ok(Self::finish(sql))
+    }
+
+    pub(super) fn render(
+        &self,
+        rev: u64,
+        plan_id: &str,
+        jobs: usize,
+        commit: Option<Commit<'_>>,
+    ) -> Result<String, &'static str> {
+        if self.jobs != jobs {
+            return Err("refresh: incomplete job accounting");
+        }
+        let totals = self
+            .totals
+            .as_ref()
+            .ok_or("refresh: missing write counters")?;
+        let n = jobs + totals.len();
+        let mut sql = self.begin(rev, n)?;
+        writeln!(
+            sql,
+            "SELECT COUNT(*)=0 INTO :tq_ok FROM _TQ_RUNS WHERE PLAN_ID={};
 IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
             lit(plan_id)
         )
@@ -212,10 +236,14 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
             )
             .unwrap();
         }
+        Ok(Self::finish(sql))
+    }
+
+    fn finish(mut sql: String) -> String {
         sql.push_str("EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE;\nEND;");
         // Quote the whole anonymous block. A dollar-quoted delimiter could
         // appear in generated literals or metadata such as an archived plan.
-        Ok(format!("EXECUTE IMMEDIATE {}", lit(&sql)))
+        format!("EXECUTE IMMEDIATE {}", lit(&sql))
     }
 }
 

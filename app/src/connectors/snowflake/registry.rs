@@ -5,6 +5,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod digest;
+pub(super) mod draft;
 mod formats;
 pub use digest::fixture_hash_sql;
 pub(super) use digest::{digest_sql, table_fingerprint};
@@ -122,10 +123,20 @@ fn read_batches(
         return Err("registry: missing or non-contiguous raw input history".into());
     }
     let through = pinned.unwrap_or_else(|| seen.min(after.saturating_add(db.max_batches)));
+    let rows = manifest_rows(
+        db,
+        source,
+        &format!("{predicate} AND BATCH_ID <= {through}"),
+    )?;
+    Ok((manifests(&rows, through)?, (through < seen).then_some(seen)))
+}
+
+fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
+    let registry = table(&db.registry);
     let rows = db.query(&format!(
         "SELECT SOURCE,BATCH_ID,VERSION,SCHEMA_VERSION,KIND,LOWER(TO_VARCHAR(BREAKING)),
                 TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),PARTS,\"ROWS\",CONTENT_HASH
-         FROM {registry} WHERE {predicate} AND BATCH_ID <= {through}
+         FROM {registry} WHERE {predicate}
          ORDER BY BATCH_ID,VERSION"
     ))?;
     if rows
@@ -134,7 +145,7 @@ fn read_batches(
     {
         return Err("registry: ambiguous source name".into());
     }
-    Ok((manifests(&rows, through)?, (through < seen).then_some(seen)))
+    Ok(rows)
 }
 
 pub(super) fn discover(
@@ -143,6 +154,7 @@ pub(super) fn discover(
     prior: Option<&RefreshPlan>,
     time: u64,
     accepted: &BTreeMap<u64, Batch>,
+    draft: Option<Vec<HistoryBatch>>,
 ) -> Result<(Interval, HistoryRegistry, Option<u64>)> {
     let input = plan
         .definition
@@ -172,7 +184,17 @@ pub(super) fn discover(
         .filter(|i| !i.batches.is_empty())
         .map(|i| i.to.version);
     let schemas = formats::check_registries(db)?;
-    let (batches, available) = read_batches(db, &source, after, pinned)?;
+    let (batches, available) = if let Some(prefix) = draft {
+        if bound.is_some()
+            || prefix.len() as u64 <= after
+            || prefix.len() as u64 - after > db.max_batches
+        {
+            return Err("registry: catch up the accepted history before publishing".into());
+        }
+        (prefix, None)
+    } else {
+        read_batches(db, &source, after, pinned)?
+    };
     let last = batches.last().ok_or("registry: missing initial snapshot")?;
     let through = last.batch_id;
     // The publication timestamp alone proves no end-to-end freshness.
@@ -181,7 +203,14 @@ pub(super) fn discover(
             .filter(|seconds| *seconds != 0 || last.published_at_nanos == 0)
             .and_then(|seconds| seconds.checked_add(supplier))
     });
-    let formats = formats::load(db, plan, &schemas, &source, input, &batches)?;
+    let formats = formats::load(
+        db,
+        Some(&plan.definition.address),
+        &schemas,
+        &source,
+        input,
+        &batches,
+    )?;
     let mut registry = HistoryRegistry {
         formats,
         batches,

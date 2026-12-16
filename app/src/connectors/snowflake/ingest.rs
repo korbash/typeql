@@ -64,13 +64,14 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     }
     for batch in &registry.batches {
         prepare(p, d, contract, registry, batch, generation)?;
+        record(p, d, batch, generation);
     }
 
     for job in &plan.jobs {
         match job.role {
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
-                append(p, d, publication, id, &job.sql, &columns)?;
+                append(p, d, Some(publication), id, &job.sql, &columns)?;
             }
             _ => return Err("unexpected job in a history plan".into()),
         }
@@ -140,6 +141,11 @@ fn prepare(
         ));
     }
 
+    Ok(())
+}
+
+fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &str) {
+    let id = batch.batch_id;
     let manifest = batches(d);
     let kind = match batch.kind {
         BatchKind::Snapshot => "snapshot",
@@ -157,6 +163,48 @@ fn prepare(
         SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, '{kind}'",
         batch.breaking
     ));
+}
+
+/// Run the planner's checks against a private copy of the complete history.
+/// Each pending patch feeds the next check, including the draft. No writes
+/// to the target, its journal or its accepted-batches companion are allowed.
+pub(super) fn check_draft(p: &mut Program, plan: &RefreshPlan) -> Result<()> {
+    let d = &plan.definition;
+    let state = plan
+        .request
+        .discovery
+        .as_ref()
+        .ok_or("missing draft discovery")?;
+    let history = d.history.as_ref().ok_or("not a history")?;
+    let registry = state.history.as_ref().ok_or("missing draft registry")?;
+    let [input] = state.intervals.as_slice() else {
+        return Err("expected one raw interval".into());
+    };
+    if plan.action != Action::Ingest || !plan.migration.copies.is_empty() || plan.jobs.is_empty() {
+        return Err("draft requires an executable history plan without migration".into());
+    }
+    let old = quote(&Stage::Old.name());
+    let columns = d
+        .slots
+        .iter()
+        .map(|s| quote(&s.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let target = table(&d.address);
+    p.ddl(format!(
+        "CREATE TEMPORARY TABLE {old} AS SELECT {columns} FROM {target} WHERE FALSE"
+    ));
+    p.dml(format!("INSERT INTO {old} SELECT {columns} FROM {target}"));
+    for batch in &registry.batches {
+        prepare(p, d, history, registry, batch, &input.to.generation)?;
+    }
+    for job in &plan.jobs {
+        match job.role {
+            JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
+            JobRole::Patch { batch: Some(id) } => append(p, d, None, id, &job.sql, &columns)?,
+            _ => return Err("unexpected draft job".into()),
+        }
+    }
     Ok(())
 }
 
@@ -223,7 +271,7 @@ fn projection(
 fn append(
     p: &mut Program,
     d: &Definition,
-    publication: &Position,
+    publication: Option<&Position>,
     id: u64,
     sql: &str,
     columns: &str,
@@ -260,8 +308,15 @@ fn append(
         "(SELECT COUNT(*) = 0 FROM {patch} WHERE NOT COALESCE(VALID, FALSE))"
     ));
     let source = format!("(SELECT {} FROM {patch})", fields.join(", "));
-    p.dml(derived::insert_log(d, publication, &source));
-    p.dml(format!("INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, CURRENT_TIMESTAMP() FROM {source}", table(&d.address)));
+    if let Some(publication) = publication {
+        p.dml(derived::insert_log(d, publication, &source));
+        p.dml(format!("INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, CURRENT_TIMESTAMP() FROM {source}", table(&d.address)));
+    } else {
+        p.dml(format!(
+            "INSERT INTO {} ({columns}) SELECT {columns} FROM {source}",
+            quote(&Stage::Old.name())
+        ));
+    }
     Ok(())
 }
 

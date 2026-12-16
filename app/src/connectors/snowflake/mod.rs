@@ -6,6 +6,7 @@ mod execute;
 mod ingest;
 mod inputs;
 mod program;
+pub mod publish;
 pub mod registry;
 
 pub use db::query;
@@ -54,7 +55,16 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                 .iter()
                 .any(|part| part.is_empty() || part.contains('\0') || part.chars().count() > 255)
             || parts[2].starts_with("_tq_")
-            || matches!(parts[2], "_TQ_LOCK" | "_TQ_APPROVALS" | "_TQ_RUNS")
+            || matches!(
+                parts[2],
+                "_TQ_LOCK"
+                    | "_TQ_APPROVALS"
+                    | "_TQ_RUNS"
+                    | "_TQ_SERVER"
+                    | "_TQ_BATCH_LOG"
+                    | "_TQ_GUARDS"
+                    | "_TQ_OFFERS"
+            )
         {
             return Err("refresh: invalid or reserved Snowflake address".into());
         }

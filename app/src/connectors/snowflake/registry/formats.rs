@@ -151,7 +151,7 @@ pub(super) fn check_registries(db: &Db) -> Result<Address> {
 
 pub(super) fn load(
     db: &Db,
-    plan: &RefreshPlan,
+    target: Option<&Address>,
     schemas: &Address,
     source: &str,
     input: &Address,
@@ -210,9 +210,10 @@ pub(super) fn load(
             table: name.into(),
         };
         let profile = SchemaProfile::Snowflake;
-        if profile.resolved_key(&address, &db.database)
-            == profile.resolved_key(&plan.definition.address, &db.database)
-        {
+        if target.is_some_and(|target| {
+            profile.resolved_key(&address, &db.database)
+                == profile.resolved_key(target, &db.database)
+        }) {
             return Err("Snowflake input table aliases the refresh target".into());
         }
         let layout = parse_layout(required(&row, 3)?)?;
