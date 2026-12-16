@@ -30,8 +30,12 @@ fn test_database(value: &str) -> Result<&str> {
 }
 
 pub(super) fn run(source: &Path, args: &[String]) -> Result<()> {
-    let [path] = args else {
-        return Err("usage: snowflake-refresh /path/to/packaged/sdk".into());
+    let (path, tail) = match args {
+        [path] => (path, false),
+        [path, flag] if flag == "--migration-tail" => (path, true),
+        _ => {
+            return Err("usage: snowflake-refresh /path/to/packaged/sdk [--migration-tail]".into())
+        }
     };
     let database = env::var(TEST_DB).unwrap_or_default();
     let database = test_database(&database)?;
@@ -93,6 +97,9 @@ pub(super) fn run(source: &Path, args: &[String]) -> Result<()> {
             command.env(key, value);
         }
     }
+    if tail {
+        command.env("TYPEQL_R9_MIGRATION_TAIL", "1");
+    }
     let mut child = command
         .arg(&package)
         .current_dir(directory)
@@ -106,6 +113,11 @@ pub(super) fn run(source: &Path, args: &[String]) -> Result<()> {
     // Keep driver messages, raw data, SQL and credentials out of the report.
     let mut ids = 0;
     let mut passed = false;
+    let success_marker = if tail {
+        "PASS migration_tail"
+    } else {
+        "PASS complete"
+    };
     let stream = BufReader::new(child.stderr.take().unwrap());
     let logged = (|| -> Result<()> {
         for line in stream.lines() {
@@ -114,7 +126,7 @@ pub(super) fn run(source: &Path, args: &[String]) -> Result<()> {
                 if event.starts_with("query_id=") {
                     ids += 1;
                 } else {
-                    passed |= event == "PASS complete";
+                    passed |= event == success_marker;
                     println!("{event}");
                 }
                 writeln!(journal, "{event}")?;
@@ -128,7 +140,11 @@ pub(super) fn run(source: &Path, args: &[String]) -> Result<()> {
         writeln!(journal, "result=FAIL")?;
         return Err("Snowflake refresh acceptance incomplete, see the last journal step".into());
     }
-    writeln!(journal, "result=PASS queries={ids}")?;
+    if tail {
+        writeln!(journal, "result=PASS_MIGRATION_TAIL queries={ids}")?;
+    } else {
+        writeln!(journal, "result=PASS queries={ids}")?;
+    }
     Ok(())
 }
 
@@ -136,6 +152,11 @@ fn report_event(line: &str) -> Option<&str> {
     if let Some(id) = line.strip_prefix("typeql-refresh-snowflake: query_id=") {
         return (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
             .then(|| line.strip_prefix("typeql-refresh-snowflake: ").unwrap());
+    }
+    if let Some(waiting) = line.strip_prefix("R9 WAITING query_id=") {
+        return (waiting.len() == 36
+            && waiting.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .then(|| &line[3..]);
     }
     let event = line.strip_prefix("R9 ")?;
     let (kind, name) = event.split_once(' ')?;
@@ -160,6 +181,11 @@ mod tests {
     fn log_rejects_raw_diagnostics() {
         let line = "typeql-refresh-snowflake: query_id=12345678-9abc-def0-1234-56789abcdef0";
         assert!(report_event(line).is_some());
+        assert_eq!(
+            report_event("R9 WAITING query_id=12345678-9abc-def0-1234-56789abcdef0"),
+            Some("WAITING query_id=12345678-9abc-def0-1234-56789abcdef0")
+        );
+        assert_eq!(report_event("R9 WAITING query_id=invalid"), None);
         assert_eq!(report_event("R9 PASS release"), Some("PASS release"));
         for rejected in [
             format!("{line} raw data"),

@@ -9,7 +9,7 @@ use crate::web::{
 use std::env;
 
 pub(super) type Rows = Vec<Vec<Option<String>>>;
-type Transport = Box<dyn Fn(&str) -> Result<Rows>>;
+type Transport = Box<dyn Fn(&str, Option<&[String]>) -> Result<Rows>>;
 
 fn variable(key: &str) -> Result<String> {
     env::var(key)
@@ -67,9 +67,9 @@ fn transport(config: SnowflakeConfig) -> Result<Transport> {
         .build()?;
     let client = Snowflake::new(config, &limits)
         .map_err(|_| "refresh: cannot initialize Snowflake SQL API")?;
-    Ok(Box::new(move |sql| {
+    Ok(Box::new(move |sql, counters| {
         runtime
-            .block_on(client.refresh_statement(sql))
+            .block_on(client.refresh_statement(sql, counters))
             .map_err(|_| "refresh: Snowflake SQL API statement failed".into())
     }))
 }
@@ -77,7 +77,7 @@ fn transport(config: SnowflakeConfig) -> Result<Transport> {
 /// For the opt-in SDK acceptance fixture. Never reachable from the adapter
 /// request enum or Explorer. The harness prepares and inspects its own schema.
 pub fn query(sql: &str) -> std::result::Result<Vec<Vec<Option<String>>>, String> {
-    let run = || -> Result<Rows> { transport(config()?)?(sql) };
+    let run = || -> Result<Rows> { transport(config()?)?(sql, None) };
     run().map_err(|e| e.to_string())
 }
 
@@ -85,6 +85,9 @@ pub(super) struct Db {
     pub(super) scope: AccessScope,
     pub(super) database: String,
     pub(super) schema: String,
+    // Chosen by trusted server state, never by the adapter wire request.
+    // All other service tables stay in the connection's control schema.
+    runs_schema: Option<String>,
     pub(super) coordinated: bool,
     pub(super) registry: Address,
     pub(super) max_batches: u64,
@@ -95,11 +98,12 @@ pub(super) struct Db {
 
 impl Db {
     #[cfg(test)]
-    pub(super) fn mock(scope: AccessScope, run: Transport) -> Self {
+    pub(super) fn mock(scope: AccessScope, run: Box<dyn Fn(&str) -> Result<Rows>>) -> Self {
         Self {
             scope,
             database: "DB".into(),
             schema: "CONTROL".into(),
+            runs_schema: None,
             coordinated: true,
             serialized: true,
             registry: Address {
@@ -108,7 +112,7 @@ impl Db {
             },
             max_batches: 256,
             source_lag: None,
-            run,
+            run: Box::new(move |sql, _| run(sql)),
         }
     }
 
@@ -138,6 +142,7 @@ impl Db {
             scope,
             database: config.database.clone(),
             schema: config.schema.clone(),
+            runs_schema: None,
             coordinated: optional("TYPEQL_REFRESH_DELIVERY")?.as_deref() == Some("coordinated"),
             serialized: optional("TYPEQL_REFRESH_WRITERS")?.as_deref() == Some("serialized"),
             registry,
@@ -152,11 +157,75 @@ impl Db {
         Ok(db)
     }
 
-    pub(super) fn query(&self, sql: &str) -> Result<Rows> {
-        (self.run)(sql)
+    pub(super) fn open_for_generation(
+        scope: &AccessScope,
+        runs_schema: Option<&str>,
+    ) -> Result<Self> {
+        Self::open(scope)?.with_runs_schema(runs_schema)
     }
 
-    fn context(&self) -> Result<()> {
+    pub(super) fn with_runs_schema(mut self, runs_schema: Option<&str>) -> Result<Self> {
+        self.set_runs_schema(runs_schema)?;
+        Ok(self)
+    }
+
+    pub(super) fn set_runs_schema(&mut self, runs_schema: Option<&str>) -> Result<()> {
+        if let Some(schema) = runs_schema {
+            self.check_runs_schema(schema)?;
+        }
+        self.runs_schema = runs_schema.map(str::to_owned);
+        Ok(())
+    }
+
+    fn check_runs_schema(&self, schema: &str) -> Result<()> {
+        if schema.is_empty()
+            || schema.trim() != schema
+            || schema.contains('.')
+            || schema.chars().any(char::is_control)
+            || schema.chars().count() > 255
+            || schema == self.schema
+        {
+            return Err("refresh: expected a separate Snowflake archive schema".into());
+        }
+        Ok(())
+    }
+
+    /// Keep the default spelling for existing standalone installations.
+    /// A generation can never select another database or another table.
+    pub(super) fn runs_table(&self) -> Result<String> {
+        let Some(schema) = &self.runs_schema else {
+            return Ok("_TQ_RUNS".into());
+        };
+        self.check_runs_schema(schema)?;
+        Ok(format!(
+            "{}.{}.{}",
+            quote(&self.database),
+            quote(schema),
+            quote("_TQ_RUNS")
+        ))
+    }
+
+    /// Preserve released pins and sealed plans in the original control schema.
+    pub(super) fn archive_pin(&self, pin: String) -> String {
+        match &self.runs_schema {
+            None => pin,
+            Some(schema) => fingerprint(&("Snowflake run archive", &self.database, schema, pin)),
+        }
+    }
+
+    pub(super) fn release_pin(&self, contents: &[String]) -> String {
+        self.archive_pin(fingerprint(&(&self.database, &self.schema, contents)))
+    }
+
+    pub(super) fn query(&self, sql: &str) -> Result<Rows> {
+        (self.run)(sql, None)
+    }
+
+    pub(super) fn summary(&self, sql: &str, counters: &[String]) -> Result<Rows> {
+        (self.run)(sql, Some(counters))
+    }
+
+    pub(super) fn context(&self) -> Result<()> {
         let actual = self.query("SELECT CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE()")?;
         if actual
             != [vec![

@@ -52,7 +52,7 @@ pub(in super::super) fn digest_sql(relation: &str, layout: &Layout) -> Result<St
     digest(relation, layout, false)
 }
 
-fn digest(relation: &str, layout: &Layout, by_batch: bool) -> Result<String> {
+pub(super) fn digest(relation: &str, layout: &Layout, by_batch: bool) -> Result<String> {
     let (key, column, partition, group) = if by_batch {
         (
             r#""_batch_id" AS b, "#,

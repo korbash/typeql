@@ -92,10 +92,11 @@ fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
     let mut p = Program::default();
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
-    let at_target = format!("FROM _TQ_RUNS WHERE TARGET={target} OR ADDRESS={address}");
+    let runs = db.runs_table()?;
+    let at_target = format!("FROM {runs} WHERE TARGET={target} OR ADDRESS={address}");
     p.require(match &bound.previous {
         Some(head) => format!(
-            "SELECT COUNT(*)=1 AND MAX(PLAN_ID)={} FROM _TQ_RUNS
+            "SELECT COUNT(*)=1 AND MAX(PLAN_ID)={} FROM {runs}
              WHERE REV=(SELECT MAX(REV) {at_target})",
             lit(&head.plan_id)
         ),
@@ -124,7 +125,7 @@ fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
     }
     let state = inputs::state_hash(db, plan)?;
     db.verify_revision(rev)?;
-    let trial = p.render(rev, &plan.plan_id, plan.jobs.len(), None)?;
+    let trial = p.render_for_runs(&runs, rev, &plan.plan_id, plan.jobs.len(), None)?;
     let response = db.query(&trial)?;
     check_failure(&response)?;
     let invalid = "refresh: invalid Snowflake accounting response";
@@ -142,7 +143,7 @@ fn prepare(db: &Db, plan: &RefreshPlan) -> Result<String> {
     // text. Only the timestamps must be computed inside the final transaction.
     let payload = receipt_expression(&receipt, started)?;
     let archive = format!(
-        "INSERT INTO _TQ_RUNS
+        "INSERT INTO {runs}
 (REV,TARGET,ADDRESS,GENERATION,VERSION,PLAN_ID,PLAN,RECEIPT,WRITTEN,STATE_HASH)
 SELECT REV,{target},{address},{},{},{},{},{payload},{},({state}) FROM _TQ_LOCK
 WHERE :tq_ms >= {started}",
@@ -157,7 +158,7 @@ WHERE :tq_ms >= {started}",
         archive: &archive,
         deadline: deadline(plan, bound)?,
     };
-    Ok(p.render(rev, &plan.plan_id, plan.jobs.len(), Some(commit))?)
+    Ok(p.render_for_runs(&runs, rev, &plan.plan_id, plan.jobs.len(), Some(commit))?)
 }
 
 fn deadline(plan: &RefreshPlan, bound: &Discovery) -> Result<Option<u64>> {

@@ -1,5 +1,6 @@
 //! Snowflake refresh runs on the consumer side of the process boundary.
 //! The planner owns the SQL jobs, schema decisions and receipt rules.
+pub(crate) mod data_tests;
 mod db;
 mod derived;
 mod execute;
@@ -15,6 +16,10 @@ use program::{lit, quote, Program};
 use typeql_protocol::refresh::*;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// An exact lookup returned no row. Releasing a pending write still needs
+/// the same absence check under the shared writer lock.
+pub(crate) const NO_COMMITTED_RUN: &str = "refresh: no committed run for the requested plan";
 
 fn table(address: &Address) -> String {
     address
@@ -184,12 +189,10 @@ fn validate(request: &AdapterRequest) -> Result<&AccessScope> {
     Ok(scope)
 }
 
-fn run(request: AdapterRequest) -> Result<AdapterResponse> {
-    let db = Db::open(validate(&request)?)?;
+fn run(db: Db, request: AdapterRequest) -> Result<AdapterResponse> {
     match request {
         AdapterRequest::Recover(lookup) => {
-            let (plan, receipt) = inputs::replay(&db, &lookup)?
-                .ok_or("refresh: no committed run for the requested plan")?;
+            let (plan, receipt) = inputs::replay(&db, &lookup)?.ok_or(NO_COMMITTED_RUN)?;
             lookup.accept(&plan, &receipt)?;
             Ok(AdapterResponse::Recovered {
                 plan: Box::new(plan),
@@ -237,7 +240,27 @@ fn run(request: AdapterRequest) -> Result<AdapterResponse> {
 /// A lost commit reply is the one case where the CLI must invoke Recover.
 /// Return an unsuccessful process status with no JSON in that case.
 pub fn respond(request: AdapterRequest) -> std::result::Result<AdapterResponse, &'static str> {
-    match run(request) {
+    let db = validate(&request).and_then(Db::open);
+    response(db.and_then(|db| run(db, request)))
+}
+
+/// Server reads use the archive selected by the trusted generation binding.
+/// Writes must use the server's fenced refresh path, even in the default schema.
+pub(crate) fn respond_for_generation(
+    request: AdapterRequest,
+    runs_schema: Option<&str>,
+) -> std::result::Result<AdapterResponse, &'static str> {
+    if matches!(request, AdapterRequest::Execute(_)) {
+        return Ok(AdapterResponse::Error(
+            "refresh: server writes require a fenced refresh".into(),
+        ));
+    }
+    let db = validate(&request).and_then(|scope| Db::open_for_generation(scope, runs_schema));
+    response(db.and_then(|db| run(db, request)))
+}
+
+fn response(result: Result<AdapterResponse>) -> std::result::Result<AdapterResponse, &'static str> {
+    match result {
         Ok(response) => Ok(response),
         Err(error) if error.is::<execute::Interrupted>() => {
             Err("Snowflake publication response lost")
@@ -257,6 +280,9 @@ pub fn respond(request: AdapterRequest) -> std::result::Result<AdapterResponse, 
         }
     }
 }
+
+#[cfg(test)]
+mod generation_tests;
 
 #[cfg(test)]
 mod tests {

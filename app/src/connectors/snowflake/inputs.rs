@@ -160,7 +160,7 @@ pub(super) fn discover_with_draft(
     if discovery.history.is_some() {
         registry::bind_approvals(db, plan, &mut discovery)?;
     }
-    discovery.pin = fingerprint(&(
+    discovery.pin = db.archive_pin(fingerprint(&(
         &db.database,
         &db.schema,
         &db.scope,
@@ -172,7 +172,7 @@ pub(super) fn discover_with_draft(
         checks,
         &plan.check_definitions,
         independent,
-    ));
+    )));
     Ok(discovery)
 }
 
@@ -283,15 +283,93 @@ fn publication_age(bound: &Discovery, time: u64) -> Option<u64> {
         .checked_add(elapsed)
 }
 
-pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapshot> {
-    request.validate()?;
-    if request.dialect != "snowflake" || db.scope != request.scope {
-        return Err("refresh: wrong release dialect or scope".into());
+fn archive_fingerprint(archive: &Archive) -> String {
+    fingerprint(
+        &archive
+            .writes
+            .iter()
+            .map(|run| (&run.plan.plan_id, &run.hash, &run.receipt))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Re-bind the cut to this database and schema. Archive rows are checked
+/// by Archive::read against the original plans, receipts and role.
+pub(super) fn verification_archives(
+    db: &Db,
+    request: &ReleaseRequest,
+    snapshot: &ReleaseSnapshot,
+) -> Result<BTreeMap<Address, BTreeMap<u64, Batch>>> {
+    let mut contents = Vec::new();
+    let mut accepted = BTreeMap::new();
+    for head in &snapshot.heads {
+        let d = &head.definition;
+        let archive = Archive::read(db, &d.address, Some(&d.target))?
+            .ok_or("data tests: missing publication archive")?;
+        if archive.head.receipt != *head {
+            return Err("data tests: changed release head".into());
+        }
+        contents.push(archive_fingerprint(&archive));
+        if d.history.is_some() {
+            let source = d
+                .input
+                .as_ref()
+                .ok_or("data tests: missing history source")?;
+            if archive
+                .writes
+                .iter()
+                .any(|r| r.receipt.definition.input.as_ref() != Some(source))
+            {
+                return Err("data tests: missing evidence for a previous source generation".into());
+            }
+            if accepted
+                .insert(d.address.clone(), archive.batches(source)?)
+                .is_some()
+            {
+                return Err("data tests: duplicate release target".into());
+            }
+        }
     }
+    if snapshot.pin != release_pin(db, request, &contents)? {
+        return Err("data tests: changed publication pin".into());
+    }
+    Ok(accepted)
+}
+
+pub(super) fn exists_for_verification(db: &Db, address: &Address) -> Result<bool> {
+    state::exists(db, address)
+}
+
+/// Checks and release inspection bind the same immutable contents. A writer
+/// revision alone also advances on journal updates that leave all data intact.
+pub(super) fn release_pin(
+    db: &Db,
+    request: &ReleaseRequest,
+    contents: &[String],
+) -> Result<String> {
+    let managed = db.release_pin(contents);
+    if request.ordinary.is_empty() {
+        return Ok(managed);
+    }
+    check_addresses(db, request.targets.values().chain(&request.ordinary))?;
+    let mut ordinary = BTreeMap::new();
     for a in &request.ordinary {
         if Archive::read(db, a, None)?.is_some() {
             return Err("refresh: ordinary table overlaps a managed publication".into());
         }
+        ordinary.insert(key(db, a), registry::table_fingerprint(db, a)?);
+    }
+    Ok(fingerprint(&(
+        "Snowflake release inputs",
+        managed,
+        ordinary,
+    )))
+}
+
+pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapshot> {
+    request.validate()?;
+    if request.dialect != "snowflake" || db.scope != request.scope {
+        return Err("refresh: wrong release dialect or scope".into());
     }
     let mut heads = Vec::new();
     let mut evidence = BTreeMap::new();
@@ -314,13 +392,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
         state::verify(db, &r.definition, Some(&archive))?;
         archive.proofs(db, &mut evidence)?;
         heads.push(r.clone());
-        contents.push(fingerprint(
-            &archive
-                .writes
-                .iter()
-                .map(|run| (&run.plan.plan_id, &run.hash, &run.receipt))
-                .collect::<Vec<_>>(),
-        ));
+        contents.push(archive_fingerprint(&archive));
     }
     check_addresses(
         db,
@@ -356,7 +428,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
         version: request.version,
         scope: db.scope.clone(),
         request_id: fingerprint(request),
-        pin: fingerprint(&(&db.database, &db.schema, contents)),
+        pin: release_pin(db, request, &contents)?,
         heads,
         publications: evidence.into_values().collect(),
     };

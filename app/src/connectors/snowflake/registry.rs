@@ -148,6 +148,35 @@ fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+/// Data tests need the complete prefix at the release cut, never the
+/// bounded next interval that a writer would consume.
+pub(super) fn prefix(db: &Db, target: &Definition, position: &Position) -> Result<HistoryRegistry> {
+    let schemas = formats::check_registries(db)?;
+    let source = position.address.scan();
+    let (batches, _) = read_batches(db, &source, 0, Some(position.version))?;
+    let formats = formats::load(
+        db,
+        Some(&target.address),
+        &schemas,
+        &source,
+        &position.address,
+        &batches,
+    )?;
+    Ok(HistoryRegistry {
+        batches,
+        formats,
+        ..Default::default()
+    })
+}
+
+pub(super) fn part_counts(db: &Db, format: &HistorySchema, through: u64) -> Result<Vec<Row>> {
+    let relation = format!(
+        r#"{} WHERE "_batch_id" BETWEEN 1 AND {through}"#,
+        table(&format.address)
+    );
+    db.query(&digest::digest(&relation, &format.layout, true)?)
+}
+
 pub(super) fn discover(
     db: &Db,
     plan: &RefreshPlan,

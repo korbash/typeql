@@ -71,9 +71,11 @@ impl Program {
     }
 
     pub(super) fn require(&mut self, expr: impl Into<String>) {
+        // Snowflake rejects SELECT <scalar subquery> INTO :variable (001138).
+        // Scripting assignment accepts both scalar subqueries and literals.
         writeln!(
             self.body,
-            "SELECT COALESCE(({}), FALSE) INTO :tq_ok;
+            "tq_ok := COALESCE(({}), FALSE);
 IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
             expr.into()
         )
@@ -88,7 +90,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
             // A subsequent non-DML statement can clear SQLROWCOUNT.
             writeln!(self.body, "tq_rows{n} := SQLROWCOUNT;").unwrap();
         } else {
-            writeln!(self.body, "SELECT ({expr}) INTO :tq_rows{n};").unwrap();
+            writeln!(self.body, "tq_rows{n} := ({expr});").unwrap();
         }
     }
 
@@ -181,8 +183,20 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         Ok(Self::finish(sql))
     }
 
+    #[cfg(test)]
     pub(super) fn render(
         &self,
+        rev: u64,
+        plan_id: &str,
+        jobs: usize,
+        commit: Option<Commit<'_>>,
+    ) -> Result<String, &'static str> {
+        self.render_for_runs("_TQ_RUNS", rev, plan_id, jobs, commit)
+    }
+
+    pub(super) fn render_for_runs(
+        &self,
+        runs: &str,
         rev: u64,
         plan_id: &str,
         jobs: usize,
@@ -202,16 +216,16 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         sql.push_str("tq_written_at := CURRENT_TIMESTAMP();\n");
         writeln!(
             sql,
-            "SELECT COUNT(*)=0 INTO :tq_ok FROM _TQ_RUNS WHERE PLAN_ID={};
+            "SELECT COUNT(*)=0 INTO :tq_ok FROM {runs} WHERE PLAN_ID={};
 IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
             lit(plan_id)
         )
         .unwrap();
         sql.push_str(&self.body);
         for (i, expr) in totals.iter().enumerate() {
-            writeln!(sql, "SELECT ({expr}) INTO :tq_rows{};", jobs + i).unwrap();
+            writeln!(sql, "tq_rows{} := ({expr});", jobs + i).unwrap();
         }
-        sql.push_str("SELECT DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) INTO :tq_ms;\n");
+        sql.push_str("tq_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());\n");
         if let Some(commit) = commit {
             if commit.counters.len() != n {
                 return Err("refresh: invalid publication counter count");
@@ -273,6 +287,23 @@ mod tests {
         }
         assert_eq!(lit("a'b\\c"), "'a''b\\\\c'");
         assert_eq!(quote("a\"z"), "\"a\"\"z\"");
+    }
+    #[test]
+    fn scalar_subqueries_use_scripting_assignments() {
+        let mut p = Program::default();
+        p.require("SELECT COUNT(*)=0 FROM _TQ_SERVER");
+        p.job("SELECT COUNT(*) FROM stage");
+        p.counts(
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "0".into(),
+            "(SELECT COUNT(*) FROM live)".into(),
+        );
+        let sql = p.render(0, "plan", 1, None).unwrap();
+        assert!(sql.contains("tq_ok := COALESCE((SELECT COUNT(*)=0 FROM _TQ_SERVER), FALSE);"));
+        assert!(sql.contains("tq_rows0 := (SELECT COUNT(*) FROM stage);"));
+        assert!(sql.contains("tq_rows5 := ((SELECT COUNT(*) FROM live));"));
     }
     #[test]
     fn staging_lock_checks_and_commit_are_ordered() {

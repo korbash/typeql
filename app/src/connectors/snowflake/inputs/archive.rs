@@ -80,7 +80,8 @@ fn runs(db: &Db, predicate: &str, lookup: Option<&RecoveryRequest>) -> Result<Ve
     db.query(&format!(
         "SELECT REV, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
                 WRITTEN::INTEGER, STATE_HASH
-         FROM _TQ_RUNS WHERE {predicate} ORDER BY REV"
+         FROM {} WHERE {predicate} ORDER BY REV",
+        db.runs_table()?
     ))?
     .iter()
     .map(|row| Run::decode(&db.scope, &db.database, row, lookup))

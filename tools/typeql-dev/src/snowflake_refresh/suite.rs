@@ -38,6 +38,7 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
         !database.is_empty() && database == env::var("SNOWFLAKE_DATABASE")?,
         "database",
     )?;
+    let tail = env::var_os("TYPEQL_R9_MIGRATION_TAIL").is_some();
     let active = env::var("SNOWFLAKE_SCHEMA")?;
     if active != "PUBLIC" {
         let current = env::current_dir()?;
@@ -62,7 +63,7 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
                 "SCHEMAS".into(),
             ],
         };
-        return suite.execute();
+        return suite.execute(tail);
     }
     let schema = format!("TQ_R9_{}", nonce.to_ascii_uppercase());
     let package = fs::canonicalize(env::args_os().nth(1).ok_or("missing package")?)?;
@@ -102,7 +103,11 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
     require(stopped, "owner_cleanup")?;
     require(result?.success(), "driver")?;
     require(traces.contains("query_id="), "missing_adapter_trace")?;
-    eprintln!("R9 PASS complete");
+    if tail {
+        eprintln!("R9 PASS migration_tail");
+    } else {
+        eprintln!("R9 PASS complete");
+    }
     Ok(())
 }
 
@@ -207,6 +212,14 @@ impl Suite {
 
     fn invoke(&self, mut command: Command, status: i32) -> Result<Value> {
         let output = command.output()?;
+        if output.status.code() != Some(status) {
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+            for action in ["unavailable", "migration_required", "full_required", "stop"] {
+                if report["plan"]["action"] == action {
+                    eprintln!("R9 FAIL {action}");
+                }
+            }
+        }
         require(
             output.status.code() == Some(status),
             "unexpected_cli_status",

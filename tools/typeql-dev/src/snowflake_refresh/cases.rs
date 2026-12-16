@@ -46,7 +46,7 @@ fn comparison(cut: u64, table: &str, fields: &str, reference: &str) -> String {
 }
 
 impl Suite {
-    pub(super) fn execute(&mut self) -> Result<()> {
+    pub(super) fn execute(&mut self, tail: bool) -> Result<()> {
         self.prepare()?;
         eprintln!("R9 START snapshot");
         self.batch(
@@ -64,6 +64,45 @@ impl Suite {
         )?;
         self.apply(USERS, &[])?;
         self.apply("dwh.LIVE_USERS", &[])?;
+        let initial = if tail {
+            self.migration_prefix()?
+        } else {
+            self.full_prefix()?
+        };
+        self.temporal()?;
+        self.migration()?;
+        self.release()?;
+        self.reset(&initial)?;
+        self.producer()?;
+        Ok(())
+    }
+
+    // Standalone regression, never evidence of a complete R9 run. Supply
+    // both active cuts in their final layout and catch up to batch 11
+    // through empty deltas. Keep the same release, reset and producer tests.
+    fn migration_prefix(&self) -> Result<Value> {
+        eprintln!("R9 START migration_prefix");
+        self.batch("IN_DEALS", 1, &[(10, ""), (21, FIRST), (12, "")])?;
+        let initial = self.apply(HISTORY, &[])?;
+        self.batch(
+            "IN_DEALS",
+            2,
+            &[(12, "VALUES (2,24,1,12,NULL,'paid',0)"), (21, SECOND)],
+        )?;
+        for n in 3..=11 {
+            self.batch("IN_DEALS", n, &[(10, "")])?;
+        }
+        let receipt = self.apply(HISTORY, &[])?;
+        require(
+            receipt["receipt"]["positions"][0]["version"] == 11,
+            "prefix_position",
+        )?;
+        self.materialize(11)?;
+        eprintln!("R9 PASS migration_prefix");
+        Ok(initial)
+    }
+
+    fn full_prefix(&self) -> Result<Value> {
         self.batch("IN_DEALS", 1, &[(10, ""), (11, FIRST), (12, "")])?;
         self.reject_corrupt_snapshot()?;
         // A supplier guarantee belongs to the accepted history. The
@@ -111,12 +150,7 @@ impl Suite {
         self.delta()?;
         self.variants()?;
         self.exact_numbers()?;
-        self.temporal()?;
-        self.migration()?;
-        self.release()?;
-        self.reset(&initial)?;
-        self.producer()?;
-        Ok(())
+        Ok(initial)
     }
 
     fn reject_corrupt_snapshot(&self) -> Result<()> {
@@ -214,7 +248,7 @@ impl Suite {
             id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid_change",
         )?;
-        self.publish("INSERT INTO _TQ_APPROVALS VALUES(REPEAT('0',64))")?;
+        self.publish("INSERT INTO _TQ_APPROVALS SELECT REPEAT('0',64)")?;
         self.rejected(limited(&[])?, Rejection::Stop)?;
         self.publish(&format!(
             "DELETE FROM _TQ_APPROVALS; INSERT INTO _TQ_APPROVALS VALUES('{id}')"
@@ -464,6 +498,22 @@ impl Suite {
         Ok(())
     }
 
+    // A changed USER_HISTORY can force base-only planning. Once DEALS
+    // catches up, the managed path becomes available again. Check the
+    // bound plan before explicitly consenting to either full comparison.
+    fn rebind_totals(&self) -> Result<Value> {
+        let preview = self.unchanged(self.refresh(TOTALS, &["--plan"])?, 0)?;
+        let plan = &preview["plan"];
+        if plan["action"] != "full_required" {
+            return self.apply(TOTALS, &[]);
+        }
+        require(coverage_change(plan), "totals_coverage")?;
+        let report = self.apply(TOTALS, &["--full"])?;
+        require(report["plan"]["action"] == "full", "totals_full")?;
+        eprintln!("R9 PASS totals_full_required");
+        Ok(report)
+    }
+
     fn migration(&self) -> Result<()> {
         eprintln!("R9 START migration");
         let model = fixtures::model(&self.schema).replace(
@@ -473,7 +523,14 @@ impl Suite {
         fs::write(self.dir.join("model.lua"), model)?;
         self.sql("ALTER TABLE BUYER_TOTALS ADD COLUMN COPY DECFLOAT")?;
         self.sql(r#"ALTER TABLE BUYER_TOTALS_CHANGES ADD COLUMN "old_COPY" DECFLOAT,"new_COPY" DECFLOAT,"changed_COPY" BOOLEAN"#)?;
-        self.apply(TOTALS, &[])?;
+        let result = self.rebind_totals()?;
+        require(
+            result["plan"]["migration"]["backfill"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|f| f == "COPY")),
+            "migration_copy",
+        )?;
+        self.compare(11)?;
         self.assertion(
             "backfill",
             "NOT EXISTS(SELECT * FROM BUYER_TOTALS WHERE COPY IS DISTINCT FROM TOTAL)",
@@ -518,11 +575,15 @@ impl Suite {
         self.publish("INSERT INTO _TQ_RUNS SELECT * FROM SAVED_RUNS")?;
         self.unchanged(self.refresh(RELEASE, &["--expect", new_id])?, 0)?;
         self.mixed_cut()?;
-        self.materialize(12)?;
+        self.apply("dwh.DEAL_IDS", &[])?;
+        self.apply("dwh.DEALS", &[])?;
+        self.rebind_totals()?;
+        self.compare(12)?;
         self.assertion(
             "buyer_switch",
             "(SELECT TOTAL FROM BUYER_TOTALS WHERE BUYER_ID=7)=40
-            AND (SELECT TOTAL FROM BUYER_TOTALS WHERE BUYER_ID=9)=170",
+            AND (SELECT TOTAL FROM BUYER_TOTALS WHERE BUYER_ID=9)=170
+            AND NOT EXISTS(SELECT * FROM BUYER_TOTALS WHERE COPY IS DISTINCT FROM TOTAL)",
         )?;
         eprintln!("R9 PASS release");
         Ok(())
@@ -646,6 +707,29 @@ dwh.AUDIT = audit
     }
 }
 
+const COVERAGE: &str = "missing history or changed input coverage requires a full comparison";
+
+fn coverage_change(plan: &Value) -> bool {
+    let discovery = &plan["request"]["discovery"];
+    let prior = &discovery["previous"]["positions"];
+    let selected = &discovery["intervals"];
+    let was = |table: &str| {
+        prior
+            .as_array()
+            .is_some_and(|ps| ps.iter().any(|p| p["address"]["table"] == table))
+    };
+    let now = |table: &str| {
+        selected
+            .as_array()
+            .is_some_and(|xs| xs.iter().any(|x| x["to"]["address"]["table"] == table))
+    };
+    plan["diagnostics"]
+        .as_array()
+        .is_some_and(|ds| ds.iter().any(|d| d == COVERAGE))
+        && (was("DEALS") && now("DEAL_HISTORY") || was("DEAL_HISTORY") && now("DEALS"))
+        && was("DEALS") != now("DEALS")
+}
+
 fn coherent_history(intervals: &[Value]) -> Option<&Value> {
     let mut history = None;
     for input in intervals {
@@ -666,6 +750,28 @@ fn coherent_history(intervals: &[Value]) -> Option<&Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn totals_rebind_only_on_a_confirmed_change_of_coverage() {
+        let plan = |before: &str, after: &str, diagnostic: &str| {
+            json!({
+                "request": {"discovery": {
+                    "previous": {"positions": [{"address":{"table":before}}]},
+                    "intervals": [{"to":{"address":{"table":after}}}]
+                }},
+                "diagnostics": [diagnostic]
+            })
+        };
+        assert!(coverage_change(&plan("DEALS", "DEAL_HISTORY", COVERAGE)));
+        assert!(coverage_change(&plan("DEAL_HISTORY", "DEALS", COVERAGE)));
+        assert!(!coverage_change(&plan("DEALS", "DEALS", COVERAGE)));
+        assert!(!coverage_change(&plan(
+            "DEALS",
+            "DEAL_HISTORY",
+            "unrelated"
+        )));
+        assert!(!coverage_change(&plan("DEALS", "OTHER", COVERAGE)));
+    }
+
     #[test]
     fn diamond_must_share_an_exact_ancestor() {
         let branch = |version| json!({"ancestors":[{"address":{"table":"DEAL_HISTORY"},"version":version,"generation":"g"}]});

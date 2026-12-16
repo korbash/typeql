@@ -450,9 +450,13 @@ impl Snowflake {
 
     /// Only the consumer's refresh executor uses this path. Keep the SQL API
     /// wire representation (including decimal strings and SQL NULL) intact.
-    pub(crate) async fn refresh_statement(&self, sql: &str) -> ApiResult<Vec<Vec<Option<String>>>> {
+    pub(crate) async fn refresh_statement(
+        &self,
+        sql: &str,
+        counters: Option<&[String]>,
+    ) -> ApiResult<Vec<Vec<Option<String>>>> {
         let rows = self
-            .statement(sql, json!({}), None, CancellationToken::new())
+            .checked_statement(sql, json!({}), None, CancellationToken::new(), counters)
             .await?;
         serde_json::from_value(rows)
             .map_err(|_| ApiError::new(502, "invalid Snowflake SQL API metadata"))
@@ -464,6 +468,18 @@ impl Snowflake {
         bindings: Value,
         preview: Option<usize>,
         cancel: CancellationToken,
+    ) -> ApiResult<Value> {
+        self.checked_statement(query, bindings, preview, cancel, None)
+            .await
+    }
+
+    async fn checked_statement(
+        &self,
+        query: &str,
+        bindings: Value,
+        preview: Option<usize>,
+        cancel: CancellationToken,
+        counters: Option<&[String]>,
     ) -> ApiResult<Value> {
         let database = &self.config.database;
         let row_bound = preview.map_or(usize::MAX, |limit| limit + 1);
@@ -482,7 +498,7 @@ impl Snowflake {
                 "timeout": self.options.statement_timeout_seconds,
                 "database": database,
                 "parameters": {
-                    "multi_statement_count": "1",
+                    "MULTI_STATEMENT_COUNT": "1",
                     "query_tag": if preview.is_some() { "typeql-explorer" } else { "typeql-refresh" },
                     "timezone": "UTC",
                     "date_output_format": "YYYY-MM-DD",
@@ -500,7 +516,7 @@ impl Snowflake {
                 body["statement"] = json!(format!(
                     "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\n{query}"
                 ));
-                body["parameters"]["multi_statement_count"] = json!("2");
+                body["parameters"]["MULTI_STATEMENT_COUNT"] = json!("2");
                 body.as_object_mut().unwrap().remove("bindings");
             }
             for (key, value) in [
@@ -545,6 +561,17 @@ impl Snowflake {
                 .ok_or_else(|| ApiError::new(502, "Snowflake вернул ответ без описания таблицы"))?;
             let count = metadata["numRows"].as_u64().filter(|n| *n <= 9007199254740991)
                 .ok_or_else(|| ApiError::new(502, "Snowflake вернул ответ без описания таблицы"))? as usize;
+            if let Some(expected) = counters {
+                if count != 1 || columns.len() != expected.len()
+                    || columns.iter().zip(expected).any(|(actual, name)| {
+                        actual["name"].as_str() != Some(name.as_str())
+                            || actual["type"] != "fixed"
+                            || actual["scale"].as_u64() != Some(0)
+                    })
+                {
+                    return Err(ApiError::new(502, "invalid Snowflake counter metadata"));
+                }
+            }
             let mut rows = Vec::new();
             // Large cells may cause the initial response to omit partition zero.
             if response.1["code"] == "391908" {
@@ -820,13 +847,52 @@ mod tests {
     }
     const HANDLE: &str = "12345678-1234-1234-1234-123456789abc";
     #[tokio::test]
+    async fn data_tests_require_one_exact_row_of_integer_counters() {
+        let column = |name| json!({"name":name,"type":"fixed","scale":0});
+        for (columns, count, valid) in [
+            (json!([column("C0"), column("C1")]), 1, true),
+            (json!([column("C0"), column("C1")]), 2, false),
+            (json!([column("C1"), column("C0")]), 1, false),
+            (json!([column("C0"), column("C0")]), 1, false),
+            (json!([column("C0"), column("C1"), column("C2")]), 1, false),
+            (
+                json!([column("C0"),{"name":"C1","type":"text","scale":0}]),
+                1,
+                false,
+            ),
+            (
+                json!([column("C0"),{"name":"C1","type":"fixed","scale":2}]),
+                1,
+                false,
+            ),
+        ] {
+            let mock = Mock::new(move |_, _| {
+                (
+                    200,
+                    json!({
+                        "data":[["0","1"]],
+                        "resultSetMetaData":{"numRows":count,"rowType":columns}
+                    }),
+                    Duration::ZERO,
+                )
+            })
+            .await;
+            let result = mock
+                .backend()
+                .refresh_statement("SELECT 0 AS C0, 1 AS C1", Some(&["C0".into(), "C1".into()]))
+                .await;
+            assert_eq!(result.is_ok(), valid);
+        }
+    }
+
+    #[tokio::test]
     async fn refresh_block_fetches_the_last_statement_of_one_submission() {
         const FIRST: &str = "a2345678-1234-1234-1234-123456789abc";
         const LAST: &str = "b2345678-1234-1234-1234-123456789abc";
         let mock = Mock::new(move |i, call| {
             let (status, body) = match i {
                 0 => {
-                    assert_eq!(call.body["parameters"]["multi_statement_count"], "2");
+                    assert_eq!(call.body["parameters"]["MULTI_STATEMENT_COUNT"], "2");
                     assert!(call.body.get("bindings").is_none());
                     assert_eq!(call.body["statement"],
                         "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\nEXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'");
@@ -847,7 +913,7 @@ mod tests {
         }).await;
         let rows = mock
             .backend()
-            .refresh_statement("EXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'")
+            .refresh_statement("EXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'", None)
             .await
             .unwrap();
         assert_eq!(rows, vec![vec![Some("1".into())]]);
@@ -857,7 +923,7 @@ mod tests {
         let mock = Mock::new(move |i, call| {
             let body = if i == 0 {
                 assert_eq!(call.body["statement"], "SELECT value FROM test");
-                assert_eq!(call.body["parameters"]["multi_statement_count"], "1");
+                assert_eq!(call.body["parameters"]["MULTI_STATEMENT_COUNT"], "1");
                 assert_eq!(call.body["parameters"]["query_tag"], "typeql-refresh");
                 json!({"statementHandle": HANDLE,
                     "resultSetMetaData": {"numRows": 3,
@@ -874,7 +940,7 @@ mod tests {
         let mut backend = mock.backend();
         backend.options.max_rows = 1;
         let rows = backend
-            .refresh_statement("SELECT value FROM test")
+            .refresh_statement("SELECT value FROM test", None)
             .await
             .unwrap();
         assert_eq!(
@@ -971,7 +1037,7 @@ mod tests {
             calls[0].body["bindings"],
             json!({"1":{"type":"REAL","value":"1.25"}})
         );
-        assert_eq!(calls[0].body["parameters"]["multi_statement_count"], "1");
+        assert_eq!(calls[0].body["parameters"]["MULTI_STATEMENT_COUNT"], "1");
         assert_eq!(calls[0].body["parameters"]["timezone"], "UTC");
         assert_eq!(
             calls[0].body["parameters"]["timestamp_ntz_output_format"],

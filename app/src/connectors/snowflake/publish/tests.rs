@@ -555,3 +555,5 @@ fn live_snowflake_server_writer_race() {
     assert!(save(&scope, &schema, rev, "stale").is_err());
     assert_eq!(load(&scope, &schema).unwrap(), (1, Some(expected.into())));
 }
+
+mod live;

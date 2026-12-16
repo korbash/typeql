@@ -108,6 +108,68 @@ fn format(source: &str, version: u64, schema: u64) -> Format {
     }
 }
 
+struct Target {
+    ddl: Vec<String>,
+    journal: Vec<String>,
+    history: bool,
+}
+
+// The adapter attests these exact layouts before every publication.
+// Quote slot names verbatim: a history stores the state key of its
+// contract under the exact lower-case "id" and "revision", both NOT NULL.
+fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Result<Target> {
+    let history = definition["history"].is_object();
+    let keys = definition["key"].as_array().ok_or("missing keys")?;
+    let slots = definition["slots"].as_array().ok_or("missing slots")?;
+    let exact = |name: &str| {
+        slots
+            .iter()
+            .any(|slot| slot["name"] == name && slot["nullable"] == false)
+    };
+    require(
+        !history || (*keys == ["id", "revision"] && exact("id") && exact("revision")),
+        "history_state_key",
+    )?;
+    let mut ddl = vec!["UPDATED_AT TIMESTAMP_TZ(9) NOT NULL".to_owned()];
+    let mut journal = [
+        "GENERATION VARCHAR NOT NULL",
+        "VERSION NUMBER NOT NULL",
+        "WAS_PRESENT BOOLEAN NOT NULL",
+        "IS_PRESENT BOOLEAN NOT NULL",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for slot in slots {
+        let name = slot["name"].as_str().ok_or("slot name")?;
+        require(
+            (history && matches!(name, "id" | "revision"))
+                || name.bytes().all(|c| c == b'_' || c.is_ascii_uppercase()),
+            "unexpected_slot",
+        )?;
+        let ty = carrier(slot["ty"].as_str().ok_or("slot type")?).ok_or("unsupported carrier")?;
+        let key = keys.contains(&slot["name"]);
+        let required = if slot["nullable"] == true && !key {
+            ""
+        } else {
+            " NOT NULL"
+        };
+        ddl.push(format!("\"{name}\" {ty}{required}"));
+        if key {
+            journal.push(format!("\"key_{name}\" {ty}"));
+        }
+        journal.extend([
+            format!("\"old_{name}\" {ty}"),
+            format!("\"new_{name}\" {ty}"),
+            format!("\"changed_{name}\" BOOLEAN"),
+        ]);
+    }
+    Ok(Target {
+        ddl,
+        journal,
+        history,
+    })
+}
+
 impl Suite {
     pub(super) fn prepare(&mut self) -> Result<()> {
         require(
@@ -167,38 +229,19 @@ impl Suite {
                 && local_addresses(&report["plan"], &self.schema),
             "static_definition",
         )?;
-        let mut target = vec!["UPDATED_AT TIMESTAMP_TZ(9) NOT NULL".to_string()];
-        let mut journal=vec!["GENERATION VARCHAR NOT NULL,VERSION NUMBER NOT NULL,WAS_PRESENT BOOLEAN NOT NULL,IS_PRESENT BOOLEAN NOT NULL".to_string()];
-        let keys = definition["key"].as_array().ok_or("missing keys")?;
-        for slot in definition["slots"].as_array().ok_or("missing slots")? {
-            let name = slot["name"].as_str().ok_or("slot name")?;
-            require(
-                name.bytes().all(|c| c == b'_' || c.is_ascii_uppercase()),
-                "unexpected_slot",
-            )?;
-            let ty = (self.backend.carrier)(slot["ty"].as_str().ok_or("slot type")?)
-                .ok_or("unsupported carrier")?;
-            let required = if slot["nullable"] == true && !keys.contains(&slot["name"]) {
-                ""
-            } else {
-                " NOT NULL"
-            };
-            target.push(format!("{name} {ty}{required}"));
-            if keys.contains(&slot["name"]) {
-                journal.push(format!("\"key_{name}\" {ty}"));
-            }
-            journal.push(format!(
-                "\"old_{name}\" {ty},\"new_{name}\" {ty},\"changed_{name}\" BOOLEAN"
-            ));
-        }
-        self.sql(&format!("CREATE TABLE {table}({})", target.join(",")))?;
+        let Target {
+            ddl,
+            journal,
+            history,
+        } = target(definition, self.backend.carrier)?;
+        self.sql(&format!("CREATE TABLE {table}({})", ddl.join(",")))?;
         self.sql(&format!(
             "CREATE TABLE {table}_CHANGES({})",
             journal.join(",")
         ))?;
         self.tables
             .extend([table.to_owned(), format!("{table}_CHANGES")]);
-        if table.ends_with("_HISTORY") {
+        if history {
             let companion = format!("{table}__typeql_batches");
             self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL,KIND VARCHAR NOT NULL)"))?;
             self.tables.push(companion);
@@ -261,10 +304,99 @@ mod tests {
             "V2:declare(\"discount\"",
             "dwh.BUYER_TOTALS",
             "table = \"IN_DEALS\"",
+            "users.id = U.id",
+            "users.revision = U.revision",
+            "states.id = H.id",
+            "states.revision = H.revision",
         ] {
             assert!(lua.contains(term), "{term}");
         }
     }
+
+    fn carrier(ty: &str) -> Option<&'static str> {
+        Some(match ty {
+            "int" => INT,
+            "timestamp" => TS,
+            "text" => "VARCHAR",
+            "decimal" => "DECFLOAT",
+            _ => return None,
+        })
+    }
+
+    fn slot(name: &str, ty: &str, nullable: bool) -> Value {
+        json!({"name": name, "ty": ty, "nullable": nullable, "formula": "f"})
+    }
+
+    fn users() -> Value {
+        json!({
+            "history": {"key": ["id"], "revision": "revision"},
+            "key": ["id", "revision"],
+            "slots": [
+                slot("id", "int", false),
+                slot("revision", "timestamp", false),
+                slot("VERSION", "int", true),
+                slot("NAME", "text", true),
+            ],
+        })
+    }
+
+    #[test]
+    fn history_target_keeps_the_exact_state_key() {
+        let Target {
+            ddl,
+            journal,
+            history,
+        } = target(&users(), carrier).unwrap();
+        assert!(history);
+        for column in [
+            format!(r#""id" {INT} NOT NULL"#),
+            format!(r#""revision" {TS} NOT NULL"#),
+            format!(r#""VERSION" {INT}"#),
+            "UPDATED_AT TIMESTAMP_TZ(9) NOT NULL".into(),
+        ] {
+            assert!(ddl.contains(&column), "{column}");
+        }
+        for column in [
+            format!(r#""key_id" {INT}"#),
+            format!(r#""key_revision" {TS}"#),
+            format!(r#""old_revision" {TS}"#),
+            r#""changed_id" BOOLEAN"#.into(),
+        ] {
+            assert!(journal.contains(&column), "{column}");
+        }
+        let mut upper = users();
+        upper["key"] = json!(["ID", "revision"]);
+        upper["slots"][0]["name"] = json!("ID");
+        let mut nullable = users();
+        nullable["slots"][1]["nullable"] = json!(true);
+        let mut missing = users();
+        missing["slots"].as_array_mut().unwrap().remove(1);
+        let mut lower = users();
+        lower["slots"][3]["name"] = json!("name");
+        let mut derived = users();
+        derived.as_object_mut().unwrap().remove("history");
+        for definition in [upper, nullable, missing, lower, derived] {
+            assert!(target(&definition, carrier).is_err(), "{definition}");
+        }
+    }
+
+    #[test]
+    fn derived_target_keeps_upper_case_slots() {
+        let totals = json!({
+            "key": ["BUYER_ID"],
+            "slots": [slot("BUYER_ID", "int", true), slot("TOTAL", "decimal", true)],
+        });
+        let Target {
+            ddl,
+            journal,
+            history,
+        } = target(&totals, carrier).unwrap();
+        assert!(!history);
+        assert!(ddl.contains(&format!(r#""BUYER_ID" {INT} NOT NULL"#)));
+        assert!(ddl.contains(&r#""TOTAL" DECFLOAT"#.to_owned()));
+        assert!(journal.contains(&format!(r#""key_BUYER_ID" {INT}"#)));
+    }
+
     #[test]
     fn format_change_is_separate_from_the_variant() {
         let first = format("IN_DEALS", 1, 11);
