@@ -19,12 +19,21 @@ pub mod verification;
 pub const FORMAT_VERSION: u32 = 1;
 
 pub use typeql_protocol::refresh::AccessScope;
+use typeql_protocol::refresh::SchemaProfile;
+
+fn snowflake(profile: &SchemaProfile) -> bool {
+    *profile == SchemaProfile::Snowflake
+}
 
 /// The exact source prefix and independently recomputed physical digests,
 /// keyed first by delivery number and then by branch (0 for Deleted).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryInput {
+    /// Physical registry profile fixed by the executor. The SQLite fixture
+    /// translates the same summary SQL but validates its own table layouts.
+    #[serde(default, skip_serializing_if = "snowflake")]
+    pub profile: SchemaProfile,
     pub source: typeql_protocol::refresh::Position,
     pub registry: typeql_protocol::refresh::HistoryRegistry,
     #[serde(default)]

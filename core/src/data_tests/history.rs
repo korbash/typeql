@@ -31,7 +31,12 @@ impl PublishedModel {
                 "history verification requires a pinned slice".into(),
             ));
         };
+        let profile = registries[0].profile;
+        if registries.iter().any(|r| r.profile != profile) {
+            return Err(CoreError::Invalid("mixed history schema profiles".into()));
+        }
         let inputs = Inputs {
+            profile,
             scope: &scope,
             slice: pin,
             registries,
@@ -43,6 +48,7 @@ impl PublishedModel {
 }
 
 pub(super) struct Inputs<'a> {
+    profile: SchemaProfile,
     scope: &'a AccessScope,
     slice: &'a str,
     registries: &'a [HistoryInput],
@@ -257,8 +263,9 @@ impl History<'_> {
             )?);
             return Ok(required);
         };
-        let profile = SchemaProfile::Snowflake;
-        let definition = crate::refresh::history_definition(store, &rows.representation.name)?;
+        let profile = pins.profile;
+        let definition =
+            crate::refresh::history_definition(store, &rows.representation.name, profile.as_str())?;
         // The current definition cannot certify the branch set of an
         // earlier snapshot taken before a schema change.
         if let Err(reason) = input
@@ -324,7 +331,14 @@ impl History<'_> {
         let mut verified = required.clone();
         match sql::deliveries(store, rows, &self.contract, input) {
             Ok(claims) => {
+                let observed = missing_parts.is_none();
                 verified.extend(record_set(&record, batch, claims, required, missing_parts)?);
+                // deliveries compares the full (ID, revision) population and
+                // every remaining column after applying the registry mapping.
+                // Keep the generic diagnostics if any part is unconfirmed.
+                if observed {
+                    batch.pin_population(rows, rows.columns.keys().cloned().collect());
+                }
             }
             Err(error) => {
                 verified.push(record.missing(
@@ -359,7 +373,7 @@ fn snapshot(
     source: &History<'_>,
     current: bool,
     previous: &crate::sql::data_tests::scope::Previous,
-) -> Result<Vec<sql::Claim>> {
+) -> Result<(Vec<sql::Claim>, BTreeSet<String>)> {
     if rows.representation.optional || !rows.representation.row_inverse.is_empty() {
         return Err(CoreError::UnavailableReference(
             "для сверки нужно полное перечисление множества".into(),
@@ -397,7 +411,7 @@ fn snapshot(
             }
         }
     }
-    sql::snapshot(
+    let claims = sql::snapshot(
         rows,
         &source.rows,
         &source.contract,
@@ -405,7 +419,12 @@ fn snapshot(
         &values,
         current,
         previous,
-    )
+    )?;
+    let columns = keys
+        .into_iter()
+        .chain(values.into_iter().map(|(name, _)| name))
+        .collect();
+    Ok((claims, columns))
 }
 
 pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>) -> Result<()> {
@@ -443,10 +462,15 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
         }
     }
     if let Some(inputs) = pins {
+        let profile = inputs.profile;
+        let scans = scans
+            .iter()
+            .map(|name| profile.scan_key(name))
+            .collect::<BTreeSet<_>>();
         let mut seen = BTreeSet::new();
         let mut formats = BTreeMap::new();
         for input in inputs.registries {
-            if !seen.insert(&input.source.address)
+            if !seen.insert(profile.key(&input.source.address))
                 || !sources.iter().any(|h| h.source == input.source.address)
             {
                 return Err(CoreError::Invalid(
@@ -454,7 +478,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
                 ));
             }
             for format in input.registry.formats.values() {
-                let name = scan(&format.address.database, &format.address.table);
+                let name = profile.key(&format.address);
                 let owner = (&input.source.address, format.version);
                 if scans.contains(&name)
                     || formats
@@ -513,13 +537,19 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
             source.rows.representation,
         )?);
         let proved = match snapshot(store, &rows, source, current, &batch.previous) {
-            Ok(claims) => record_set(
-                &record,
-                batch,
-                claims,
-                verified[source.rows.binding].clone(),
-                None,
-            )?,
+            Ok((claims, columns)) => {
+                let proved = record_set(
+                    &record,
+                    batch,
+                    claims,
+                    verified[source.rows.binding].clone(),
+                    None,
+                )?;
+                if batch.pinned.contains_key(source.rows.binding) {
+                    batch.pin_population(&rows, columns);
+                }
+                proved
+            }
             Err(error) => {
                 vec![record.missing(batch, kind, &error.data_test_reason()?)?]
             }
@@ -602,6 +632,32 @@ fn reference(
                 prerequisites.sort();
                 prerequisites.dedup();
                 record.append(batch, claim, prerequisites)?;
+                // A single-key image can also witness the generic reference
+                // obligation. Do not elide subset or joint identity checks.
+                if let [column] = probes.as_slice() {
+                    // The selected base already proves same_states (same
+                    // family and complete set of branches). A filter over
+                    // an image/current, however, requires a separate proof.
+                    let exact =
+                        history::domain(target.cell, &mut store.fetch())?.is_some_and(|resolved| {
+                            resolved.kind == target.kind && resolved.cell == target.cell
+                        });
+                    if exact && batch.pinned.contains_key(base.rows.binding) {
+                        if let Some(checked) = batch.pinned.get_mut(rows.binding) {
+                            let domain = store
+                                .cell_dimension_domain(&target.cell)?
+                                .ok_or("missing history reference domain")?
+                                .key()?;
+                            for slot in &rows.equations {
+                                if slot.column.as_ref() == Some(column)
+                                    && checked.slots.contains(&slot.label)
+                                {
+                                    checked.references.insert(slot.label.clone(), domain);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             Err(error) => {
                 record.missing(

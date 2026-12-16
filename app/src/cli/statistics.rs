@@ -31,7 +31,9 @@ impl HistoryInputs {
         slice: &str,
         run: Option<&CompletedRun>,
     ) -> Result<Vec<HistoryInput>> {
-        if SchemaProfile::try_from(self.dialect.as_str()) != Ok(SchemaProfile::Snowflake) {
+        if SchemaProfile::try_from(self.dialect.as_str()) != Ok(SchemaProfile::Snowflake)
+            || self.registries.iter().any(|r| r.profile != SchemaProfile::Snowflake)
+        {
             return Err("--history-inputs requires the snowflake data-test profile".into());
         }
         if &self.scope != scope || self.slice != slice {
@@ -370,6 +372,7 @@ mod tests {
             registries,
         };
         let wire = saved::wire(request).unwrap();
+        assert!(wire["request"]["registries"][0].get("profile").is_none());
         let decoded: SavedRequest = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(saved::wire(decoded).unwrap(), wire);
         assert_eq!(
@@ -382,6 +385,9 @@ mod tests {
         assert!(other.validate(&scope, "s1", None).is_err());
         let mut other = inputs();
         other.dialect = "sqlite".into();
+        assert!(other.validate(&scope, "s1", None).is_err());
+        let mut other = inputs();
+        other.registries[0].profile = SchemaProfile::Sqlite;
         assert!(other.validate(&scope, "s1", None).is_err());
         let mut missing = inputs();
         missing.registries.clear();

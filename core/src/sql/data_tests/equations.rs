@@ -484,6 +484,10 @@ pub(super) fn append(
                     }
                 }
             }
+            // A direct column may already have its own independent SQL
+            // comparison against the supplier. Keep any executable row
+            // comparison too, with its own identity and guarantee.
+            Ok(None) if batch.history_compares(relation.binding, &equation.label) => {}
             Ok(None) => batch.add_check(check),
             Err(error) => {
                 check.evidence = Evidence::NoEvidence {

@@ -110,6 +110,33 @@ fn record(
     let id = fingerprint(&("derived", kind, table.binding, slot, &inputs))?;
     let (evidence, summary, direct_subset) = match comparison {
         Ok(query) => {
+            // Only a recomputation that actually scans the verified
+            // histories can witness the stored image and its measures.
+            if !table.representation.optional
+                && !query.scans.is_empty()
+                && query
+                    .scans
+                    .iter()
+                    .all(|scan| batch.pinned.contains_key(base[scan.as_str()].rows.binding))
+            {
+                match slot {
+                    None if kind == CheckKind::Image => {
+                        let columns = table
+                            .row_key
+                            .parts
+                            .iter()
+                            .map(|part| part.column.clone())
+                            .collect();
+                        batch.pin_population(table, columns);
+                    }
+                    Some((label, _)) if kind == CheckKind::Aggregate => {
+                        if let Some(checked) = batch.pinned.get_mut(table.binding) {
+                            checked.slots.insert(label.into());
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let direct = slot.is_none()
                 && kind == CheckKind::Subset
                 && query.direct

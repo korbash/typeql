@@ -123,6 +123,15 @@ fn images<'a>(
         }
     }
     if targets.is_empty() {
+        if membership.is_none()
+            && batch
+                .pinned
+                .get(actual.rows.binding)
+                .and_then(|checked| checked.references.get(&reference.slot.label))
+                == Some(&domain)
+        {
+            return Ok(targets);
+        }
         let error = unavailable.unwrap_or_else(|| {
             CoreError::UnavailableReference(match membership {
                 Some((_, name)) => {

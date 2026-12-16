@@ -27,11 +27,11 @@ type Result<T> = std::result::Result<T, CoreError>;
 
 /// Data checks use the same published projection and role fingerprints as
 /// ingestion. They have no adapter positions or mutable execution state.
-pub(crate) fn history_definition(store: &Store, name: &str) -> Result<Definition> {
-    let tables = Tables::load_for(store, name, "snowflake")?;
+pub(crate) fn history_definition(store: &Store, name: &str, dialect: &str) -> Result<Definition> {
+    let tables = Tables::load_for(store, name, dialect)?;
     let definition = tables
         .target(name)?
-        .resolve_for(store, "snowflake")?
+        .resolve_for(store, dialect)?
         .definition;
     if definition.history.is_none() {
         return Err(format!("{name} has no accepted history").into());

@@ -21,6 +21,15 @@ pub(crate) struct Batch {
     proofs: BTreeMap<String, Proof>,
     coverage: Vec<Coverage>,
     comparisons: BTreeMap<String, Comparison>,
+    // Independent membership and direct projection checks generated from a
+    // verified supplier prefix. Scoped to one manifest and one publication.
+    pub(super) pinned: BTreeMap<String, Pinned>,
+}
+
+#[derive(Default)]
+pub(super) struct Pinned {
+    pub(super) slots: BTreeSet<String>,
+    pub(super) references: BTreeMap<String, super::CellId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,6 +144,8 @@ impl Batch {
             model: store.saved_revision()?.to_string(),
             ..Default::default()
         };
+        super::history::append(store, &mut batch, history)?;
+        super::derived::append(store, &mut batch)?;
         let mut physical = BTreeSet::new();
         for (binding, entry, cause) in store.bindings_with_causes(BindingKind::Table)? {
             let Contract::Representation(r) = entry.contract else {
@@ -170,8 +181,7 @@ impl Batch {
             }
         }
         super::crosschecks::append(store, &mut batch)?;
-        super::derived::append(store, &mut batch)?;
-        super::history::append(store, &mut batch, history)?;
+        batch.pinned.clear();
         batch.finish_comparisons();
         batch.finish_coverage();
         super::evidence::append(store, &mut batch)?;
@@ -222,6 +232,33 @@ impl Batch {
     pub(crate) fn add_check(&mut self, check: Check) {
         self.checks.push(check);
     }
+
+    pub(crate) fn history_compares(&self, binding: &str, label: &str) -> bool {
+        self.pinned
+            .get(binding)
+            .is_some_and(|checks| checks.slots.contains(label))
+    }
+
+    // A physical name alone cannot identify a checked equation. In
+    // particular two full bindings may read the same physical column.
+    pub(super) fn pin_population(
+        &mut self,
+        rows: &super::TestRelation<'_>,
+        columns: BTreeSet<String>,
+    ) {
+        let mut pinned = Pinned::default();
+        for column in columns {
+            let mut matching = rows
+                .equations
+                .iter()
+                .filter(|slot| slot.column.as_ref() == Some(&column));
+            if let (Some(slot), None) = (matching.next(), matching.next()) {
+                pinned.slots.insert(slot.label.clone());
+            }
+        }
+        self.pinned.insert(rows.binding.into(), pinned);
+    }
+
     pub(crate) fn add_job(&mut self, job: Job) {
         self.jobs.push(job);
     }

@@ -400,7 +400,7 @@ fn compare(
             }
         }
     }
-    if !matched {
+    if !matched && !batch.pinned.contains_key(actual.rows.binding) {
         coverage.missing(
             store,
             batch,
@@ -408,7 +408,10 @@ fn compare(
         )?;
     }
     for slot in &actual.rows.equations {
-        if checked.contains(&slot.label) || actual.is_key(slot) {
+        if checked.contains(&slot.label)
+            || actual.is_key(slot)
+            || batch.history_compares(actual.rows.binding, &slot.label)
+        {
             continue;
         }
         if !matches!(slot.term, Term::Leaf(_)) && slot.reference_key(store)?.is_none() {

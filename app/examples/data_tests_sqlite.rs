@@ -1,4 +1,4 @@
-//! Synthetic consumer for generated summaries using the Snowflake test adapter.
+//! SQLite consumer for generated summaries using the Snowflake test adapter.
 //! Build with cargo build --manifest-path app/Cargo.toml --example data_tests_sqlite.
 //! Use --run app/target/debug/examples/data_tests_sqlite with --slice clean
 //! or --slice dirty and --scope pointing at a file containing
@@ -6,12 +6,15 @@
 //! The refresh integration test opts into a separate single-table fixture
 //! with TYPEQL_DATA_TESTS_SQLITE_FIXTURE=users. It reads managed.db and
 //! prior.db in the isolated test project. No path comes from the manifest.
+//! The server passes a separate scope, slice and pinned database paths.
+#[path = "support/data_tests.rs"]
+mod data_tests;
 #[allow(dead_code)]
 #[path = "support/sql.rs"]
 mod sql_execution;
 
 use rusqlite::Connection;
-use sql_execution::{fixture_database, prepare_data_test};
+use sql_execution::fixture_database;
 use std::{
     collections::BTreeMap,
     io,
@@ -23,8 +26,8 @@ use typeql_core::statistics::verification::{
 use typeql_core::{
     datum::Datum,
     statistics::{
-        AccessScope, CompletedRun, Evidence, Job, JobResult, Outcome, SchemaEvidence,
-        SourceEvidence, StatisticsManifest, FORMAT_VERSION,
+        AccessScope, CompletedRun, Evidence, SchemaEvidence, SourceEvidence, StatisticsManifest,
+        FORMAT_VERSION,
     },
 };
 use typeql_protocol::refresh::RefreshReceipt;
@@ -80,6 +83,17 @@ fn execute_pinned(
     if manifest.version != expected_version {
         return Err("unsupported fixture version".into());
     }
+    if std::env::var_os("TYPEQL_DATA_TESTS_SLICE").is_some() {
+        return data_tests::server(
+            manifest,
+            std::path::Path::new(&std::env::var("TYPEQL_REFRESH_SQLITE")?),
+            std::env::var_os("TYPEQL_REFRESH_RAW")
+                .as_deref()
+                .map(std::path::Path::new),
+            &serde_json::from_str(&std::env::var("TYPEQL_REFRESH_SCOPE")?)?,
+            &std::env::var("TYPEQL_DATA_TESTS_SLICE")?,
+        );
+    }
     let db = fixture_database();
     let managed = std::env::var("TYPEQL_DATA_TESTS_SQLITE_FIXTURE").as_deref() == Ok("users");
     let tables = if managed {
@@ -112,17 +126,7 @@ fn execute_pinned(
         tables
     };
     let observed_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let mut run = CompletedRun {
-        version: manifest.version,
-        compiler: manifest.compiler,
-        model: manifest.model,
-        dialect: manifest.dialect,
-        scope: manifest.scope,
-        slice: manifest.slice,
-        observed_at,
-        results: vec![],
-        sources: Default::default(),
-    };
+    let mut sources = BTreeMap::new();
     for (input, fields) in tables {
         let mut schema = None;
         for check in &manifest.checks {
@@ -145,38 +149,17 @@ fn execute_pinned(
             }
         }
         if schema.is_some() {
-            run.sources.insert(
+            sources.insert(
                 input,
                 SourceEvidence {
-                    slice: run.slice.clone(),
+                    slice: manifest.slice.clone(),
                     complete_through: (!managed).then_some(observed_at),
                     schema,
                 },
             );
         }
     }
-    for job in &manifest.jobs {
-        let outcome = if !job.parameters.is_empty()
-            || (job.inputs.len() > 1
-                && (run.slice.is_none() || job.inputs.keys().any(|k| !run.sources.contains_key(k))))
-        {
-            Outcome::NoEvidence {
-                reason: "missing parameters or common slice".into(),
-            }
-        } else {
-            summary(&db, job).unwrap_or_else(|_| Outcome::Error {
-                reason: "query failed".into(),
-            })
-        };
-        run.results.push(JobResult {
-            job: job.id.clone(),
-            fingerprint: job.fingerprint(),
-            slice: run.slice.clone(),
-            outcome,
-        });
-    }
-    db.execute_batch("COMMIT")?;
-    Ok(run)
+    data_tests::complete(&db, manifest, sources, observed_at)
 }
 
 #[derive(serde::Deserialize)]
@@ -339,39 +322,11 @@ fn load(
     Ok(schema)
 }
 
-fn summary(db: &Connection, job: &Job) -> rusqlite::Result<Outcome> {
-    let mut statement = prepare_data_test(db, &job.sql)?;
-    let columns: Vec<_> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if !statement.readonly() || columns.iter().ne(job.columns.iter().map(|c| &c.column)) {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let mut rows = statement.query([])?;
-    let row = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    let counts = (0..columns.len())
-        .map(|i| {
-            let value = row.get::<_, i64>(i)?;
-            u64::try_from(value)
-                .map(Datum::Unsigned)
-                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(i, value))
-        })
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if rows.next()?.is_some() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    Ok(Outcome::Summary {
-        columns,
-        rows: vec![counts],
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use typeql_core::statistics::{Counter, CounterSource, ObservationKey, Origin};
+    use data_tests::summary;
+    use typeql_core::statistics::{Counter, CounterSource, Job, ObservationKey, Origin, Outcome};
 
     #[test]
     fn integer_summary_preserves_large_ids_and_rejects_fractional_and_missing_ids() {
