@@ -101,11 +101,15 @@ pub(in super::super) fn schema(db: &Db, address: &Address) -> Result<Layout> {
     Ok(layout)
 }
 
-pub(super) fn check_registries(db: &Db) -> Result<Address> {
-    let schemas = Address {
+pub(super) fn schemas(db: &Db) -> Address {
+    Address {
         database: db.registry.database.clone(),
         table: "SCHEMAS".into(),
-    };
+    }
+}
+
+pub(super) fn check_registries(db: &Db) -> Result<Address> {
+    let schemas = schemas(db);
     let number = "NUMBER(38,0)";
     let common = [
         ("SOURCE", "VARCHAR"),
@@ -161,6 +165,20 @@ pub(super) fn load(
         .iter()
         .flat_map(|b| b.parts.iter().map(|part| part.schema_version))
         .collect();
+    load_selected(db, target, schemas, source, input, &selected)
+}
+
+pub(super) fn load_selected(
+    db: &Db,
+    target: Option<&Address>,
+    schemas: &Address,
+    source: &str,
+    input: &Address,
+    selected: &BTreeSet<u64>,
+) -> Result<BTreeMap<u64, HistorySchema>> {
+    if selected.is_empty() {
+        return Err("registry: missing selected format".into());
+    }
     let mut layouts = BTreeMap::new();
     let mut formats = BTreeMap::new();
     // Only fetch selected formats. A later delivery may rely on a new

@@ -41,39 +41,89 @@ const MAX_WAIT: u64 = 20;
 /// (id, key, state, body) as in `connectors::snowflake::queue`.
 type Row = (String, String, String, String);
 
-/// The records of the current server only. `load` returns one consistent
-/// revision; `put` inserts an absent id or changes a pending record of the
-/// same key and returns `false` when the revision moved.
+/// Retain a checked transport for at most one synchronous transition. No
+/// transaction or transport crosses an await or a call to the publisher.
+type Commit<'a> = Box<dyn FnOnce(&str, &str, &str, &str) -> Result<bool> + 'a>;
+
+struct Snapshot<'a> {
+    rev: u64,
+    refused: bool,
+    commit: Commit<'a>,
+}
+
+/// The records of the current server only. Every write is conditional on
+/// the observed revision and returns false when another writer advanced it.
 trait Store: Send + Sync + 'static {
     fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)>;
     fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool>;
-    fn refused(&self, key: &str) -> Result<bool> {
-        Ok(!self.load("refused", key)?.1.is_empty())
-    }
+
     fn lookup(&self, id: &str) -> Result<Vec<Row>> {
         Ok(self.load("id", id)?.1)
+    }
+
+    fn at(&self, rev: u64) -> Snapshot<'_> {
+        Snapshot {
+            rev,
+            refused: false,
+            commit: Box::new(move |id, key, state, body| self.put(rev, id, key, state, body)),
+        }
+    }
+
+    fn observe(
+        &self,
+        filter: &str,
+        value: &str,
+        previous: Option<&str>,
+    ) -> Result<(Snapshot<'_>, Vec<Row>)> {
+        let (rev, rows) = self.load(filter, value)?;
+        let mut snapshot = self.at(rev);
+        if rows.is_empty() {
+            if let Some(key) = previous {
+                // A competing change between the reads invalidates this CAS.
+                snapshot.refused = !self.load("refused", key)?.1.is_empty();
+            }
+        }
+        Ok((snapshot, rows))
     }
 }
 
 struct Snowflake(Config);
 
 impl Store for Snowflake {
-    fn refused(&self, key: &str) -> Result<bool> {
-        crate::connectors::snowflake::queue::refused(&self.0.scope, &self.0.project, key)
-    }
     fn lookup(&self, id: &str) -> Result<Vec<Row>> {
         crate::connectors::snowflake::queue::lookup(&self.0.scope, &self.0.project, id)
     }
 
+    fn observe(
+        &self,
+        filter: &str,
+        value: &str,
+        previous: Option<&str>,
+    ) -> Result<(Snapshot<'_>, Vec<Row>)> {
+        let (view, rows) = crate::connectors::snowflake::queue::observe(
+            &self.0.scope,
+            &self.0.project,
+            filter,
+            value,
+            previous,
+        )?;
+        let snapshot = Snapshot {
+            rev: view.rev,
+            refused: view.refused,
+            commit: Box::new(move |id, key, state, body| view.put(id, key, state, body)),
+        };
+        Ok((snapshot, rows))
+    }
+
     fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)> {
-        crate::connectors::snowflake::queue::load(&self.0.scope, &self.0.project, filter, value)
+        let (snapshot, rows) = self.observe(filter, value, None)?;
+        Ok((snapshot.rev, rows))
     }
 
     fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool> {
-        let config = &self.0;
-        crate::connectors::snowflake::queue::put(
-            &config.scope,
-            &config.project,
+        crate::connectors::snowflake::queue::update(
+            &self.0.scope,
+            &self.0.project,
             rev,
             id,
             key,
@@ -140,8 +190,15 @@ struct Entry {
     op: Operation,
 }
 
+/// A read after a lost acknowledgement may observe a later transition.
+enum Written {
+    Confirmed,
+    Stale,
+    Advanced(Entry),
+}
+
 enum Submitted {
-    Pending(Entry),
+    Stored(Entry),
     Differs,
     Published,
 }
@@ -271,52 +328,79 @@ impl Shared {
         }
     }
 
-    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Entry>)> {
-        let (rev, rows) = self.store.load(filter, value)?;
-        let entries = rows
-            .into_iter()
-            .map(|r| self.decode(r).ok_or("queue: invalid stored operation"))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((rev, entries))
+    fn entries(&self, rows: Vec<Row>) -> Result<Vec<Entry>> {
+        rows.into_iter()
+            .map(|r| {
+                self.decode(r)
+                    .ok_or_else(|| "queue: invalid stored operation".to_string())
+            })
+            .collect()
     }
 
-    fn write(&self, rev: u64, entry: &Entry) -> Result<bool> {
+    fn lookup(&self, id: &str) -> Result<Vec<Entry>> {
+        self.entries(self.store.lookup(id)?)
+    }
+
+    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Entry>)> {
+        let (rev, rows) = self.store.load(filter, value)?;
+        Ok((rev, self.entries(rows)?))
+    }
+
+    fn observe(
+        &self,
+        filter: &str,
+        value: &str,
+        previous: Option<&str>,
+    ) -> Result<(Snapshot<'_>, Vec<Entry>)> {
+        let (snapshot, rows) = self.store.observe(filter, value, previous)?;
+        Ok((snapshot, self.entries(rows)?))
+    }
+
+    fn write(&self, snapshot: Snapshot<'_>, entry: &Entry) -> Result<bool> {
+        Ok(matches!(self.persist(snapshot, entry)?, Written::Confirmed))
+    }
+
+    fn persist(&self, snapshot: Snapshot<'_>, entry: &Entry) -> Result<Written> {
         let body = serde_json::to_string(&entry.op).map_err(|_| "queue: cannot encode record")?;
         let state = entry.op.status.state();
-        match self.store.put(rev, &entry.id, &entry.key, state, &body) {
-            Ok(false) => return Ok(false),
+        match (snapshot.commit)(&entry.id, &entry.key, state, &body) {
+            Ok(false) => return Ok(Written::Stale),
             Ok(true) => self.announce(entry),
             Err(error) => {
                 // COMMIT can succeed even if its acknowledgement was lost.
                 // Always wake existing long polls from the confirmed row.
-                let (_, rows) = self.load("id", &entry.id)?;
-                let saved = rows.iter().find(|r| r.id == entry.id).ok_or(error)?;
-                self.announce(saved);
-                return Ok(saved == entry);
+                let saved = self
+                    .lookup(&entry.id)?
+                    .into_iter()
+                    .find(|r| r.id == entry.id)
+                    .ok_or(error)?;
+                self.announce(&saved);
+                if saved != *entry {
+                    return Ok(Written::Advanced(saved));
+                }
             }
         }
-        Ok(true)
+        Ok(Written::Confirmed)
     }
 
-    /// Acknowledged only once stored. After a lost acknowledgement the next
-    /// read finds the attempt under its key.
+    /// Acknowledged only once stored. The ID survives a terminal refusal,
+    /// even though a subsequent request may reuse the same batch key.
     fn enqueue(&self, request: &PublishRequest, id: &str) -> Result<Submitted> {
         let key = fingerprint(request);
+        let previous = request.batch_id - 1;
+        let predecessor = (previous > 0).then(|| key_at(request, previous));
         for _ in 0..ATTEMPTS {
-            let (rev, found) = self.load("key", &key)?;
+            let (snapshot, found) = self.observe("key", &key, predecessor.as_deref())?;
             if let Some(entry) = found.iter().find(|e| e.op.reply.is_none()) {
                 if entry.op.request != *request {
                     return Ok(Submitted::Differs);
                 }
-                return Ok(Submitted::Pending(entry.clone()));
+                return Ok(Submitted::Stored(entry.clone()));
             }
             if found.iter().any(|e| e.op.status == Status::Published) {
                 return Ok(Submitted::Published);
             }
-            // The predecessor may have failed before this successor was
-            // submitted. The insert CAS covers this extra observation.
-            let previous = request.batch_id - 1;
-            let after = if previous > 0 && self.store.refused(&key_at(request, previous))? {
+            let after = if snapshot.refused {
                 vec![previous]
             } else {
                 Vec::new()
@@ -328,14 +412,25 @@ impl Shared {
                     project: self.config.project.clone(),
                     request: request.clone(),
                     status: Status::Queued,
-                    order: rev,
+                    order: snapshot.rev,
                     after,
                     claim: None,
                     reply: None,
                 },
             };
-            if self.write(rev, &entry)? {
-                return Ok(Submitted::Pending(entry));
+            match self.persist(snapshot, &entry)? {
+                Written::Stale => continue,
+                Written::Confirmed => return Ok(Submitted::Stored(entry)),
+                // Another worker may have finished the new attempt before
+                // the ID lookup. Never insert the same ID again after that.
+                Written::Advanced(saved)
+                    if saved.key == entry.key
+                        && saved.op.order == entry.op.order
+                        && saved.op.request == *request =>
+                {
+                    return Ok(Submitted::Stored(saved))
+                }
+                Written::Advanced(_) => return Err("queue: conflicting operation ID".into()),
             }
         }
         Err("queue: busy".into())
@@ -444,7 +539,7 @@ impl Queue {
         match self
             .blocking(move |s| {
                 let result = s.enqueue(&saved, &id)?;
-                if matches!(result, Submitted::Pending(_)) {
+                if matches!(&result, Submitted::Stored(entry) if entry.op.reply.is_none()) {
                     // A disconnected submitter must not suppress the wakeup.
                     s.signal.notify_one();
                 }
@@ -452,7 +547,7 @@ impl Queue {
             })
             .await
         {
-            Ok(Submitted::Pending(entry)) => answer(&entry),
+            Ok(Submitted::Stored(entry)) => answer(&entry),
             Ok(Submitted::Differs) => (409, json!(PublishReply::Conflict)),
             Ok(Submitted::Published) => call(publisher, sources.to_vec(), &request)
                 .await
@@ -479,16 +574,7 @@ impl Queue {
         let deadline = Instant::now() + wait;
         let mut watch = Watch::new(&self.0, id);
         let owned = id.to_string();
-        let read = self.blocking(move |s| {
-            s.store
-                .lookup(&owned)?
-                .into_iter()
-                .map(|row| {
-                    s.decode(row)
-                        .ok_or_else(|| "queue: invalid stored operation".to_string())
-                })
-                .collect::<Result<Vec<_>>>()
-        });
+        let read = self.blocking(move |s| s.lookup(&owned));
         let result = if wait.is_zero() {
             read.await
         } else {

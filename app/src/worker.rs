@@ -652,6 +652,22 @@ impl Worker {
                 };
                 Ok(SavedReply::RefreshPlan(Box::new(plan)))
             }
+            SavedRequest::HistoryDelivery {
+                preview,
+                generation,
+                registry,
+            } => {
+                let model = host.published()?;
+                let errors = model.diagnostics(None)?;
+                if !errors.is_empty() {
+                    return Err(crate::saved::wire(errors)?.to_string().into());
+                }
+                Ok(SavedReply::HistoryDelivery(model.history_delivery(
+                    &preview,
+                    &generation,
+                    &registry,
+                )?))
+            }
             SavedRequest::ReadBindings { profile } => {
                 let (build, bindings) = host.published()?.read_bindings(profile)?;
                 Ok(SavedReply::ReadBindings { build, bindings })

@@ -2,6 +2,9 @@
 //! delivery. In particular an empty part still has a physical schema.
 use super::*;
 
+mod delivery;
+use delivery::Boundary;
+
 impl HistorySchema {
     /// Called on catalog-attested layouts before scanning, and independently
     /// on the wire. SQLite's identifier folding must not accept case aliases.
@@ -118,6 +121,10 @@ impl HistoryRegistry {
     ) -> Result<(), String> {
         require(
             self.previous.is_empty()
+                && self
+                    .delivery_predecessors
+                    .as_ref()
+                    .is_none_or(Vec::is_empty)
                 && def.input.as_ref() == Some(&position.address)
                 && !position.generation.trim().is_empty()
                 && position.version > 0
@@ -146,6 +153,9 @@ impl HistoryRegistry {
                 .formats
                 .get(&prior.schema_version)
                 .ok_or("missing previous history schema")?;
+            if self.delivery_predecessors.is_some() {
+                schema.validate_state_columns()?;
+            }
             require(
                 prior.schema_version > 0
                     && schema.version == *version
@@ -262,31 +272,56 @@ impl Definition {
             },
             "previous formats do not match accepted history evidence",
         )?;
+        let boundary = if registry.delivery_predecessors.is_some() {
+            let after = input.from.as_ref().map_or(0, |p| p.version);
+            Boundary::delivery(self, registry, &discovery.scope, profile, after)?
+        } else {
+            // Preserve the original cut-based ID for standalone refreshes
+            // and recovery of previously sealed plans.
+            Boundary::Refresh(fingerprint(&(
+                "history transition",
+                HISTORY_VERSION,
+                profile,
+                &discovery.scope,
+                self,
+                &input.from,
+                &input.to.generation,
+                discovery.previous.as_ref().and_then(|r| r.history.as_ref()),
+            )))
+        };
+        self.transitions(
+            registry,
+            &input.to,
+            &input.batches,
+            profile,
+            validation,
+            boundary,
+        )
+    }
+
+    fn transitions(
+        &self,
+        registry: &HistoryRegistry,
+        to: &Position,
+        summaries: &[Batch],
+        profile: SchemaProfile,
+        validation: Validation,
+        mut boundary: Boundary,
+    ) -> Result<Vec<SchemaChange>, String> {
+        let source = &to.address;
         registry.validate_formats(self, source, profile, validation)?;
         let mut previous = registry.previous.clone();
         let mut changes = Vec::new();
         let mut checks = BTreeMap::new();
-        // Pin the exact preceding prefix, even if the last delivery of this
-        // branch preceded the current cut. Discovery time and tail are excluded.
-        let mut prefix = fingerprint(&(
-            "history transition",
-            HISTORY_VERSION,
-            profile,
-            &discovery.scope,
-            self,
-            &input.from,
-            &input.to.generation,
-            discovery.previous.as_ref().and_then(|r| r.history.as_ref()),
-        ));
-        for (batch, summary) in registry.batches.iter().zip(&input.batches) {
+        for (batch, summary) in registry.batches.iter().zip(summaries) {
             let from = Position {
                 version: batch
                     .batch_id
                     .checked_sub(1)
                     .ok_or("zero history batch number")?,
-                ..input.to.clone()
+                ..to.clone()
             };
-            prefix = fingerprint(&(prefix, summary));
+            let prefix = boundary.advance(&previous, batch, summary);
             for part in &batch.parts {
                 let schema = &registry.formats[&part.schema_version];
                 let first = !checks.contains_key(&part.schema_version);

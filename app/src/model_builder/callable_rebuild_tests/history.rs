@@ -3,6 +3,7 @@ use super::*;
 use typeql_core::read_model::ExplorerOutput;
 use typeql_core::{interrupt, PublishedModel};
 
+mod delivery;
 mod verification;
 mod sql;
 mod storage;

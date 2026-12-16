@@ -108,6 +108,52 @@ impl Store for Lossy {
     }
 }
 
+/// Another worker completes the attempt after the INSERT, before the
+/// submitting process can resolve the missing acknowledgement by ID.
+struct RefusedBeforeReload(sqlite::Local, Arc<AtomicBool>);
+
+impl Store for RefusedBeforeReload {
+    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)> {
+        self.0.load(filter, value)
+    }
+
+    fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool> {
+        let saved = self.0.put(rev, id, key, state, body)?;
+        if saved && self.1.swap(false, SeqCst) {
+            let mut op: Operation = serde_json::from_str(body).unwrap();
+            op.status = Status::Failed;
+            op.reply = Some((409, json!(PublishReply::Conflict)));
+            assert!(self.0.put(
+                rev + 1,
+                id,
+                key,
+                "failed",
+                &serde_json::to_string(&op).unwrap()
+            )?);
+            return Err("acknowledgement lost".into());
+        }
+        Ok(saved)
+    }
+}
+
+#[tokio::test]
+async fn lost_insert_ack_preserves_an_immediate_refusal_of_that_attempt() {
+    let (fixture, _, fake) = setup();
+    let store = RefusedBeforeReload(
+        sqlite::Local::new(fixture.config.clone()),
+        Arc::new(AtomicBool::new(true)),
+    );
+    let queue = Queue::with(fixture.config.clone(), Box::new(store));
+    let refusal = post(&queue, &fake, "raw.A", 1, 5).await;
+    assert_eq!(refusal, (409, json!(PublishReply::Conflict)));
+    let key = fingerprint(&PublishRequest::parse(&body("raw.A", 1, 5)).unwrap());
+    let refused = queue.0.load("refused", &key).unwrap().1;
+    assert_eq!(refused.len(), 1);
+    let next = id(&post(&queue, &fake, "raw.A", 1, 6).await);
+    assert_ne!(refused[0].id, next);
+    assert_eq!(queue.poll(&all(), &refused[0].id, 0).await, refusal);
+}
+
 fn receipt(source: &str, batch: u64, rows: u64) -> Value {
     json!({"status": "published", "source": source, "batch_id": batch, "rows": rows})
 }
@@ -435,7 +481,7 @@ async fn restart_recovers_checking_and_the_same_id_after_final_ack_loss() {
     let (rev, mut pending) = queue.0.load("pending", "").unwrap();
     let mut orphan = pending.pop().unwrap();
     orphan.op.status = Status::Checking;
-    assert!(queue.0.write(rev, &orphan).unwrap());
+    assert!(queue.0.write(queue.0.store.at(rev), &orphan).unwrap());
     // Simulate exit after recording the claim, with no live source lock.
     let lose = Arc::new(AtomicBool::new(false));
     let store = Lossy(sqlite::Local::new(fixture.config.clone()), lose.clone());
@@ -572,6 +618,7 @@ async fn a_wrong_repeat_does_not_hide_the_original_synchronous_receipt() {
 struct Cloud {
     publisher: Fake,
     attempts: Mutex<Vec<(String, String, bool)>>,
+    pending_reference: AtomicBool,
 }
 impl BatchPublisher for Cloud {
     fn publish(&self, sources: &[String], body: &[u8]) -> (u16, Value) {
@@ -588,6 +635,20 @@ impl BatchPublisher for Cloud {
         lock(&self.attempts).push((id.into(), token.into(), recovering));
         self.publish(sources, body)
     }
+    fn attempt_claimed(
+        &self,
+        sources: &[String],
+        body: &[u8],
+        id: &str,
+        token: &str,
+        recovering: bool,
+    ) -> Result<(u16, Value), crate::server::batches::DeferredDraft> {
+        if self.pending_reference.load(SeqCst) {
+            lock(&self.attempts).push((id.into(), token.into(), recovering));
+            return Err(crate::server::batches::DeferredDraft(()));
+        }
+        Ok(self.publish_claimed(sources, body, id, token, recovering))
+    }
 }
 
 fn cloud(fixture: &Fixture) -> Queue {
@@ -595,6 +656,230 @@ fn cloud(fixture: &Fixture) -> Queue {
     config.profile = SchemaProfile::Snowflake;
     config.snowflake_queue = true;
     Queue::with(config, Box::new(sqlite::Local::new(fixture.config.clone())))
+}
+
+/// Pause the first terminal CAS while an in-flight heartbeat advances the
+/// same queue revision. Publication has already returned its receipt.
+struct PausedFinal {
+    store: sqlite::Local,
+    paused: Arc<AtomicBool>,
+    resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Store for PausedFinal {
+    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)> {
+        self.store.load(filter, value)
+    }
+
+    fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool> {
+        if state == "published" && !self.paused.swap(true, SeqCst) {
+            lock(&self.resume)
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| "test: heartbeat did not run")?;
+        }
+        self.store.put(rev, id, key, state, body)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn cloud_heartbeat_racing_completion_does_not_strand_the_next_batch() {
+    let fixture = Fixture::new();
+    let mut queue = cloud(&fixture);
+    let paused = Arc::new(AtomicBool::new(false));
+    let (release, resume) = std::sync::mpsc::channel();
+    Arc::get_mut(&mut queue.0).unwrap().store = Box::new(PausedFinal {
+        store: sqlite::Local::new(fixture.config.clone()),
+        paused: paused.clone(),
+        resume: Mutex::new(resume),
+    });
+    let publisher = Arc::new(Cloud::default());
+    let first = id(&queue
+        .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
+        .await);
+    let second = id(&queue
+        .submit(publisher.clone(), &all(), &body("raw.A", 2, 6))
+        .await);
+    let (q, p) = (queue.clone(), publisher.clone());
+    let worker = tokio::spawn(async move { q.run(p).await });
+    until(|| paused.load(SeqCst)).await;
+    assert!(!called(&publisher.publisher, "raw.A", 2));
+    let (rev, rows) = queue.0.load("id", &first).unwrap();
+    let token = &rows[0].op.claim.as_ref().unwrap().token;
+    assert!(queue.0.renew(&first, token).unwrap());
+    let (late_rev, late) = queue.0.load("id", &first).unwrap();
+    assert!(late_rev > rev);
+    assert_eq!(late[0].op.claim.as_ref().unwrap().token, *token);
+    release.send(()).unwrap();
+
+    // Neither GET nor the minute-long rescan may be needed for progress.
+    until(|| called(&publisher.publisher, "raw.A", 2)).await;
+    assert_eq!(settled(&queue, &first).await, (200, receipt("raw.A", 1, 5)));
+    assert_eq!(
+        settled(&queue, &second).await,
+        (200, receipt("raw.A", 2, 6))
+    );
+    // A delayed renewal cannot resurrect the old claim.
+    assert!(!queue.0.write(queue.0.store.at(late_rev), &late[0]).unwrap());
+    assert!(!queue.0.renew(&first, token).unwrap());
+    assert_eq!(
+        *lock(&publisher.publisher.calls),
+        [("raw.A".into(), 1), ("raw.A".into(), 2)]
+    );
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn replacement_recovers_an_expired_cloud_claim_under_the_original_id() {
+    let fixture = Fixture::new();
+    let first = cloud(&fixture);
+    let publisher = Arc::new(Cloud::default());
+    assert_eq!(publisher.publish(&all(), &body("raw.A", 1, 5)).0, 200);
+    let op = id(&first
+        .submit(publisher.clone(), &all(), &body("raw.A", 2, 6))
+        .await);
+
+    // The old instance stopped during the check, before publication.
+    let (rev, mut pending) = first.0.load("id", &op).unwrap();
+    let mut orphan = pending.pop().unwrap();
+    let old = uuid::Uuid::new_v4().simple().to_string();
+    orphan.op.status = Status::Checking;
+    orphan.op.claim = Some(Claim {
+        owner: first.0.instance.clone(),
+        until: 0,
+        token: old.clone(),
+    });
+    assert!(first.0.write(first.0.store.at(rev), &orphan).unwrap());
+
+    let next = cloud(&fixture);
+    assert_eq!(next.poll(&all(), &op, 0).await, queued(&op, "checking"));
+    lock(&publisher.publisher.hold).insert("raw.A".into());
+    let (q, p) = (next.clone(), publisher.clone());
+    let worker = tokio::spawn(async move { q.run(p).await });
+    until(|| called(&publisher.publisher, "raw.A", 2)).await;
+    assert!(!first.0.renew(&op, &old).unwrap());
+    lock(&publisher.publisher.hold).clear();
+    assert_eq!(settled(&next, &op).await, (200, receipt("raw.A", 2, 6)));
+    let attempts = lock(&publisher.attempts);
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].0, op);
+    assert_ne!(attempts[0].1, old);
+    assert!(attempts[0].2);
+    worker.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn rolled_back_reference_waits_for_peer_progress_without_revoking_the_writer() {
+    let fixture = Fixture::new();
+    let queue = cloud(&fixture);
+    let publisher = Arc::new(Cloud::default());
+    publisher.pending_reference.store(true, SeqCst);
+    let op = id(&queue
+        .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
+        .await);
+    let (q, p) = (queue.clone(), publisher.clone());
+    let worker = tokio::spawn(async move { q.run(p).await });
+    until(|| {
+        !lock(&publisher.attempts).is_empty()
+            && queue.0.load("id", &op).unwrap().1[0].op.status == Status::Queued
+    })
+    .await;
+    let old = lock(&publisher.attempts)[0].1.clone();
+    assert!(!queue.0.renew(&op, &old).unwrap());
+    // Neither long-poll hints nor an unrelated notification may bypass
+    // the retry delay. The peer can now finish without a writer barrier.
+    for _ in 0..3 {
+        queue.wake_after_sync();
+        assert_eq!(queue.poll(&all(), &op, 0).await, queued(&op, "queued"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(lock(&publisher.attempts).len(), 1);
+    publisher.pending_reference.store(false, SeqCst);
+    assert_eq!(
+        queue.poll(&all(), &op, 20).await,
+        (200, receipt("raw.A", 1, 5))
+    );
+    let attempts = lock(&publisher.attempts);
+    assert_eq!(attempts.len(), 2);
+    assert!(attempts
+        .iter()
+        .all(|(id, _, recovering)| id == &op && !recovering));
+    assert_ne!(attempts[0].1, attempts[1].1);
+    worker.abort();
+}
+
+/// Interrupt the checking -> queued CAS. Either a competing claim won
+/// the revision or the write failed without a definitive response.
+struct InterruptedDeferral {
+    store: sqlite::Local,
+    interrupted: Arc<AtomicBool>,
+    replace: bool,
+}
+
+impl Store for InterruptedDeferral {
+    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)> {
+        self.store.load(filter, value)
+    }
+
+    fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool> {
+        let next: Operation = serde_json::from_str(body).unwrap();
+        if next.status == Status::Queued && !self.interrupted.load(SeqCst) {
+            let (_, rows) = self.store.load("id", id)?;
+            if let Some(row) = rows.first() {
+                let mut current: Operation = serde_json::from_str(&row.3).unwrap();
+                assert_eq!(current.status, Status::Checking);
+                if self.replace {
+                    current.claim = Some(Claim {
+                        owner: "b".repeat(32),
+                        until: 0,
+                        token: "c".repeat(32),
+                    });
+                    assert!(self.store.put(
+                        rev,
+                        id,
+                        key,
+                        state,
+                        &serde_json::to_string(&current).unwrap()
+                    )?);
+                    self.interrupted.store(true, SeqCst);
+                    return Ok(false);
+                }
+                self.interrupted.store(true, SeqCst);
+                return Err("unconfirmed queue update".into());
+            }
+        }
+        self.store.put(rev, id, key, state, body)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn stale_or_unconfirmed_deferral_cannot_skip_a_recovery_barrier() {
+    for replace in [true, false] {
+        let fixture = Fixture::new();
+        let mut queue = cloud(&fixture);
+        let interrupted = Arc::new(AtomicBool::new(false));
+        Arc::get_mut(&mut queue.0).unwrap().store = Box::new(InterruptedDeferral {
+            store: sqlite::Local::new(fixture.config.clone()),
+            interrupted: interrupted.clone(),
+            replace,
+        });
+        let publisher = Arc::new(Cloud::default());
+        publisher.pending_reference.store(true, SeqCst);
+        let op = id(&queue
+            .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
+            .await);
+        let (q, p) = (queue.clone(), publisher.clone());
+        let worker = tokio::spawn(async move { q.run(p).await });
+        until(|| interrupted.load(SeqCst)).await;
+        publisher.pending_reference.store(false, SeqCst);
+        assert_eq!(
+            queue.poll(&all(), &op, 20).await,
+            (200, receipt("raw.A", 1, 5))
+        );
+        let attempts = lock(&publisher.attempts);
+        assert_eq!(attempts.len(), 2);
+        assert!(!attempts[0].2 && attempts[1].2);
+        worker.abort();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

@@ -101,6 +101,9 @@ pub(super) struct Db {
     // Chosen by trusted server state, never by the adapter wire request.
     // All other service tables stay in the connection's control schema.
     runs_schema: Option<String>,
+    // The first server generation may use the control schema too. Its
+    // delivery approval proofs are distinct from standalone discovery.
+    pub(super) server_delivery: bool,
     pub(super) coordinated: bool,
     pub(super) registry: Address,
     pub(super) max_batches: u64,
@@ -117,6 +120,7 @@ impl Db {
             database: "DB".into(),
             schema: "CONTROL".into(),
             runs_schema: None,
+            server_delivery: false,
             coordinated: true,
             serialized: true,
             registry: Address {
@@ -130,6 +134,12 @@ impl Db {
     }
 
     pub(super) fn open(expected: &AccessScope) -> Result<Self> {
+        let db = Self::configured(expected)?;
+        db.context()?;
+        Ok(db)
+    }
+
+    fn configured(expected: &AccessScope) -> Result<Self> {
         let scope: AccessScope = serde_json::from_str(&variable("TYPEQL_REFRESH_SCOPE")?)
             .map_err(|_| "refresh: invalid TYPEQL_REFRESH_SCOPE")?;
         if expected != &scope || scope.role != variable("SNOWFLAKE_ROLE")? {
@@ -156,6 +166,7 @@ impl Db {
             database: config.database.clone(),
             schema: config.schema.clone(),
             runs_schema: None,
+            server_delivery: false,
             coordinated: optional("TYPEQL_REFRESH_DELIVERY")?.as_deref() == Some("coordinated"),
             serialized: optional("TYPEQL_REFRESH_WRITERS")?.as_deref() == Some("serialized"),
             registry,
@@ -166,7 +177,6 @@ impl Db {
                 .map_err(|_| "refresh: invalid source lag")?,
             run: transport(config)?,
         };
-        db.context()?;
         Ok(db)
     }
 
@@ -191,6 +201,7 @@ impl Db {
             self.check_runs_schema(schema)?;
         }
         self.runs_schema = runs_schema.map(str::to_owned);
+        self.server_delivery = true;
         Ok(())
     }
 
@@ -253,6 +264,10 @@ impl Db {
         {
             return Err("refresh: unexpected Snowflake session context".into());
         }
+        self.quoting()
+    }
+
+    fn quoting(&self) -> Result<()> {
         let param =
             self.query("SHOW PARAMETERS LIKE 'QUOTED_IDENTIFIERS_IGNORE_CASE' IN SESSION")?;
         if !matches!(param.as_slice(), [row] if row.first().and_then(Option::as_deref)==Some("QUOTED_IDENTIFIERS_IGNORE_CASE")
@@ -261,6 +276,47 @@ impl Db {
             return Err("refresh: Snowflake requires QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE".into());
         }
         Ok(())
+    }
+
+    /// A fixed control query can observe the context and the guarded data
+    /// together. It must return a row even for an empty installation. The
+    /// caller may use the handle for further work only after both checks.
+    pub(super) fn observe(
+        scope: &AccessScope,
+        sql: impl FnOnce(&Db) -> Result<String>,
+    ) -> Result<(Db, Rows)> {
+        Self::configured(scope)?.read_control(sql)
+    }
+
+    pub(super) fn read_control(
+        self,
+        sql: impl FnOnce(&Db) -> Result<String>,
+    ) -> Result<(Db, Rows)> {
+        let sql = sql(&self)?;
+        self.quoting()?;
+        let rows = self.observed(&sql)?;
+        Ok((self, rows))
+    }
+
+    pub(super) fn observed(&self, sql: &str) -> Result<Rows> {
+        if !sql.trim_start().starts_with("SELECT ") {
+            return Err("server: expected a read-only observation".into());
+        }
+        let mut rows = self.query(sql)?;
+        if rows.is_empty() {
+            return Err("server: missing Snowflake context".into());
+        }
+        for row in &mut rows {
+            match row.as_slice() {
+                [.., Some(db), Some(schema), Some(role)]
+                    if db == &self.database
+                        && schema == &self.schema
+                        && role == &self.scope.role => {}
+                _ => return Err("server: unexpected Snowflake context".into()),
+            }
+            row.truncate(row.len() - 3);
+        }
+        Ok(rows)
     }
 
     /// All supplier, ordinary, managed and approvals writers increment the
@@ -290,5 +346,68 @@ impl Db {
             return Err(RevisionChanged.into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn control_observation_checks_quoting_and_every_rows_context_in_two_requests() {
+        let query = "SELECT REV, CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() FROM _TQ_LOCK LIMIT 2";
+        for fault in [
+            "", "quoting", "database", "schema", "role", "null", "missing",
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let count = calls.clone();
+            let scope = AccessScope {
+                connection: "test".into(),
+                role: "WRITER".into(),
+                policy: "all".into(),
+            };
+            let db = Db::mock(
+                scope,
+                Box::new(move |sql| {
+                    count.set(count.get() + 1);
+                    if count.get() == 1 {
+                        assert_eq!(
+                            sql,
+                            "SHOW PARAMETERS LIKE 'QUOTED_IDENTIFIERS_IGNORE_CASE' IN SESSION"
+                        );
+                        return Ok(vec![vec![
+                            Some("QUOTED_IDENTIFIERS_IGNORE_CASE".into()),
+                            Some((fault == "quoting").to_string()),
+                        ]]);
+                    }
+                    assert_eq!(sql, query);
+                    let expected = vec![
+                        Some("7".into()),
+                        Some("DB".into()),
+                        Some("CONTROL".into()),
+                        Some("WRITER".into()),
+                    ];
+                    let mut other = expected.clone();
+                    match fault {
+                        "database" => other[1] = Some("OTHER".into()),
+                        "schema" => other[2] = Some("OTHER".into()),
+                        "role" => other[3] = Some("OTHER".into()),
+                        "null" => other[3] = None,
+                        "missing" => return Ok(vec![]),
+                        "" => return Ok(vec![expected]),
+                        _ => panic!("a bad session must not read the journal"),
+                    }
+                    Ok(vec![expected, other])
+                }),
+            );
+            let result = db.read_control(|_| Ok(query.into()));
+            assert_eq!(calls.get(), if fault == "quoting" { 1 } else { 2 });
+            if fault.is_empty() {
+                assert_eq!(result.unwrap().1, [vec![Some("7".into())]]);
+            } else {
+                assert!(result.is_err(), "{fault}");
+            }
+        }
     }
 }

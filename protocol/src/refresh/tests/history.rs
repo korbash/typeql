@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
+mod delivery;
+
 fn schema(version: u64, name: &str) -> HistorySchema {
     let mut schema = HistorySchema {
         version,
@@ -500,6 +502,7 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
         previous,
         batches: parts.into_iter().map(|(b, _)| b).collect(),
         confirmations: Default::default(),
+        delivery_predecessors: None,
     });
     refresh(&mut plan);
     receipt.plan_id = plan.plan_id.clone();

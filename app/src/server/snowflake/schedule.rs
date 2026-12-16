@@ -74,6 +74,33 @@ impl Observation {
 }
 
 impl Record {
+    /// Keep observations in the opening CAS itself. The first idle pass
+    /// must not advance the global revision just to rediscover these heads.
+    pub(super) fn opening_tasks(&mut self, opened: &super::Opened, tasks: &[Task]) -> Result<()> {
+        let heads: BTreeMap<_, _> = opened
+            .snapshot
+            .heads
+            .iter()
+            .map(|r| (&r.definition.target, r))
+            .collect();
+        let now = scheduler::now()?;
+        self.tasks.clear();
+        for task in tasks {
+            // A concurrent bootstrap pass may have installed a newer head.
+            // Let normal discovery fill any gap instead of recording stale work.
+            if heads.get(&task.target).is_some_and(|head| {
+                task.plan_id.as_ref() == Some(&head.plan_id)
+                    && task.completed_at == Some(head.completed_at)
+            }) {
+                self.tasks.insert(
+                    task.target.clone(),
+                    Observation::default().update(task, now),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn schedule(&self) -> Result<Value> {
         let now = scheduler::now()?;
         let tasks: Vec<_> = self
@@ -111,6 +138,15 @@ impl<B: Store> Server<B> {
     /// An older pass cannot replace a newer observation or a different
     /// generation's status, even when both were built from the same commit.
     pub(super) fn record_tasks(&self, prior: &Record, tasks: &[Task]) -> Result<()> {
+        let now = scheduler::now()?;
+        let mut observed = prior.tasks.clone();
+        for task in tasks {
+            let item = observed.entry(task.target.clone()).or_default();
+            *item = item.update(task, now);
+        }
+        if observed == prior.tasks {
+            return Ok(());
+        }
         let (revision, mut record) = self.initialized()?;
         if record.operation.is_some()
             || record.generation != prior.generation
@@ -121,12 +157,8 @@ impl<B: Store> Server<B> {
         {
             return Err("stale: refresh results belong to a superseded release or pass".into());
         }
-        let now = scheduler::now()?;
-        for task in tasks {
-            let item = record.tasks.entry(task.target.clone()).or_default();
-            *item = item.update(task, now);
-        }
-        if record.tasks != prior.tasks && !self.commit(revision, &record, Change::Save)? {
+        record.tasks = observed;
+        if !self.commit(revision, &record, Change::Save)? {
             return Err("stale: writer advanced before recording refresh status".into());
         }
         Ok(())

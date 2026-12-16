@@ -26,6 +26,7 @@ use typeql_protocol::{
 
 #[derive(Default)]
 struct Database {
+    status_reads: usize,
     model: Option<opening::Model>,
     inspections: usize,
     move_on: Option<usize>,
@@ -39,6 +40,7 @@ struct Database {
     grants: usize,
     revocations: usize,
     offline: bool,
+    recovery_offline: bool,
     lose_reply: bool,
     drop_pointer: bool,
     drop_evidence: bool,
@@ -59,6 +61,7 @@ impl Memory {
 impl Store for Memory {
     fn status(&self) -> Result<(u64, Option<Status>)> {
         let mut db = self.0.lock().unwrap();
+        db.status_reads += 1;
         if db.offline {
             return Err("unavailable".into());
         }
@@ -180,7 +183,7 @@ impl Store for Memory {
         }
         assert!(matches!(request, AdapterRequest::Recover(_)));
         let db = self.0.lock().unwrap();
-        if db.offline {
+        if db.offline || db.recovery_offline {
             return Err("unknown".into());
         }
         Ok(match db.archive.clone() {
@@ -268,6 +271,7 @@ impl Fixture {
             bootstrap: release.is_none(),
             contract: release.unwrap_or(&self.build.build_id).into(),
             plan_id: "c".repeat(64),
+            target: "shop.Events".into(),
         }
     }
 

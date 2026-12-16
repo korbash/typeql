@@ -16,6 +16,8 @@ use std::{
     },
     thread::JoinHandle,
 };
+use typeql_core::refresh::HistoryDelivery;
+use typeql_protocol::refresh::{HistoryRegistry, RefreshPlan};
 
 fn changed_sources(
     previous: &SourceStamps,
@@ -395,6 +397,36 @@ impl ModelBuilder {
         }
         result
     }
+    #[cfg(test)]
+    pub(crate) fn history_delivery_jobs(
+        &self,
+        preview: &RefreshPlan,
+        generation: &str,
+        registry: &HistoryRegistry,
+    ) -> Result<Vec<typeql_protocol::refresh::Job>, String> {
+        self.history_delivery(preview, generation, registry)
+            .map(|delivery| delivery.jobs)
+    }
+
+    /// Validate one protected raw delivery against the same saved build
+    /// that supplied the adapter's static plan. No history receipt is issued.
+    pub(crate) fn history_delivery(
+        &self,
+        preview: &RefreshPlan,
+        generation: &str,
+        registry: &HistoryRegistry,
+    ) -> Result<HistoryDelivery, String> {
+        let request = SavedRequest::HistoryDelivery {
+            preview: Box::new(preview.clone()),
+            generation: generation.into(),
+            registry: Box::new(registry.clone()),
+        };
+        let SavedReply::HistoryDelivery(delivery) = self.execute_saved(request, || false)? else {
+            return Err("unexpected saved history delivery response".into());
+        };
+        Ok(delivery)
+    }
+
     pub(crate) fn execute_saved(
         &self,
         request: SavedRequest,

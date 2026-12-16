@@ -10,6 +10,30 @@ pub(crate) use plan::{history_definition, ReadPin};
 pub(crate) mod states;
 pub mod transitions;
 
+/// Jobs for a single protected publication and the exact physical lookup
+/// columns that an executor can index. These are never refresh receipts.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryDelivery {
+    pub jobs: Vec<typeql_protocol::refresh::Job>,
+    pub lookups: BTreeSet<(Address, Vec<String>)>,
+    pub probes: BTreeSet<HistoryProbe>,
+}
+
+/// A complete typed tuple of columns to fetch before running delivery
+/// checks. Local values come from the patch (changed) or the whole draft.
+/// Only inverse probes compare nullable roles and constrain both branches.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryProbe {
+    pub address: Address,
+    pub columns: Vec<String>,
+    pub local_fields: Vec<String>,
+    pub changed: bool,
+    pub null_safe: bool,
+    pub version: Option<i64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fill {

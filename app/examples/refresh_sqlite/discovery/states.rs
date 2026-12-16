@@ -41,6 +41,7 @@ fn register(db: &Connection) -> Result<()> {
 
 pub(crate) struct Prefix {
     pub registry: HistoryRegistry,
+    pub accepted: Vec<HistoryBatch>,
     pub published_at: u64,
     pub published_at_nanos: u32,
     pub available_through: Option<u64>,
@@ -60,7 +61,7 @@ fn ordinary_table(db: &Connection, address: &Address) -> Result<Physical> {
     inspect_columns(db, address, true)
 }
 
-fn load(
+pub(crate) fn load(
     db: &Connection,
     registry: &Address,
     source: &str,
@@ -154,6 +155,28 @@ fn load(
     Ok(formats)
 }
 
+pub(crate) fn predecessors(latest: &BTreeMap<u64, HistoryBatch>) -> Vec<HistoryBatch> {
+    let mut list = latest.values().cloned().collect::<Vec<_>>();
+    list.sort_unstable_by_key(|batch| batch.batch_id);
+    list.dedup_by_key(|batch| batch.batch_id);
+    list
+}
+
+pub(crate) fn row_digest(format: &HistorySchema) -> String {
+    let fields = format
+        .layout
+        .keys()
+        .map(|column| format!("r.{}", quote(column)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let tags: String = format
+        .layout
+        .values()
+        .map(|column| history_hash::affinity_tag(&column.ty))
+        .collect();
+    format!("_tq_state_row('{tags}',{fields})")
+}
+
 // Each underlying table is read once, even if a later format repackages
 // columns within the same branch. The layout order is canonical, not DDL
 // order. Sorting the fixed-size SHA256 digests retains duplicate rows.
@@ -169,22 +192,12 @@ fn scans(formats: &BTreeMap<u64, HistorySchema>) -> String {
         tables
             .into_values()
             .map(|(format, ids)| {
-                let fields = format
-                    .layout
-                    .keys()
-                    .map(|column| format!("r.{}", quote(column)))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let tags: String = format
-                    .layout
-                    .values()
-                    .map(|column| history_hash::affinity_tag(&column.ty))
-                    .collect();
+                let digest = row_digest(format);
                 // Exclude drafts before hashing. A row for a published
                 // number without the matching table in the manifest is
                 // an undeclared part, including a superseded layout.
                 format!(
-                    "SELECT n.batch_id, p.version, _tq_state_row('{tags}',{fields}) AS h,
+                    "SELECT n.batch_id, p.version, {digest} AS h,
                     typeof(r._batch_id) != 'integer' AS invalid
              FROM {} r JOIN numbers n ON n.batch_id = r._batch_id
              LEFT JOIN published p ON p.batch_id=n.batch_id AND p.schema_version IN ({})",
@@ -300,6 +313,7 @@ pub(crate) fn discover(
     };
     let generation = fingerprint(input);
     let mut previous = BTreeMap::new();
+    let mut latest = BTreeMap::new();
     let mut pending = Vec::new();
     let mut used = BTreeSet::new();
     let mut observed = 0;
@@ -362,6 +376,7 @@ pub(crate) fn discover(
                 );
             }
             for p in &batch.parts {
+                latest.insert(p.version, batch.clone());
                 previous.insert(
                     p.version,
                     formats[&p.schema_version].reference(input, p.schema_version),
@@ -395,11 +410,23 @@ pub(crate) fn discover(
     }
     used.extend(previous.values().map(|s| s.schema_version));
     formats.retain(|version, _| used.contains(version));
+    let accepted = predecessors(&latest);
+    let managed = storage::exists(db, &registry.database, "_tq_published")?
+        && db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {}._tq_published WHERE source=?)",
+                quote(&registry.database)
+            ),
+            [&source],
+            |row| row.get::<_, bool>(0),
+        )?;
     Ok(Prefix {
+        accepted: accepted.clone(),
         observed: digests,
         registry: HistoryRegistry {
             formats,
             previous,
+            delivery_predecessors: managed.then_some(accepted),
             batches: pending,
             confirmations: BTreeSet::new(),
         },
@@ -504,49 +531,5 @@ pub(crate) fn observe(
             parts,
         },
         formats,
-    })
-}
-
-pub(crate) fn with_draft(
-    db: &Connection,
-    registry: &Address,
-    d: &Definition,
-    window: Window,
-    draft: &Draft,
-) -> Result<Prefix> {
-    let id = draft.batch.batch_id;
-    if id <= window.after || id > window.through {
-        return Err("stale: wait for previous history deliveries".into());
-    }
-    let mut history = if id == 1 {
-        HistoryRegistry::default()
-    } else {
-        let mut prefix = discover(
-            db,
-            registry,
-            d,
-            Window {
-                through: id - 1,
-                ..window
-            },
-        )?;
-        let last = prefix
-            .registry
-            .batches
-            .last()
-            .map_or(window.after, |b| b.batch_id);
-        if last != id - 1 || prefix.available_through.is_some() {
-            return Err("stale: unexpected history predecessor".into());
-        }
-        std::mem::take(&mut prefix.registry)
-    };
-    history.batches.push(draft.batch.clone());
-    history.formats.extend(draft.formats.clone());
-    Ok(Prefix {
-        registry: history,
-        observed: BTreeMap::new(),
-        published_at: draft.batch.published_at,
-        published_at_nanos: draft.batch.published_at_nanos,
-        available_through: None,
     })
 }

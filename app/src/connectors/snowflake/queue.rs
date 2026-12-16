@@ -37,8 +37,6 @@ type Entry = (String, String, String, String);
 const STATES: [&str; 3] = ["pending", "published", "failed"];
 const INVALID: &str = "server: invalid Snowflake publication queue request";
 const MALFORMED: &str = "server: malformed Snowflake publication queue";
-const REJECTED: &str = "server: Snowflake publication queue refused the change";
-const CHANGED: &str = "stale: Snowflake publication queue changed during the read";
 const UNREADABLE: &str = "server: cannot read the Snowflake publication queue";
 const UNCONFIRMED: &str = "server: reload the Snowflake publication queue before retry";
 
@@ -53,77 +51,70 @@ pub(super) fn proof(db: &Db, project: &str, id: &str, token: &str) -> Result<Str
         lit(&owner(db,project)), lit(id),lit(token)))
 }
 
-fn revision(db: &Db) -> Result<u64> {
-    let rows = db.query("SELECT REV FROM _TQ_PUBLISH_LOCK LIMIT 2")?;
-    match rows.as_slice() {
-        [row] => match row.as_slice() {
-            [Some(rev)] => Ok(rev.parse()?),
-            _ => Err(MALFORMED.into()),
-        },
-        _ => Err(MALFORMED.into()),
+/// A read and (optionally) one synchronous CAS. The checked transport lives
+/// only until that decision. Snowflake may use different sessions for each
+/// request, so the transaction must still check the lock and both keys.
+pub(crate) struct View {
+    db: Db,
+    owner: String,
+    pub(crate) rev: u64,
+    pub(crate) refused: bool,
+    insert_key: Option<String>,
+}
+
+impl View {
+    pub(crate) fn put(
+        self,
+        id: &str,
+        key: &str,
+        state: &str,
+        body: &str,
+    ) -> std::result::Result<bool, String> {
+        let change = Change::parse(id, key, state, body).ok_or(INVALID)?;
+        let insert = self.insert_key.is_some();
+        if insert && (self.insert_key.as_deref() != Some(key) || state != "pending") {
+            return Err(INVALID.into());
+        }
+        write(&self.db, &self.owner, self.rev, &change, insert).map_err(|e| safe(e, UNCONFIRMED))
     }
 }
 
-pub(crate) fn refused(
-    scope: &AccessScope,
-    project: &str,
-    key: &str,
-) -> std::result::Result<bool, String> {
-    if !lower_hex(key, 64) || project.trim().is_empty() {
-        return Err(INVALID.into());
-    }
-    open(scope).and_then(|db|{
-        let result=db.query(&format!(
-            "SELECT 1 FROM _TQ_PUBLISH_REQUESTS WHERE OWNER_ID={} AND REQUEST_KEY={} AND STATE='failed' LIMIT 1",
-            lit(&owner(&db,project)),lit(key)
-        ))?;
-        Ok(!result.is_empty())
-    }).map_err(|e|safe(e,UNREADABLE))
-}
-
-/// A poll needs just one statement snapshot. No CAS follows this read.
+/// A poll can retrieve a final reply even when the queue lock is unavailable.
 pub(crate) fn lookup(
     scope: &AccessScope,
     project: &str,
     id: &str,
 ) -> std::result::Result<Vec<Entry>, String> {
     let filter = Filter::parse(project, "id", id).ok_or(INVALID)?;
-    open(scope)
-        .and_then(|db| rows(&db, &owner(&db, project), &filter))
+    publish::observe(scope, |db| Ok(lookup_sql(&owner(db, project), &filter)))
+        .and_then(|(_, data)| entries(data, &filter))
         .map_err(|e| safe(e, UNREADABLE))
 }
 
-/// Read this server's requests at one revision of the shared queue lock.
-/// `filter` is `id` (that request in any state), `key` (its `pending` or
-/// `published` request) or `pending` with an empty `value`. Rows are
-/// `(id, key, state, body)` in ID order.
-pub(crate) fn load(
+/// Observe the revision and the filtered requests in one statement. For
+/// enqueue also observe whether a failure of the predecessor requires a
+/// barrier. No previous attempt bodies are fetched for that check.
+pub(crate) fn observe(
     scope: &AccessScope,
     project: &str,
     filter: &str,
     value: &str,
-) -> std::result::Result<(u64, Vec<(String, String, String, String)>), String> {
+    previous: Option<&str>,
+) -> std::result::Result<(View, Vec<Entry>), String> {
     let filter = Filter::parse(project, filter, value).ok_or(INVALID)?;
-    open(scope)
-        .and_then(|db| {
-            // A concurrent claim or enqueue can advance the revision while
-            // reading. Retry a torn read without re-opening the session.
-            for _ in 0..3 {
-                match read(&db, project, &filter) {
-                    Err(e) if e.to_string() == CHANGED => continue,
-                    result => return result,
-                }
-            }
-            Err(CHANGED.into())
-        })
-        .map_err(|e| safe(e, UNREADABLE))
+    if previous.is_some_and(|k| !matches!(filter, Filter::Key(_)) || !lower_hex(k, 64)) {
+        return Err(INVALID.into());
+    }
+    publish::observe(scope, |db| {
+        Ok(snapshot_sql(&owner(db, project), &filter, previous))
+    })
+    .and_then(|(db, data)| decode(db, project, &filter, data))
+    .map_err(|e| safe(e, UNREADABLE))
 }
 
-/// Insert a request, or change this server's `pending` request with the same
-/// key, at revision `rev` only. `false` is a revision conflict with nothing
-/// written. After an error other than an invalid or refused change, load
-/// again before retrying: the change may have committed unconfirmed.
-pub(crate) fn put(
+/// A worker claims a previously selected head on a different blocking
+/// thread. It must use the exact revision at which ordering was checked.
+pub(crate) fn update(
     scope: &AccessScope,
     project: &str,
     rev: u64,
@@ -132,9 +123,12 @@ pub(crate) fn put(
     state: &str,
     body: &str,
 ) -> std::result::Result<bool, String> {
-    let change = Change::parse(project, id, key, state, body).ok_or(INVALID)?;
+    if project.trim().is_empty() {
+        return Err(INVALID.into());
+    }
+    let change = Change::parse(id, key, state, body).ok_or(INVALID)?;
     open(scope)
-        .and_then(|db| write(&db, project, rev, &change))
+        .and_then(|db| write(&db, &owner(&db, project), rev, &change, false))
         .map_err(|e| safe(e, UNCONFIRMED))
 }
 
@@ -184,15 +178,8 @@ struct Change<'a> {
 }
 
 impl<'a> Change<'a> {
-    fn parse(
-        project: &str,
-        id: &'a str,
-        key: &'a str,
-        state: &'a str,
-        body: &'a str,
-    ) -> Option<Self> {
-        let valid = !project.trim().is_empty()
-            && lower_hex(id, 32)
+    fn parse(id: &'a str, key: &'a str, state: &'a str, body: &'a str) -> Option<Self> {
+        let valid = lower_hex(id, 32)
             && lower_hex(key, 64)
             && STATES.contains(&state)
             && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok();
@@ -205,52 +192,100 @@ impl<'a> Change<'a> {
     }
 }
 
-fn read(db: &Db, project: &str, filter: &Filter) -> Result<(u64, Vec<Entry>)> {
-    let owner = owner(db, project);
-    let rev = revision(db)?;
-    let entries = rows(db, &owner, filter)?;
-    if revision(db)? != rev {
-        return Err(CHANGED.into());
-    }
-    Ok((rev, entries))
+/// PRESENT distinguishes an absent request from a malformed row of NULLs.
+fn requests(owner: &str, filter: &Filter) -> String {
+    format!(
+        "SELECT 1 AS PRESENT, REQUEST_ID, REQUEST_KEY, STATE, BODY FROM _TQ_PUBLISH_REQUESTS \
+         WHERE OWNER_ID={} AND {}",
+        lit(owner),
+        filter.sql()
+    )
 }
 
-/// Choose an insert or an update from rows read outside the transaction.
-/// They may show a later revision: the transaction then fails its revision
-/// check, and a refusal is confirmed at `rev` first.
-fn write(db: &Db, project: &str, rev: u64, change: &Change) -> Result<bool> {
-    let owner = owner(db, project);
-    let update = match rows(db, &owner, &Filter::Id(change.id))?.as_slice() {
-        [] => false,
-        [(_, key, state, _)] if key == change.key && state == "pending" => true,
-        _ => return refuse(db, rev),
-    };
-    let active = change.state != "failed";
-    if active && !update && !rows(db, &owner, &Filter::Key(change.key))?.is_empty() {
-        return refuse(db, rev);
+fn lookup_sql(owner: &str, filter: &Filter) -> String {
+    format!(
+        "SELECT q.PRESENT, q.REQUEST_ID, q.REQUEST_KEY, q.STATE, q.BODY, \
+         CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() \
+         FROM (SELECT 1 AS ANCHOR) a LEFT JOIN ({}) q ON TRUE LIMIT 2",
+        requests(owner, filter)
+    )
+}
+
+fn snapshot_sql(owner: &str, filter: &Filter, previous: Option<&str>) -> String {
+    let failures = previous.map_or_else(|| "0".into(), |key| format!(
+        "(SELECT COUNT(*) FROM _TQ_PUBLISH_REQUESTS WHERE OWNER_ID={} AND REQUEST_KEY={} AND STATE='failed')",
+        lit(owner), lit(key)
+    ));
+    format!(
+        "SELECT l.REV, l.LOCK_ROWS, {failures}, q.PRESENT, q.REQUEST_ID, q.REQUEST_KEY, q.STATE, q.BODY, \
+         CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() \
+         FROM (SELECT MIN(REV) AS REV, COUNT(*) AS LOCK_ROWS FROM _TQ_PUBLISH_LOCK) l \
+         LEFT JOIN ({}) q ON TRUE{}",
+        requests(owner, filter), if matches!(filter,Filter::Pending) { "" } else { " LIMIT 2" }
+    )
+}
+
+fn decode(
+    db: Db,
+    project: &str,
+    filter: &Filter,
+    mut data: db::Rows,
+) -> Result<(View, Vec<Entry>)> {
+    let mut stamp = None;
+    for row in &mut data {
+        let [Some(rev), Some(count), Some(failed), ..] = row.as_slice() else {
+            return Err(MALFORMED.into());
+        };
+        let current = (rev.parse::<u64>()?, failed.parse::<u64>()?);
+        if count != "1" || stamp.replace(current).is_some_and(|prior| prior != current) {
+            return Err(MALFORMED.into());
+        }
+        row.drain(..3);
     }
-    let (owner, id, key) = (lit(&owner), lit(change.id), lit(change.key));
+    let (rev, failures) = stamp.ok_or(MALFORMED)?;
+    let rows = entries(data, filter)?;
+    let insert_key = match filter {
+        Filter::Key(key) if rows.is_empty() => Some((*key).to_owned()),
+        _ => None,
+    };
+    Ok((
+        View {
+            owner: owner(&db, project),
+            db,
+            rev,
+            refused: failures != 0,
+            insert_key,
+        },
+        rows,
+    ))
+}
+
+/// A competing commit makes the revision stale. Check identity and uniqueness
+/// under that same lock, including duplicates outside the read filter.
+fn write(db: &Db, owner: &str, rev: u64, change: &Change, insert: bool) -> Result<bool> {
+    let (owner, id, key) = (lit(owner), lit(change.id), lit(change.key));
     let (state, body) = (lit(change.state), lit(change.body));
     let mut p = Program::default();
-    if active {
+    if change.state != "failed" {
         p.require(format!(
             "SELECT COUNT(*)=0 FROM _TQ_PUBLISH_REQUESTS WHERE OWNER_ID={owner} \
              AND REQUEST_KEY={key} AND STATE<>'failed' AND REQUEST_ID<>{id}"
         ));
     }
-    if update {
-        p.dml(format!(
-            "UPDATE _TQ_PUBLISH_REQUESTS SET STATE={state}, BODY={body} \
-             WHERE OWNER_ID={owner} AND REQUEST_ID={id} AND REQUEST_KEY={key} AND STATE='pending'"
-        ));
-    } else {
-        p.require(format!(
-            "SELECT COUNT(*)=0 FROM _TQ_PUBLISH_REQUESTS \
-             WHERE OWNER_ID={owner} AND REQUEST_ID={id}"
-        ));
+    let expected = if insert { 0 } else { 1 };
+    p.require(format!(
+        "SELECT COUNT(*)={expected} FROM _TQ_PUBLISH_REQUESTS \
+         WHERE OWNER_ID={owner} AND REQUEST_ID={id}"
+    ));
+    if insert {
         p.dml(format!(
             "INSERT INTO _TQ_PUBLISH_REQUESTS (OWNER_ID, REQUEST_ID, REQUEST_KEY, STATE, BODY) \
              VALUES ({owner}, {id}, {key}, {state}, {body})"
+        ));
+    } else {
+        p.dml(format!(
+            "UPDATE _TQ_PUBLISH_REQUESTS SET STATE={state}, BODY={body} \
+             WHERE OWNER_ID={owner} AND REQUEST_ID={id} AND REQUEST_KEY={key} AND STATE='pending'"
         ));
     }
     p.affected(1);
@@ -264,20 +299,23 @@ fn write(db: &Db, project: &str, rev: u64, change: &Change) -> Result<bool> {
 
 /// This owner's rows matching `filter`. Snowflake does not enforce keys, so a
 /// duplicate request or a second active request for a key fails the read.
-fn rows(db: &Db, owner: &str, filter: &Filter) -> Result<Vec<Entry>> {
-    let sql = format!(
-        "SELECT REQUEST_ID, REQUEST_KEY, STATE, BODY FROM _TQ_PUBLISH_REQUESTS \
-         WHERE OWNER_ID={} AND {}",
-        lit(owner),
-        filter.sql()
-    );
+fn entries(data: db::Rows, filter: &Filter) -> Result<Vec<Entry>> {
+    if data.is_empty() {
+        return Err(MALFORMED.into());
+    }
+    if matches!(data.as_slice(), [row] if row.len()==5 && row.iter().all(Option::is_none)) {
+        return Ok(Vec::new());
+    }
     let (mut ids, mut active) = (BTreeSet::new(), BTreeSet::new());
     let mut entries = Vec::new();
-    for row in db.query(&sql)? {
-        let Ok([Some(id), Some(key), Some(state), Some(body)]) = <[_; 4]>::try_from(row) else {
+    for row in data {
+        let Ok([Some(present), Some(id), Some(key), Some(state), Some(body)]) =
+            <[_; 5]>::try_from(row)
+        else {
             return Err(MALFORMED.into());
         };
-        if !lower_hex(&id, 32)
+        if present != "1"
+            || !lower_hex(&id, 32)
             || !lower_hex(&key, 64)
             || !STATES.contains(&state.as_str())
             || !filter.admits(&id, &key, &state)
@@ -292,18 +330,10 @@ fn rows(db: &Db, owner: &str, filter: &Filter) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// A refusal holds only at the caller's revision. Otherwise it is a conflict.
-fn refuse(db: &Db, rev: u64) -> Result<bool> {
-    if revision(db)? == rev {
-        return Err(REJECTED.into());
-    }
-    Ok(false)
-}
-
 /// Keep this module's diagnostics. Other errors may describe the connection.
 fn safe(error: Box<dyn std::error::Error>, fallback: &str) -> String {
     let message = error.to_string();
-    if [MALFORMED, REJECTED, CHANGED].contains(&message.as_str()) {
+    if message == MALFORMED {
         message
     } else {
         fallback.into()
@@ -337,13 +367,15 @@ mod tests {
         rows: RefCell<Vec<Row>>,
         hook: RefCell<Option<(&'static str, Hook)>>,
         lose_reply: Cell<bool>,
+        sql: RefCell<Vec<String>>,
     }
 
     impl Store {
         fn server(self: &Rc<Self>, project: &'static str) -> Server {
-            let store = Rc::clone(self);
-            let db = Db::mock(scope(), Box::new(move |sql| store.run(sql)));
-            Server { db, project }
+            Server {
+                store: Rc::clone(self),
+                project,
+            }
         }
 
         /// Run `hook` once, right before the next statement with `prefix`.
@@ -362,20 +394,63 @@ mod tests {
             self.before("EXECUTE IMMEDIATE", move |store| store.seed(&owner, row));
         }
 
+        /// Evaluate the portable SELECT against a single immutable set of
+        /// fixture rows. Supply the SQL API context as three literal values.
+        fn snapshot(&self, sql: &str) -> Result<Rows> {
+            use rusqlite::{types::ValueRef, Connection};
+            let db = Connection::open_in_memory()?;
+            db.execute_batch(
+                "CREATE TABLE _TQ_PUBLISH_LOCK(REV INTEGER);
+                 CREATE TABLE _TQ_PUBLISH_REQUESTS(OWNER_ID, REQUEST_ID, REQUEST_KEY, STATE, BODY);"
+            )?;
+            db.execute("INSERT INTO _TQ_PUBLISH_LOCK VALUES(?)", [self.rev.get()])?;
+            for row in self.rows.borrow().iter() {
+                db.execute(
+                    "INSERT INTO _TQ_PUBLISH_REQUESTS VALUES(?,?,?,?,?)",
+                    rusqlite::params_from_iter(row),
+                )?;
+            }
+            let sql = sql.replace(
+                "CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE()",
+                "'DB','CONTROL','R'",
+            );
+            let mut query = db.prepare(&sql)?;
+            let columns = query.column_count();
+            let mut cursor = query.query([])?;
+            let mut rows = Vec::new();
+            while let Some(row) = cursor.next()? {
+                let mut out = Vec::new();
+                for column in 0..columns {
+                    out.push(match row.get_ref(column)? {
+                        ValueRef::Null => None,
+                        ValueRef::Integer(n) => Some(n.to_string()),
+                        ValueRef::Text(s) => Some(std::str::from_utf8(s)?.to_owned()),
+                        other => panic!("unexpected value {other:?}"),
+                    });
+                }
+                rows.push(out);
+            }
+            Ok(rows)
+        }
+
         fn run(&self, sql: &str) -> Result<Rows> {
+            self.sql.borrow_mut().push(sql.into());
             match self.hook.take() {
                 Some((prefix, hook)) if sql.starts_with(prefix) => hook(self),
                 hook => *self.hook.borrow_mut() = hook,
             }
-            if sql == "SELECT REV FROM _TQ_PUBLISH_LOCK LIMIT 2" {
-                let rev = Some(self.rev.get().to_string());
-                return Ok(vec![vec![rev]]);
+            if sql == "SHOW PARAMETERS LIKE 'QUOTED_IDENTIFIERS_IGNORE_CASE' IN SESSION" {
+                return Ok(vec![vec![
+                    Some("QUOTED_IDENTIFIERS_IGNORE_CASE".into()),
+                    Some("false".into()),
+                ]]);
+            }
+            if sql.starts_with("SELECT ") {
+                return self.snapshot(sql);
             }
             let (text, mut values) = shape(sql);
-            if text == "EXECUTE IMMEDIATE ?" {
-                return self.transaction(&values.remove(0));
-            }
-            Ok(select(&self.rows.borrow(), &text, values))
+            assert_eq!(text, "EXECUTE IMMEDIATE ?");
+            self.transaction(&values.remove(0))
         }
 
         /// The revision check, then guards, changes and row counts in order.
@@ -446,22 +521,55 @@ mod tests {
         }
     }
 
-    /// The public functions without `open`, on one local transport.
     struct Server {
-        db: Db,
+        store: Rc<Store>,
         project: &'static str,
     }
 
     impl Server {
-        fn load(&self, filter: &str, value: &str) -> Outcome<(u64, Vec<Entry>)> {
-            let filter = Filter::parse(self.project, filter, value).unwrap();
-            let result = read(&self.db, self.project, &filter);
-            result.map_err(|e| safe(e, UNREADABLE))
+        fn db(&self) -> Db {
+            let store = Rc::clone(&self.store);
+            Db::mock(scope(), Box::new(move |sql| store.run(sql)))
         }
 
-        fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Outcome<bool> {
-            let change = Change::parse(self.project, id, key, state, body).unwrap();
-            let result = write(&self.db, self.project, rev, &change);
+        fn observe(
+            &self,
+            filter: &str,
+            value: &str,
+            previous: Option<&str>,
+        ) -> Result<(View, Vec<Entry>)> {
+            let filter = Filter::parse(self.project, filter, value).unwrap();
+            let (db, data) = self
+                .db()
+                .read_control(|db| Ok(snapshot_sql(&owner(db, self.project), &filter, previous)))?;
+            decode(db, self.project, &filter, data)
+        }
+
+        fn lookup(&self, id: &str) -> Result<Vec<Entry>> {
+            let filter = Filter::Id(id);
+            let (_, data) = self
+                .db()
+                .read_control(|db| Ok(lookup_sql(&owner(db, self.project), &filter)))?;
+            entries(data, &filter)
+        }
+
+        fn load(&self, filter: &str, value: &str) -> Outcome<(u64, Vec<Entry>)> {
+            self.observe(filter, value, None)
+                .map(|(view, rows)| (view.rev, rows))
+                .map_err(|e| safe(e, UNREADABLE))
+        }
+
+        fn put(
+            &self,
+            insert: bool,
+            rev: u64,
+            id: &str,
+            key: &str,
+            state: &str,
+            body: &str,
+        ) -> Outcome<bool> {
+            let change = Change::parse(id, key, state, body).unwrap();
+            let result = write(&self.db(), &self.owner(), rev, &change, insert);
             result.map_err(|e| safe(e, UNCONFIRMED))
         }
 
@@ -470,7 +578,7 @@ mod tests {
         }
 
         fn owner(&self) -> String {
-            owner(&self.db, self.project)
+            owner(&self.db(), self.project)
         }
     }
 
@@ -509,8 +617,10 @@ mod tests {
             .unwrap_or_else(|| panic!("unexpected SQL: {query}"));
         let filter = conditions_of(conditions, values);
         let found = rows.iter().filter(|row| holds(row, &filter));
-        if columns == "COUNT(*)=0" {
-            return vec![vec![Some((found.count() == 0).to_string())]];
+        if let Some(expected) = columns.strip_prefix("COUNT(*)=") {
+            return vec![vec![Some(
+                (found.count() == expected.parse::<usize>().unwrap()).to_string(),
+            )]];
         }
         let columns: Vec<_> = columns.split(", ").map(column).collect();
         found
@@ -597,19 +707,28 @@ mod tests {
         let server = store.server(PROJECT);
         // A quote and a backslash pass both literal layers unchanged.
         let queued = r#"{"status":"queued","path":"it's C:\\tmp"}"#;
-        assert_eq!(server.put(0, &id(1), &key(1), "pending", queued), Ok(true));
+        assert_eq!(
+            server.put(true, 0, &id(1), &key(1), "pending", queued),
+            Ok(true)
+        );
         let request = entry(&id(1), &key(1), "pending", queued);
         assert_eq!(server.load("id", &id(1)), Ok((1, vec![request])));
         let next = r#"{"status":"checking"}"#;
-        assert_eq!(server.put(1, &id(1), &key(1), "pending", next), Ok(true));
-        let moved = server.put(2, &id(1), &key(2), "published", "{}");
-        assert_eq!(moved, Err(REJECTED.into()));
+        assert_eq!(
+            server.put(false, 1, &id(1), &key(1), "pending", next),
+            Ok(true)
+        );
+        let moved = server.put(false, 2, &id(1), &key(2), "published", "{}");
+        assert_eq!(moved, Err(UNCONFIRMED.into()));
         let done = r#"{"status":"published"}"#;
-        assert_eq!(server.put(2, &id(1), &key(1), "published", done), Ok(true));
+        assert_eq!(
+            server.put(false, 2, &id(1), &key(1), "published", done),
+            Ok(true)
+        );
         // A final request changes neither its state nor its body.
         for state in STATES {
-            let change = server.put(3, &id(1), &key(1), state, "{}");
-            assert_eq!(change, Err(REJECTED.into()));
+            let change = server.put(false, 3, &id(1), &key(1), state, "{}");
+            assert_eq!(change, Err(UNCONFIRMED.into()));
         }
         let published = entry(&id(1), &key(1), "published", done);
         assert_eq!(server.load("key", &key(1)), Ok((3, vec![published])));
@@ -619,23 +738,23 @@ mod tests {
     fn a_key_has_one_unfinished_or_published_request_at_most() {
         let store = Rc::new(Store::default());
         let (server, other) = (store.server(PROJECT), store.server("other"));
-        let put = |n, state| server.put(server.rev(), &id(n), &key(1), state, "{}");
-        let refused = Err(REJECTED.into());
-        assert_eq!(put(1, "pending"), Ok(true));
+        let put = |n, state, insert| server.put(insert, server.rev(), &id(n), &key(1), state, "{}");
+        let refused = Err(UNCONFIRMED.into());
+        assert_eq!(put(1, "pending", true), Ok(true));
         // Neither a second unfinished request nor a published one with a new ID.
-        assert_eq!(put(2, "pending"), refused);
-        assert_eq!(put(2, "published"), refused);
+        assert_eq!(put(2, "pending", true), refused);
+        assert_eq!(put(2, "published", true), refused);
         // Failed requests neither block nor are blocked, and stay failed.
-        assert_eq!(put(3, "failed"), Ok(true));
-        assert_eq!(put(1, "failed"), Ok(true));
-        assert_eq!(put(1, "pending"), refused);
+        assert_eq!(put(3, "failed", true), Ok(true));
+        assert_eq!(put(1, "failed", false), Ok(true));
+        assert_eq!(put(1, "pending", true), refused);
         // A corrected attempt follows a failure under a new ID.
-        assert_eq!(put(4, "pending"), Ok(true));
-        assert_eq!(put(4, "published"), Ok(true));
+        assert_eq!(put(4, "pending", true), Ok(true));
+        assert_eq!(put(4, "published", false), Ok(true));
         // Nothing new is pending after a publication.
-        assert_eq!(put(5, "pending"), refused);
+        assert_eq!(put(5, "pending", true), refused);
         // Keys of another server are separate.
-        let theirs = other.put(other.rev(), &id(5), &key(1), "pending", "{}");
+        let theirs = other.put(true, other.rev(), &id(5), &key(1), "pending", "{}");
         assert_eq!(theirs, Ok(true));
         let published = entry(&id(4), &key(1), "published", "{}");
         assert_eq!(server.load("key", &key(1)), Ok((6, vec![published])));
@@ -645,12 +764,24 @@ mod tests {
     fn an_old_revision_is_a_conflict_and_changes_nothing() {
         let store = Rc::new(Store::default());
         let server = store.server(PROJECT);
-        assert_eq!(server.put(0, &id(1), &key(1), "pending", "{}"), Ok(true));
+        assert_eq!(
+            server.put(true, 0, &id(1), &key(1), "pending", "{}"),
+            Ok(true)
+        );
         let rows = store.rows.borrow().clone();
         // Whether revision 0 would insert, update or refuse.
-        assert_eq!(server.put(0, &id(2), &key(2), "pending", "{}"), Ok(false));
-        assert_eq!(server.put(0, &id(1), &key(1), "published", "{}"), Ok(false));
-        assert_eq!(server.put(0, &id(3), &key(1), "pending", "{}"), Ok(false));
+        assert_eq!(
+            server.put(true, 0, &id(2), &key(2), "pending", "{}"),
+            Ok(false)
+        );
+        assert_eq!(
+            server.put(false, 0, &id(1), &key(1), "published", "{}"),
+            Ok(false)
+        );
+        assert_eq!(
+            server.put(true, 0, &id(3), &key(1), "pending", "{}"),
+            Ok(false)
+        );
         assert_eq!((store.rev.get(), store.rows.borrow().clone()), (1, rows));
     }
 
@@ -659,16 +790,22 @@ mod tests {
         let store = Rc::new(Store::default());
         let server = store.server(PROJECT);
         store.lose_reply.set(true);
-        let lost = server.put(0, &id(1), &key(1), "pending", "{}");
+        let lost = server.put(true, 0, &id(1), &key(1), "pending", "{}");
         assert_eq!(lost, Err(UNCONFIRMED.into()));
         store.lose_reply.set(false);
         // Repeating the change at the same revision cannot apply it twice.
-        assert_eq!(server.put(0, &id(1), &key(1), "pending", "{}"), Ok(false));
+        assert_eq!(
+            server.put(true, 0, &id(1), &key(1), "pending", "{}"),
+            Ok(false)
+        );
         // The reload shows the committed request at the next revision.
         let request = entry(&id(1), &key(1), "pending", "{}");
         assert_eq!(server.load("id", &id(1)), Ok((1, vec![request.clone()])));
         // Repeating it at that revision keeps one request.
-        assert_eq!(server.put(1, &id(1), &key(1), "pending", "{}"), Ok(true));
+        assert_eq!(
+            server.put(false, 1, &id(1), &key(1), "pending", "{}"),
+            Ok(true)
+        );
         assert_eq!(server.load("pending", ""), Ok((2, vec![request])));
     }
 
@@ -679,23 +816,121 @@ mod tests {
         // The first commits after the second has checked the queue, before
         // the second's transaction reaches the lock.
         store.before("EXECUTE IMMEDIATE", move |_| {
-            assert_eq!(first.put(0, &id(1), &key(1), "pending", "{}"), Ok(true));
+            assert_eq!(
+                first.put(true, 0, &id(1), &key(1), "pending", "{}"),
+                Ok(true)
+            );
         });
-        assert_eq!(second.put(0, &id(2), &key(1), "pending", "{}"), Ok(false));
+        assert_eq!(
+            second.put(true, 0, &id(2), &key(1), "pending", "{}"),
+            Ok(false)
+        );
         let winner = entry(&id(1), &key(1), "pending", "{}");
         assert_eq!(second.load("key", &key(1)), Ok((1, vec![winner])));
-        let retry = second.put(1, &id(2), &key(1), "pending", "{}");
-        assert_eq!(retry, Err(REJECTED.into()));
+        let retry = second.put(true, 1, &id(2), &key(1), "pending", "{}");
+        assert_eq!(retry, Err(UNCONFIRMED.into()));
     }
 
     #[test]
-    fn a_read_across_a_commit_is_stale() {
+    fn queue_round_trips_cover_context_and_one_statement_snapshot() {
         let store = Rc::new(Store::default());
         let server = store.server(PROJECT);
-        // Another writer commits while the rows are read.
-        store.before("SELECT REQUEST_ID", |s| s.rev.set(s.rev.get() + 1));
-        assert_eq!(server.load("pending", ""), Err(CHANGED.into()));
-        assert_eq!(server.load("pending", ""), Ok((1, vec![])));
+        let owner = server.owner();
+        for n in 10..110 {
+            store.seed(&owner, entry(&id(n), &key(n), "published", "{}"));
+        }
+        let other = store.server("other");
+        store.seed(&other.owner(), entry(&id(1), &key(1), "failed", "{}"));
+
+        let rounds = |count: usize| {
+            let sql = store.sql.take();
+            assert_eq!(sql.len(), count);
+            assert!(sql[0].starts_with("SHOW PARAMETERS"));
+            assert!(sql[1].contains("CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE()"));
+            if count == 3 {
+                assert!(sql[2].starts_with("EXECUTE IMMEDIATE "));
+            }
+            sql
+        };
+
+        // New POST, including the predecessor barrier. The old path performed
+        // three opens and separate reads of both keys, the ID and REV twice.
+        let (view, rows) = server.observe("key", &key(2), Some(&key(1))).unwrap();
+        assert!(!view.refused && rows.is_empty());
+        assert_eq!(view.put(&id(2), &key(2), "pending", "{}"), Ok(true));
+        let post = rounds(3);
+        assert!(post[1].contains("SELECT COUNT(*) FROM _TQ_PUBLISH_REQUESTS"));
+        assert!(post[1].contains("AND STATE<>'failed'"));
+
+        // An identical submission is answered by the observed active row.
+        let (_, rows) = server.observe("key", &key(2), Some(&key(1))).unwrap();
+        assert_eq!(rows, [entry(&id(2), &key(2), "pending", "{}")]);
+        rounds(2);
+
+        // A heartbeat reads one request and commits on the very same revision.
+        let (view, rows) = server.observe("id", &id(2), None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            view.put(&id(2), &key(2), "pending", r#"{"until":12}"#),
+            Ok(true)
+        );
+        rounds(3);
+
+        // GET uses an ID lookup even for unknown or completed operations.
+        for n in [1, 2, 10, 110] {
+            let found = server.lookup(&id(n)).unwrap();
+            assert_eq!(found.len(), usize::from(n == 2 || n == 10));
+            let read = rounds(2);
+            assert!(read[1].contains(" AND REQUEST_ID="));
+            assert!(!read[1].contains("_TQ_PUBLISH_LOCK"));
+        }
+    }
+
+    #[test]
+    fn predecessor_failure_and_insertion_share_one_revision() {
+        let store = Rc::new(Store::default());
+        let server = store.server(PROJECT);
+        let (view, _) = server.observe("key", &key(2), Some(&key(1))).unwrap();
+        assert!(!view.refused);
+        // A rejection became durable between the read and the insert.
+        assert_eq!(
+            server.put(true, 0, &id(1), &key(1), "failed", "{}"),
+            Ok(true)
+        );
+        assert_eq!(view.put(&id(2), &key(2), "pending", "{}"), Ok(false));
+        let (next, rows) = server.observe("key", &key(2), Some(&key(1))).unwrap();
+        assert!(next.refused && rows.is_empty());
+        assert_eq!(next.rev, 1);
+        assert_eq!(
+            next.put(&id(2), &key(2), "pending", r#"{"after":[1]}"#),
+            Ok(true)
+        );
+        assert_eq!(
+            server.lookup(&id(2)).unwrap(),
+            [entry(&id(2), &key(2), "pending", r#"{"after":[1]}"#)]
+        );
+    }
+
+    #[test]
+    fn missing_or_ambiguous_revision_and_null_requests_are_not_empty_queues() {
+        let server = Rc::new(Store::default()).server(PROJECT);
+        let mut row = vec![None; 8];
+        row[0] = Some("7".into());
+        row[1] = Some("1".into());
+        row[2] = Some("0".into());
+        let check = |data| decode(server.db(), PROJECT, &Filter::Pending, data).is_ok();
+        assert!(check(vec![row.clone()]));
+        assert!(!check(vec![]));
+        assert!(!check(vec![row.clone(), row.clone()]));
+        for field in 0..8 {
+            let mut bad = row.clone();
+            bad[field] = match field {
+                1 => Some("2".into()),
+                0 | 2 => None,
+                _ => Some("1".into()),
+            };
+            assert!(!check(vec![bad]), "column {field}");
+        }
     }
 
     #[test]
@@ -703,17 +938,26 @@ mod tests {
         let store = Rc::new(Store::default());
         let server = store.server(PROJECT);
         let unconfirmed: Outcome<bool> = Err(UNCONFIRMED.into());
-        assert_eq!(server.put(0, &id(1), &key(1), "pending", "{}"), Ok(true));
+        assert_eq!(
+            server.put(true, 0, &id(1), &key(1), "pending", "{}"),
+            Ok(true)
+        );
         // Another request for the key appears behind the protocol's back.
         store.sneak(server.owner(), entry(&id(9), &key(2), "pending", "{}"));
-        assert_eq!(server.put(1, &id(2), &key(2), "pending", "{}"), unconfirmed);
+        assert_eq!(
+            server.put(true, 1, &id(2), &key(2), "pending", "{}"),
+            unconfirmed
+        );
         // So does a request with the same ID.
         store.sneak(server.owner(), entry(&id(3), &key(3), "failed", "{}"));
-        assert_eq!(server.put(1, &id(3), &key(3), "failed", "{}"), unconfirmed);
+        assert_eq!(
+            server.put(true, 1, &id(3), &key(3), "failed", "{}"),
+            unconfirmed
+        );
         // A pending request finishes behind the protocol's back.
         let fail = |s: &Store| s.rows.borrow_mut()[0][3] = "failed".into();
         store.before("EXECUTE IMMEDIATE", fail);
-        let publish = server.put(1, &id(1), &key(1), "published", "{}");
+        let publish = server.put(false, 1, &id(1), &key(1), "published", "{}");
         assert_eq!(publish, unconfirmed);
         assert_eq!(store.rev.get(), 1);
         assert_eq!(server.load("id", &id(2)), Ok((1, vec![])));
@@ -729,16 +973,16 @@ mod tests {
         seed(&id(2), 1, "pending");
         assert_eq!(server.load("key", &key(1)), Err(MALFORMED.into()));
         assert_eq!(server.load("pending", ""), Err(MALFORMED.into()));
-        let second = server.put(0, &id(3), &key(1), "pending", "{}");
-        assert_eq!(second, Err(MALFORMED.into()));
+        let second = server.put(true, 0, &id(3), &key(1), "pending", "{}");
+        assert_eq!(second, Err(UNCONFIRMED.into()));
         store.rows.borrow_mut().clear();
         seed(&id(1), 1, "pending");
         seed(&id(1), 2, "failed");
         seed(&"A".repeat(32), 3, "pending");
         seed(&id(4), 4, "queued");
         assert_eq!(server.load("id", &id(1)), Err(MALFORMED.into()));
-        let duplicate = server.put(0, &id(1), &key(1), "failed", "{}");
-        assert_eq!(duplicate, Err(MALFORMED.into()));
+        let duplicate = server.put(false, 0, &id(1), &key(1), "failed", "{}");
+        assert_eq!(duplicate, Err(UNCONFIRMED.into()));
         assert_eq!(server.load("pending", ""), Err(MALFORMED.into()));
         assert_eq!(server.load("id", &id(4)), Err(MALFORMED.into()));
     }
@@ -754,9 +998,24 @@ mod tests {
             ("state", String::new()),
         ];
         for (filter, value) in &filters {
-            assert_eq!(load(&scope, PROJECT, filter, value), Err(INVALID.into()));
+            assert_eq!(
+                observe(&scope, PROJECT, filter, value, None).err(),
+                Some(INVALID.into())
+            );
         }
-        assert_eq!(load(&scope, " ", "pending", ""), Err(INVALID.into()));
+        assert_eq!(
+            observe(&scope, " ", "pending", "", None).err(),
+            Some(INVALID.into())
+        );
+        assert_eq!(
+            observe(&scope, PROJECT, "key", &key(1), Some("bad")).err(),
+            Some(INVALID.into())
+        );
+        assert_eq!(
+            observe(&scope, PROJECT, "pending", "", Some(&key(1))).err(),
+            Some(INVALID.into())
+        );
+        assert_eq!(lookup(&scope, PROJECT, "bad"), Err(INVALID.into()));
         let quoted = format!("{}'", &key(1)[1..]);
         let changes = [
             (PROJECT, "A".repeat(32), key(1), "pending", "{}"),
@@ -766,7 +1025,7 @@ mod tests {
             ("", id(1), key(1), "pending", "{}"),
         ];
         for (project, i, k, state, body) in &changes {
-            let change = put(&scope, project, 1, i, k, state, body);
+            let change = update(&scope, project, 1, i, k, state, body);
             assert_eq!(change, Err(INVALID.into()));
         }
     }

@@ -58,7 +58,7 @@ impl Shared {
             .cloned()
             .collect();
         for id in missing {
-            if let Some(result) = self.load("id", &id)?.1.first() {
+            if let Some(result) = self.lookup(&id)?.first() {
                 self.announce(result);
             }
         }
@@ -120,7 +120,7 @@ impl Shared {
                     token: uuid::Uuid::new_v4().simple().to_string(),
                 });
             }
-            if self.write(rev, &head)? {
+            if self.write(self.store.at(rev), &head)? {
                 return Ok(Some((head, recovering)));
             }
             let fresh = self.heads(publisher)?;
@@ -133,9 +133,9 @@ impl Shared {
         Err("queue: busy".into())
     }
 
-    fn renew(&self, id: &str, token: &str) -> Result<bool> {
+    pub(super) fn renew(&self, id: &str, token: &str) -> Result<bool> {
         for _ in 0..ATTEMPTS {
-            let (rev, mut entries) = self.load("id", id)?;
+            let (snapshot, mut entries) = self.observe("id", id, None)?;
             let [entry] = entries.as_mut_slice() else {
                 return Ok(false);
             };
@@ -146,7 +146,7 @@ impl Shared {
                 return Ok(false);
             }
             claim.until = crate::server::scheduler::now()?.saturating_add(self.lease.as_secs());
-            if self.write(rev, entry)? {
+            if self.write(snapshot, entry)? {
                 return Ok(true);
             }
         }
@@ -170,12 +170,12 @@ impl Shared {
         })))
     }
 
-    fn settle(&self, work: &Entry, status: Status, reply: (u16, Value)) -> Result<()> {
+    fn settle(&self, work: &Entry, status: Status, reply: Option<(u16, Value)>) -> Result<()> {
         for _ in 0..ATTEMPTS {
-            let (rev, found) = if status == Status::Failed {
-                self.load("pending", "")?
+            let (snapshot, found) = if status == Status::Failed {
+                self.observe("pending", "", None)?
             } else {
-                self.load("id", &work.id)?
+                self.observe("id", &work.id, None)?
             };
             let Some(entry) = found.iter().find(|e| e.id == work.id) else {
                 return Ok(());
@@ -197,15 +197,20 @@ impl Shared {
             if let Some(successor) = successor {
                 let mut next = successor.clone();
                 next.op.after.push(entry.op.request.batch_id);
-                self.write(rev, &next)?;
+                self.write(snapshot, &next)?;
                 continue;
             }
             let mut next = entry.clone();
             next.op.status = status;
             next.op.claim = None;
-            next.op.reply = Some(reply.clone());
-            if self.write(rev, &next)? {
-                return Ok(());
+            next.op.reply = reply.clone();
+            match self.persist(snapshot, &next)? {
+                Written::Confirmed => return Ok(()),
+                // A missing acknowledgement followed by a different
+                // stored claim is not permission to clear that claim.
+                // Let the next pass recover the observed operation.
+                Written::Advanced(_) if status == Status::Queued => return Ok(()),
+                Written::Advanced(_) | Written::Stale => {}
             }
         }
         Err("queue: busy".into())
@@ -232,7 +237,17 @@ impl Shared {
         let body = serde_json::to_vec(&entry.op.request).map_err(|_| "queue: invalid request")?;
         let _renewal = self.heartbeat(&entry);
         let reply = if let Some(claim) = &entry.op.claim {
-            publisher.publish_claimed(&sources, &body, &entry.id, &claim.token, recovering)
+            match publisher.attempt_claimed(&sources, &body, &entry.id, &claim.token, recovering) {
+                Ok(reply) => reply,
+                Err(_) => {
+                    // This exact claim proved that no writes survived.
+                    // Keep the usual retry delay, but
+                    // don't advance the shared revision on retry: that
+                    // could abort the very history we're waiting for.
+                    self.settle(&entry, Status::Queued, None)?;
+                    return Ok(false);
+                }
+            }
         } else {
             publisher.publish(&sources, &body)
         };
@@ -244,7 +259,7 @@ impl Shared {
             409 | 422 => Status::Failed,
             _ => return Ok(false),
         };
-        self.settle(&entry, status, reply)?;
+        self.settle(&entry, status, Some(reply))?;
         Ok(true)
     }
 }

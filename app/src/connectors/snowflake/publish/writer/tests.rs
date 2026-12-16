@@ -287,6 +287,7 @@ fn an_input_keeps_its_generation_under_every_spelling_of_its_address() {
         },
         generation: generation.into(),
         contract: "trusted".into(),
+        target: plan.request.target.clone(),
         plan_id: plan.plan_id.clone(),
         bootstrap: true,
     };

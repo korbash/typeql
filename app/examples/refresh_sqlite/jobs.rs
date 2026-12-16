@@ -117,7 +117,7 @@ impl std::fmt::Display for FailedCheck {
 }
 impl std::error::Error for FailedCheck {}
 
-fn check_row(
+pub(super) fn check_row(
     db: &Connection,
     id: &str,
     sql: &str,

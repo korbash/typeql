@@ -143,7 +143,9 @@ fn checked_run(
     Ok((plan, receipt))
 }
 
-pub(super) fn checked_head(
+// Publication holds an IMMEDIATE transaction and needs only the protected
+// ownership and cursor. Full archive validation remains mandatory on refresh.
+pub(super) fn owned_head(
     db: &Connection,
     address: &Address,
     scope: &AccessScope,
@@ -175,17 +177,32 @@ pub(super) fn checked_head(
         || receipt.scope != *scope
         || receipt.publication.address != *address
         || !exists(db, &address.database, &address.table)?
-        || db.query_row(
-            &format!("SELECT count(*) FROM {}", table(address)),
-            [],
-            |r| r.get::<_, u64>(0),
-        )? != receipt.counters.rows_after
     {
         return Err(
             "refresh: unavailable or modified state, changed scope or physical address".into(),
         );
     }
-    drop(rows);
+    Ok(Some((plan, receipt)))
+}
+
+pub(super) fn checked_head(
+    db: &Connection,
+    address: &Address,
+    scope: &AccessScope,
+) -> Result<Option<(RefreshPlan, RefreshReceipt)>> {
+    let Some((plan, receipt)) = owned_head(db, address, scope)? else {
+        return Ok(None);
+    };
+    if db.query_row(
+        &format!("SELECT count(*) FROM {}", table(address)),
+        [],
+        |r| r.get::<_, u64>(0),
+    )? != receipt.counters.rows_after
+    {
+        return Err(
+            "refresh: unavailable or modified state, changed scope or physical address".into(),
+        );
+    }
     history::verify(db, &receipt.definition, scope)?;
     states::verify(db, &receipt)?;
     Ok(Some((plan, receipt)))

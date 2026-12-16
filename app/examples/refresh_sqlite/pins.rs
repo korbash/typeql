@@ -8,16 +8,6 @@ pub(super) fn discover(
     settings: &Settings,
     time: u64,
 ) -> Result<(Discovery, Option<discovery::FirstSchema>)> {
-    discover_with_draft(db, plan, settings, time, None)
-}
-
-pub(super) fn discover_with_draft(
-    db: &Connection,
-    plan: &RefreshPlan,
-    settings: &Settings,
-    time: u64,
-    draft: Option<&discovery::states::Draft>,
-) -> Result<(Discovery, Option<discovery::FirstSchema>)> {
     let d = &plan.definition;
     let (applied, previous) = storage::checked_head(db, &d.address, &settings.scope)?.unzip();
     let bound = plan.request.discovery.as_ref();
@@ -76,7 +66,7 @@ pub(super) fn discover_with_draft(
             .and_then(|r| r.positions.iter().find(|p| &p.address == a))
             .cloned();
         if d.input.as_ref() == Some(a) {
-            let raw = raw(db, plan, settings, a, from, time, draft)?;
+            let raw = raw(db, plan, settings, a, from, time)?;
             if let Some(prior) = applied
                 .as_ref()
                 .filter(|_| !plan.request.reset && d.history.is_none())
@@ -304,7 +294,6 @@ fn raw(
     address: &Address,
     from: Option<Position>,
     time: u64,
-    draft: Option<&discovery::states::Draft>,
 ) -> Result<Raw> {
     let generation = fingerprint(address);
     // The logical stream owns numbering and immutability across physical
@@ -334,16 +323,7 @@ fn raw(
     };
     let (mut registry, mut first_schema, mut history) = (None, None, None);
     let (batches, published_at, nanos, available) = if plan.definition.history.is_some() {
-        let prefix = match draft {
-            Some(draft) => discovery::states::with_draft(
-                db,
-                &settings.registry,
-                &plan.definition,
-                window,
-                draft,
-            )?,
-            None => discovery::states::discover(db, &settings.registry, &plan.definition, window)?,
-        };
+        let prefix = discovery::states::discover(db, &settings.registry, &plan.definition, window)?;
         let batches = prefix.registry.summaries(address)?;
         history = Some(prefix.registry);
         (

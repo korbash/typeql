@@ -24,17 +24,43 @@ pub(crate) struct Bindings {
     pub build: Build,
     pub release: Option<String>,
     pub inputs: BTreeMap<String, Input>,
+    /// The opened release already names each source's history target, even
+    /// when a legacy loader binding predates Input::target.
+    pub targets: BTreeMap<String, String>,
 }
 
-/// Loading the contracts never evaluates the model. In particular a replay
-/// of a confirmed supplier batch need not run the planner again.
-pub(crate) fn bindings(config: &Config) -> Result<Bindings> {
-    let (revision, record) = Service::new(config)?.initialized()?;
+/// Reuse the publisher's exact committed cut. Run the same validation as
+/// startup, including the owner's attestation and the active reader route.
+pub(crate) fn confirmed_bindings(
+    config: &Config,
+    revision: u64,
+    status: &Status,
+) -> Result<Bindings> {
+    let record = Service::new(config)?.confirm(revision, status)?;
+    let mut targets = BTreeMap::new();
+    if let Some(active) = &record.active {
+        for head in &active.snapshot.heads {
+            let definition = &head.definition;
+            if let Some(input) = definition
+                .input
+                .as_ref()
+                .filter(|_| definition.history.is_some())
+            {
+                if targets
+                    .insert(input.scan(), definition.target.clone())
+                    .is_some()
+                {
+                    return Err("server: ambiguous source in the opened release".into());
+                }
+            }
+        }
+    }
     Ok(Bindings {
         revision,
         build: record.current().ok_or("server: no trusted build")?.clone(),
         release: record.active.map(|a| a.manifest.release),
         inputs: record.inputs,
+        targets,
     })
 }
 
@@ -360,17 +386,21 @@ impl<B: Store> Server<B> {
         let Some(status) = row else {
             return Ok((revision, None));
         };
+        Ok((revision, Some(self.confirm(revision, &status)?)))
+    }
+
+    fn confirm(&self, revision: u64, status: &Status) -> Result<Record> {
         let record = Record::parse(&status.journal, &self.context)?;
         if record.publish_queue && !self.config.snowflake_queue {
             return Err("server: this installation requires snowflake_queue".into());
         }
         if status.revision == 0
             || status.revision > revision
-            || record.projected(&self.config, status.revision)? != status
+            || record.projected(&self.config, status.revision)? != *status
         {
             return Err(MISMATCH.into());
         }
-        Ok((revision, Some(record)))
+        Ok(record)
     }
 
     pub(super) fn initialized(&self) -> Result<(u64, Record)> {
@@ -497,13 +527,14 @@ impl<B: Store> Server<B> {
         Err(CHANGED.into())
     }
 
-    pub(super) fn reconcile(&self) -> Result<()> {
-        let (_, record) = self.initialized()?;
+    pub(super) fn reconcile(&self) -> Result<(u64, Record)> {
+        let (revision, record) = self.initialized()?;
         if let Some(op) = &record.operation {
             let fence = record.grant(op)?;
             self.finish(&fence, &op.plan)?;
+            return self.initialized();
         }
-        Ok(())
+        Ok((revision, record))
     }
 
     pub(super) fn settle(

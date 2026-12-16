@@ -112,6 +112,29 @@ impl Server {
     }
 
     fn answer(&self, sql: &str) -> Result<db::Rows> {
+        if sql.starts_with("SELECT l.REV, s.PRESENT") {
+            let mut rows =
+                self.answer("SELECT a.RELEASE, r.MANIFEST, r.SCOPE, r.PROFILE, r.ROUTE,")?;
+            if rows.is_empty() {
+                rows.push(vec![]);
+            }
+            return Ok(rows
+                .into_iter()
+                .map(|mut active| {
+                    let mut result = row(&[&self.rev.get().to_string()]);
+                    if let Some(body) = &*self.body.borrow() {
+                        result.extend(row(&["1", &self.owner.borrow(), body]));
+                    } else {
+                        result.extend([None, None, None]);
+                    }
+                    result.push((!active.is_empty()).then(|| "1".into()));
+                    active.resize(5, None);
+                    result.extend(active);
+                    result.extend(row(&["DB", "CONTROL", "WRITER"]));
+                    result
+                })
+                .collect());
+        }
         if sql.starts_with("SELECT REV, DATE_PART") {
             return Ok(vec![row(&[&self.rev.get().to_string(), "20123"])]);
         }

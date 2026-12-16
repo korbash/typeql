@@ -66,6 +66,11 @@ pub struct HistoryRegistry {
     pub formats: BTreeMap<u64, HistorySchema>,
     pub batches: Vec<HistoryBatch>,
     pub confirmations: BTreeSet<String>,
+    /// Server only. Last authenticated manifest for each previously seen
+    /// branch, ordered by batch number and shared by all its parts. An empty
+    /// list starts a generation. Omission preserves standalone plans and IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_predecessors: Option<Vec<HistoryBatch>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -109,9 +114,47 @@ fn digest(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+impl HistoryBatch {
+    pub(super) fn manifest_rows(&self) -> Result<u64, String> {
+        require(
+            !self.parts.is_empty() && self.parts.windows(2).all(|p| p[0].version < p[1].version),
+            "history batch requires a sorted, nonempty manifest with unique versions",
+        )?;
+        static EMPTY: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| format!("{:x}", Sha256::digest([])));
+        let mut rows = 0u64;
+        for part in &self.parts {
+            require(part.schema_version > 0, "missing history schema version")?;
+            require(
+                digest(&part.content_hash) && (part.rows == 0) == (part.content_hash == *EMPTY),
+                "invalid history content hash",
+            )?;
+            rows = rows
+                .checked_add(part.rows)
+                .ok_or("history batch row count overflow")?;
+        }
+        Ok(rows)
+    }
+}
+
 impl HistoryRegistry {
+    /// Project an already verified, ordered prefix onto the last use of
+    /// each branch. Keep each original multipart manifest exactly once.
+    pub fn delivery_predecessors(batches: &[HistoryBatch]) -> Vec<HistoryBatch> {
+        let mut versions = BTreeSet::new();
+        let mut latest = Vec::new();
+        for batch in batches.iter().rev() {
+            let count = versions.len();
+            versions.extend(batch.parts.iter().map(|p| p.version));
+            if versions.len() > count {
+                latest.push(batch.clone());
+            }
+        }
+        latest.reverse();
+        latest
+    }
+
     pub fn summaries(&self, source: &Address) -> Result<Vec<Batch>, String> {
-        let empty = format!("{:x}", Sha256::digest([]));
         let formats = self
             .formats
             .iter()
@@ -120,15 +163,7 @@ impl HistoryRegistry {
         self.batches
             .iter()
             .map(|batch| {
-                require(
-                    !batch.parts.is_empty()
-                        && batch
-                            .parts
-                            .windows(2)
-                            .all(|pair| pair[0].version < pair[1].version),
-                    "history batch requires a sorted, nonempty manifest with unique versions",
-                )?;
-                let mut rows = 0u64;
+                let rows = batch.manifest_rows()?;
                 let mut selected = Vec::new();
                 for part in &batch.parts {
                     let schema = self
@@ -136,17 +171,9 @@ impl HistoryRegistry {
                         .get(&part.schema_version)
                         .ok_or("missing history schema")?;
                     require(
-                        part.schema_version > 0 && schema.version == part.version,
+                        schema.version == part.version,
                         "history schema version does not match the part",
                     )?;
-                    require(
-                        digest(&part.content_hash)
-                            && (part.rows == 0) == (part.content_hash == empty),
-                        "invalid history content hash",
-                    )?;
-                    rows = rows
-                        .checked_add(part.rows)
-                        .ok_or("history batch row count overflow")?;
                     selected.push(&formats[&part.schema_version]);
                 }
                 Ok(Batch {

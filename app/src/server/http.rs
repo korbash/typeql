@@ -1,4 +1,4 @@
-use super::{queue::Queue, reconcile, snowflake, start, Config, Journal, Result, WAKE};
+use super::{queue::Queue, snowflake, start, Config, Journal, Result, WAKE};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -44,6 +44,20 @@ pub trait BatchPublisher: Send + Sync + 'static {
         _recovering: bool,
     ) -> (u16, Value) {
         (503, json!({"status":"unavailable"}))
+    }
+
+    /// Only proof of no write or confirmed rollback permits rescheduling
+    /// without revoking a previous writer. A 503 or lost acknowledgement
+    /// always requires the normal recovery protocol.
+    fn attempt_claimed(
+        &self,
+        sources: &[String],
+        body: &[u8],
+        id: &str,
+        token: &str,
+        recovering: bool,
+    ) -> Result<(u16, Value), super::batches::DeferredDraft> {
+        Ok(self.publish_claimed(sources, body, id, token, recovering))
     }
 }
 
@@ -351,9 +365,16 @@ impl<P: BatchPublisher, Q: Operations> Http<P, Q> {
 }
 
 fn probe(config: &Config, journal: &Journal) -> Result<Value> {
-    reconcile(config, journal)?;
+    // The scheduler recovers pending writes. Readiness needs the attested
+    // installation and generation, never a recovered materialization.
     journal.read(|tx| {
+        let generation = super::pinned_generation(tx)?;
+        let path = super::generation(config, &generation)?;
+        super::Runner::new(config, Some(&path))?;
         let active = crate::release::active(tx)?.map(|opened| opened.build);
+        if active.is_none() {
+            super::check_generation(tx, &generation)?;
+        }
         let build = active
             .clone()
             .or(Journal::pinned(tx)?)

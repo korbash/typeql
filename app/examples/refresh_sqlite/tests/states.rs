@@ -98,20 +98,18 @@ fn bound(f: &Fixture, plan: RefreshPlan) -> Result<RefreshPlan> {
     bind(plan, d)
 }
 
-fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
-    plan.schema_changes = plan.definition.schema_changes(&d, &plan.request.dialect)?;
-    for batch in &d.intervals[0].batches {
-        let id = batch.batch_id;
-        let source = quote(&Stage::Delivery(id).name());
-        let fields = slots(&plan.definition, |s| {
-            format!("NULL AS old_{s}, r.{s} AS new_{s}, 1 AS changed_{s}, 1 AS write_{s}")
-        });
-        plan.jobs.push(Job {
-            id: format!("check{id}"),
-            role: JobRole::Check,
-            sql: format!("SELECT * FROM temp.{source} WHERE revision IS NULL"),
-        });
-        plan.jobs.push(Job {
+fn delivery_jobs(plan: &RefreshPlan, id: u64) -> Vec<Job> {
+    let mut jobs = vec![];
+    let source = quote(&Stage::Delivery(id).name());
+    let fields = slots(&plan.definition, |s| {
+        format!("NULL AS old_{s}, r.{s} AS new_{s}, 1 AS changed_{s}, 1 AS write_{s}")
+    });
+    jobs.push(Job {
+        id: format!("check{id}"),
+        role: JobRole::Check,
+        sql: format!("SELECT * FROM temp.{source} WHERE revision IS NULL"),
+    });
+    jobs.push(Job {
             id: format!("patch{id}"),
             role: JobRole::Patch { batch: Some(id) },
             sql: format!(
@@ -120,6 +118,15 @@ fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
                  WHERE o.id IS NULL"
             ),
         });
+
+    jobs
+}
+
+fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
+    plan.schema_changes = plan.definition.schema_changes(&d, &plan.request.dialect)?;
+    for batch in &d.intervals[0].batches {
+        let id = batch.batch_id;
+        plan.jobs.extend(delivery_jobs(&plan, id));
     }
     if plan.jobs.is_empty() {
         plan.action = Action::Verify;

@@ -20,7 +20,7 @@ use crate::{
     connectors::snowflake::publish::{Input, Release},
     release::Opened,
 };
-pub(crate) use api::{bindings, Bindings};
+pub(crate) use api::{confirmed_bindings, Bindings};
 use api::{Change, Store};
 use bridge::{Bridge, Live};
 use checks::Cut;
@@ -104,11 +104,16 @@ struct Fenced<'a, B> {
     layout: &'a Layout,
     predecessor: Option<&'a str>,
     bootstrap: Option<BTreeMap<String, u64>>,
+    deliveries_only: bool,
 }
 
 impl<B: Store> Writer for Fenced<'_, B> {
     fn bootstrap(&self) -> bool {
         self.bootstrap.is_some()
+    }
+
+    fn deliveries_only(&self) -> bool {
+        self.deliveries_only
     }
 
     fn published(&self, source: &Address) -> Result<bool> {
@@ -273,12 +278,13 @@ impl<B: Bridge> Server<B> {
             layout,
             predecessor: None,
             bootstrap: None,
+            deliveries_only: false,
         };
-        for task in self
+        let tasks = self
             .bridge
-            .refresh(&model, &main, &spec.request, &writer, true, None)?
-        {
-            if let Some(error) = task.error {
+            .refresh(&model, &main, &spec.request, &writer, true, None)?;
+        for task in &tasks {
+            if let Some(error) = &task.error {
                 return Err(format!("cannot prepare {}: {error}", task.target));
             }
         }
@@ -344,6 +350,7 @@ impl<B: Bridge> Server<B> {
         let inputs = self.inputs(&main, Some(&opened.manifest.release))?;
         next.bind(&inputs)?;
         next.retain_owner(&self.config)?;
+        next.opening_tasks(&opened, &tasks)?;
         next.active = Some(opened.clone());
         next.pinned = None;
         next.opening = next.candidate_check.take();
@@ -360,9 +367,12 @@ impl<B: Bridge> Server<B> {
     }
 
     pub fn tick(&self, explicit: Option<&str>) -> Result<Vec<Task>> {
+        self.pass(explicit, false)
+    }
+
+    fn pass(&self, explicit: Option<&str>, deliveries_only: bool) -> Result<Vec<Task>> {
         let _guard = self.lock()?;
-        self.reconcile()?;
-        let (revision, prior) = self.initialized()?;
+        let (revision, prior) = self.reconcile()?;
         let build = prior.current().ok_or("server: no pinned build")?;
         let active = prior.active.as_ref();
         if explicit.is_some() && active.is_none() {
@@ -385,24 +395,36 @@ impl<B: Bridge> Server<B> {
             generation: &prior.generation,
             layout,
             bootstrap,
+            deliveries_only,
             predecessor: active.map(|a| a.manifest.release.as_str()),
         };
         let tasks = self
             .bridge
             .refresh(&model, build, &request, &writer, false, explicit)?;
         self.record_tasks(&prior, &tasks)?;
+        if deliveries_only {
+            return Ok(tasks);
+        }
         if let (Some(active), None, Some(interval)) =
             (active, explicit, self.config.data_tests_every)
         {
+            // A timer that hasn't expired needs no new database cut.
+            // Recheck the due time against the live journal before doing work.
+            let due = |record: &Record| -> Result<bool> {
+                let last = record.checks.as_ref().filter(|c| {
+                    c.generation == prior.generation && c.report.build_id == build.build_id
+                });
+                let now = scheduler::now()?;
+                Ok(last.is_none_or(|c| now.saturating_sub(c.finished_at) >= interval))
+            };
+            if !due(&prior)? {
+                return Ok(tasks);
+            }
             let (mut revision, record) = self.initialized()?;
             if record.active.as_ref() != Some(active) {
                 return Err(MOVED.into());
             }
-            let last = record.checks.as_ref().filter(|c| {
-                c.generation == prior.generation && c.report.build_id == build.build_id
-            });
-            let now = scheduler::now()?;
-            if last.is_none_or(|c| now.saturating_sub(c.finished_at) >= interval) {
+            if due(&record)? {
                 let snapshot = self
                     .bridge
                     .inspect(&request, layout.runs_schema.as_deref())?;
@@ -469,18 +491,23 @@ impl<B: Store> Server<B> {
 /// The daemon loop: the tick of `--once` on a blocking thread, because the
 /// shared writer state is reached through its own runtime.
 pub(crate) async fn run(service: Arc<Service>) {
+    let mut timer = None;
     loop {
         let server = service.clone();
+        let deliveries_only = timer.is_some();
         let result = tokio::task::spawn_blocking(move || {
-            let tasks = server.tick(None);
-            if server.config.pull_requests.is_some() && server.deploy(&["--deploy-once"]).is_err() {
+            let tasks = server.pass(None, deliveries_only);
+            if !deliveries_only
+                && server.config.pull_requests.is_some()
+                && server.deploy(&["--deploy-once"]).is_err()
+            {
                 eprintln!("typeql-server: Snowflake deployment queue unavailable");
             }
             tasks
         })
         .await;
         let tasks = result.as_ref().ok().and_then(|r| r.as_deref().ok());
-        scheduler::rest(&service.config, tasks).await;
+        timer = scheduler::rest(&service.config, tasks, timer).await;
     }
 }
 

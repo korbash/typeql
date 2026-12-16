@@ -221,6 +221,11 @@ pub(crate) enum SavedRequest {
         request: Box<typeql_protocol::refresh::RefreshRequest>,
         base_only: bool,
     },
+    HistoryDelivery {
+        preview: Box<typeql_protocol::refresh::RefreshPlan>,
+        generation: String,
+        registry: Box<typeql_protocol::refresh::HistoryRegistry>,
+    },
     RefreshRelease {
         dialect: String,
         scope: typeql_protocol::refresh::AccessScope,
@@ -265,6 +270,7 @@ pub(crate) enum SavedReply {
     Schema(Vec<SchemaTable>),
     DataTests(Vec<typeql_core::data_tests::DataTest>),
     RefreshPlan(Box<typeql_protocol::refresh::RefreshPlan>),
+    HistoryDelivery(typeql_core::refresh::HistoryDelivery),
     RefreshRelease(Box<typeql_protocol::refresh::ReleaseRequest>),
     StatisticsManifest(Box<typeql_core::statistics::StatisticsManifest>),
     StatisticsReport(Value),
@@ -297,6 +303,7 @@ impl SavedReply {
             Self::Schema(reply) => wire(reply),
             Self::DataTests(reply) => wire(reply),
             Self::RefreshPlan(reply) => wire(reply),
+            Self::HistoryDelivery(reply) => wire(reply),
             Self::RefreshRelease(reply) => wire(reply),
             Self::ReadBindings { build, bindings } => Ok(json!({"build": build, "bindings": bindings})),
             Self::StatisticsManifest(reply) => wire(reply),

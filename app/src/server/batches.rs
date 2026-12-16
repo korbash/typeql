@@ -42,6 +42,9 @@ pub struct Publisher {
     resolve: Box<Resolve<'static>>,
 }
 
+#[derive(Debug)]
+pub struct DeferredDraft(pub(crate) ());
+
 impl Publisher {
     pub fn new(config: Config) -> Self {
         Self {
@@ -127,15 +130,13 @@ impl Publisher {
                     &contract,
                     &candidate,
                     (&installation, &generation_id),
-                    |cut| {
-                        let mut bind = candidate.request.clone();
-                        bind.discovery = Some(cut);
-                        let bound = saved_plan(&model, &bind, false)?;
+                    |generation, registry| {
+                        let jobs = model.history_delivery(&candidate, generation, registry)?;
                         let pinned = (self.resolve)(config, &build)?;
                         if release::request(config, &pinned, None)? != manifest {
                             return Err("server: changed release contract".into());
                         }
-                        Ok(bound)
+                        Ok(jobs)
                     },
                 )
                 .map_err(|e| e.to_string())
@@ -147,34 +148,43 @@ impl Publisher {
         sources: &[String],
         body: &[u8],
         attempt: Option<(&str, &str, bool)>,
-    ) -> PublishReply {
+    ) -> Result<PublishReply, DeferredDraft> {
         let Some(request) = PublishRequest::parse(body) else {
-            return PublishReply::Invalid;
+            return Ok(PublishReply::Invalid);
         };
         if !sources.contains(&request.source) {
-            return PublishReply::Forbidden;
+            return Ok(PublishReply::Forbidden);
         }
         if self.config.profile == SchemaProfile::Snowflake {
-            return snowflake::respond(
+            let mut deferred = None;
+            let reply = snowflake::respond(
                 &self.config,
                 &*self.resolve,
                 &request,
-                super::snowflake::bindings,
+                super::snowflake::confirmed_bindings,
                 |delivery, planner| match attempt {
                     None => adapter::publish(&self.config.scope, delivery, planner),
-                    Some((id, token, recovering)) => adapter::publish_claimed(
-                        &self.config.scope,
-                        delivery,
-                        planner,
-                        id,
-                        token,
-                        recovering,
-                    ),
+                    Some((id, token, recovering)) => {
+                        let result = adapter::publish_claimed(
+                            &self.config.scope,
+                            delivery,
+                            planner,
+                            id,
+                            token,
+                            recovering,
+                        );
+                        if matches!(result, Err(adapter::PublishError::DeferredDraft)) {
+                            deferred = Some(DeferredDraft(()));
+                        }
+                        result
+                    }
                 },
             );
+            return deferred.map_or(Ok(reply), Err);
         }
-        self.publish_locked(&request)
-            .unwrap_or(PublishReply::Unavailable)
+        Ok(self
+            .publish_locked(&request)
+            .unwrap_or(PublishReply::Unavailable))
     }
 }
 
@@ -273,12 +283,26 @@ impl BatchPublisher for Publisher {
         token: &str,
         recovering: bool,
     ) -> (u16, serde_json::Value) {
-        let reply = self.respond(sources, body, Some((id, token, recovering)));
-        (status(&reply), serde_json::json!(reply))
+        self.attempt_claimed(sources, body, id, token, recovering)
+            .unwrap_or_else(|_| (503, serde_json::json!(PublishReply::Unavailable)))
+    }
+
+    fn attempt_claimed(
+        &self,
+        sources: &[String],
+        body: &[u8],
+        id: &str,
+        token: &str,
+        recovering: bool,
+    ) -> Result<(u16, serde_json::Value), DeferredDraft> {
+        let reply = self.respond(sources, body, Some((id, token, recovering)))?;
+        Ok((status(&reply), serde_json::json!(reply)))
     }
 
     fn publish(&self, sources: &[String], body: &[u8]) -> (u16, serde_json::Value) {
-        let reply = self.respond(sources, body, None);
+        let reply = self
+            .respond(sources, body, None)
+            .unwrap_or(PublishReply::Unavailable);
         (status(&reply), serde_json::json!(reply))
     }
 }

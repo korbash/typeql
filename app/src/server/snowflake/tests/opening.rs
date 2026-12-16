@@ -96,11 +96,21 @@ impl Bridge for Memory {
         candidate: bool,
         _: Option<&str>,
     ) -> Result<Vec<Task>> {
-        assert!(candidate && !writer.bootstrap());
+        assert!(!writer.bootstrap());
         if self.0.lock().unwrap().archive.is_none() {
+            assert!(candidate);
             assert_eq!(writer.write(&model.plan)?, receipt(&model.plan));
         }
-        Ok(vec![])
+        let head = receipt(&model.plan);
+        Ok(vec![Task {
+            target: head.definition.target,
+            plan_id: Some(head.plan_id),
+            completed_at: Some(head.completed_at),
+            deadline: None,
+            overdue_seconds: None,
+            queued_batches: None,
+            error: None,
+        }])
     }
     fn manifest(
         &self,
@@ -206,6 +216,63 @@ fn prepared() -> Fixture {
         })
     });
     f
+}
+
+#[test]
+fn idle_tick_reads_one_cut_and_readiness_does_not_wait_for_a_refresh() {
+    let mut f = prepared();
+    f.config.data_tests_every = Some(86400);
+    let service = f.server();
+    let opened = service.open_first().unwrap();
+    let (_, mut record) = service.initialized().unwrap();
+    let observed = record.schedule().unwrap();
+    let head = &opened.snapshot.heads[0];
+    assert_eq!(observed["tasks"][0]["plan_id"], head.plan_id);
+    assert_eq!(observed["tasks"][0]["completed_at"], head.completed_at);
+    let before = f.db.0.lock().unwrap().revision;
+    f.db.change(|db| db.status_reads = 0);
+    let mut tasks = service.tick(None).unwrap();
+    assert_eq!(tasks.len(), 1);
+    tasks[0].plan_id = Some("superseded".into());
+    record.opening_tasks(&opened, &tasks).unwrap();
+    assert_eq!(record.schedule().unwrap()["tasks"], json!([]));
+    f.db.change(|db| {
+        assert_eq!(db.status_reads, 1);
+        assert_eq!(db.revision, before);
+    });
+
+    // The real scheduler holds its control mutex throughout a refresh.
+    // Simulate a live writer with a grant and a concurrent supplier that
+    // advances the outer revision without changing the opened manifest.
+    let _busy = service.lock().unwrap();
+    let _fence = service
+        .dispatch(
+            &opened.build,
+            &opened.generation,
+            Some(&opened.manifest.release),
+            &f.plan(),
+        )
+        .unwrap();
+    f.db.change(|db| {
+        db.busy_once = true;
+        db.status_reads = 0;
+    });
+    let ready = service.probe().unwrap();
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["revision"], before + 2);
+    f.db.change(|db| {
+        assert_eq!(db.status_reads, 1);
+        assert!(db.status.as_ref().unwrap().fence.is_some());
+        db.recovery_offline = true;
+    });
+    drop(_busy);
+    assert!(service.pass(None, true).is_err());
+    assert_eq!(service.probe().unwrap()["status"], "ready");
+    f.db.change(|db| {
+        assert!(db.status.as_ref().unwrap().fence.is_some());
+        db.reader = None;
+    });
+    assert!(service.probe().is_err());
 }
 
 #[test]

@@ -4,7 +4,7 @@ use super::*;
 use std::{fs::File, io::Read};
 use typeql_protocol::protocol::MAX_MESSAGE_BYTES;
 
-fn read(settings: &Settings) -> Result<BTreeSet<String>> {
+pub(super) fn read(settings: &Settings) -> Result<BTreeSet<String>> {
     let Some(path) = &settings.approvals else {
         return Ok(BTreeSet::new());
     };

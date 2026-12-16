@@ -2,9 +2,14 @@
 //! destination snapshot used for checks. Only the supplier file changes.
 //! The caller holds the separate release journal reservation throughout.
 use super::*;
+pub(super) mod frontier;
+pub(super) mod lookups;
+pub(super) mod stage;
 use discovery::states::{observe, Draft};
+use frontier::Frontier;
 use publish::{PublishReply, PublishRequest, Violation};
 use rusqlite::Transaction;
+use typeql_core::refresh::{HistoryDelivery, HistoryProbe};
 
 fn instant(batch: &HistoryBatch) -> Result<String> {
     Ok(
@@ -45,6 +50,9 @@ fn check_error(
     if text.starts_with("registry: ") || text.starts_with("check: ") {
         return Ok(rejected(request, "invalid delivery, content or format"));
     }
+    if text.starts_with("pending: ") {
+        return Ok(PublishReply::Unavailable);
+    }
     if text.starts_with("stale: ") {
         return Ok(PublishReply::Conflict);
     }
@@ -70,8 +78,18 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
         ))?;
         Ok(())
     };
+    tx.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {schema}._tq_by_source
+        ON {batches}(source COLLATE NOCASE,batch_id,version)"
+    ))?;
     for table in names.query_map([source], |r| r.get::<_, String>(0))? {
         let table = table?;
+        let index = fingerprint(&(registry, &table));
+        tx.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS {schema}._tq_source_{index}
+            ON {}(_batch_id,id COLLATE BINARY,revision COLLATE BINARY)",
+            quote(&table)
+        ))?;
         // Each physical table belongs to exactly one supplier. Scope the
         // barrier to its own published numbers, including omitted parts.
         let name = table.replace('\'', "''");
@@ -97,7 +115,15 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
             event,
             &format!("EXISTS(SELECT 1 FROM _tq_published WHERE source={alias}.source)"),
         )?;
-        protect("_tq_published", event, "1")?;
+        for name in [
+            "_tq_published",
+            "_tq_frontier",
+            "_tq_pairs",
+            "_tq_latest",
+            "_tq_lookups",
+        ] {
+            protect(name, event, "1")?;
+        }
         let used = format!(
             "EXISTS(SELECT 1 FROM {batches} WHERE source={alias}.source
                     AND schema_version={alias}.schema_version)"
@@ -264,41 +290,29 @@ impl Settings {
         Ok((last.checked_add(1) != Some(id)).then_some(PublishReply::Conflict))
     }
 
-    /// Prior accepted deliveries are checked against the destination catalogue
-    /// by ordinary discovery. For the unaccepted suffix, verify the original
-    /// server receipt as well. A legacy producer must drain before handover.
-    fn check_suffix(
+    fn has_receipt(
         &self,
         db: &Connection,
-        request: &PublishRequest,
-        state: &Discovery,
+        source: &str,
+        generation: &str,
+        batch: &HistoryBatch,
+        formats: &BTreeMap<u64, HistorySchema>,
     ) -> Result<bool> {
-        let h = state.history.as_ref().ok_or("missing history")?;
-        let schema = quote(&self.registry.database);
-        for b in h
-            .batches
-            .iter()
-            .take_while(|b| b.batch_id < request.batch_id)
-        {
-            let known: bool = db.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {schema}._tq_published
-                    WHERE source=? AND batch_id=? AND owner=? AND manifest=? AND formats=?)"
-                ),
-                params![
-                    request.source,
-                    b.batch_id,
-                    fingerprint(&(&self.scope, &request.generation)),
-                    serde_json::to_string(b)?,
-                    states::encoded_formats(b, &h.formats)?
-                ],
-                |row| row.get(0),
-            )?;
-            if !known {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {}._tq_published WHERE source=?
+                AND batch_id=? AND owner=? AND manifest=? AND formats=?)",
+                quote(&self.registry.database)
+            ),
+            params![
+                source,
+                batch.batch_id,
+                fingerprint(&(&self.scope, generation)),
+                serde_json::to_string(batch)?,
+                states::encoded_formats(batch, formats)?
+            ],
+            |row| row.get(0),
+        )?)
     }
 
     fn append(
@@ -360,7 +374,7 @@ impl Settings {
         contract: &str,
         candidate: &RefreshPlan,
         owner: (&str, &str),
-        bind: impl FnOnce(Discovery) -> std::result::Result<RefreshPlan, String>,
+        bind: impl FnOnce(&str, &HistoryRegistry) -> std::result::Result<HistoryDelivery, String>,
     ) -> Result<PublishReply> {
         let d = &candidate.definition;
         candidate.validate()?;
@@ -449,22 +463,40 @@ impl Settings {
             draft.batch.published_at = seconds;
             draft.batch.published_at_nanos = nanos;
         }
-        let (bound, _) =
-            match pins::discover_with_draft(&tx, candidate, self, time.as_secs(), Some(&draft)) {
-                Ok(result) => result,
-                Err(error) => return check_error(request, error),
-            };
-        if !self.check_suffix(&tx, request, &bound)? {
-            return Ok(PublishReply::Conflict);
-        }
-        if let Err(why) = candidate.accept_discovery(&bound) {
-            return Ok(rejected(request, &why));
-        }
-        let changes = match d.schema_changes(&bound, "sqlite") {
-            Ok(changes) => changes,
-            Err(why) => return Ok(rejected(request, &why)),
+        tx.execute_batch("SAVEPOINT handover")?;
+        let position = Position {
+            address: input.clone(),
+            generation: fingerprint(input),
+            version: request.batch_id,
         };
+        let prepared = (|| -> Result<_> {
+            let accepted = stage::cursor(&tx, self, candidate)?;
+            let frontier = Frontier::load(&tx, self, request, d, accepted, owner.0)?;
+            frontier.check_tail(d, accepted)?;
+            let mut registry = frontier.registry(input, &draft)?;
+            let decide = |registry: &HistoryRegistry| {
+                d.delivery_changes(registry, &self.scope, &position, SchemaProfile::Sqlite)
+                    .map_err(|why| format!("registry: {why}"))
+            };
+            let mut changes = decide(&registry)?;
+            if changes.iter().any(|c| c.decision == SchemaDecision::Stop) {
+                let allowed = schema_approvals::read(self)?;
+                registry.confirmations = changes
+                    .iter()
+                    .filter(|c| c.decision == SchemaDecision::Stop && allowed.contains(&c.id))
+                    .map(|c| c.id.clone())
+                    .collect();
+                changes = decide(&registry)?;
+            }
+            Ok((frontier, registry, changes, accepted))
+        })();
+        let (frontier, registry, changes, accepted) = match prepared {
+            Ok(state) => state,
+            Err(error) => return check_error(request, error),
+        };
+
         if let Some(change) = changes.iter().find(|c| c.decision == SchemaDecision::Stop) {
+            tx.execute_batch("ROLLBACK TO handover; RELEASE handover")?;
             tx.execute(
                 &format!(
                     "INSERT INTO {schema}._tq_pending_schema VALUES(?,?,?) ON CONFLICT DO NOTHING"
@@ -489,39 +521,61 @@ impl Settings {
         {
             return Ok(rejected(request, &change.reason));
         }
-        let plan = bind(bound.clone())?;
-        plan.validate()?;
-        if plan.definition != *d
-            || plan.request.discovery.as_ref() != Some(&bound)
-            || plan.schema_changes != changes
-            || plan.compiler != candidate.compiler
-            || !plan.action.executable()
-            || plan.request.reset
-            || bound.previous.as_ref().is_some_and(|p| p.definition != *d)
-        {
-            return Ok(PublishReply::Conflict);
+        tx.execute_batch("RELEASE handover")?;
+        let delivery = bind(&position.generation, &registry)?;
+        let mut lookups = BTreeMap::<Address, Vec<_>>::new();
+        for (address, fields) in delivery.lookups {
+            lookups.entry(address).or_default().push(fields);
         }
-        // Only empty bootstrap tables, integrity placeholders and SQL temp
-        // stages can be needed. No history, catalogue, head or journal writes.
-        // Discard all scratch DDL before the single durable source append.
-        tx.execute_batch("SAVEPOINT validate_draft")?;
-        storage::prepare(
+        if let Some(keys) = lookups.get(&d.address) {
+            stage::indexes(
+                &tx,
+                d,
+                frontier
+                    .tail(accepted)
+                    .map(|(_, format, _)| format)
+                    .chain(draft.formats.values()),
+                keys,
+            )?;
+        }
+        let pending = match stage::pending(
             &tx,
-            d,
-            bound.previous.as_ref(),
-            plan.action,
-            &plan.migration.copies,
-        )?;
-        storage::empty_checks(&tx, &plan)?;
-        let staged = states::stage(&tx, d, d.history.as_ref().unwrap(), &bound, false)
-            .and_then(|_| jobs::execute_jobs(&tx, &plan, &bound, self));
-        if let Err(error) = staged {
+            self,
+            candidate,
+            &delivery.jobs,
+            request.batch_id,
+            owner.0,
+            &lookups,
+        ) {
+            Ok(pending) => pending,
+            Err(error) => return check_error(request, error),
+        };
+        tx.execute_batch("SAVEPOINT validate_draft")?;
+        if let Err(error) = stage::check(
+            &tx,
+            candidate,
+            &delivery.jobs,
+            &delivery.probes,
+            pending,
+            &frontier,
+            &registry,
+            &position.generation,
+            accepted,
+        ) {
             return check_error(request, error);
         }
         tx.execute_batch("ROLLBACK TO validate_draft; RELEASE validate_draft")?;
-        schema_approvals::recheck(self, &bound)?;
+        if !registry.confirmations.is_empty()
+            && !registry
+                .confirmations
+                .is_subset(&schema_approvals::read(self)?)
+        {
+            return Ok(PublishReply::Conflict);
+        }
+        lookups::record(&tx, self, owner.0, candidate, &lookups)?;
         freeze(&tx, &self.registry, &request.source)?;
         let reply = self.append(&tx, request, &draft, contract)?;
+        frontier.commit(&tx, self, request, &draft, owner.0)?;
         tx.execute(
             &format!("DELETE FROM {schema}._tq_pending_schema WHERE attempt=?"),
             [attempt],

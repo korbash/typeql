@@ -1,5 +1,16 @@
 use super::*;
 
+mod probes;
+use typeql_core::refresh::{HistoryDelivery, HistoryProbe};
+
+fn program(jobs: Vec<Job>) -> HistoryDelivery {
+    HistoryDelivery {
+        jobs,
+        lookups: BTreeSet::new(),
+        probes: BTreeSet::new(),
+    }
+}
+
 fn input(history: bool) -> Result<(Fixture, RefreshPlan)> {
     if history {
         fixture()
@@ -283,12 +294,13 @@ fn server_publishes_without_writing_history_and_replays_after_acceptance() -> Re
         INSERT INTO _tq_server_generation VALUES(1,'install','first')",
     )?;
     let send = |req: &PublishRequest| {
-        f.0.publish_batch(req, "build", &plan, ("install", "first"), |cut| {
+        f.0.publish_batch(req, "build", &plan, ("install", "first"), |_, registry| {
             let untouched: u64 = db
                 .query_row("SELECT count(*) FROM BATCHES", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(untouched, 0);
-            bind(plan.clone(), cut).map_err(|e| e.to_string())
+            assert_eq!(registry.batches.len(), 1);
+            Ok(program(delivery_jobs(&plan, registry.batches[0].batch_id)))
         })
     };
     let count = || {
@@ -379,16 +391,23 @@ fn server_pins_the_approval_time_and_locks_the_draft() -> Result<()> {
         INSERT INTO _tq_server_generation VALUES(1,'install','first')",
     )?;
     let attempt = |settings: &Settings| {
-        settings.publish_batch(&request, "build", &plan, ("install", "first"), |cut| {
-            let e = db
-                .execute("UPDATE LIVE SET V=71 WHERE _batch_id=2", [])
-                .unwrap_err();
-            assert_eq!(
-                e.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::DatabaseBusy)
-            );
-            bind(plan.clone(), cut).map_err(|e| e.to_string())
-        })
+        settings.publish_batch(
+            &request,
+            "build",
+            &plan,
+            ("install", "first"),
+            |_, registry| {
+                let e = db
+                    .execute("UPDATE LIVE SET V=71 WHERE _batch_id=2", [])
+                    .unwrap_err();
+                assert_eq!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy)
+                );
+                assert_eq!(registry.batches.len(), 1);
+                Ok(program(delivery_jobs(&plan, registry.batches[0].batch_id)))
+            },
+        )
     };
     let approval = attempt(&f.0)?;
     let PublishReply::Rejected { ref violations, .. } = approval else {
@@ -407,15 +426,270 @@ fn server_pins_the_approval_time_and_locks_the_draft() -> Result<()> {
         matches!(published, PublishReply::Published { .. }),
         "{published:?}"
     );
+    // Approve a second transition while the first one is still waiting
+    // for a separate, one-number refresh. The approval must not depend
+    // on whether that first consumption already happened.
+    f.0.max_batches = 1;
+    db.execute_batch("INSERT INTO SCHEMAS SELECT source,12,version,input_table,layout,columns FROM SCHEMAS WHERE schema_version=9;
+        INSERT INTO LIVE VALUES(81,3,8,11)")?;
+    let mut next = request.clone();
+    next.batch_id = 3;
+    next.parts[0].schema_version = 12;
+    let third = || {
+        f.0.publish_batch(
+            &next,
+            "build",
+            &plan,
+            ("install", "first"),
+            |_, registry| Ok(program(delivery_jobs(&plan, registry.batches[0].batch_id))),
+        )
+    };
+    let PublishReply::Rejected { violations, .. } = third()? else {
+        panic!("missing approval")
+    };
+    let later = violations[0].transition.as_ref().unwrap();
+    std::fs::write(&path, serde_json::to_string(&[token, later])?)?;
+    assert!(matches!(third()?, PublishReply::Published { .. }));
     f.current()?
         .execute_batch("DROP TABLE _tq_server_generation")?;
-    let delivery = bound(&f, plan)?;
+    let delivery = bound(&f, plan.clone())?;
     assert_eq!(delivery.schema_changes[0].id, *token);
     assert_eq!(
         delivery.schema_changes[0].decision,
         SchemaDecision::Confirmed
     );
     f.execute(delivery)?;
+    let delivery = bound(&f, plan)?;
+    assert_eq!(delivery.schema_changes[0].id, *later);
+    assert_eq!(
+        delivery.schema_changes[0].decision,
+        SchemaDecision::Confirmed
+    );
+    f.execute(delivery)?;
     std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn publication_can_outrun_a_one_batch_refresh() -> Result<()> {
+    use publish::{PublishReply, PublishRequest, RequestedPart};
+    let (mut f, plan) = fixture()?;
+    f.0.max_batches = 1;
+    let initial = f.execute(bound(&f, plan.clone())?)?;
+    assert_eq!(initial.positions[0].version, 1);
+    let managed = f.current()?;
+    managed.execute_batch(
+        "CREATE TABLE _tq_server_generation(singleton,installation,release);
+        INSERT INTO _tq_server_generation VALUES(1,'install','first')",
+    )?;
+    let db = f.source()?;
+    db.execute_batch("INSERT INTO LIVE VALUES(80,2,7,10),(70,3,5,10),(80,4,7,10)")?;
+    for id in 2..=4 {
+        let request = PublishRequest {
+            source: "raw.EVENTS".into(),
+            generation: "initial".into(),
+            batch_id: id,
+            kind: BatchKind::Delta,
+            breaking: false,
+            parts: vec![RequestedPart {
+                version: 1,
+                schema_version: 4,
+                expected_rows: 1,
+            }],
+        };
+        let reply=f.0.publish_batch(&request,"build",&plan,("install","first"),|_,registry|{
+            assert_eq!(registry.batches.len(),1);
+            assert_eq!(registry.batches[0].batch_id,id);
+            let mut jobs=delivery_jobs(&plan,id);
+            if id==4 {
+                // Both the earlier direct delivery and the unmaterialized
+                // late revision exist but neither belongs in Stage::Old.
+                jobs.push(Job{id:"exact_pair".into(),role:JobRole::Check,sql:
+                    "SELECT 1 WHERE (SELECT count(*) FROM temp._tq_old)<>1 OR
+                     NOT EXISTS(SELECT 1 FROM temp._tq_old WHERE id=10 AND revision=7 AND V=80 AND FIRST_ID=2)
+                     OR (SELECT COUNT(*) FROM temp._tq_before_dwh_T WHERE V=80)<>1".into()});
+            }
+            let mut delivery = program(jobs);
+            delivery.lookups.insert((plan.definition.address.clone(),vec!["V".into()]));
+            delivery.probes.insert(HistoryProbe {
+                address:plan.definition.address.clone(), columns:vec!["V".into()], local_fields:vec!["V".into()], changed:false, null_safe:false,version:None,
+            });
+            Ok(delivery)
+        })?;
+        assert!(matches!(reply, PublishReply::Published { .. }), "{reply:?}");
+        assert_eq!(f.0.replay_batch(&request)?, Some(reply));
+        assert_eq!(
+            managed.query_row("SELECT count(*) FROM T", [], |row| row.get::<_, usize>(0))?,
+            1
+        );
+    }
+    assert_eq!(
+        db.query_row("SELECT min(batch_id) FROM _tq_published", [], |row| row
+            .get::<_, usize>(
+            0
+        ))?,
+        2
+    );
+    assert!(db.execute("DELETE FROM _tq_pairs", []).is_err());
+    assert!(db.execute("UPDATE _tq_latest SET revision=1", []).is_err());
+    assert!(db.execute("DELETE FROM _tq_frontier", []).is_err());
+    assert_eq!(
+        db.query_row("SELECT revision FROM _tq_latest WHERE id=10", [], |row| row
+            .get::<_, usize>(0))?,
+        7
+    );
+    assert!(db.execute("DELETE FROM _tq_lookups", []).is_err());
+    // Supplier writes never create indexes on managed data. Only the
+    // target executor can resolve a protected selector into a real slot.
+    {
+        let mut owner = connection()?;
+        owner.execute("ATTACH ? AS raw", [read_only(f.0.raw.as_ref().unwrap())?])?;
+        owner.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+        let tx = owner.transaction()?;
+        assert_eq!(
+            tx.query_row(
+                "SELECT COUNT(*) FROM dwh.sqlite_schema WHERE name GLOB '_tq_reference_*'",
+                [],
+                |row| row.get::<_, usize>(0)
+            )?,
+            0
+        );
+        super::super::super::publication::lookups::prepare(&tx, &f.0, &plan.definition)?;
+        tx.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+            INSERT INTO dwh.T(id,V,revision,FIRST_ID,GEN,VER,updated_at) SELECT 100+i,i,1,1,'g',1,1 FROM n",
+        )?;
+        let search: String = tx.query_row(
+            "EXPLAIN QUERY PLAN SELECT id FROM dwh.T WHERE V=?",
+            [19],
+            |row| row.get(3),
+        )?;
+        assert!(
+            search.contains("SEARCH") && search.contains("_tq_reference_"),
+            "{search}"
+        );
+        tx.rollback()?;
+    }
+    managed.execute_batch("DROP TABLE _tq_server_generation")?;
+    for id in 2..=4 {
+        let prepared = bound(&f, plan.clone())?;
+        let cut = prepared.request.discovery.as_ref().unwrap();
+        assert_eq!(cut.intervals[0].batches.len(), 1);
+        assert_eq!(cut.intervals[0].to.version, id);
+        assert_eq!(cut.available_through, (id < 4).then_some(4));
+        assert_eq!(f.execute(prepared)?.positions[0].version, id);
+    }
+    assert_eq!(
+        managed.query_row(
+            "SELECT FIRST_ID FROM T WHERE id=10 AND revision=7",
+            [],
+            |row| row.get::<_, usize>(0)
+        )?,
+        2
+    );
+    Ok(())
+}
+#[test]
+fn pending_reference_checks_only_intersecting_ids_including_intermediate_deleted() -> Result<()> {
+    related(false)
+}
+
+#[test]
+fn pending_handover_is_temporarily_unavailable_even_with_a_disjoint_id() -> Result<()> {
+    related(true)
+}
+
+fn related(direct: bool) -> Result<()> {
+    use publish::{PublishReply, PublishRequest, RequestedPart};
+    let (mut f, plan) = fixture()?;
+    f.0.coordinated = true;
+    f.execute(bound(&f, plan.clone())?)?;
+    f.current()?.execute_batch(
+        "CREATE TABLE _tq_server_generation(singleton,installation,release);
+        INSERT INTO _tq_server_generation VALUES(1,'install','first')",
+    )?;
+    let db = f.source()?;
+    db.execute_batch("INSERT INTO GONE VALUES(2,2,10); INSERT INTO LIVE VALUES(50,3,3,10);
+        CREATE TABLE DROPPED(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+        CREATE TABLE OTHER_LIVE(V INTEGER NOT NULL,_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+        INSERT INTO SCHEMAS SELECT 'raw.OTHER',schema_version,version,
+            CASE version WHEN 0 THEN 'DROPPED' ELSE 'OTHER_LIVE' END,layout,columns FROM SCHEMAS;
+        INSERT INTO OTHER_LIVE VALUES(10,1,1,99)")?;
+    let part = |version, expected_rows| RequestedPart {
+        version,
+        schema_version: if version == 0 { 8 } else { 4 },
+        expected_rows,
+    };
+    if direct {
+        db.execute(
+            "INSERT INTO BATCHES VALUES('raw.EVENTS',2,0,8,'delta',0,2,'[0]',1,?)",
+            [hash(&[&[2, 10, 2]])],
+        )?;
+    } else {
+        for (batch_id, version) in [(2, 0), (3, 1)] {
+            let request = PublishRequest {
+                source: "raw.EVENTS".into(),
+                generation: "g2".into(),
+                batch_id,
+                kind: BatchKind::Delta,
+                breaking: false,
+                parts: vec![part(version, 1)],
+            };
+            let reply =
+                f.0.publish_batch(&request, "build", &plan, ("install", "first"), |_, _| {
+                    Ok(program(delivery_jobs(&plan, batch_id)))
+                })?;
+            assert!(matches!(reply, PublishReply::Published { .. }), "{reply:?}");
+        }
+    }
+    let mut second = plan.clone();
+    second.request.target = "shop.OTHER".into();
+    second.definition.target = second.request.target.clone();
+    second.definition.address = address("dwh", "OTHER");
+    second.definition.input = Some(address("raw", "OTHER"));
+    second.reads = vec![address("raw", "OTHER"), plan.definition.address.clone()];
+    second.check_reads = vec![(
+        plan.definition.address.clone(),
+        plan.definition.slots.clone(),
+    )];
+    second.check_definitions = vec![plan.definition.clone()];
+    second.seal();
+    let request = PublishRequest {
+        source: "raw.OTHER".into(),
+        generation: "initial".into(),
+        batch_id: 1,
+        kind: BatchKind::Snapshot,
+        breaking: false,
+        parts: vec![part(0, 0), part(1, 1)],
+    };
+    let send =
+        || {
+            f.0.publish_batch(&request, "build", &second, ("install", "first"), |_, _| {
+                let mut jobs = delivery_jobs(&second, 1);
+                jobs.push(Job{id:"batch_1_pending_reference_dwh_T_0".into(),role:JobRole::Check,
+            sql:"SELECT 1 FROM temp._tq_delivery_1 d JOIN temp._tq_before_dwh_T t ON t.id=d.V
+                 WHERE t.VER IS NULL".into()});
+                let mut delivery = program(jobs);
+                delivery
+                    .lookups
+                    .insert((plan.definition.address.clone(), vec!["id".into()]));
+                delivery.probes.insert(HistoryProbe {
+                    address: plan.definition.address.clone(),
+                    columns: vec!["id".into()],
+                    local_fields: vec!["V".into()],
+                    changed: false,
+                    null_safe: false,
+                    version: None,
+                });
+                Ok(delivery)
+            })
+        };
+    assert_eq!(send()?, PublishReply::Unavailable);
+    db.execute("UPDATE OTHER_LIVE SET V=11", [])?;
+    if direct {
+        assert_eq!(send()?, PublishReply::Unavailable);
+    } else {
+        assert!(matches!(send()?, PublishReply::Published { .. }));
+    }
     Ok(())
 }

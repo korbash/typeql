@@ -207,11 +207,13 @@ impl Tables {
         store: &Store,
         source: &Table,
         dialect: &str,
+        scope: refresh_integrity::HistoryScope<'_>,
     ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
         refresh_integrity::source_integrity(
             store,
             &source.representation,
             dialect,
+            scope,
             |name, demand| {
                 let alias = self.target(name)?;
                 let Some(writer) = self.physical_writer(&alias.address) else {
@@ -235,7 +237,12 @@ impl Tables {
         dialect: &str,
     ) -> Result<Definition> {
         let mut definition = table.resolve_for(store, dialect)?.definition;
-        let (_, _, catalogs) = self.source_integrity(store, table, dialect)?;
+        let (_, _, catalogs) = self.source_integrity(
+            store,
+            table,
+            dialect,
+            refresh_integrity::HistoryScope::Archive,
+        )?;
         definition.catalogs = Self::catalogs(store, &catalogs)?;
         Ok(definition)
     }

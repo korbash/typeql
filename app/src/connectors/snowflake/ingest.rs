@@ -1,6 +1,10 @@
 //! Snowflake storage for the history jobs emitted by the planner. Delivery
 //! tables retain multiplicity and exact carriers until every row is checked.
 use super::*;
+use std::collections::BTreeMap;
+
+mod draft;
+pub(super) use draft::check_draft;
 
 pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position) -> Result<()> {
     let d = &plan.definition;
@@ -63,7 +67,7 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         return Err("refresh: verification cannot change Snowflake history".into());
     }
     for batch in &registry.batches {
-        prepare(p, d, contract, registry, batch, generation)?;
+        prepare(p, d, contract, &registry.formats, batch, generation)?;
         record(p, d, batch, generation);
     }
 
@@ -96,7 +100,7 @@ fn prepare(
     p: &mut Program,
     d: &Definition,
     h: &HistoryContract,
-    registry: &HistoryRegistry,
+    formats: &BTreeMap<u64, HistorySchema>,
     batch: &HistoryBatch,
     generation: &str,
 ) -> Result<()> {
@@ -113,8 +117,7 @@ fn prepare(
     ));
 
     for part in &batch.parts {
-        let schema = registry
-            .formats
+        let schema = formats
             .get(&part.schema_version)
             .ok_or("missing format for history part")?;
         if schema.version != part.version {
@@ -163,49 +166,6 @@ fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &st
         SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, '{kind}'",
         batch.breaking
     ));
-}
-
-/// Run the planner's checks against a private copy of the complete history.
-/// Each pending patch feeds the next check, including the draft. No writes
-/// to the target, its journal or its accepted-batches companion are allowed.
-pub(super) fn check_draft(p: &mut Program, plan: &RefreshPlan) -> Result<()> {
-    let d = &plan.definition;
-    let state = plan
-        .request
-        .discovery
-        .as_ref()
-        .ok_or("missing draft discovery")?;
-    let history = d.history.as_ref().ok_or("not a history")?;
-    let registry = state.history.as_ref().ok_or("missing draft registry")?;
-    let [input] = state.intervals.as_slice() else {
-        return Err("expected one raw interval".into());
-    };
-    if plan.action != Action::Ingest || !plan.migration.copies.is_empty() || plan.jobs.is_empty() {
-        return Err("draft requires an executable history plan without migration".into());
-    }
-    let old = quote(&Stage::Old.name());
-    let columns = d
-        .slots
-        .iter()
-        .map(|s| quote(&s.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let target = table(&d.address);
-    p.ddl(format!(
-        "CREATE TEMPORARY TABLE {old} AS SELECT {columns} FROM {target} WHERE FALSE"
-    ));
-    p.dml(format!("INSERT INTO {old} SELECT {columns} FROM {target}"));
-    for batch in &registry.batches {
-        prepare(p, d, history, registry, batch, &input.to.generation)?;
-    }
-    for job in &plan.jobs {
-        match job.role {
-            JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
-            JobRole::Patch { batch: Some(id) } => append(p, d, None, id, &job.sql, &columns)?,
-            _ => return Err("unexpected draft job".into()),
-        }
-    }
-    Ok(())
 }
 
 fn projection(
@@ -315,9 +275,11 @@ fn append(
             table(&d.address)
         ));
     } else {
-        p.dml(format!(
-            "INSERT INTO {} ({columns}) SELECT {columns} FROM {source}",
-            quote(&Stage::Old.name())
+        // Loader checks read only this draft's newly discovered pairs.
+        // The patch table has no persistent counterpart until refresh.
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {source}",
+            quote(&Stage::Changed(&d.address).name())
         ));
     }
     Ok(())

@@ -11,10 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use typeql_protocol::refresh::{
-    Address, BatchKind, Capabilities, HistoryRegistry, HistorySchema, Interval, Position,
-    SchemaColumn, HISTORY_VERSION,
-};
+use typeql_protocol::refresh::{Address, BatchKind, HistoryRegistry, HistorySchema, SchemaColumn};
 
 const REV: u64 = 17;
 const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -28,7 +25,7 @@ fn generation() -> String {
     })
 }
 
-fn no_bindings(_: &Config) -> Result<Bindings> {
+fn no_bindings(_: &Config, _: u64, _: &Status) -> Result<Bindings> {
     panic!("a replay or early refusal must not load the current build")
 }
 
@@ -177,6 +174,10 @@ fn adapter_refusals_keep_their_reasons_private() {
             (503, json!({"status": "unavailable"})),
         ),
         (
+            PublishError::DeferredDraft,
+            (503, json!({"status": "unavailable"})),
+        ),
+        (
             PublishError::Rejected,
             (
                 422,
@@ -292,9 +293,27 @@ impl Drop for Checkout {
     }
 }
 
-/// An ordinary private discovery with the two versions of the fixture.
-fn discovery(config: &Config, input: &Input, batch: HistoryBatch) -> Discovery {
+fn snapshot(input: &Input) -> Status {
+    Status {
+        revision: REV,
+        runs_schema: None,
+        current: None,
+        active: None,
+        candidate: None,
+        used: vec![],
+        predecessors: vec![],
+        inputs: [(input.address.scan(), input.clone())].into(),
+        journal: "pinned".into(),
+        generation: None,
+        release: None,
+        fence: None,
+    }
+}
+
+/// A single authenticated delivery, independent of any refresh interval.
+fn registry(input: &Input, batch: HistoryBatch) -> HistoryRegistry {
     let mut history = HistoryRegistry {
+        delivery_predecessors: Some(vec![]),
         batches: vec![batch],
         ..Default::default()
     };
@@ -330,39 +349,7 @@ fn discovery(config: &Config, input: &Input, batch: HistoryBatch) -> Discovery {
         }
         history.formats.insert(10 + version, schema);
     }
-    Discovery {
-        version: HISTORY_VERSION,
-        plan_id: input.plan_id.clone(),
-        scope: config.scope.clone(),
-        capabilities: Capabilities {
-            transactions: true,
-            atomic_switch: false,
-            pinned_reads: true,
-            consistent_inputs: true,
-        },
-        pin: "pin".into(),
-        now: 22,
-        previous: None,
-        intervals: vec![Interval {
-            from: None,
-            to: Position {
-                address: input.address.clone(),
-                generation: input.generation.clone(),
-                version: 1,
-            },
-            ancestors: vec![],
-            definition: None,
-            publications: vec![],
-            history: true,
-            breaking: false,
-            lag: Some(2),
-            volume: None,
-            batches: history.summaries(&input.address).unwrap(),
-        }],
-        schemas: None,
-        history: Some(history),
-        available_through: None,
-    }
+    history
 }
 
 fn state(build: &Build, input: &Input, release: Option<&str>) -> Bindings {
@@ -370,6 +357,10 @@ fn state(build: &Build, input: &Input, release: Option<&str>) -> Bindings {
         revision: REV,
         build: build.clone(),
         release: release.map(str::to_owned),
+        targets: release
+            .iter()
+            .map(|_| (input.address.scan(), input.target.clone()))
+            .collect(),
         inputs: [(input.address.scan(), input.clone())].into(),
     }
 }
@@ -432,64 +423,65 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
     }
     assert!(inputs(&configured("sqlite"), model, &build, None).is_err());
 
-    // Real static and bound planning against the same controller revision.
+    // The adapter gets both the sealed proposal and its delivery compiler
+    // from one guarded snapshot and one resolution of the attested build.
     let request = loader_request("raw.USERS", &generation());
     for (pinned, release_id) in [(input, None), (reopened, Some("r1"))] {
         let reply = respond(
             &config,
             &resolve,
             &request,
-            |_| Ok(state(&build, pinned, release_id)),
+            |_, rev, checked| {
+                assert_eq!(rev, REV);
+                assert_eq!(checked, &snapshot(pinned));
+                Ok(state(&build, pinned, release_id))
+            },
             |delivery, planner| {
-                let proposal = planner(REV, pinned, None).unwrap();
-                assert_eq!(proposal.plan_id, pinned.plan_id);
-                assert_eq!(proposal.request.dialect, "snowflake");
-                assert_eq!(proposal.definition.input.as_ref(), Some(&pinned.address));
-                assert!(proposal.request.discovery.is_none());
+                let Proposal { plan, jobs } = planner(REV, pinned, &snapshot(pinned)).unwrap();
+                assert_eq!(plan.plan_id, pinned.plan_id);
+                assert_eq!(plan.request.target, pinned.target);
+                assert_eq!(plan.request.dialect, "snowflake");
+                assert_eq!(plan.definition.input.as_ref(), Some(&pinned.address));
+                assert!(plan.request.discovery.is_none());
                 let batch = receipt(delivery);
-                let cut = discovery(&config, pinned, batch.clone());
-                let bound = planner(REV, pinned, Some(cut.clone())).unwrap();
-                assert_eq!(bound.request.discovery, Some(cut));
-                assert_eq!(bound.definition, proposal.definition);
-                assert!(!bound.jobs.is_empty());
+                let manifest = registry(pinned, batch.clone());
+                let checks = jobs(&plan, &pinned.generation, &manifest).unwrap();
+                assert!(!checks.jobs.is_empty());
                 Ok(batch)
             },
         );
         assert_eq!(status(&reply), 200, "{pinned:?}");
     }
 
-    // Changing either the adapter's revision or the journal's revision
-    // invalidates a second call even when every input still looks identical.
-    for changed_adapter in [false, true] {
-        let mut revision = REV;
-        let observed = std::cell::Cell::new(REV);
-        let reply = respond(
-            &config,
-            &resolve,
-            &request,
-            |_| {
-                let mut current = state(&build, input, None);
-                current.revision = observed.get();
-                Ok(current)
-            },
-            |delivery, planner| {
-                planner(REV, input, None).unwrap();
-                if changed_adapter {
-                    revision += 1;
-                }
-                observed.set(REV + 1);
-                let batch = receipt(delivery);
-                let cut = discovery(&config, input, batch.clone());
-                planner(revision, input, Some(cut)).map_err(|_| PublishError::Unavailable)?;
-                Ok(batch)
-            },
-        );
-        assert_eq!(status(&reply), 503);
-    }
+    // A previous serialization without the target still resolves the
+    // exact sealed proposal. A target that disagrees with it is refused.
+    let old = changed(input, |i| i.target.clear());
+    let legacy = plan(&config, &resolve, &state(&build, &old, None), REV, &old).unwrap();
+    assert_eq!(legacy.plan.plan_id, input.plan_id);
+    let mut previous = state(&build, reopened, Some("r1"));
+    let old_active = changed(reopened, |i| i.target.clear());
+    previous
+        .inputs
+        .insert(reopened.address.scan(), old_active.clone());
+    assert_eq!(
+        plan(&config, &resolve, &previous, REV, &old_active)
+            .unwrap()
+            .plan
+            .plan_id,
+        reopened.plan_id
+    );
+    previous.targets.clear();
+    assert!(plan(&config, &unused, &previous, REV, &old_active).is_err());
+    let mut changed_owner = state(&build, reopened, Some("r1"));
+    changed_owner
+        .targets
+        .insert(reopened.address.scan(), "dwh.OTHER".into());
+    assert!(plan(&config, &unused, &changed_owner, REV, reopened).is_err());
 
     // A forged proposal fails even if the journal and the callback both
     // contain the same forgery. An additional unbound source fails as well.
     let forged = [
+        changed(input, |i| i.target = "dwh.OTHER".into()),
         changed(input, |i| i.bootstrap = false),
         changed(input, |i| i.generation = "0".repeat(64)),
         changed(input, |i| i.plan_id = "0".repeat(64)),
@@ -502,11 +494,11 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
     ];
     for forgery in &forged {
         let pinned = state(&build, forgery, None);
-        assert!(plan(&config, &resolve, &pinned, REV, forgery, None).is_err());
+        assert!(plan(&config, &resolve, &pinned, REV, forgery).is_err());
     }
     let mut extra = state(&build, input, None);
     extra.inputs.insert("raw.DEALS".into(), input.clone());
-    assert!(plan(&config, &resolve, &extra, REV, input, None).is_err());
+    assert!(plan(&config, &resolve, &extra, REV, input).is_err());
 
     // A stale journal and disagreement with the requested supplier are
     // rejected before resolving any checkout, with a generic HTTP failure.
@@ -515,9 +507,10 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
             &config,
             &unused,
             &request,
-            |_| Ok(state(&build, input, None)),
+            |_, _, _| Ok(state(&build, input, None)),
             |delivery, planner| {
-                planner(revision, actual, None).map_err(|_| PublishError::Unavailable)?;
+                planner(revision, actual, &snapshot(actual))
+                    .map_err(|_| PublishError::Unavailable)?;
                 Ok(receipt(delivery))
             },
         );

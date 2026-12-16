@@ -47,7 +47,7 @@ fn http_publication() {
             .env("TYPEQL_REFRESH_RAW", path.join("raw.sqlite"))
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
-            .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
+            .env("TYPEQL_REFRESH_MAX_BATCHES", "1")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
@@ -70,7 +70,7 @@ fn http_publication() {
             raw.query_row("SELECT count(*) FROM _tq_published", [], |row| row
                 .get::<_, usize>(0))
                 .unwrap(),
-            3
+            5
         );
         drop(raw);
         fs::remove_dir_all(path).unwrap();
@@ -317,6 +317,46 @@ fn http_publication() {
             .unwrap(),
         5
     );
+    // The target is still empty. A live row conflicts with the earlier
+    // unprocessed tombstone, and identical replay in a later delta does
+    // not change the first batch of the original observation.
+    db.execute_batch("INSERT INTO LIVE VALUES('resurrection',4,10,10)")
+        .unwrap();
+    request["breaking"] = json!(false);
+    request["batch_id"] = json!(4);
+    request["parts"] = json!([live]);
+    send(&request, 422);
+    db.execute_batch("UPDATE LIVE SET NAME='Bob',revision=9 WHERE _batch_id=4")
+        .unwrap();
+    send(&request, 200);
+    assert_eq!(
+        db.query_row(
+            "SELECT batch_id FROM _tq_pairs WHERE id=10 AND revision=9",
+            [],
+            |row| row.get::<_, u64>(0)
+        )
+        .unwrap(),
+        2
+    );
+
+    request["kind"] = json!("snapshot");
+    request["batch_id"] = json!(5);
+    request["parts"] = json!([deleted, live]);
+    db.execute_batch("INSERT INTO LIVE VALUES('Bob',5,9,10)")
+        .unwrap();
+    send(&request, 422); // behind the latest Deleted
+    db.execute_batch("DELETE FROM LIVE WHERE _batch_id=5")
+        .unwrap();
+    request["parts"][1]["expected_rows"] = json!(0);
+    send(&request, 422); // missing a known key
+    db.execute_batch("INSERT INTO GONE VALUES(5,10,10),(5,10,10)")
+        .unwrap();
+    request["parts"][0]["expected_rows"] = json!(2);
+    send(&request, 422); // snapshot keys must be unique
+    db.execute_batch("DELETE FROM GONE WHERE rowid=(SELECT max(rowid) FROM GONE)")
+        .unwrap();
+    request["parts"][0]["expected_rows"] = json!(1);
+    send(&request, 200);
     server.abort();
     drop(rt);
     model.shutdown();

@@ -96,16 +96,6 @@ pub(super) fn prepare(
     contract: &HistoryContract,
     bound: &Discovery,
 ) -> Result<()> {
-    stage(db, d, contract, bound, true)
-}
-
-pub(super) fn stage(
-    db: &Connection,
-    d: &Definition,
-    contract: &HistoryContract,
-    bound: &Discovery,
-    record: bool,
-) -> Result<()> {
     let registry = bound
         .history
         .as_ref()
@@ -117,7 +107,7 @@ pub(super) fn stage(
         return Err("refresh: missing batch summaries".into());
     }
     let catalogue = table(&d.address.batches());
-    if record && bound.previous.is_none() {
+    if bound.previous.is_none() {
         db.execute_batch(&format!(
             "CREATE TABLE {catalogue}(
                  GENERATION TEXT NOT NULL, BATCH_ID INTEGER NOT NULL,
@@ -127,9 +117,32 @@ pub(super) fn stage(
              ) STRICT;"
         ))?;
     }
-    let columns = slots(d, quote);
-    // Copies of a structural role share one source. Only payload copies
-    // have independent supplier mappings and need a value agreement check.
+    for (batch, summary) in registry.batches.iter().zip(&input.batches) {
+        let kind = match batch.kind {
+            BatchKind::Snapshot => "snapshot",
+            BatchKind::Delta => "delta",
+        };
+        db.execute(
+            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?,?)"),
+            params![
+                input.to.generation,
+                batch.batch_id,
+                history::instant(summary)?,
+                batch.breaking,
+                kind,
+                serde_json::to_string(batch)?,
+                encoded_formats(batch, &registry.formats)?
+            ],
+        )?;
+    }
+    stage(db, d, contract, registry, &input.to.generation)
+}
+
+pub(super) fn roles<'a>(
+    d: &'a Definition,
+    contract: &'a HistoryContract,
+) -> Result<BTreeMap<&'a String, &'a String>> {
+    // All copies of a structural role use the same physical input.
     let mut roles = BTreeMap::new();
     for role in contract.key.iter().chain([
         &contract.revision,
@@ -144,25 +157,53 @@ pub(super) fn stage(
             .ok_or("refresh: missing history role")?;
         roles.insert(&slot.formula, role);
     }
-    for (batch, summary) in registry.batches.iter().zip(&input.batches) {
-        if record {
-            let kind = match batch.kind {
-                BatchKind::Snapshot => "snapshot",
-                BatchKind::Delta => "delta",
-            };
-            db.execute(
-                &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?,?)"),
-                params![
-                    input.to.generation,
-                    batch.batch_id,
-                    history::instant(summary)?,
-                    batch.breaking,
-                    kind,
-                    serde_json::to_string(batch)?,
-                    encoded_formats(batch, &registry.formats)?
-                ],
-            )?;
-        }
+    Ok(roles)
+}
+
+// Interpret old states using exactly the same slot and structural role
+// mapping as a newly staged multipart delivery.
+pub(super) fn projection(
+    d: &Definition,
+    contract: &HistoryContract,
+    schema: &HistorySchema,
+    generation: &str,
+    batch: &str,
+    version: &str,
+    read: impl Fn(&str) -> String,
+) -> Result<String> {
+    let roles = roles(d, contract)?;
+    Ok(d.slots
+        .iter()
+        .map(|slot| {
+            let name = roles.get(&slot.formula).copied().unwrap_or(&slot.name);
+            if name == &contract.generation {
+                generation.into()
+            } else if name == &contract.batch_id {
+                batch.into()
+            } else if name == &contract.version {
+                version.into()
+            } else if name == &contract.revision {
+                read(name)
+            } else if let Some(column) = schema.columns.get(name) {
+                read(column)
+            } else {
+                // Only fields outside the branch have no mapping.
+                "NULL".into()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", "))
+}
+
+pub(super) fn stage(
+    db: &Connection,
+    d: &Definition,
+    contract: &HistoryContract,
+    registry: &HistoryRegistry,
+    generation: &str,
+) -> Result<()> {
+    let columns = slots(d, quote);
+    for batch in &registry.batches {
         // Use an untyped staging table. UNION views can borrow affinity
         // from an arbitrary arm and turn an exact integer into a REAL.
         // Keep duplicates and every revision until the compiler checks them.
@@ -178,28 +219,9 @@ pub(super) fn stage(
                 .ok_or("registry: missing branch format")?;
             d.validate_history_schema(schema, SchemaProfile::Sqlite)
                 .map_err(|why| format!("registry: {why}"))?;
-            let fields = d
-                .slots
-                .iter()
-                .map(|slot| {
-                    let name = roles.get(&slot.formula).copied().unwrap_or(&slot.name);
-                    if name == &contract.generation {
-                        "?2".into()
-                    } else if name == &contract.batch_id {
-                        "?1".into()
-                    } else if name == &contract.version {
-                        "?3".into()
-                    } else if name == &contract.revision {
-                        format!("r.{}", quote(name))
-                    } else if let Some(column) = schema.columns.get(name) {
-                        format!("r.{}", quote(column))
-                    } else {
-                        // Only fields outside the branch have no mapping.
-                        "NULL".into()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let fields = projection(d, contract, schema, "?2", "?1", "?3", |name| {
+                format!("r.{}", quote(name))
+            })?;
             let version = (part.version != 0).then_some(part.version);
             let inserted = db.execute(
                 &format!(
@@ -207,7 +229,7 @@ pub(super) fn stage(
                      SELECT r._batch_id, {fields} FROM {} r WHERE r._batch_id=?1",
                     table(&schema.address)
                 ),
-                params![batch.batch_id, input.to.generation, version],
+                params![batch.batch_id, generation, version],
             )?;
             if inserted as u64 != part.rows {
                 return Err("stale: state delivery size changed".into());

@@ -4,9 +4,11 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod archive;
+mod draft;
+pub(super) use draft::{accepted_head, draft, Draft};
 mod state;
 use archive::Archive;
-pub(super) use archive::{prior_input, replay};
+pub(super) use archive::{archived_delivery, prior_input, replay};
 pub(super) use state::state_hash;
 
 fn key(db: &Db, a: &Address) -> String {
@@ -14,15 +16,6 @@ fn key(db: &Db, a: &Address) -> String {
 }
 
 pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discovery> {
-    discover_with_draft(db, plan, time, None)
-}
-
-pub(super) fn discover_with_draft(
-    db: &Db,
-    plan: &RefreshPlan,
-    time: u64,
-    mut draft: Option<Vec<HistoryBatch>>,
-) -> Result<Discovery> {
     let d = &plan.definition;
     let bound = plan.request.discovery.as_ref();
     let archive = Archive::read(db, &d.address, Some(&d.target))?;
@@ -73,8 +66,7 @@ pub(super) fn discover_with_draft(
                 .transpose()?
                 .unwrap_or_default();
             let prior = archive.as_ref().map(|ar| &ar.head.plan);
-            let (raw, history, through) =
-                registry::discover(db, plan, prior, time, &accepted, draft.take())?;
+            let (raw, history, through) = registry::discover(db, plan, prior, time, &accepted)?;
             discovery.intervals.push(raw);
             discovery.history = Some(history);
             discovery.available_through = through;

@@ -307,6 +307,9 @@ impl Settings {
         }
         self.fail_at("before_prepare")?;
         let receipt = self.apply(&tx, &plan, bound, start)?;
+        if control.is_some() {
+            publication::lookups::prepare(&tx, self, d)?;
+        }
         plan.accept(&receipt)?;
         storage::save(&tx, &plan, &receipt, first_schema.as_ref())?;
         self.fail_at("before_commit")?;

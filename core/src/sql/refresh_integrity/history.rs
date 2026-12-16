@@ -18,6 +18,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod delivery;
+
 type Column = (String, P);
 type Columns = BTreeMap<Vec<String>, Column>;
 
@@ -26,6 +28,7 @@ struct Archive {
     address: Address,
     rows: RelationRef,
     columns: Columns,
+    slots: Vec<Column>,
     projections: BTreeMap<String, CellId>,
 }
 
@@ -290,7 +293,13 @@ fn unresolved(rows: RelationRef, state: &[Column], probe: &[Column], kind: Kind)
     select.query()
 }
 
-fn inverse(sql: Dialect, archive: &Archive, version: i64, name: &str) -> Result<Job> {
+fn inverse(
+    sql: Dialect,
+    archive: &Archive,
+    version: i64,
+    name: &str,
+    scope: &mut HistoryScope<'_>,
+) -> Result<Job> {
     let columns = archive
         .columns
         .iter()
@@ -301,6 +310,25 @@ fn inverse(sql: Dialect, archive: &Archive, version: i64, name: &str) -> Result<
     if columns.is_empty() {
         return Err(format!("missing inverse key for {name}").into());
     }
+    let mut ctes = Vec::new();
+    let rows = match scope {
+        HistoryScope::Archive => archive.rows.clone(),
+        HistoryScope::Delivery {
+            lookups, probes, ..
+        } => {
+            let fields: Vec<_> = columns.iter().map(|c| c.0.clone()).collect();
+            lookups.insert((archive.address.clone(), fields.clone()));
+            probes.insert(crate::refresh::HistoryProbe {
+                address: archive.address.clone(),
+                columns: fields.clone(),
+                local_fields: fields,
+                changed: true,
+                null_safe: true,
+                version: Some(version),
+            });
+            delivery::inverse_rows(&mut ctes, sql, archive, &columns, &tag, version)
+        }
+    };
     let group = columns.iter().map(|c| read("u", c)).collect::<Vec<_>>();
     let mut output = columns
         .iter()
@@ -309,7 +337,7 @@ fn inverse(sql: Dialect, archive: &Archive, version: i64, name: &str) -> Result<
         .collect::<Vec<_>>();
     output.push(count().aliased("copies"));
     let mut sums = Select::new(output);
-    sums.from = Some(From::aliased(archive.rows.clone(), "u"));
+    sums.from = Some(From::aliased(rows, "u"));
     // An inverse is total on its branch. A tuple of null components is
     // a present value there and must participate in the uniqueness test.
     sums.clauses.push(Clause::Where(vec![Sql::binary(
@@ -335,12 +363,8 @@ fn inverse(sql: Dialect, archive: &Archive, version: i64, name: &str) -> Result<
         Sql::int(1),
         true,
     )]));
-    check(
-        format!("unique_{version}_{name}"),
-        &vec![("counts".into(), sums.query())],
-        bad.query(),
-        sql,
-    )
+    ctes.push(("counts".into(), sums.query()));
+    check(format!("unique_{version}_{name}"), &ctes, bad.query(), sql)
 }
 
 pub(super) fn checks(
@@ -348,6 +372,7 @@ pub(super) fn checks(
     tables: &[Table<'_>],
     staged: &Address,
     sql: Dialect,
+    mut scope: HistoryScope<'_>,
 ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
     let mut archives = Vec::new();
     let mut fetch = store.fetch();
@@ -357,7 +382,14 @@ pub(super) fn checks(
     for table in tables.iter().filter(|t| t.managed()) {
         let address = table.address.clone().ok_or("missing managed address")?;
         let rows = if &address == staged {
-            stage(sql)
+            match scope {
+                HistoryScope::Archive => stage(sql),
+                // This view includes the new pairs plus all earlier first
+                // occurrences, including the unmaterialized prefix.
+                HistoryScope::Delivery { .. } => {
+                    RelationRef::Table(sql.stage(Stage::Before(staged)))
+                }
+            }
         } else {
             RelationRef::Table(physical(&address))
         };
@@ -369,8 +401,10 @@ pub(super) fn checks(
             continue;
         };
         let mut columns = BTreeMap::new();
+        let mut slots = Vec::new();
         for (name, path) in fact_predicate::history::paths(store, &table.rows)? {
             let carrier = P::logical(&table.rows.columns[&name])?;
+            slots.push((name.clone(), carrier));
             columns.entry(path).or_insert((name, carrier));
         }
         archives.push(Archive {
@@ -378,6 +412,7 @@ pub(super) fn checks(
             address,
             rows,
             columns,
+            slots,
             projections: table
                 .rows
                 .equations
@@ -390,6 +425,7 @@ pub(super) fn checks(
         .iter()
         .find(|t| &t.address == staged)
         .ok_or("missing staged history")?;
+    let mut pending = Vec::new();
     let mut jobs = Vec::new();
     let mut reads = BTreeSet::new();
     let mut catalogs = BTreeSet::new();
@@ -402,7 +438,7 @@ pub(super) fn checks(
                 if !incoming
                     && matches!(store.require_result(field)?.value, Value::Metric(plan) if plan.unique)
                 {
-                    jobs.push(inverse(sql, archive, version, name)?);
+                    jobs.push(inverse(sql, archive, version, name, &mut scope)?);
                 }
                 let Some(reference) = history::reference(*field, &mut fetch)? else {
                     continue;
@@ -455,6 +491,20 @@ pub(super) fn checks(
                     probe.push(actual);
                 }
                 let mut ctes = Vec::new();
+                let references = delivery::References {
+                    archive,
+                    target,
+                    target_key: &target_key,
+                    probe: &probe,
+                    state: &state,
+                    kind: reference.kind,
+                };
+                let (referring, candidates) = match scope {
+                    HistoryScope::Archive => (archive.rows.clone(), target.rows.clone()),
+                    HistoryScope::Delivery { batch, .. } => {
+                        references.restrict(&mut ctes, sql, staged, batch)
+                    }
+                };
                 let rows = if owner.kind == Kind::Filtered || filtered_result.is_some() {
                     let mut local = LocalCells::new();
                     let (root, columns) = if let Some(population) = filtered_result {
@@ -465,7 +515,9 @@ pub(super) fn checks(
                     } else {
                         (owner.cell, target.state_columns()?)
                     };
-                    let (rows, demand) = filtered(store, local, root, columns, &inputs, &mut ctes)
+                    let mut pins = inputs.clone();
+                    pins.pins.insert(physical(&target.address), candidates);
+                    let (rows, demand) = filtered(store, local, root, columns, &pins, &mut ctes)
                         .map_err(|error| match error {
                             CoreError::UnavailableReference(reason) => {
                                 CoreError::UnavailableReference(format!(
@@ -478,6 +530,18 @@ pub(super) fn checks(
                     if incoming && !demand.scans.contains_key(&physical(staged)) {
                         continue;
                     }
+                    if matches!(scope, HistoryScope::Delivery { .. }) {
+                        delivery::verify_filter(store, &demand, target, &owner, &reference)
+                            .map_err(|error| match error {
+                                CoreError::UnavailableReference(reason) => {
+                                    CoreError::UnavailableReference(format!(
+                                        "{}.{name}: {reason}",
+                                        physical(&archive.address)
+                                    ))
+                                }
+                                error => error,
+                            })?;
+                    }
                     catalogs.extend(demand.catalogs);
                     for scan in demand.scans.keys() {
                         let address = addresses.get(scan).ok_or("unbound history filter input")?;
@@ -487,8 +551,31 @@ pub(super) fn checks(
                     }
                     rows
                 } else {
-                    target.rows.clone()
+                    candidates
                 };
+                if let HistoryScope::Delivery {
+                    batch,
+                    lookups,
+                    probes,
+                } = &mut scope
+                {
+                    references.probes(staged, probes);
+                    if let Some(job) = references.pending(sql, staged, *batch, pending.len())? {
+                        pending.push(job);
+                    }
+                    lookups.insert((
+                        target.address.clone(),
+                        target_key.iter().map(|c| c.0.clone()).collect(),
+                    ));
+                    // Prime the reverse index when the referring history is
+                    // first populated, before the first change of its target.
+                    if incoming || reference.kind == Kind::Current {
+                        lookups.insert((
+                            archive.address.clone(),
+                            probe.iter().map(|c| c.0.clone()).collect(),
+                        ));
+                    }
+                }
                 let image = if filtered_result.is_some() {
                     // The planner has already chosen the latest revision
                     // and applied the predicate on the resulting facts.
@@ -506,7 +593,7 @@ pub(super) fn checks(
                     )
                 };
                 ctes.push(("image".into(), image));
-                let query = unresolved(archive.rows.clone(), &state, &probe, reference.kind);
+                let query = unresolved(referring, &state, &probe, reference.kind);
                 let id = format!(
                     "reference_{}_{}.{name}",
                     jobs.len(),
@@ -521,7 +608,10 @@ pub(super) fn checks(
             }
         }
     }
-    Ok((reads.into_iter().collect(), jobs, catalogs))
+    // A conflicting external interval means the managed cut isn't ready.
+    // Never classify that as a bad reference in the incoming delivery.
+    pending.extend(jobs);
+    Ok((reads.into_iter().collect(), pending, catalogs))
 }
 
 #[cfg(test)]

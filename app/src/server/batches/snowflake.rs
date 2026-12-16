@@ -5,7 +5,7 @@
 use super::Resolve;
 use crate::{
     cli::refresh::saved_plan,
-    connectors::snowflake::publish::{Input, PublishError, Request},
+    connectors::snowflake::publish::{Input, Proposal, PublishError, Request, Status},
     model_builder::ModelBuilder,
     release,
     server::{snowflake::Bindings, Build, Config, Result},
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use typeql_protocol::refresh::{
     fingerprint,
     publish::{PublishReply, PublishRequest, Violation},
-    Discovery, HistoryBatch, HistoryPart, RefreshPlan, RefreshRequest, SchemaProfile,
+    HistoryBatch, HistoryPart, RefreshPlan, RefreshRequest, SchemaProfile,
 };
 
 #[cfg(test)]
@@ -40,6 +40,21 @@ fn contract(build: &Build, release_id: Option<&str>) -> Result<String> {
     Ok(release_id.unwrap_or(&build.build_id).to_owned())
 }
 
+fn proposal(config: &Config, model: &ModelBuilder, target: &str) -> Result<RefreshPlan> {
+    saved_plan(
+        model,
+        &RefreshRequest {
+            target: target.into(),
+            scope: Some(config.scope.clone()),
+            dialect: "snowflake".into(),
+            full: false,
+            reset: false,
+            discovery: None,
+        },
+        false,
+    )
+}
+
 /// Every history input of the whole build with its static proposal.
 fn bindings(
     config: &Config,
@@ -57,18 +72,7 @@ fn bindings(
     }
     let mut bound = BTreeMap::new();
     for target in manifest.targets.keys() {
-        let proposal = saved_plan(
-            model,
-            &RefreshRequest {
-                target: target.clone(),
-                scope: Some(config.scope.clone()),
-                dialect: "snowflake".into(),
-                full: false,
-                reset: false,
-                discovery: None,
-            },
-            false,
-        )?;
+        let proposal = proposal(config, model, target)?;
         let definition = &proposal.definition;
         let history = definition.history.is_some();
         let Some(address) = definition.input.clone().filter(|_| history) else {
@@ -79,6 +83,7 @@ fn bindings(
             address,
             contract: contract.clone(),
             plan_id: proposal.plan_id.clone(),
+            target: target.clone(),
             bootstrap: release_id.is_none(),
         };
         if bound
@@ -111,12 +116,29 @@ fn plan(
     state: &Bindings,
     revision: u64,
     input: &Input,
-    cut: Option<Discovery>,
-) -> Result<RefreshPlan> {
+) -> Result<Proposal> {
     let source = input.address.scan();
     let release = state.release.as_deref();
-    if state.revision != revision
+    // An opened release attests the owner of every raw input in its
+    // snapshot. Check the names without rebuilding other refresh plans.
+    if release.is_some()
+        && (state.targets.len() != state.inputs.len()
+            || state.inputs.iter().any(|(name, binding)| {
+                state.targets.get(name).is_none_or(|target| {
+                    target.is_empty() || (!binding.target.is_empty() && binding.target != *target)
+                })
+            }))
+        || release.is_none() && !state.targets.is_empty()
+    {
+        return Err("server: Snowflake input owners differ from the open release".into());
+    }
+    if config.profile != SchemaProfile::Snowflake
+        || state.revision != revision
         || state.inputs.get(&source) != Some(input)
+        || state
+            .inputs
+            .iter()
+            .any(|(name, binding)| name != &binding.address.scan())
         || input.generation != fingerprint(&input.address)
         || input.bootstrap != release.is_none()
         || input.contract != contract(&state.build, release)?
@@ -124,24 +146,27 @@ fn plan(
         return Err("server: stale or untrusted Snowflake input".into());
     }
     let model = resolve(config, &state.build)?;
-    let mut derived = bindings(config, &model, &state.build, release)?;
-    if derived.len() != state.inputs.len()
-        || derived
-            .iter()
-            .any(|(name, (binding, _))| state.inputs.get(name) != Some(binding))
-    {
-        return Err("server: Snowflake input set differs from the attested build".into());
-    }
-    let (_, proposal) = derived
-        .remove(&source)
-        .ok_or("server: unbound Snowflake input")?;
-    let Some(cut) = cut else {
-        return Ok(proposal);
+    // The only legacy case without a target name is a pre-upgrade
+    // bootstrap that has never opened any release.
+    let plan = if let Some(target) = state.targets.get(&source) {
+        proposal(config, &model, target)?
+    } else if !input.target.is_empty() {
+        proposal(config, &model, &input.target)?
+    } else {
+        let (_, plan) = bindings(config, &model, &state.build, None)?
+            .remove(&source)
+            .ok_or("server: unbound legacy Snowflake input")?;
+        plan
     };
-    proposal.accept_discovery(&cut)?;
-    let mut request = proposal.request;
-    request.discovery = Some(cut);
-    saved_plan(&model, &request, false)
+    if plan.plan_id != input.plan_id || plan.definition.input.as_ref() != Some(&input.address) {
+        return Err("server: proposal differs from the attested input".into());
+    }
+    Ok(Proposal {
+        plan,
+        jobs: Box::new(move |preview, generation, registry| {
+            model.history_delivery(preview, generation, registry)
+        }),
+    })
 }
 
 /// Rows are expectations; time and hashes are the adapter's outputs.
@@ -199,21 +224,21 @@ fn reply(
                 .map(|id| refusal(APPROVAL, Some(id)))
                 .collect(),
         },
-        Err(PublishError::Unavailable) => PublishReply::Unavailable,
+        Err(PublishError::Unavailable | PublishError::DeferredDraft) => PublishReply::Unavailable,
     }
 }
 
 /// Run one authenticated delivery of an allowed source through the guarded
 /// adapter. It replays a published batch without planning and otherwise
-/// calls the planner for the static and then for the bound plan.
+/// resolves the input once against the guarded server snapshot.
 pub(super) fn respond(
     config: &Config,
     resolve: &Resolve<'_>,
     request: &PublishRequest,
-    load: impl Fn(&Config) -> Result<Bindings>,
+    load: impl Fn(&Config, u64, &Status) -> Result<Bindings>,
     submit: impl FnOnce(
         &Request<'_>,
-        &mut dyn FnMut(u64, &Input, Option<Discovery>) -> Result<RefreshPlan>,
+        &mut dyn FnMut(u64, &Input, &Status) -> Result<Proposal>,
     ) -> std::result::Result<HistoryBatch, PublishError>,
 ) -> PublishReply {
     if config.profile != SchemaProfile::Snowflake {
@@ -237,18 +262,12 @@ pub(super) fn respond(
         generation: &request.generation,
         batch: &batch,
     };
-    // Both planning stages must agree even if the controller advanced
-    // between the initial discovery and binding the private cut.
-    let mut first_revision = None;
-    let mut planner = |revision, input: &Input, cut| {
-        if *first_revision.get_or_insert(revision) != revision
-            || input.address.scan() != request.source
-            || input.generation != request.generation
-        {
+    let mut planner = |revision, input: &Input, status: &Status| {
+        if input.address.scan() != request.source || input.generation != request.generation {
             return Err("server: changed Snowflake draft request".into());
         }
-        let state = load(config)?;
-        plan(config, resolve, &state, revision, input, cut)
+        let state = load(config, revision, status)?;
+        plan(config, resolve, &state, revision, input)
     };
     reply(request, submit(&delivery, &mut planner))
 }

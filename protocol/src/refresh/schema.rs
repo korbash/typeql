@@ -125,6 +125,21 @@ impl SchemaDecision {
     }
 }
 
+fn check_confirmations(
+    changes: &[SchemaChange],
+    confirmations: &BTreeSet<String>,
+) -> Result<(), String> {
+    let confirmed = changes
+        .iter()
+        .filter(|c| c.decision == SchemaDecision::Confirmed)
+        .map(|c| &c.id)
+        .collect::<BTreeSet<_>>();
+    require(
+        confirmed.into_iter().eq(confirmations),
+        "schema confirmation does not match a compatible transition in this cut",
+    )
+}
+
 impl Definition {
     /// Bind every used version to exactly one physical description, including
     /// the predecessor even when the pending interval is empty. Compatibility
@@ -237,15 +252,7 @@ impl RefreshPlan {
             .map(|r| &r.confirmations)
             .or_else(|| state.history.as_ref().map(|r| &r.confirmations));
         if let Some(confirmations) = confirmations {
-            let confirmed = expected
-                .iter()
-                .filter(|c| c.decision == SchemaDecision::Confirmed)
-                .map(|c| &c.id)
-                .collect::<BTreeSet<_>>();
-            require(
-                confirmed.into_iter().eq(confirmations),
-                "schema confirmation does not match a compatible transition in this cut",
-            )?;
+            check_confirmations(&expected, confirmations)?;
         }
         if self.request.discovery.is_some() {
             require(

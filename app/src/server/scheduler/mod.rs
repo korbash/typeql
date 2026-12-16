@@ -94,6 +94,7 @@ pub fn prepare_candidate_with_resets(
         runner: &runner,
         journal: bootstrap.then_some(&journal),
         bootstrap,
+        deliveries_only: false,
         active: None,
     };
     let cycle = Cycle {
@@ -156,6 +157,7 @@ fn reconcile(
     config: &Config,
     explicit: Option<&str>,
     active: &dyn ActiveRelease,
+    deliveries_only: bool,
 ) -> Result<Vec<Task>> {
     let journal = Journal::open(config)?;
     let Some(selection) = journal.transaction(|tx| current(tx, config, active))? else {
@@ -182,6 +184,7 @@ fn reconcile(
         runner: &runner,
         journal: Some(&journal),
         bootstrap: *bootstrap,
+        deliveries_only,
         active: Some(active),
     };
     let cycle = Cycle {
@@ -200,7 +203,7 @@ fn reconcile(
         }
         status::record(tx, &selection, &mut tasks)
     })?;
-    if !*bootstrap && explicit.is_none() && config.data_tests_every.is_some() {
+    if !deliveries_only && !*bootstrap && explicit.is_none() && config.data_tests_every.is_some() {
         let checked = checks::scheduled(&journal, config, &model, &selection, &runner, active)?;
         if let Some(report) = checked.filter(|r| !r.outcome.permits_release()) {
             eprintln!(
@@ -237,7 +240,7 @@ pub(crate) fn refresh_with(
 
 /// Operator-only. No loader or reader HTTP route can submit this request.
 pub fn run_explicit(config: &Config, target: &str, active: &dyn ActiveRelease) -> Result<Task> {
-    explicit(reconcile(config, Some(target), active)?, target)
+    explicit(reconcile(config, Some(target), active, false)?, target)
 }
 
 pub(crate) fn explicit(tasks: Vec<Task>, target: &str) -> Result<Task> {
@@ -252,46 +255,76 @@ pub(crate) fn explicit(tasks: Vec<Task>, target: &str) -> Result<Task> {
 }
 
 pub fn tick(config: &Config, active: &dyn ActiveRelease) -> Result<Vec<Task>> {
-    reconcile(config, None, active)
+    reconcile(config, None, active, false)
 }
 
 pub async fn run(config: Config, active: impl ActiveRelease + Send + Sync + 'static) {
     let active = Arc::new(active);
+    let mut timer = None;
     loop {
         let settings = config.clone();
         let reader = active.clone();
-        let result = tokio::task::spawn_blocking(move || tick(&settings, reader.as_ref())).await;
-        rest(
+        let deliveries_only = timer.is_some();
+        let result = tokio::task::spawn_blocking(move || {
+            reconcile(&settings, None, reader.as_ref(), deliveries_only)
+        })
+        .await;
+        timer = rest(
             &config,
             result.as_ref().ok().and_then(|r| r.as_deref().ok()),
+            timer,
         )
         .await;
     }
 }
 
-/// Wait for the nearest deadline or a publication wakeup. Absent tasks
-/// mean the reconciliation itself failed.
-pub(crate) async fn rest(config: &Config, tasks: Option<&[Task]>) {
+/// A publication wakes only changes. Keep the original deadline of the
+/// next complete pass even under uninterrupted delivery notifications.
+pub(crate) async fn rest(
+    config: &Config,
+    tasks: Option<&[Task]>,
+    timer: Option<tokio::time::Instant>,
+) -> Option<tokio::time::Instant> {
     let mut wait = config.data_tests_every.unwrap_or(10).min(10);
-    let Some(tasks) = tasks else {
+    if tasks.is_none() {
         eprintln!("typeql-server: scheduler reconciliation failed");
-        return sleep(wait).await;
-    };
-    for task in tasks {
+    }
+    for task in tasks.unwrap_or_default() {
         if task.error.is_some() {
             eprintln!("typeql-server: refresh blocked for {}", task.target);
         } else if let Some(deadline) = task.deadline {
             wait = wait.min(deadline.saturating_sub(now().unwrap_or_default()).max(1));
         }
     }
-    sleep(wait).await
+    let deadline = timer.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(wait));
+    sleep(deadline, &WAKE).await
 }
 
-async fn sleep(seconds: u64) {
-    tokio::select! {
-        _=WAKE.notified()=>{},
-        _=tokio::time::sleep(Duration::from_secs(seconds))=>{},
+async fn sleep(
+    deadline: tokio::time::Instant,
+    wake: &tokio::sync::Notify,
+) -> Option<tokio::time::Instant> {
+    if deadline <= tokio::time::Instant::now() {
+        return None;
     }
+    tokio::select! {
+        biased;
+        _=tokio::time::sleep_until(deadline)=>None,
+        _=wake.notified()=>Some(deadline),
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn repeated_publications_keep_the_original_timer_and_cannot_starve_a_full_pass() {
+    let wake = tokio::sync::Notify::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    for _ in 0..3 {
+        wake.notify_one();
+        assert_eq!(sleep(deadline, &wake).await, Some(deadline));
+    }
+    wake.notify_one();
+    assert_eq!(sleep(tokio::time::Instant::now(), &wake).await, None);
 }
 
 /// A single operator reconciliation uses exactly the daemon's work path.

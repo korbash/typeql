@@ -219,6 +219,7 @@ impl<B: Bridge> Storage for Server<B> {
             build,
             generation: &candidate.generation,
             bootstrap: None,
+            deliveries_only: false,
             layout: &candidate.spec.layout,
             predecessor: Some(&candidate.predecessor),
         };

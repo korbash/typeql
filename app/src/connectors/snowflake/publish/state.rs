@@ -16,6 +16,9 @@ pub struct Input {
     pub contract: String,
     /// Sealed static Snowflake refresh proposal for this input.
     pub plan_id: String,
+    /// Target name for a direct, sealed lookup. Legacy bindings omit it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
     pub bootstrap: bool,
 }
 
@@ -79,6 +82,21 @@ pub(in super::super) fn open(scope: &AccessScope) -> Result<Db> {
     let db = Db::open(scope)?;
     protocols(&db)?;
     Ok(db)
+}
+
+/// Same guarded profile as open. The metadata SELECT additionally returns
+/// CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() on every row.
+pub(in super::super) fn observe(
+    scope: &AccessScope,
+    sql: impl FnOnce(&Db) -> Result<String>,
+) -> Result<(Db, db::Rows)> {
+    if std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded") {
+        return Err("server: guarded loader protocol required".into());
+    }
+    Db::observe(scope, |db| {
+        protocols(db)?;
+        sql(db)
+    })
 }
 
 pub(super) fn protocols(db: &Db) -> Result<()> {
@@ -327,17 +345,13 @@ pub fn status(
     scope: &AccessScope,
     project: &str,
 ) -> std::result::Result<(u64, Option<Status>), String> {
-    open(scope)
-        .and_then(|db| snapshot(&db, project))
+    observe(scope, |_| Ok(snapshot::SNAPSHOT.to_owned()))
+        .and_then(|(db, rows)| snapshot::decode(&db, project, rows))
         .map_err(|_| "server: cannot confirm Snowflake writer state".into())
 }
 
-pub(super) fn snapshot(db: &Db, project: &str) -> Result<(u64, Option<Status>)> {
-    let (rev, stored) = read(db, project)?;
-    let active = release::checked(db, stored.as_ref())?;
-    db.verify_revision(rev)?;
-    Ok((rev, stored.map(|s| Status { active, ..view(s) })))
-}
+mod snapshot;
+pub(super) use snapshot::snapshot;
 
 /// Save the journal while retaining the existing release's inputs.
 pub fn save(

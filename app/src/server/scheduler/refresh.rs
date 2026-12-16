@@ -11,6 +11,7 @@ use typeql_protocol::refresh::{
 /// local journal. Snowflake fences it with the shared writer revision.
 pub(crate) trait Writer {
     fn bootstrap(&self) -> bool;
+    fn deliveries_only(&self) -> bool;
     fn published(&self, source: &Address) -> Result<bool>;
     fn discover(&self, plan: &RefreshPlan) -> Result<Option<Discovery>>;
     fn write(&self, plan: &RefreshPlan) -> Result<RefreshReceipt>;
@@ -23,12 +24,16 @@ pub(super) struct Local<'a> {
     pub runner: &'a Runner,
     pub journal: Option<&'a Journal>,
     pub bootstrap: bool,
+    pub deliveries_only: bool,
     pub active: Option<&'a dyn super::ActiveRelease>,
 }
 
 impl Writer for Local<'_> {
     fn bootstrap(&self) -> bool {
         self.bootstrap
+    }
+    fn deliveries_only(&self) -> bool {
+        self.deliveries_only
     }
     fn published(&self, source: &Address) -> Result<bool> {
         published(source)
@@ -223,6 +228,11 @@ impl Cycle<'_> {
                 discovery: None,
             };
             let plan = saved_plan(self.model, &request, false)?;
+            // A delivery does not make a derived table due. The timer
+            // still discovers every target even without a prior receipt.
+            if self.writer.deliveries_only() && plan.definition.mode != Mode::Ingest {
+                continue;
+            }
             if self.bootstrap && !self.candidate {
                 if let Some(source) = plan.definition.input.as_ref() {
                     if !self.writer.published(source)? {

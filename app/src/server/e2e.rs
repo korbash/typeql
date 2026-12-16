@@ -274,12 +274,10 @@ impl Drop for Service {
     }
 }
 
-#[test]
-fn public_listener_has_no_service_api_and_requires_loader_credentials() {
-    let f = Fixture::new();
-    let mut process = Service(f.server().stderr(Stdio::piped()).spawn().unwrap());
+fn listen(command: &mut Command) -> (Service, reqwest::blocking::Client, String) {
+    let mut process = Service(command.stderr(Stdio::piped()).spawn().unwrap());
     let mut line = String::new();
-    BufReader::new(process.0.stderr.take().unwrap())
+    BufReader::new(process.0.stderr.as_mut().unwrap())
         .read_line(&mut line)
         .unwrap();
     let addr = line
@@ -300,6 +298,53 @@ fn public_listener_has_no_service_api_and_requires_loader_credentials() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(status().is_success());
+    (process, client, format!("http://{addr}"))
+}
+
+#[test]
+fn pending_refresh_with_offline_recovery_does_not_close_publication() {
+    let f = Fixture::new();
+    f.plan();
+    f.request("after_commit_offline");
+    let pending =
+        "SELECT count(*) FROM tq_server_operations WHERE receipt IS NULL AND NOT cancelled";
+    let offline = || {
+        let mut command = f.server();
+        command.env("TYPEQL_REFRESH_FAIL", "after_commit_offline");
+        command
+    };
+    assert!(!offline().arg("--check").output().unwrap().status.success());
+    assert_eq!(count(&f.config.journal, pending), 1);
+    {
+        let (_process, client, base) = listen(&mut offline());
+        let request = json!({
+            "source":"raw.USERS", "generation":"initial", "batch_id":2, "kind":"delta",
+            "parts":[{"version":0,"schema_version":10,"expected_rows":0},
+                     {"version":1,"schema_version":11,"expected_rows":1}]
+        });
+        let response = client
+            .post(format!("{base}/api/v1/batches/publish"))
+            .bearer_auth("x".repeat(32))
+            .header("Prefer", "respond-async")
+            .body(request.to_string())
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 202);
+        assert!(response.headers().contains_key("location"));
+        assert_eq!(count(&f.config.journal, pending), 1);
+    }
+    assert!(f.server().arg("--check").output().unwrap().status.success());
+    assert_eq!(count(&f.config.journal, pending), 0);
+    let db = f.journal.path().unwrap();
+    assert_eq!(count(&db, "SELECT count(*) FROM _tq_runs"), 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM USERS_CHANGES"), 1);
+}
+
+#[test]
+fn public_listener_has_no_service_api_and_requires_loader_credentials() {
+    let f = Fixture::new();
+    let (_process, client, base) = listen(&mut f.server());
+    let url = |path: &str| format!("{base}{path}");
     let token = "x".repeat(32);
     for route in ["refresh", "data-tests", "deploy", "sql", "check"] {
         for bearer in [&token, "reader"] {

@@ -1,6 +1,6 @@
 //! Ingest validation. The adapter runs these queries inside the publication
-//! transaction. Unlike incremental data tests, they require no prior witness:
-//! every staged key and every referencing row is in scope (§2 and §9).
+//! transaction. Full ingestion and migrations check the staged archive.
+//! A protected delivery starts from a verified prefix and checks its delta.
 use super::data_tests::{crosschecks, integrity};
 use super::planner::refresh_reads::SourceDemand;
 use super::relation::{self, Call, Clause, Dialect, From, Query, RelationRef, Select};
@@ -19,6 +19,15 @@ mod history;
 mod incoming;
 
 pub(super) use incoming::incoming_values;
+
+pub(crate) enum HistoryScope<'a> {
+    Archive,
+    Delivery {
+        batch: u64,
+        lookups: &'a mut BTreeSet<(Address, Vec<String>)>,
+        probes: &'a mut BTreeSet<crate::refresh::HistoryProbe>,
+    },
+}
 
 fn address(rep: &Representation) -> Result<Address> {
     let (database, table) = rep.storage.table().ok_or("expected physical source")?;
@@ -259,6 +268,7 @@ pub(crate) fn source_integrity(
     store: &Store,
     source: &Representation,
     dialect_name: &str,
+    scope: HistoryScope<'_>,
     resolve_alias: impl Fn(&str, Option<&BTreeSet<String>>) -> Result<Address>,
 ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
     let sql = Dialect::try_from(dialect_name)?;
@@ -302,7 +312,7 @@ pub(crate) fn source_integrity(
             if crate::history::domain(source.domain.cell(store)?, &mut store.fetch())?
                 .is_some_and(|domain| domain.kind == crate::history::Kind::History)
             {
-                return history::checks(store, &tables, &address_of_source, sql);
+                return history::checks(store, &tables, &address_of_source, sql, scope);
             }
             // The row key is checked by normalization. Other inverse metrics
             // can collide with unchanged rows, including in breaking batches.

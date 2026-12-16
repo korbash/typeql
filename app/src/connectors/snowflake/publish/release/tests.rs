@@ -78,6 +78,7 @@ fn input(contract: &str) -> Input {
         address,
         contract: contract.into(),
         plan_id: "a".repeat(64),
+        target: "dwh.Sales".into(),
         bootstrap: false,
     }
 }

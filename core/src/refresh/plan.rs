@@ -15,6 +15,7 @@ use typeql_protocol::refresh::{
 
 mod availability;
 mod definition;
+mod delivery;
 mod reads;
 mod release;
 mod reader;
@@ -58,7 +59,7 @@ impl PublishedModel {
         self.with_reader(|store| {
             let tables = Tables::load_for(store, &request.target, &request.dialect)?;
             let table = tables.target(&request.target)?;
-            let planner = Planner {
+            let mut planner = Planner {
                 store,
                 tables: &tables,
                 table,
@@ -159,7 +160,7 @@ impl Planner<'_> {
         Ok(baseline)
     }
 
-    fn build(mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
+    fn build(&mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
         let mut proposed = request.clone();
         proposed.discovery = None;
         let mut plan = self.decision(&proposed, &[])?;
@@ -301,9 +302,12 @@ impl Planner<'_> {
             self.validate_windows(&inputs.reads)?;
             return Ok(inputs);
         };
-        let (reads, mut integrity, catalogs) =
-            self.tables
-                .source_integrity(self.store, self.table, &plan.request.dialect)?;
+        let (reads, mut integrity, catalogs) = self.tables.source_integrity(
+            self.store,
+            self.table,
+            &plan.request.dialect,
+            refresh_integrity::HistoryScope::Archive,
+        )?;
         if let Some(rule) = plan.definition.single_row {
             integrity.push(refresh_integrity::single_row(rule, &plan.request.dialect)?);
         }

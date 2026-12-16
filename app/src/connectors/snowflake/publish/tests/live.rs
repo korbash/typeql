@@ -84,6 +84,7 @@ fn contract(f: &Fixture, scope: &AccessScope) -> Input {
         contract: fingerprint(&MODEL),
         bootstrap: true,
         plan_id: proposal.plan_id,
+        target: proposal.request.target,
     }
 }
 
@@ -157,9 +158,15 @@ fn live_snowflake_guarded_snapshot() {
         generation: &input.generation,
         batch: &batch,
     };
-    let receipt = publish(&scope, &request, |_, p, discovery| {
+    let receipt = publish(&scope, &request, |_, p, _| {
         assert_eq!(p, &input);
-        Ok(plan(&f, &scope, discovery))
+        let model = f.model.clone();
+        Ok(Proposal {
+            plan: plan(&f, &scope, None),
+            jobs: Box::new(move |preview, generation, registry| {
+                model.history_delivery(preview, generation, registry)
+            }),
+        })
     })
     .unwrap();
     assert_eq!(receipt.parts[0].content_hash, EMPTY);

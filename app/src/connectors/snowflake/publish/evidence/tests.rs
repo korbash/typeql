@@ -26,6 +26,7 @@ fn db(answers: Rows, race: bool) -> Db {
                 address,
                 contract: "first".into(),
                 plan_id: "a".repeat(64),
+                target: "dwh.Sales".into(),
                 bootstrap: false,
             },
         );

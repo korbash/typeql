@@ -32,16 +32,22 @@ fn active(db: &Db) -> Result<Option<(ReadManifest, SnowflakeRoute)>> {
         [row] => row,
         _ => return Err("release: ambiguous active pointer or release".into()),
     };
-    let [Some(id), Some(m), Some(scope), Some(profile), Some(route), Some(database), Some(control)] =
-        row.as_slice()
-    else {
+    let [fields @ .., Some(database), Some(control)] = row.as_slice() else {
+        return Err("release: malformed active pointer or release".into());
+    };
+    if database != &db.database || control != &db.schema {
+        return Err("release: inconsistent active release metadata".into());
+    }
+    decode(db, fields).map(Some)
+}
+
+pub(super) fn decode(db: &Db, row: &[Option<String>]) -> Result<(ReadManifest, SnowflakeRoute)> {
+    let [Some(id), Some(m), Some(scope), Some(profile), Some(route)] = row else {
         return Err("release: malformed active pointer or release".into());
     };
     let manifest: ReadManifest = serde_json::from_str(m)?;
     let mapping: SnowflakeRoute = serde_json::from_str(route)?;
     if profile != "snowflake"
-        || database != &db.database
-        || control != &db.schema
         || *id != manifest.release
         || *scope != serde_json::to_string(&manifest.scope)?
         || *m != serde_json::to_string(&manifest)?
@@ -58,13 +64,21 @@ fn active(db: &Db) -> Result<Option<(ReadManifest, SnowflakeRoute)>> {
         },
         &[],
     )?;
-    mapping.check_bindings(&manifest, database, control)?;
-    Ok(Some((manifest, mapping)))
+    mapping.check_bindings(&manifest, &db.database, &db.schema)?;
+    Ok((manifest, mapping))
 }
 
 pub(super) fn checked(db: &Db, state: Option<&State>) -> Result<Option<ReadManifest>> {
+    verify(db, state, active(db)?)
+}
+
+pub(super) fn verify(
+    db: &Db,
+    state: Option<&State>,
+    observed: Option<(ReadManifest, SnowflakeRoute)>,
+) -> Result<Option<ReadManifest>> {
     let stored = state.and_then(|s| s.release.as_ref());
-    match active(db)? {
+    match observed {
         None if stored.is_none() => Ok(None),
         Some((m, route))
             if Some(&m.release) == stored

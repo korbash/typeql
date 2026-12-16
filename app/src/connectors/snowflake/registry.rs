@@ -32,10 +32,21 @@ fn publication(text: &str) -> Result<(u64, u32)> {
 }
 
 fn manifests(rows: &[Row], through: u64) -> Result<Vec<HistoryBatch>> {
+    let batches = parse_manifests(rows, 1)?;
+    if through == 0 || batches.len() as u64 != through {
+        return Err("registry: incomplete published prefix".into());
+    }
+    Ok(batches)
+}
+
+fn parse_manifests(rows: &[Row], first: u64) -> Result<Vec<HistoryBatch>> {
     let mut batches = Vec::new();
     let mut remaining = rows;
     while let Some(header) = remaining.first() {
-        let id = batches.len() as u64 + 1;
+        let id = first
+            .checked_add(batches.len() as u64)
+            .filter(|id| *id != 0)
+            .ok_or("registry: invalid batch number")?;
         let versions: Vec<u64> = serde_json::from_str(required(header, 7)?)?;
         if versions.is_empty()
             || versions.windows(2).any(|w| w[0] >= w[1])
@@ -85,9 +96,6 @@ fn manifests(rows: &[Row], through: u64) -> Result<Vec<HistoryBatch>> {
             parts,
         });
         remaining = tail;
-    }
-    if through == 0 || batches.len() as u64 != through {
-        return Err("registry: incomplete published prefix".into());
     }
     Ok(batches)
 }
@@ -183,7 +191,6 @@ pub(super) fn discover(
     prior: Option<&RefreshPlan>,
     time: u64,
     accepted: &BTreeMap<u64, Batch>,
-    draft: Option<Vec<HistoryBatch>>,
 ) -> Result<(Interval, HistoryRegistry, Option<u64>)> {
     let input = plan
         .definition
@@ -213,17 +220,7 @@ pub(super) fn discover(
         .filter(|i| !i.batches.is_empty())
         .map(|i| i.to.version);
     let schemas = formats::check_registries(db)?;
-    let (batches, available) = if let Some(prefix) = draft {
-        if bound.is_some()
-            || prefix.len() as u64 <= after
-            || prefix.len() as u64 - after > db.max_batches
-        {
-            return Err("registry: catch up the accepted history before publishing".into());
-        }
-        (prefix, None)
-    } else {
-        read_batches(db, &source, after, pinned)?
-    };
+    let (batches, available) = read_batches(db, &source, after, pinned)?;
     let last = batches.last().ok_or("registry: missing initial snapshot")?;
     let through = last.batch_id;
     // The publication timestamp alone proves no end-to-end freshness.
@@ -243,8 +240,7 @@ pub(super) fn discover(
     let mut registry = HistoryRegistry {
         formats,
         batches,
-        previous: BTreeMap::new(),
-        confirmations: BTreeSet::new(),
+        ..Default::default()
     };
     digest::verify(db, &registry, through)?;
     let summaries = registry.summaries(input)?;
@@ -270,6 +266,13 @@ pub(super) fn discover(
             .history_evidence()?
             .ok_or("registry: missing predecessor evidence")?
             .latest;
+    }
+    if db.server_delivery {
+        let earlier = registry
+            .batches
+            .get(..usize::try_from(after)?)
+            .ok_or("registry: missing accepted delivery evidence")?;
+        registry.delivery_predecessors = Some(HistoryRegistry::delivery_predecessors(earlier));
     }
     registry.batches.retain(|b| b.batch_id > after);
     let used = registry

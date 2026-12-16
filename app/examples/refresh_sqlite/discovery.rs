@@ -235,7 +235,7 @@ pub(super) fn deliveries(
         .collect()
 }
 
-fn selected_versions(
+pub(super) fn selected_versions(
     db: &Connection,
     registry: &Address,
     source: &str,
@@ -284,7 +284,7 @@ fn operations(versions: &str, format: &Format, multiple: bool) -> String {
 
 // Batch limits cap newly acquired metadata. The immutable prefix can span
 // more formats than SQLite permits in a single compound SELECT.
-fn union_scans(mut scans: Vec<String>) -> String {
+pub(super) fn union_scans(mut scans: Vec<String>) -> String {
     const FANOUT: usize = 128;
     while scans.len() > FANOUT {
         scans = scans

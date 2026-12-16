@@ -93,9 +93,12 @@ pub(in super::super) fn state_hash(_db: &Db, plan: &RefreshPlan) -> Result<Strin
 // migration. New fields must start empty. Hash the previous columns alone
 // until the backfill and the new commitment are published together.
 pub(super) fn verify(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<()> {
-    let old = saved
-        .map(|a| layouts(&a.head.receipt.definition))
-        .transpose()?;
+    verify_layout(db, d, saved.map(|a| &a.head.receipt.definition))?;
+    verify_contents(db, d, saved)
+}
+
+pub(super) fn verify_layout(db: &Db, d: &Definition, saved: Option<&Definition>) -> Result<()> {
+    let old = saved.map(layouts).transpose()?;
     for (a, expected) in layouts(d)? {
         if registry::schema(db, &a)? != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
@@ -131,6 +134,10 @@ pub(super) fn verify(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result
             return Err("refresh: unowned rows in a provisioned Snowflake layout".into());
         }
     }
+    Ok(())
+}
+
+fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<()> {
     let Some(archive) = saved else { return Ok(()) };
     let head = &archive.head;
     let state = table(&d.address);
