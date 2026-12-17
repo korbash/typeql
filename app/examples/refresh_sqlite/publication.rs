@@ -99,6 +99,8 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {pub(super) static VM_STEPS:std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>>=const{std::cell::RefCell::new(None)};}
 impl Settings {
     pub(super) fn check_atomic(&self, db: &Connection, d: &Definition) -> Result<()> {
         for database in [
@@ -355,6 +357,18 @@ impl Settings {
             return Err("unexpected publication contract".into());
         }
         let mut db = self.open_raw()?;
+        #[cfg(test)]
+        VM_STEPS.with(|meter| -> Result<()> {
+            if let Some(work) = meter.borrow().clone() {
+                db.progress_handler(
+                    100,
+                    Some(move || {
+                        work.fetch_add(100, std::sync::atomic::Ordering::Relaxed) > 100_000
+                    }),
+                )?;
+            }
+            Ok(())
+        })?;
         db.execute(
             "ATTACH DATABASE ? AS ?",
             params![sqlite_uri(&self.path, "rw")?, d.address.database],

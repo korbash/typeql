@@ -171,3 +171,20 @@ mod tests {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+pub struct PairConflict {
+    pub pair_conflict: u8,
+    pub source: String,
+    pub new_id: serde_json::Value,
+    pub new_revision: serde_json::Value,
+    pub old_batch: u64,
+    pub old_version: u64,
+    pub new_batch: u64,
+    pub new_version: u64,
+}
+impl PairConflict {
+    pub fn violation(self) -> Violation {
+        Violation{error:format!("{} repeated history pair id={} revision={} old_batch={} old_version={} new_batch={} new_version={}",self.source,self.new_id,self.new_revision,self.old_batch,self.old_version,self.new_batch,self.new_version), id:Some(self.new_id),revision:Some(self.new_revision), version:Some(self.new_version),..Default::default()}
+    }
+}

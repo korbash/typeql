@@ -86,8 +86,6 @@ fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<P
             };
             let id = batch.batch_id;
             Ok(HistoryDelivery {
-                lookups: Default::default(),
-                probes: Default::default(),
                 jobs: vec![
                     Job {
                         id: format!("check-{id}"),
@@ -180,26 +178,23 @@ fn request(batch: &HistoryBatch) -> Request<'_> {
 fn pair_checks_return_only_the_key_and_both_deliveries() {
     let batch = record().batch;
     let req = request(&batch);
-    let sample = r#"{"new_id":17,"new_revision":21,"old_batch":3,"old_version":0,"new_version":2,"amount":"private"}"#;
-    let diagnostic = |job| {
-        check_error(
-            &req,
-            &format!("check: {SOURCE} batch_{}_{job} {sample}", batch.batch_id),
-        )
+    let sample = serde_json::json!({"pair_conflict":1,"source":SOURCE,"new_id":17,"new_revision":21,"old_batch":3,"old_version":0,"new_batch":batch.batch_id,"new_version":2,"amount":"private"});
+    let PublishError::RepeatedPair(v) =
+        check_error(&req, &format!("check: changed-label {sample}"))
+    else {
+        panic!("missing pair conflict")
     };
-    for job in ["history", "conflicts"] {
-        let PublishError::RepeatedPair(v) = diagnostic(job) else {
-            panic!("missing diagnostic")
-        };
-        assert_eq!(v.id, Some(17.into()));
-        assert_eq!(v.revision, Some(21.into()));
-        assert!(v.error.contains("old_batch=3 old_version=0"));
-        assert!(v
-            .error
-            .contains(&format!("new_batch={} new_version=2", batch.batch_id)));
-        assert!(!v.error.contains("private"));
-    }
-    assert!(matches!(diagnostic("values"), PublishError::Rejected));
+    assert_eq!(
+        (v.id, v.revision, v.version),
+        (Some(17.into()), Some(21.into()), Some(2))
+    );
+    assert!(!v.error.contains("private"));
+    let mut invalid = sample;
+    invalid["new_batch"] = 0.into();
+    assert!(matches!(
+        check_error(&req, &format!("check: label {invalid}")),
+        PublishError::Rejected
+    ));
 }
 
 fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
@@ -435,11 +430,14 @@ impl Fixture {
                         "T0" | "T1" | "T12" => layout(&record.formats[&10].layout),
                         "Sales" => layout(&derived::layout(&plan.definition)?),
                         "Sales_CHANGES" => layout(&derived::journal_layout(&plan.definition)?),
+                        "Sales__typeql_keys" => columns(&[("id", INT)]),
                         "Sales__typeql_batches" => columns(&[
                             ("GENERATION", "VARCHAR"),
                             ("BATCH_ID", INT),
                             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
                             ("BREAKING", "BOOLEAN"),
+                            ("ROWS", INT),
+                            ("CONTENT_HASH", "VARCHAR"),
                         ]),
                         _ => panic!("{sql}"),
                     });
@@ -769,18 +767,12 @@ fn a_racing_writer_check_failure_or_unknown_post_commit_state_never_gives_succes
 fn repeated_pairs_only_expose_delivery_witnesses() {
     let saved = record();
     let req = request(&saved.batch);
-    let sample = r#"{"new_id":17,"new_revision":8,"old_version":0,"new_version":1,"old_batch":1,"other":"secret"}"#;
-    let msg = format!("check: {SOURCE} batch_1_conflicts {sample}");
-    let PublishError::RepeatedPair(v) = check_error(&req, &msg) else {
-        panic!("missing pair")
-    };
-    assert_eq!(v.version, Some(1));
-    assert!(v.error.contains("old_version=0"));
-    assert!(!v.error.contains("secret"));
-    assert_eq!(
-        check_error(&req, &msg.replace("conflicts", "values")),
-        PublishError::Rejected
-    );
+    for data in ["incomplete", "{}", "{\"new_id\":17,\"new_revision\":8}"] {
+        assert!(matches!(
+            check_error(&req, &format!("check: other {data}")),
+            PublishError::Rejected
+        ));
+    }
 }
 
 #[test]

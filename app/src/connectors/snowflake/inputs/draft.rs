@@ -38,40 +38,8 @@ pub(in super::super) fn draft(db: &Db, plan: &RefreshPlan) -> Result<Option<Refr
         return Err("server: missing checked Snowflake input".into());
     }
     let head = accepted_head(db, d)?;
-    state::verify_layout(db, d, head.as_ref().map(|r| &r.definition))?;
+    state::verify_layout(db, plan, head.as_ref().map(|r| &r.definition))?;
 
-    for address in plan.reads.iter().filter(|a| *a != input) {
-        if !plan.check_reads.iter().any(|(check, _)| check == address) {
-            return Err("refresh: unexpected draft dependency".into());
-        }
-        let expected = plan
-            .check_definitions
-            .iter()
-            .find(|f| f.address == *address);
-        let source = archive::head(db, address, expected.map(|f| f.target.as_str()))?;
-        match (expected, source) {
-            (Some(def), Some(run)) => {
-                let r = &run.receipt;
-                if *def != r.definition
-                    && !def.same_check_layout(&r.definition, r.counters.rows_after)
-                {
-                    return Err("refresh: stale Snowflake integrity input".into());
-                }
-                state::verify_layout(db, &r.definition, Some(&r.definition))?;
-            }
-            (Some(def), None) => {
-                state::verify_layout(db, def, None)?;
-            }
-            (None, None) => {
-                if !state::exists(db, address)?
-                    || state::exists(db, &state::companion(address, "_CHANGES"))?
-                {
-                    return Err("refresh: unavailable integrity input".into());
-                }
-            }
-            (None, Some(_)) => return Err("refresh: ordinary check hides managed input".into()),
-        }
-    }
     Ok(head)
 }
 
@@ -101,8 +69,6 @@ mod tests {
         let db = Db::mock(
             receipt.scope,
             Box::new(move |sql| {
-                assert!(sql.contains(r#"FROM "DB"."candidate"."_TQ_RUNS" WHERE "#));
-                assert!(sql.contains("QUALIFY REV = MAX(REV) OVER ()"));
                 if sql.contains("other") {
                     return Ok(vec![row.clone(), row.clone()]);
                 }

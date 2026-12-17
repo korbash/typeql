@@ -248,7 +248,6 @@ impl Settings {
             )?;
         }
         if writing_source {
-            self.check_atomic(&db, d)?;
             db.set_db_config(
                 rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
                 false,
@@ -282,6 +281,9 @@ impl Settings {
         // Another process either replays the saved receipt or must replan.
         let start = Instant::now();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if writing_source {
+            self.check_atomic(&tx, d)?;
+        }
         crate::server::check_writer(
             &tx,
             &plan,
@@ -293,7 +295,11 @@ impl Settings {
             plan.accept(&saved)?;
             return Ok(AdapterResponse::Published(saved));
         }
-        let bound = plan.request.discovery.as_ref().unwrap();
+        let bound = plan
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("missing bound discovery")?;
         let current = pins::discover(&tx, &plan, self, bound.now)?;
         if current.history != bound.history
             || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
@@ -403,11 +409,7 @@ impl Settings {
                     storage::prior_input(db, input)?;
                 }
             }
-            let placeholders = storage::empty_checks(db, plan)?;
             let results = jobs::run(db, plan, bound, self)?;
-            for name in placeholders {
-                db.execute(&format!("DROP TABLE {name}"), [])?;
-            }
             if plan.action != Action::Verify {
                 jobs::publish(db, d, publication.version, &mut counters)?;
             }

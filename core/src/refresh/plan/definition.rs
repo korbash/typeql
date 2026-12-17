@@ -13,7 +13,6 @@ use crate::{
         values::{self, StaticType},
         Type,
     },
-    sql::refresh_integrity,
     storage::{
         bindings::{self, fact, row_key, BindingKind, Contract, Representation},
         cell_operation::Operation,
@@ -23,8 +22,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Address, Definition, Job, KeyProof, Mode, ReadEquation, RefreshSemantics, SchemaProfile,
-    SingleRow, Slot,
+    Address, Definition, KeyProof, Mode, ReadEquation, RefreshSemantics, SchemaProfile, SingleRow,
+    Slot,
 };
 
 pub(super) struct Table {
@@ -202,33 +201,6 @@ impl Tables {
             .and_then(|owner| self.tables.get(owner))
     }
 
-    pub(super) fn source_integrity(
-        &self,
-        store: &Store,
-        source: &Table,
-        dialect: &str,
-        scope: refresh_integrity::HistoryScope<'_>,
-    ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
-        refresh_integrity::source_integrity(store, &source.representation, dialect, scope)
-    }
-
-    pub(super) fn source_definition(
-        &self,
-        store: &Store,
-        table: &Table,
-        dialect: &str,
-    ) -> Result<Definition> {
-        let mut definition = table.resolve_for(store, dialect)?.definition;
-        let (_, _, catalogs) = self.source_integrity(
-            store,
-            table,
-            dialect,
-            refresh_integrity::HistoryScope::Archive,
-        )?;
-        definition.catalogs = Self::catalogs(store, &catalogs)?;
-        Ok(definition)
-    }
-
     /// One physical scan can combine several publications. A change to a
     /// read-only alias is significant even if the writer never changed.
     pub fn read_equations(
@@ -348,7 +320,6 @@ fn direct_key_proof(
 
 struct Physical {
     column: Column,
-    cell: CellId,
     ty: PhysicalType,
 }
 
@@ -375,7 +346,7 @@ fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
             .collect::<Result<Vec<_>>>()?,
         &rep.storage,
         rep.optional,
-        rep.fill.read_contract(),
+        &rep.fill,
         rep.max_lag,
     ))
 }
@@ -567,19 +538,10 @@ impl Table {
                 physical_type: Some(ty),
                 ..Default::default()
             };
-            physical.push(Physical { column, cell, ty });
+            physical.push(Physical { column, ty });
         }
         physical.sort_by(|a, b| a.column.name.cmp(&b.column.name));
         Ok(physical)
-    }
-
-    /// Schema required even if an inbound integrity read has no rows yet.
-    pub fn check_slots(&self, store: &Store) -> Result<Vec<Slot>> {
-        Ok(self
-            .physical(store)?
-            .into_iter()
-            .map(|p| p.slot(p.cell.to_string()))
-            .collect())
     }
 
     pub fn resolve(&self, store: &Store) -> Result<Target> {

@@ -289,7 +289,11 @@ WHERE :tq_ms >= {started}",
         plan.action != Action::Verify
     );
     let commit = program::Commit {
-        counters: &values,
+        counters: if d.history.is_some() {
+            &values[..plan.jobs.len()]
+        } else {
+            &values
+        },
         archive: &archive,
         deadline: deadline(plan, bound)?,
     };

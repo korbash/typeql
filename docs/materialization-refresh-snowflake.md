@@ -107,7 +107,7 @@ typeql refresh --verify-release --dialect snowflake --expect "$release_id" --run
 Проверить все места принятия решений.
 
 - Заменить независимые сравнения строк в [поиске писателя](../core/src/refresh/plan/definition.rs),
-  [проверках ссылок](../core/src/sql/refresh_integrity.rs),
+  [проверках уникальности](../core/src/sql/refresh_integrity.rs),
   [исключении зависимых чтений](../core/src/sql/planner/refresh_reads.rs) и
   [ограничениях чтения](../core/src/storage/bindings/constraints.rs).
   Различать ключ публикации, адрес сканирования, позицию и ключ факта.

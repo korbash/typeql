@@ -29,7 +29,12 @@ impl TryFrom<&str> for SchemaProfile {
 pub const BATCHES_SUFFIX: &str = "__typeql_batches";
 
 impl Address {
-    /// Immutable first-acceptance metadata belongs to the history writer.
+    pub fn key_image(&self) -> Self {
+        Self {
+            database: self.database.clone(),
+            table: format!("{}__typeql_keys", self.table),
+        }
+    }
     pub fn batches(&self) -> Self {
         Self {
             database: self.database.clone(),
@@ -88,7 +93,7 @@ impl SchemaProfile {
     ) -> Result<(), String> {
         let reserved = histories
             .into_iter()
-            .map(|owner| self.key(&owner.batches()))
+            .flat_map(|owner| [self.key(&owner.batches()), self.key(&owner.key_image())])
             .collect::<BTreeSet<_>>();
         if !reserved.is_empty() {
             for scan in scans {
@@ -126,7 +131,11 @@ impl SchemaProfile {
                 table: format!("{}_CHANGES", address.table),
             });
         }
-        services.extend(histories.iter().map(|owner| owner.batches()));
+        services.extend(
+            histories
+                .iter()
+                .flat_map(|owner| [owner.batches(), owner.key_image()]),
+        );
         for service in &services {
             if paths.insert(self.key(service), (service, true)).is_some() {
                 return Err(format!("reserved publication table {}", service.scan()));

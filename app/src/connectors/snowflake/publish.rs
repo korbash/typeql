@@ -488,33 +488,19 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
 // Only the two pair checks have a payload-free projection. Keep every other
 // sample private, including malformed or truncated diagnostics.
 fn check_error(req: &Request, message: &str) -> PublishError {
-    let batch = req.batch.batch_id;
-    let Some(json) = ["history", "conflicts"].iter().find_map(|name| {
-        message.strip_prefix(&format!("check: {} batch_{batch}_{name} ", req.source))
-    }) else {
+    let Some((_, json)) = message.split_once(" {") else {
         return PublishError::Rejected;
     };
-    #[derive(Deserialize)]
-    struct Pair {
-        new_id: serde_json::Value,
-        new_revision: serde_json::Value,
-        old_batch: u64,
-        old_version: u64,
-        new_version: u64,
+    let Ok(pair) = serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(
+        &format!("{{{json}"),
+    ) else {
+        return PublishError::Rejected;
+    };
+    if pair.pair_conflict != 1 || pair.source != req.source || pair.new_batch != req.batch.batch_id
+    {
+        return PublishError::Rejected;
     }
-    let Ok(pair) = serde_json::from_str::<Pair>(json) else {
-        return PublishError::Rejected;
-    };
-    PublishError::RepeatedPair(Box::new(typeql_protocol::refresh::publish::Violation {
-        error: format!(
-            "repeated history pair old_batch={} old_version={} new_batch={batch} new_version={}",
-            pair.old_batch, pair.old_version, pair.new_version
-        ),
-        id: Some(pair.new_id),
-        revision: Some(pair.new_revision),
-        version: Some(pair.new_version),
-        ..Default::default()
-    }))
+    PublishError::RepeatedPair(Box::new(pair.violation()))
 }
 
 fn guarded_run(

@@ -33,7 +33,7 @@ impl PublishedModel {
                 base_only: false,
             };
             // Recompute the sealed proposal on this very reader. Its
-            // check definitions, aliases and catalog contents must match.
+            // aliases, contract and lookup projection must match.
             if planner.build(request)? != *preview {
                 return Err("changed history delivery proposal".into());
             }
@@ -74,35 +74,24 @@ impl Planner<'_> {
             dialect,
         )?;
         let mut jobs = refresh_input::history_ingest(&schema, &batches[0], generation)?;
-        let mut lookups = BTreeSet::new();
-        let mut probes = BTreeSet::new();
-        let (reads, checks, catalogs) = self.tables.source_integrity(
+        let checks = refresh_integrity::source_integrity(
             self.store,
-            self.table,
+            &self.table.binding,
+            &self.table.representation,
             dialect,
-            refresh_integrity::HistoryScope::Delivery {
-                batch: draft.batch_id,
-                lookups: &mut lookups,
-                probes: &mut probes,
-            },
+            refresh_integrity::HistoryScope::Delivery(
+                &d.history
+                    .as_ref()
+                    .ok_or("missing delivery contract")?
+                    .branches,
+            ),
         )?;
-        if !reads
-            .iter()
-            .eq(plan.check_reads.iter().map(|(address, _)| address))
-            || Tables::catalogs(self.store, &catalogs)? != d.catalogs
-        {
-            return Err("changed delivery integrity inputs".into());
-        }
         for mut check in checks {
             check.id = format!("batch_{}_{}", draft.batch_id, check.id);
             jobs.push(check);
         }
         let mut budget = typeql_protocol::protocol::MAX_MESSAGE_BYTES - 4096;
         charge_batch(&mut budget, &jobs, &batches, 0)?;
-        Ok(HistoryDelivery {
-            jobs,
-            lookups,
-            probes,
-        })
+        Ok(HistoryDelivery { jobs })
     }
 }

@@ -162,32 +162,20 @@ pub(crate) fn row_digest(format: &HistorySchema) -> String {
     format!("_tq_state_row('{tags}',{fields})")
 }
 
-// Each underlying table is read once, even if a later format repackages
-// columns within the same branch. The layout order is canonical, not DDL
-// order. Sorting the fixed-size SHA256 digests retains duplicate rows.
+// SCHEMAS assigns a single format to each table. Sort digests in
+// canonical column order, retaining the multiplicity of physical rows.
 fn scans(formats: &BTreeMap<u64, HistorySchema>) -> String {
-    let mut tables = BTreeMap::new();
-    for (&id, format) in formats {
-        let (_, ids) = tables
-            .entry(format.address.table.to_ascii_lowercase())
-            .or_insert_with(|| (format, Vec::new()));
-        ids.push(id.to_string());
-    }
     union_scans(
-        tables
-            .into_values()
-            .map(|(format, ids)| {
+        formats
+            .iter()
+            .map(|(id, format)| {
                 let digest = row_digest(format);
-                // Exclude drafts before hashing. A row for a published
-                // number without the matching table in the manifest is
-                // an undeclared part, including a superseded layout.
                 format!(
                     "SELECT n.batch_id, p.version, {digest} AS h,
-                    typeof(r._batch_id) != 'integer' AS invalid
-             FROM {} r JOIN numbers n ON n.batch_id = r._batch_id
-             LEFT JOIN published p ON p.batch_id=n.batch_id AND p.schema_version IN ({})",
-                    table(&format.address),
-                    ids.join(",")
+                 typeof(r._batch_id) != 'integer' AS invalid
+                 FROM {} r JOIN numbers n ON n.batch_id = r._batch_id
+                 LEFT JOIN published p ON p.batch_id=n.batch_id AND p.schema_version={id}",
+                    table(&format.address)
                 )
             })
             .collect(),
@@ -238,7 +226,7 @@ pub(crate) fn discover(
 ) -> Result<Prefix> {
     let input = d.input.as_ref().ok_or("registry: missing state input")?;
     let source = input.scan();
-    let selected = selected_versions(db, registry, &source, window.through)?;
+    let selected = selected_versions(db, registry, &source)?;
     let mut formats = load(db, registry, &source, selected)?;
     register(db)?;
     let mut headers = table(registry);

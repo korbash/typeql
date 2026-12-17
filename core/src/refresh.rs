@@ -1,7 +1,6 @@
 //! Published physical contracts for managed tables. No positions or other
 //! execution state belong to the semantic model.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 pub use typeql_protocol::refresh::{Address, HistoryContract, SchemaPolicy};
 
 pub mod migration;
@@ -10,28 +9,11 @@ pub(crate) use plan::{history_definition, ReadPin};
 pub(crate) mod states;
 pub mod transitions;
 
-/// Jobs for a single protected publication and the exact physical lookup
-/// columns that an executor can index. These are never refresh receipts.
+/// Jobs for a single transaction on the selected history.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryDelivery {
     pub jobs: Vec<typeql_protocol::refresh::Job>,
-    pub lookups: BTreeSet<(Address, Vec<String>)>,
-    pub probes: BTreeSet<HistoryProbe>,
-}
-
-/// A complete typed tuple of columns to fetch before running delivery
-/// checks. Local values come from the patch (changed) or the whole draft.
-/// Only inverse probes compare nullable roles and constrain both branches.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryProbe {
-    pub address: Address,
-    pub columns: Vec<String>,
-    pub local_fields: Vec<String>,
-    pub changed: bool,
-    pub null_safe: bool,
-    pub version: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,22 +28,6 @@ pub enum Fill {
 impl Fill {
     pub(crate) fn unmanaged(&self) -> bool {
         matches!(self, Self::Unmanaged)
-    }
-
-    /// The next format decision cannot change accepted rows or the rules
-    /// used to reason about their transitions. Keep their fingerprints
-    /// identical to publications made before the policy was introduced.
-    pub(crate) fn read_contract(&self) -> std::borrow::Cow<'_, Self> {
-        use std::borrow::Cow;
-        match self {
-            Self::Changes(changes) if !changes.on_schema_change.is_compatible() => {
-                Cow::Owned(Self::Changes(Changes {
-                    on_schema_change: SchemaPolicy::Compatible,
-                    ..changes.clone()
-                }))
-            }
-            _ => Cow::Borrowed(self),
-        }
     }
 }
 

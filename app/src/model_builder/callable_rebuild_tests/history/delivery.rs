@@ -3,7 +3,7 @@
 use super::{accepted, refresh, Project};
 use serde_json::json;
 use typeql_protocol::refresh::{
-    fingerprint, AccessScope, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile, Stage,
+    fingerprint, AccessScope, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile,
 };
 
 fn request(dialect: SchemaProfile) -> RefreshRequest {
@@ -55,110 +55,24 @@ fn source() -> String {
 }
 
 #[test]
-fn filtering_before_current_preserves_all_selected_revisions_of_the_touched_id() {
-    let mut project = Project::new();
-    let model = source().replace(
-        "shop.User = history.User:current()",
-        "shop.User = history.User:filter(history.User.revision:lte(18)):current()",
-    );
-    project.write("intake.lua", Some(&model));
-    let dialect = SchemaProfile::Sqlite;
-    let preview = accepted(&mut project)
-        .refresh_plan(&request(dialect))
-        .unwrap();
-    let generation = fingerprint(preview.definition.input.as_ref().unwrap());
-    let jobs = project
-        .model()
-        .history_delivery_jobs(&preview, &generation, &registry(dialect))
-        .unwrap();
-    let check = jobs
-        .iter()
-        .find(|j| j.id.starts_with("batch_50000_reference_"))
-        .unwrap();
-    let address = &preview.definition.address;
-    let all = Stage::Before(address).name();
-    let changed = Stage::Changed(address).name();
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(&format!(
-        r#"ATTACH ':memory:' AS dwh;
-           CREATE TABLE dwh.DEAL_HISTORY(id,revision,BUYER_ID);
-           INSERT INTO dwh.DEAL_HISTORY VALUES (10,1,7),(11,1,99);
-           CREATE TEMP TABLE "{all}"(id,revision,VERSION,GENERATION,BATCH_ID,NAME);
-           INSERT INTO "{all}" VALUES (7,1,1,'g',1,'member'),(7,20,NULL,'g',2,NULL);
-           CREATE TEMP TABLE "{changed}"(id,revision);
-           INSERT INTO "{changed}" VALUES (7,20);"#
-    ))
-    .unwrap();
-    let mut statement = db
-        .prepare(&check.sql)
-        .unwrap_or_else(|e| panic!("{e}\n{}", check.sql));
-    assert!(!statement.exists([]).unwrap());
-    db.execute_batch(&format!(
-        r#"UPDATE "{all}" SET revision=16 WHERE revision=20;
-           UPDATE "{changed}" SET revision=16;"#
-    ))
-    .unwrap();
-    assert!(statement.exists([]).unwrap());
-}
-
-#[test]
-fn one_manifest_compiles_with_bound_reverse_probes_in_both_dialects() {
-    let mut project = Project::new();
-    project.write("intake.lua", Some(&source()));
+fn deliveries_read_only_their_own_family_in_both_dialects() {
+    let mut p = Project::new();
+    p.write("intake.lua", Some(&source()));
     for dialect in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
-        let preview = accepted(&mut project)
-            .refresh_plan(&request(dialect))
-            .unwrap();
-        let generation = fingerprint(preview.definition.input.as_ref().unwrap());
-        let typeql_core::refresh::HistoryDelivery {
-            jobs,
-            lookups,
-            probes,
-        } = project
-            .model()
-            .history_delivery(&preview, &generation, &registry(dialect))
-            .unwrap();
-        assert!(jobs.iter().all(|j| j.id.starts_with("batch_50000_")));
+        let preview = accepted(&mut p).refresh_plan(&request(dialect)).unwrap();
         assert_eq!(
-            jobs.iter()
-                .filter(|j| matches!(j.role, JobRole::Patch { .. }))
-                .count(),
-            1
+            preview.reads,
+            vec![preview.definition.input.clone().unwrap()]
         );
-        let patch = jobs
-            .iter()
-            .position(|j| matches!(j.role, JobRole::Patch { .. }))
+        let generation = fingerprint(preview.definition.input.as_ref().unwrap());
+        let jobs = p
+            .model()
+            .history_delivery_jobs(&preview, &generation, &registry(dialect))
             .unwrap();
-        let external = &preview.check_reads[0].0;
-        assert!(jobs[patch + 1..]
-            .iter()
-            .all(|job| matches!(job.role, JobRole::Check)));
-        let check = jobs
-            .iter()
-            .find(|j| j.id.starts_with("batch_50000_reference_"))
-            .unwrap();
-        let address = &preview.definition.address;
-        assert!(
-            check.sql.contains(&Stage::Before(address).name()),
-            "{}",
-            check.sql
-        );
-        assert!(
-            check.sql.contains(&Stage::Changed(address).name()),
-            "{}",
-            check.sql
-        );
-        assert!(!check.sql.contains(&Stage::Old.name()));
-        assert!(lookups.contains(&(address.clone(), vec!["id".into()])));
-        assert!(lookups.contains(&(external.clone(), vec!["BUYER_ID".into()])));
-        assert!(probes.iter().any(|probe| {
-            &probe.address == external
-                && probe.columns == ["BUYER_ID"]
-                && probe.local_fields == ["id"]
-                && probe.changed
-                && !probe.null_safe
-                && probe.version.is_none()
-        }));
+        assert!(matches!(
+            jobs.last().map(|j| &j.role),
+            Some(JobRole::Patch { batch: Some(50000) })
+        ));
     }
 }
 
@@ -181,11 +95,82 @@ fn wrong_generation_extra_manifest_and_changed_model_are_rejected() {
     assert!(jobs(&mut project, &generation, &registry).is_err());
     registry.batches.pop();
     assert!(jobs(&mut project, &generation, &registry).is_ok());
+    // A change in the unrelated Deal history leaves this proposal valid.
     project.write(
         "intake.lua",
         Some(&source.replace("BUYER_ID", "CUSTOMER_ID")),
     );
-    assert!(jobs(&mut project, &generation, &registry)
-        .unwrap_err()
-        .contains("changed history delivery proposal"));
+    assert!(jobs(&mut project, &generation, &registry).is_ok());
+    project.write(
+        "intake.lua",
+        Some(&source.replace("users.NAME", "users.FULL_NAME")),
+    );
+    assert!(jobs(&mut project, &generation, &registry).is_err());
+}
+
+#[test]
+fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
+    use sqlparser::{
+        ast::{visit_expressions, visit_relations, BinaryOperator, Expr},
+        dialect::SnowflakeDialect,
+        parser::Parser,
+    };
+    use std::{collections::BTreeSet, ops::ControlFlow};
+    use typeql_protocol::refresh::Stage;
+    let mut p = Project::new();
+    let source = source().replace(
+        r#"UserV1:declare("name", tq.String)"#,
+        r#"UserV1:declare("name", tq.String,{inverse=true})"#,
+    );
+    p.write("intake.lua", Some(&source));
+    let dialect = SchemaProfile::Snowflake;
+    let preview = accepted(&mut p).refresh_plan(&request(dialect)).unwrap();
+    let generation = fingerprint(preview.definition.input.as_ref().unwrap());
+    let jobs = p
+        .model()
+        .history_delivery_jobs(&preview, &generation, &registry(dialect))
+        .unwrap();
+    let mut relations = BTreeSet::new();
+    let mut equality_keys = BTreeSet::new();
+    for job in jobs.iter().filter(|j| j.role == JobRole::Check) {
+        for stmt in Parser::parse_sql(&SnowflakeDialect, &job.sql).unwrap() {
+            // Search optimization can probe a direct equality join. Merely
+            // naming the lookup relation does not rule out an unkeyed scan.
+            let _ = visit_expressions(&stmt, |expr| {
+                if let Expr::BinaryOp {
+                    left,
+                    op: BinaryOperator::Eq,
+                    right,
+                } = expr
+                {
+                    if let (Expr::CompoundIdentifier(l), Expr::CompoundIdentifier(r)) =
+                        (&**left, &**right)
+                    {
+                        if let ([src, x], [dst, y]) = (l.as_slice(), r.as_slice()) {
+                            if src != dst {
+                                equality_keys.extend([x.value.clone(), y.value.clone()]);
+                            }
+                        }
+                    }
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            let _ = visit_relations(&stmt, |name| {
+                relations.insert(name.to_string().replace('"', ""));
+                ControlFlow::<()>::Continue(())
+            });
+        }
+    }
+    for name in ["id", "revision", "NAME"] {
+        assert!(equality_keys.contains(name), "{equality_keys:?}");
+    }
+    let table = &preview.definition.address;
+    assert!(relations.contains(&Stage::Pairs.name()), "{relations:?}");
+    assert!(
+        relations.contains(&table.key_image().scan()),
+        "{relations:?}"
+    );
+    assert!(!relations.contains(&table.scan()));
+    assert!(!relations.contains(&Stage::Old.name()));
+    assert!(!relations.contains(&Stage::Before(table).name()));
 }

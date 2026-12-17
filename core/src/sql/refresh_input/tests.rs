@@ -42,7 +42,13 @@ pub(super) fn query(db: &Connection, jobs: &[Job]) -> std::result::Result<(), St
         match &job.role {
             JobRole::Check => {
                 let violation = db
-                    .query_row(&job.sql, [], |r| r.get::<_, String>(0))
+                    .query_row(&job.sql, [], |r| {
+                        if r.as_ref().column_index("pair_conflict").is_ok() {
+                            Ok("pair".to_owned())
+                        } else {
+                            r.get::<_, String>(0)
+                        }
+                    })
                     .optional()
                     .unwrap_or_else(|e| panic!("{e}\n{}", job.sql));
                 if let Some(reason) = violation {

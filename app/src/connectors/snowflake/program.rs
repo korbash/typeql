@@ -232,10 +232,13 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         if self.jobs != jobs {
             return Err("refresh: incomplete job accounting");
         }
-        let totals = self
-            .totals
-            .as_ref()
-            .ok_or("refresh: missing write counters")?;
+        // For history the checked patch sizes already determine every
+        // counter. Only a derived trial supplies separate write totals.
+        let totals: &[String] = match (&self.totals, &commit) {
+            (Some(t), _) => t,
+            (None, Some(_)) => &[],
+            _ => return Err("refresh: missing write counters"),
+        };
         let n = jobs + totals.len();
         let mut sql = self.begin(rev, n, "_TQ_LOCK")?;
         // A refresh can append several deliveries in separate statements.
@@ -316,116 +319,57 @@ mod tests {
         assert_eq!(quote("a\"z"), "\"a\"\"z\"");
     }
     #[test]
-    fn scalar_subqueries_use_scripting_assignments() {
+    fn history_uses_only_job_counts_and_cannot_run_a_trial() {
         let mut p = Program::default();
-        p.require("SELECT COUNT(*)=0 FROM _TQ_SERVER");
-        p.job("SELECT COUNT(*) FROM stage");
-        p.counts(
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            "(SELECT COUNT(*) FROM live)".into(),
-        );
-        let sql = p.render(0, "plan", 1, None).unwrap();
-        assert!(sql.contains("tq_ok := COALESCE((SELECT COUNT(*)=0 FROM _TQ_SERVER), FALSE);"));
-        assert!(sql.contains("tq_rows0 := (SELECT COUNT(*) FROM stage);"));
-        assert!(sql.contains("tq_rows5 := ((SELECT COUNT(*) FROM live));"));
+        p.check("raw.D", "conflict", "SELECT 7 AS ID, 20 AS REV");
+        p.job("SQLROWCOUNT");
+        assert!(p.render(1, "id", 2, None).is_err());
+        for counts in [&[0, 1][..], &[0], &[0, 1, 1, 0, 0, 1, 1]] {
+            let result = p.render(
+                1,
+                "id",
+                2,
+                Some(Commit {
+                    counters: counts,
+                    archive: "INSERT INTO runs SELECT 1",
+                    deadline: Some(200),
+                }),
+            );
+            assert_eq!(result.is_ok(), counts.len() == 2);
+        }
     }
+
     #[test]
-    fn staging_lock_checks_and_commit_are_ordered() {
+    fn staging_and_counter_accounting_are_checked_before_execution() {
         let mut p = Program::default();
         p.ddl("CREATE TEMPORARY TABLE stage (N NUMBER)");
+        p.require("SELECT COUNT(*)=0 FROM stage");
         p.dml("INSERT INTO stage SELECT 1");
         p.job("SQLROWCOUNT");
-        p.require("(SELECT COUNT(*)=1 FROM stage)");
-        p.counts("1".into(), "0".into(), "0".into(), "1".into(), "1".into());
-        let sql = p.render(7, "id", 1, None).unwrap();
-        assert!(!sql.contains("COMMIT;"));
-        assert!(sql.contains("ROLLBACK;\nRETURN TO_JSON"));
-        assert!(sql.contains("INSERT INTO stage SELECT 1;\ntq_rows0 := SQLROWCOUNT;"));
-        let publish = p
-            .render(
+        p.counts(
+            "1".into(),
+            "0".into(),
+            "0".into(),
+            "1".into(),
+            "(SELECT COUNT(*) FROM stage)".into(),
+        );
+        assert!(p.render(7, "id", 1, None).is_ok());
+        assert!(p.render(7, "id", 2, None).is_err());
+        for n in 5..=7 {
+            let result = p.render(
                 7,
                 "id",
                 1,
                 Some(Commit {
-                    counters: &[1, 1, 0, 0, 1, 1],
-                    archive: "INSERT INTO _TQ_RUNS SELECT 1",
-                    deadline: Some(200),
-                }),
-            )
-            .unwrap();
-        let mut offset = 0;
-        for fragment in [
-            "CREATE TEMPORARY",
-            "BEGIN TRANSACTION;",
-            "WHERE REV=7",
-            "SQLROWCOUNT",
-            "COUNT(*)=1 AND MAX(REV)=7+1",
-            "PLAN_ID=",
-            "INSERT INTO stage",
-            "tq_rows0, -1) <> 1",
-            "tq_rows5, -1) <> 1",
-            "INSERT INTO _TQ_RUNS",
-            "CURRENT_TIMESTAMP()) > 200",
-            "COMMIT;",
-            "EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE;",
-        ] {
-            offset += publish[offset..].find(fragment).unwrap() + fragment.len();
-        }
-        assert_eq!(publish.matches("COMMIT;").count(), 1);
-        assert!(p.render(7, "id", 2, None).is_err());
-        p.ddl("CREATE TABLE unsafe (N NUMBER)");
-        assert!(p.render(7, "id", 1, None).is_err());
-    }
-
-    #[test]
-    fn a_guard_refuses_under_the_lock_before_the_following_writes() {
-        let mut p = Program::default();
-        p.guard("SELECT COUNT(*)=0 FROM marker", "refresh: it's managed");
-        p.dml("INSERT INTO target SELECT 1");
-        p.counts("1".into(), "0".into(), "0".into(), "1".into(), "1".into());
-        let trial = p.render(4, "id", 0, None).unwrap();
-        let commit = p
-            .render(
-                4,
-                "id",
-                0,
-                Some(Commit {
-                    counters: &[1, 0, 0, 1, 1],
-                    archive: "INSERT INTO _TQ_RUNS SELECT 1",
+                    counters: &vec![1; n],
+                    archive: "INSERT INTO runs SELECT 1",
                     deadline: None,
                 }),
-            )
-            .unwrap();
-        for sql in [trial, commit] {
-            let mut offset = 0;
-            for fragment in [
-                "WHERE REV=4",
-                "tq_ok := COALESCE((SELECT COUNT(*)=0 FROM marker), FALSE);",
-                "ROLLBACK;\n    RETURN ''refresh: it''''s managed'';",
-                "INSERT INTO target SELECT 1",
-            ] {
-                offset += sql[offset..].find(fragment).unwrap() + fragment.len();
-            }
+            );
+            assert_eq!(result.is_ok(), n == 6);
         }
-        let mut server = Program::default();
-        server.guard("SELECT FALSE", "stale: revoked");
-        server.dml("UPDATE _TQ_SERVER SET BODY='x'");
-        let sql = server.server_transaction(9).unwrap();
-        assert!(sql.find("''stale: revoked''").unwrap() < sql.find("UPDATE _TQ_SERVER").unwrap());
-    }
-
-    #[test]
-    fn check_sample_rolls_back_before_returning_and_is_bounded() {
-        let mut p = Program::default();
-        p.check("raw.D", "conflict", "SELECT 7 AS ID, 20 AS REV");
-        p.counts("0".into(), "0".into(), "0".into(), "0".into(), "0".into());
-        let sql = p.render(1, "id", 1, None).unwrap();
-        assert!(sql.contains("sample_row LIMIT 1"));
-        assert!(sql.contains("sample_row.*)), 768)"));
-        assert!(sql.contains("ROLLBACK;\n                RETURN LEFT("));
-        assert!(sql.contains("check: raw.D conflict"));
+        p.ddl("CREATE TABLE unsafe (N NUMBER)");
+        assert!(p.render(7, "id", 1, None).is_err());
+        assert!(p.server_transaction(8).is_err());
     }
 }

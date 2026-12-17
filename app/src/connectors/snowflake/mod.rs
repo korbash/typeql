@@ -97,6 +97,8 @@ fn check_companions<'a>(
         reserved.insert(format!("{name}_CHANGES"));
         if d.history.is_some() {
             reserved.insert(SchemaProfile::Snowflake.resolved_key(&d.address.batches(), database));
+            reserved
+                .insert(SchemaProfile::Snowflake.resolved_key(&d.address.key_image(), database));
         }
     }
     for a in reads {
@@ -124,7 +126,7 @@ fn check_plan(db: &Db, plan: &RefreshPlan, discovery: Option<&Discovery>) -> Res
                 .flat_map(|h| h.formats.values().map(|s| &s.address)),
         );
     check_addresses(db, inputs.clone())?;
-    let managed = std::iter::once(d).chain(&plan.check_definitions).chain(
+    let managed = std::iter::once(d).chain(
         discovery
             .into_iter()
             .flat_map(|x| &x.intervals)

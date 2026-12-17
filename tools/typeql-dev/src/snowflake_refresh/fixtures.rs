@@ -243,9 +243,36 @@ impl Suite {
         self.tables
             .extend([table.to_owned(), format!("{table}_CHANGES")]);
         if history {
+            self.sql(&format!(
+                r#"ALTER TABLE {table} ADD SEARCH OPTIMIZATION ON EQUALITY("id","revision")"#
+            ))?;
             let companion = format!("{table}__typeql_batches");
-            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL)"))?;
+            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL, \"ROWS\" NUMBER NOT NULL, CONTENT_HASH VARCHAR NOT NULL)"))?;
             self.tables.push(companion);
+            let keys = format!("{table}__typeql_keys");
+            let current = report["plan"]["check_reads"][0][1]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let fields = ddl
+                .iter()
+                .filter(|col| {
+                    col.starts_with("\"id\" ")
+                        || !current.is_empty()
+                            && (col.starts_with("\"revision\" ")
+                                || current.iter().any(|slot| {
+                                    slot["name"]
+                                        .as_str()
+                                        .is_some_and(|s| col.starts_with(&format!("\"{s}\" ")))
+                                }))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            self.sql(&format!("CREATE TABLE \"{keys}\"({})", fields.join(",")))?;
+            self.sql(&format!(
+                "ALTER TABLE \"{keys}\" ADD SEARCH OPTIMIZATION ON EQUALITY(*)"
+            ))?;
+            self.tables.push(keys);
         }
         Ok(())
     }

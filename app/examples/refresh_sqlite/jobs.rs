@@ -10,7 +10,7 @@ pub(super) fn run(
 ) -> Result<Vec<JobResult>> {
     let d = &plan.definition;
     if let Some(contract) = &d.history {
-        states::prepare(db, d, contract, bound)?;
+        states::prepare(db, plan, contract, bound)?;
     }
     execute_jobs(db, plan, bound, settings)
 }
@@ -42,10 +42,7 @@ pub(super) fn execute_jobs(
             }
             JobRole::Patch { batch } => {
                 let rows = materialize(db, "_tq_stage", sql)?;
-                if let Some(id) = batch.filter(|_| d.history.is_some()) {
-                    states::check_patch(db, d, id)?;
-                }
-                stage(db, d, old, *batch)?;
+                stage(db, plan, old, *batch)?;
                 rows
             }
         };
@@ -168,16 +165,28 @@ pub(super) fn check_row(
                     _ => None,
                 }
             };
-            let version = field(if reason == "repeated history pair" {
-                "version"
-            } else {
-                &h.version
-            })
-            .and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
+            if row.as_ref().column_index("pair_conflict").is_ok() {
+                let violation = publish::PairConflict {
+                    pair_conflict: row.get("pair_conflict")?,
+                    source: row.get("source")?,
+                    new_id: field("id").unwrap_or_default(),
+                    new_revision: field("revision").unwrap_or_default(),
+                    old_batch: row.get("old_batch")?,
+                    old_version: row.get("old_version")?,
+                    new_batch: row.get("new_batch")?,
+                    new_version: row.get("new_version")?,
+                }
+                .violation();
+                return Err(FailedCheck {
+                    diagnostic: format!("{diagnostic} (repeated history pair)"),
+                    violation,
+                }
+                .into());
+            }
+            let version =
+                field(&h.version).and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
             let violation = publish::Violation {
-                error: if reason == "repeated history pair" {
-                    diagnostic.clone()
-                } else if reason.is_empty() {
+                error: if reason.is_empty() {
                     "integrity check failed".into()
                 } else {
                     reason.chars().take(256).collect()
@@ -217,7 +226,8 @@ fn logical(d: &Definition) -> String {
     terms.join(" OR ")
 }
 
-fn stage(db: &Connection, d: &Definition, old: &Definition, batch: Option<u64>) -> Result<()> {
+fn stage(db: &Connection, plan: &RefreshPlan, old: &Definition, batch: Option<u64>) -> Result<()> {
+    let d = &plan.definition;
     let mut columns = vec!["was_present".to_owned(), "is_present".to_owned()];
     let mut select = vec!["s.was_present".to_owned(), "s.is_present".to_owned()];
     let mut mismatch = vec![
@@ -265,33 +275,34 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, batch: Option<u64>) 
         }
     }
     mismatch.push(format!("s.is_present AND NOT ({})", written.join(" OR ")));
-    let join = keys(
-        d,
-        |k| {
-            let (before, after, _, _) = names(k);
-            format!(
-                "o.{} IS (CASE WHEN s.was_present THEN s.{before} ELSE s.{after} END)",
-                quote(k)
-            )
-        },
-        " AND ",
-    );
-    // Verify that each batch starts exactly where the preceding one ended.
-    let baseline = quote(&Stage::Old.name());
-    let bad: bool = db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM temp._tq_stage s
+    if batch.is_none() {
+        let join = keys(
+            d,
+            |k| {
+                let (before, after, _, _) = names(k);
+                format!(
+                    "o.{} IS (CASE WHEN s.was_present THEN s.{before} ELSE s.{after} END)",
+                    quote(k)
+                )
+            },
+            " AND ",
+        );
+        // A derived comparison must agree with the previously stored cut.
+        let baseline = quote(&Stage::Old.name());
+        let bad: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM temp._tq_stage s
          LEFT JOIN (SELECT *,1 AS _tq_present FROM temp.{baseline}) o ON {join}
          WHERE {})",
-            mismatch.join(" OR ")
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    if bad {
-        return Err("refresh: patch does not match previous state or presence mask".into());
+                mismatch.join(" OR ")
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        if bad {
+            return Err("refresh: patch does not match previous state or presence mask".into());
+        }
     }
-
     db.execute(
         &format!(
             "INSERT INTO temp._tq_delta ({}) SELECT {} FROM temp._tq_stage s",
@@ -312,6 +323,7 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, batch: Option<u64>) 
             ),
             [timestamp],
         )?;
+        states::extend_image(db, plan, id)?;
         let changed = quote(&Stage::Changed(&d.address).name());
         db.execute_batch(&format!("DROP VIEW IF EXISTS temp.{changed}; CREATE TEMP VIEW {changed} AS SELECT {fields} FROM temp.{};",quote(&Stage::Delivery(id).name())))?;
     }

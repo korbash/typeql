@@ -3,6 +3,37 @@
 use super::*;
 use std::collections::BTreeMap;
 
+/// Use the batch-local winner once per key. A losing live revision never
+/// overwrites a newer tombstone. A key-only image needs no revision ordering.
+pub(super) fn image_projection(current: &[Slot], source: &str) -> (Vec<String>, String) {
+    let mut fields = vec![quote("id")];
+    if current.is_empty() {
+        return (
+            fields,
+            format!(r#"SELECT "id" FROM {source} GROUP BY "id""#),
+        );
+    }
+    fields.push(quote("revision"));
+    fields.extend(current.iter().map(|slot| quote(&slot.name)));
+    let projection = fields.join(", ");
+    let select = format!(
+        r#"SELECT {projection} FROM {source} QUALIFY ROW_NUMBER() OVER(PARTITION BY "id" ORDER BY "revision" DESC)=1"#
+    );
+    (fields, select)
+}
+
+fn extend_image(p: &mut Program, plan: &RefreshPlan) {
+    let d = &plan.definition;
+    let target = table(&d.address.key_image());
+    let source = quote(&Stage::Changed(&d.address).name());
+    let (_, select) = image_projection(plan.current_fields(), &source);
+    let matched = if plan.current_fields().is_empty() {
+        String::new()
+    } else {
+        r#"WHEN MATCHED AND s."revision">t."revision" THEN UPDATE ALL BY NAME"#.into()
+    };
+    p.dml(format!(r#"MERGE INTO {target} t USING ({select}) s ON t."id"=s."id" {matched} WHEN NOT MATCHED THEN INSERT ALL BY NAME"#));
+}
 pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position) -> Result<()> {
     let d = &plan.definition;
     let contract = d.history.as_ref().ok_or("expected a history definition")?;
@@ -16,11 +47,6 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     };
     let target = table(&d.address);
 
-    let before = discovery
-        .previous
-        .as_ref()
-        .map_or(0, |prev| prev.counters.rows_after);
-    let rows = before.to_string();
     if !plan.migration.copies.is_empty() {
         let copies = plan
             .migration
@@ -31,21 +57,32 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
             .join(", ");
         p.dml(format!("UPDATE {target} SET {copies}"));
     }
+    if discovery
+        .previous
+        .as_ref()
+        .is_some_and(|r| r.definition.contract != d.contract)
+    {
+        let image = table(&d.address.key_image());
+        let (fields, select) = image_projection(plan.current_fields(), &target);
+        let fields = fields.join(", ");
+        p.dml(format!("DELETE FROM {image}"));
+        p.dml(format!("INSERT INTO {image} ({fields}) {select}"));
+    }
     let columns = d
         .slots
         .iter()
         .map(|s| quote(&s.name))
         .collect::<Vec<_>>()
         .join(", ");
-    // A view sees this transaction's writes. Thus a check after a patch
-    // sees the new history, including late arrivals and deleted states.
     p.ddl(format!(
-        "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {target}",
-        quote(&Stage::Old.name())
-    ));
-    p.ddl(format!(
-        "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {target}",
-        quote(&Stage::Before(&d.address).name())
+        "CREATE TEMPORARY VIEW {} AS SELECT {} FROM {target}",
+        quote(&Stage::Pairs.name()),
+        contract
+            .pair_fields()
+            .iter()
+            .map(|k| quote(k))
+            .collect::<Vec<_>>()
+            .join(",")
     ));
     let registry = discovery
         .history
@@ -71,30 +108,12 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
                 append(p, d, publication, id, &job.sql, &columns)?;
+                extend_image(p, plan);
             }
             _ => return Err("unexpected job in a history plan".into()),
         }
     }
 
-    if plan.action == Action::Verify {
-        p.counts("0".into(), "0".into(), "0".into(), "0".into(), rows);
-        return Ok(());
-    }
-    let inserted = input
-        .batches
-        .iter()
-        .try_fold(0u64, |sum, b| sum.checked_add(b.rows))
-        .ok_or("batch row overflow")?;
-    let after = before
-        .checked_add(inserted)
-        .ok_or("history size overflow")?;
-    p.counts(
-        inserted.to_string(),
-        "0".into(),
-        "0".into(),
-        inserted.to_string(),
-        after.to_string(),
-    );
     Ok(())
 }
 
@@ -160,9 +179,9 @@ fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &st
         "(SELECT COUNT(*) = 0 FROM {manifest} WHERE GENERATION = {generation} AND BATCH_ID = {id})"
     ));
     p.dml(format!(
-        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING) \
-        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}",
-        batch.breaking
+        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, \"ROWS\", CONTENT_HASH) \
+        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, {}, {}",
+        batch.breaking,batch.parts.iter().map(|p|p.rows).sum::<u64>(),lit(&batch.content_hash())
     ));
 }
 
@@ -172,58 +191,19 @@ fn projection(
     schema: &HistorySchema,
     generation: &str,
 ) -> Result<String> {
-    let branch = h
-        .branches
-        .get(&schema.version)
-        .ok_or("unknown history branch")?;
-    let role = |name: &str| {
-        slots
-            .iter()
-            .find(|s| s.name == name)
-            .map(|s| &s.formula)
-            .ok_or("missing structural history column")
+    let version = if schema.version == 0 {
+        "NULL".into()
+    } else {
+        schema.version.to_string()
     };
-    let version = role(&h.version)?;
-    let batch = role(&h.batch_id)?;
-    let revision = role(&h.revision)?;
-    let series = role(&h.generation)?;
-    let mut fields = Vec::with_capacity(slots.len());
-    for slot in slots {
-        // Copies of a structural role share its formula. Payload copies
-        // have separate physical mappings and must reach Check unmasked.
-        let value = if &slot.formula == version {
-            if schema.version == 0 {
-                "NULL".into()
-            } else {
-                schema.version.to_string()
-            }
-        } else if &slot.formula == batch {
-            quote("_batch_id")
-        } else if &slot.formula == revision {
-            quote(&h.revision)
-        } else if &slot.formula == series {
-            lit(generation)
-        } else if let Some(raw) = schema.columns.get(&slot.name) {
-            quote(raw)
-        } else if let Some(key) = h.key.iter().find(|k| {
-            slots
-                .iter()
-                .any(|s| s.name == **k && s.formula == slot.formula)
-        }) {
-            quote(
-                schema
-                    .columns
-                    .get(key)
-                    .ok_or("missing history key mapping")?,
-            )
-        } else if branch.contains_key(&slot.name) {
-            return Err(format!("missing history payload mapping for {}", slot.name).into());
-        } else {
-            "NULL".into()
-        };
-        fields.push(value);
-    }
-    Ok(fields.join(", "))
+    Ok(h.project(
+        slots,
+        schema,
+        &lit(generation),
+        &quote("_batch_id"),
+        &version,
+        quote,
+    )?)
 }
 
 fn append(
@@ -287,34 +267,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_write_instant_for_all_batches_in_a_publication() {
-        let (plan, receipt) = inputs::tests::publication();
-        let mut p = Program::default();
-        for id in [1, 2] {
-            append(
-                &mut p,
-                &plan.definition,
-                &receipt.publication,
-                id,
-                "SELECT 1",
-                "ID",
-            )
-            .unwrap();
-        }
-        p.counts("2".into(), "0".into(), "0".into(), "2".into(), "2".into());
-        let sql = p.render(8, &plan.plan_id, 2, None).unwrap();
-        let stamp = "tq_written_at := CURRENT_TIMESTAMP();";
-        assert_eq!(sql.matches(stamp).count(), 1);
-        assert!(sql.find(stamp).unwrap() > sql.find("WHERE REV=8").unwrap());
-        let writes = sql.split_once(stamp).unwrap().1;
-        assert_eq!(
-            writes
-                .matches("UPDATED_AT) SELECT ID, :tq_written_at")
-                .count(),
-            2
-        );
+    fn managed_lookups_exclude_archive_payload() {
+        let (_, contract, _) = fixture();
+        assert_eq!(contract.pair_fields(), ["id", "revision", "V", "B"]);
     }
-
     fn fixture() -> (Vec<Slot>, HistoryContract, HistorySchema) {
         let slots = [
             ("id", "key"),
@@ -382,10 +338,24 @@ mod tests {
         let (slots, h, mut schema) = fixture();
         schema.version = 0;
         schema.columns.retain(|name, _| name == "id");
-        assert_eq!(
-            projection(&slots, &h, &schema, "G").unwrap(),
-            r#""id", "id", "revision", NULL, NULL, 'G', "_batch_id", NULL, NULL"#
-        );
+        let sql = projection(&slots, &h, &schema, "G").unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let observed = db
+            .query_row(
+                &format!("SELECT {sql} FROM (SELECT 4 id,8 revision,3 _batch_id)"),
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, Option<i64>>(8)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(observed, (4, 8, None, 3, None));
         schema.columns.clear();
         assert!(projection(&slots, &h, &schema, "G").is_err());
     }

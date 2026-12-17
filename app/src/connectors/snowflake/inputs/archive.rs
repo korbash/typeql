@@ -56,12 +56,12 @@ impl Run {
         })
     }
 
-    pub fn bound(&self) -> &Discovery {
+    pub fn bound(&self) -> Result<&Discovery> {
         self.plan
             .request
             .discovery
             .as_ref()
-            .expect("accepted run is bound")
+            .ok_or_else(|| "refresh: unbound accepted run".into())
     }
 
     pub fn proof(&self) -> AppliedInput {
@@ -214,7 +214,7 @@ impl Archive {
             let receipt = &run.receipt;
             if receipt.definition.address != *address
                 || target.is_some_and(|t| t != receipt.definition.target)
-                || run.bound().previous.as_ref() != previous.as_ref().map(|r| &r.receipt)
+                || run.bound()?.previous.as_ref() != previous.as_ref().map(|r| &r.receipt)
                 || previous.as_ref().is_some_and(|r| r.rev >= run.rev)
                 || !ids.insert(run.plan.plan_id.clone())
                 || (run.plan.action != Action::Verify
@@ -240,8 +240,8 @@ impl Archive {
     /// The driving plan already lists the exact (possibly lagging) managed
     /// ancestors. Re-read each writing run, never substitute its current head.
     pub fn proofs(&self, db: &Db, evidence: &mut BTreeMap<Position, AppliedInput>) -> Result<()> {
-        let root = self.writes.last().expect("verified archive");
-        for expected in root.bound().intervals.iter().flat_map(|i| &i.publications) {
+        let root = self.writes.last().ok_or("refresh: empty archive")?;
+        for expected in root.bound()?.intervals.iter().flat_map(|i| &i.publications) {
             let p = &expected.publication;
             if !evidence.contains_key(p) {
                 evidence.insert(p.clone(), exact(db, p)?.proof());
@@ -268,7 +268,7 @@ impl Archive {
             }
             // Empty physical parts leave no rows for an independent scan.
             let mut observed = run
-                .bound()
+                .bound()?
                 .history
                 .clone()
                 .ok_or("missing history evidence")?;

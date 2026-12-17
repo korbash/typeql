@@ -46,7 +46,7 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
     Err("refresh: expected a single Snowflake aggregate".into())
 }
 
-fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
+fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
     let mut tables = vec![
         (d.address.clone(), derived::layout(d)?),
         (
@@ -60,6 +60,8 @@ fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
             ("BATCH_ID", "NUMBER(38,0)"),
             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
             ("BREAKING", "BOOLEAN"),
+            ("ROWS", "NUMBER(38,0)"),
+            ("CONTENT_HASH", "VARCHAR"),
         ]
         .into_iter()
         .map(|(name, ty)| {
@@ -73,6 +75,13 @@ fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
         })
         .collect();
         tables.push((companion(&d.address, "__typeql_batches"), columns));
+        let mut keys = derived::layout(d)?;
+        keys.retain(|name, _| {
+            name == "id"
+                || !current.is_empty()
+                    && (name == "revision" || current.iter().any(|slot| slot.name == *name))
+        });
+        tables.push((d.address.key_image(), keys));
     }
     Ok(tables)
 }
@@ -91,14 +100,17 @@ pub(in super::super) fn state_hash(d: &Definition, position: &Position) -> Resul
 // This consumer provisions a closed layout before first publication or
 // migration. New fields must start empty. Hash the previous columns alone
 // until the backfill and the new commitment are published together.
-pub(super) fn verify(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<()> {
-    verify_layout(db, d, saved.map(|a| &a.head.receipt.definition))?;
-    verify_contents(db, d, saved)
+pub(super) fn verify(db: &Db, plan: &RefreshPlan, saved: Option<&Archive>) -> Result<()> {
+    verify_layout(db, plan, saved.map(|a| &a.head.receipt.definition))?;
+    verify_contents(db, &plan.definition, saved)
 }
 
-pub(super) fn verify_layout(db: &Db, d: &Definition, saved: Option<&Definition>) -> Result<()> {
-    let old = saved.map(layouts).transpose()?;
-    for (a, expected) in layouts(d)? {
+pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definition>) -> Result<()> {
+    let d = &plan.definition;
+    let old = saved
+        .map(|s| layouts(s, plan.current_fields()))
+        .transpose()?;
+    for (a, expected) in layouts(d, plan.current_fields())? {
         if registry::schema(db, &a)? != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
         }
@@ -109,6 +121,9 @@ pub(super) fn verify_layout(db: &Db, d: &Definition, saved: Option<&Definition>)
                 .find(|(p, _)| p == &a)
                 .ok_or("refresh: missing previous physical layout")?
                 .1;
+            if a == d.address.key_image() && saved.is_some_and(|s| s.contract != d.contract) {
+                continue;
+            }
             if !prior
                 .iter()
                 .all(|(name, ty)| expected.get(name) == Some(ty))
@@ -146,18 +161,44 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
         }
     }
     if d.history.is_some() {
+        if head.receipt.definition.contract == d.contract {
+            let image = table(&d.address.key_image());
+            let (fields, expected) =
+                ingest::image_projection(head.plan.current_fields(), &table(&d.address));
+            if scalar(
+                db,
+                &format!(
+                    r#"WITH expected AS ({expected}) SELECT COUNT(*) FROM expected e FULL JOIN {image} i ON e."id"=i."id" WHERE {}"#,
+                    fields
+                        .iter()
+                        .map(|n| format!("e.{n} IS DISTINCT FROM i.{n}"))
+                        .collect::<Vec<_>>()
+                        .join(" OR ")
+                ),
+            )? != "0"
+            {
+                return Err("refresh: changed Snowflake key image".into());
+            }
+        }
         let catalog = table(&companion(&d.address, "__typeql_batches"));
         let mut count = 0u64;
         for run in &archive.writes {
             let input = run
-                .bound()
+                .bound()?
                 .intervals
                 .first()
                 .ok_or("missing history input")?;
             for batch in &input.batches {
                 let at = u128::from(batch.published_at) * 1_000_000_000
                     + u128::from(batch.published_at_nanos);
-                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",lit(&input.to.generation),batch.batch_id,batch.breaking);
+                let hash = run
+                    .bound()?
+                    .history
+                    .as_ref()
+                    .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
+                    .ok_or("missing recorded delivery")?
+                    .content_hash();
+                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND CONTENT_HASH={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&hash),lit(&input.to.generation),batch.batch_id,batch.breaking);
                 if scalar(db, &sql)? != "1" {
                     return Err("refresh: changed Snowflake batch reference".into());
                 }

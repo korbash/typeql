@@ -2,15 +2,13 @@
 //! transaction. Full ingestion and migrations check the staged archive.
 //! A protected delivery starts from a verified prefix and checks its delta.
 use super::data_tests::crosschecks;
-use super::planner::refresh_reads::SourceDemand;
 use super::relation::{self, Call, Clause, Dialect, From, Query, RelationRef, Select};
 use super::{PhysicalType as P, Result, Sql};
 use crate::data_tests::TestRelation;
 use crate::formula::Operator;
-use crate::refresh::Fill;
 use crate::semantic_plan::{values::Value, Type};
-use crate::storage::bindings::{BindingKind, Contract, Representation};
-use crate::storage::{CellId, Store};
+use crate::storage::bindings::Representation;
+use crate::storage::Store;
 use crate::CoreError;
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
@@ -18,12 +16,8 @@ use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
 mod history;
 
 pub(crate) enum HistoryScope<'a> {
-    Archive,
-    Delivery {
-        batch: u64,
-        lookups: &'a mut BTreeSet<(Address, Vec<String>)>,
-        probes: &'a mut BTreeSet<crate::refresh::HistoryProbe>,
-    },
+    Archive(&'a mut BTreeSet<String>),
+    Delivery(&'a std::collections::BTreeMap<u64, std::collections::BTreeMap<String, bool>>),
 }
 
 fn address(rep: &Representation) -> Result<Address> {
@@ -79,31 +73,16 @@ pub(crate) fn single_row(rule: SingleRow, dialect: &str) -> Result<Job> {
     })
 }
 
-struct Table<'a> {
-    rows: TestRelation<'a>,
-    address: Address,
-}
 pub(crate) fn source_integrity(
     store: &Store,
+    binding: &str,
     source: &Representation,
-    dialect_name: &str,
+    dialect: &str,
     scope: HistoryScope<'_>,
-) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
-    let sql = Dialect::try_from(dialect_name)?;
-    let published = store.published_bindings(BindingKind::Table)?;
-    let mut tables = Vec::new();
-    for (binding, record) in &published {
-        let Contract::Representation(rep) = &record.contract else {
-            continue;
-        };
-        if matches!(rep.fill, Fill::Changes(_)) {
-            tables.push(Table {
-                rows: TestRelation::new(store, binding, rep)?,
-                address: address(rep)?,
-            });
-        }
-    }
+) -> Result<Vec<Job>> {
+    let sql = Dialect::try_from(dialect)?;
+    let table = TestRelation::new(store, binding, source)?;
     relation::with_interning(|| {
-        Type::with_proof_memo(|| history::checks(store, &tables, &address(source)?, sql, scope))
+        Type::with_proof_memo(|| history::checks(store, &table, address(source)?, sql, scope))
     })
 }

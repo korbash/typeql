@@ -10,7 +10,7 @@ use crate::{
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
     Action, Address, Definition, Discovery, Job, ReadEquation, ReadStrategy, RefreshPlan,
-    RefreshRequest, Slot, HISTORY_VERSION, VERSION,
+    RefreshRequest, HISTORY_VERSION, VERSION,
 };
 
 mod availability;
@@ -84,13 +84,10 @@ struct Inputs {
     numeric_choices: BTreeSet<String>,
     /// Direct inputs of the chosen implementation, never all alternatives.
     reads: Vec<Address>,
-    /// Integrity checks pin their own tables without advancing positions on
-    /// those tables. In particular inbound and outbound FKs can coexist.
-    checks: Vec<(Address, Vec<Slot>)>,
     catalogs: BTreeSet<String>,
-    check_definitions: Vec<Definition>,
     equations: Vec<ReadEquation>,
     integrity: Vec<Job>,
+    current: BTreeSet<String>,
 }
 
 impl Planner<'_> {
@@ -228,46 +225,44 @@ impl Planner<'_> {
             self.validate_windows(&inputs.reads)?;
             return Ok(inputs);
         };
-        let (reads, mut integrity, catalogs) = self.tables.source_integrity(
+        let mut current = BTreeSet::new();
+        let mut integrity = refresh_integrity::source_integrity(
             self.store,
-            self.table,
+            &self.table.binding,
+            &self.table.representation,
             &plan.request.dialect,
-            refresh_integrity::HistoryScope::Archive,
+            refresh_integrity::HistoryScope::Archive(&mut current),
         )?;
         if let Some(rule) = plan.definition.single_row {
             integrity.push(refresh_integrity::single_row(rule, &plan.request.dialect)?);
         }
-        let mut checks = vec![];
-        let mut check_definitions = vec![];
-        for read in reads.into_iter().collect::<BTreeSet<_>>() {
-            let table = self.tables.writer(&address(&read))?;
-            if matches!(table.representation.fill, Fill::Unmanaged) {
-                checks.push((read, table.check_slots(self.store)?));
-            } else {
-                let definition =
-                    self.tables
-                        .source_definition(self.store, table, &plan.request.dialect)?;
-                checks.push((read, definition.slots.clone()));
-                check_definitions.push(definition);
-            }
-        }
         Ok(Inputs {
             reads: vec![input.clone()],
-            checks,
-            catalogs,
-            check_definitions,
             integrity,
+            current,
             ..Default::default()
         })
     }
 
     fn explain(&self, plan: &mut RefreshPlan, inputs: &Inputs) -> Result<()> {
-        plan.check_reads.clone_from(&inputs.checks);
-        plan.check_definitions.clone_from(&inputs.check_definitions);
         plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
-        plan.reads
-            .extend(inputs.checks.iter().map(|(a, _)| a.clone()));
+        // The image is maintained by this writer. Its projected slots are
+        // part of the plan, never a separate source position.
+        if !inputs.current.is_empty() {
+            let fields: Vec<_> = plan
+                .definition
+                .slots
+                .iter()
+                .filter(|s| inputs.current.contains(&s.name))
+                .cloned()
+                .collect();
+            if fields.len() != inputs.current.len() {
+                return Err("missing current lookup slot".into());
+            }
+            plan.check_reads
+                .push((plan.definition.address.key_image(), fields));
+        }
         let breaking = plan
             .request
             .discovery

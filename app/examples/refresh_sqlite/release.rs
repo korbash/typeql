@@ -8,7 +8,12 @@ impl Settings {
         if request.dialect != "sqlite" {
             return Err("refresh: release profile does not match the SQLite executor".into());
         }
-        let database = &request.targets.values().next().unwrap().database;
+        let database = &request
+            .targets
+            .values()
+            .next()
+            .ok_or("refresh: missing managed release target")?
+            .database;
         if self.scope != request.scope
             || request.targets.values().any(|a| a.database != *database)
             || matches!(database.to_ascii_lowercase().as_str(), "temp" | "main")
@@ -63,6 +68,7 @@ impl Settings {
             contents.push(discovery::table_fingerprint(&tx, address)?);
             if receipt.definition.history.is_some() {
                 contents.push(discovery::table_fingerprint(&tx, &address.batches())?);
+                contents.push(discovery::table_fingerprint(&tx, &address.key_image())?);
             }
             pins::collect_applied_inputs(&tx, &receipt, &mut publications)?;
             heads.push(receipt);
@@ -225,12 +231,19 @@ impl Settings {
                 if prefix.registry.batches.last().map(|b| b.batch_id) != Some(source.version) {
                     return Err("registry: missing history prefix".into());
                 }
-                let catalogue=table(&address.batches());
-                for (b,summary) in prefix.registry.batches.iter().zip(prefix.registry.summaries(&source.address)?) {
+                let catalogue = table(&address.batches());
+                for (b, summary) in prefix
+                    .registry
+                    .batches
+                    .iter()
+                    .zip(prefix.registry.summaries(&source.address)?)
+                {
                     let matches:bool=tx.query_row(
                         &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
                         params![source.generation,b.batch_id,states::instant(&summary)?,b.breaking,summary.rows,b.content_hash()],|r|r.get(0))?;
-                    if !matches {return Err("registry: changed accepted batch".into());}
+                    if !matches {
+                        return Err("registry: changed accepted batch".into());
+                    }
                 }
                 let value = typeql_core::statistics::HistoryInput {
                     profile: SchemaProfile::Sqlite,

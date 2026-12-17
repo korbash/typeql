@@ -496,3 +496,78 @@ impl RefreshPlan {
         )
     }
 }
+
+impl HistoryContract {
+    /// A collision witness never includes the payload.
+    pub fn pair_fields(&self) -> Vec<String> {
+        let mut fields = self.key.clone();
+        fields.extend([
+            self.revision.clone(),
+            self.version.clone(),
+            self.batch_id.clone(),
+        ]);
+        fields
+    }
+
+    /// Structural copies read the same role. Distinct payload copies are
+    /// checked independently, including on superseded observations.
+    pub fn project(
+        &self,
+        slots: &[Slot],
+        schema: &HistorySchema,
+        generation: &str,
+        batch: &str,
+        version: &str,
+        read: impl Fn(&str) -> String,
+    ) -> Result<String, String> {
+        let branch = self
+            .branches
+            .get(&schema.version)
+            .ok_or("unknown history branch")?;
+        let mut roles = BTreeMap::new();
+        for name in self.key.iter().chain([
+            &self.version,
+            &self.batch_id,
+            &self.revision,
+            &self.generation,
+        ]) {
+            let slot = slots
+                .iter()
+                .find(|s| s.name == *name)
+                .ok_or("missing history role")?;
+            roles.insert(&slot.formula, name);
+        }
+        let mut fields = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let name = roles.get(&slot.formula).copied().unwrap_or(&slot.name);
+            fields.push(if name == &self.generation {
+                generation.to_owned()
+            } else if name == &self.batch_id {
+                batch.to_owned()
+            } else if name == &self.version {
+                version.to_owned()
+            } else if name == &self.revision {
+                read(name)
+            } else if let Some(raw) = schema.columns.get(name) {
+                read(raw)
+            } else if branch.contains_key(name) || self.key.contains(name) {
+                return Err(format!("missing history mapping for {name}"));
+            } else {
+                "NULL".into()
+            });
+        }
+        Ok(fields.join(", "))
+    }
+}
+
+impl RefreshPlan {
+    /// A key-only image stores just ID. For inverse checks also store
+    /// the maximum revision, its branch tag and the projected values.
+    pub fn current_fields(&self) -> &[Slot] {
+        let image = self.definition.address.key_image();
+        self.check_reads
+            .iter()
+            .find(|(a, _)| *a == image)
+            .map_or(&[], |(_, slots)| slots)
+    }
+}

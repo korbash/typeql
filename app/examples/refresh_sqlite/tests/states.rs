@@ -284,7 +284,7 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
     assert_eq!(raw_input.batches[1].rows, 4);
     assert!(raw_input.breaking);
     let d = &plan.definition;
-    super::super::states::prepare(&db, d, d.history.as_ref().unwrap(), &cut)?;
+    super::super::states::prepare(&db, &plan, d.history.as_ref().unwrap(), &cut)?;
     let delivery = quote(&Stage::Delivery(2).name());
     let rows = db.query_row(
         &format!(

@@ -43,7 +43,10 @@ pub(super) fn exists(db: &Connection, database: &str, name: &str) -> Result<bool
 // of a managed history, including retired histories with retained heads.
 pub(super) fn is_batch_table(db: &Connection, address: &Address) -> Result<bool> {
     let name = address.table.to_ascii_lowercase();
-    let Some(owner) = name.strip_suffix(BATCHES_SUFFIX) else {
+    let Some(owner) = name
+        .strip_suffix(BATCHES_SUFFIX)
+        .or_else(|| name.strip_suffix("__typeql_keys"))
+    else {
         return Ok(false);
     };
     if !exists(db, &address.database, "_tq_heads")? {
@@ -215,7 +218,10 @@ pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Re
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
     let a = &d.address;
     let schema = quote(&a.database);
-    if d.history.is_some() && exists(db, &a.database, &a.batches().table)? {
+    if d.history.is_some()
+        && (exists(db, &a.database, &a.batches().table)?
+            || exists(db, &a.database, &a.key_image().table)?)
+    {
         return Ok(false);
     }
     Ok(!exists(db, &a.database, &format!("{}_CHANGES", a.table))?
@@ -257,7 +263,7 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
                 .request
                 .discovery
                 .as_ref()
-                .unwrap()
+                .ok_or("missing bound discovery")?
                 .previous
                 .as_ref()
                 .is_some_and(|p| plan.migration.transitions || p.definition.contract != d.contract);
@@ -272,7 +278,13 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
                 invalidated
             ],
         )?;
-        for i in &plan.request.discovery.as_ref().unwrap().intervals {
+        for i in &plan
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("missing bound discovery")?
+            .intervals
+        {
             for b in &i.batches {
                 db.execute(
                     &format!("INSERT INTO {schema}._tq_batches(target,generation,batch_id,batch) VALUES(?,?,?,?)"),
@@ -287,7 +299,13 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
         }
     }
 
-    let n = if let Some(previous) = &plan.request.discovery.as_ref().unwrap().previous {
+    let n = if let Some(previous) = &plan
+        .request
+        .discovery
+        .as_ref()
+        .ok_or("missing bound discovery")?
+        .previous
+    {
         db.execute(&format!("UPDATE {schema}._tq_heads SET plan_id=? WHERE target=? AND address=? AND plan_id=?"),
             params![r.plan_id,d.target,d.address.table,previous.plan_id])?
     } else {
@@ -519,17 +537,18 @@ CREATE INDEX {schema}._tq_history_{id} ON {log_name} (version,{lookup});"
         quote,
     );
     if let Some(h) = &d.history {
-        let before = quote(&Stage::Before(&d.address).name());
+        let cols = h.pair_fields();
+        let fields = cols
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let pairs = quote(&Stage::Pairs.name());
         db.execute_batch(&format!(
-            "CREATE TEMP VIEW {before} AS SELECT {fields} FROM {current}"
+            "CREATE TEMP VIEW {pairs} AS SELECT {fields} FROM {current}"
         ))?;
         let name = quote(&d.address.table);
-        let mut indexes = vec![vec![h.generation.clone(), h.batch_id.clone()]];
-        for slot in &d.slots {
-            if !d.key.contains(&slot.name) {
-                indexes.push(vec![slot.name.clone(), "id".into(), "revision".into()]);
-            }
-        }
+        let indexes = [cols, vec![h.generation.clone(), h.batch_id.clone()]];
         for columns in indexes {
             let id = fingerprint(&(&d.address, &columns));
             let columns = columns
@@ -562,25 +581,6 @@ CREATE INDEX {schema}._tq_history_{id} ON {log_name} (version,{lookup});"
     Ok(())
 }
 
-// An unproduced referencing table has no facts to check. Expose that empty
-// relation inside the transaction only. Never publish it as a new source.
-pub(super) fn empty_checks(db: &Connection, plan: &RefreshPlan) -> Result<Vec<String>> {
-    let mut temporary = Vec::new();
-    for (address, slots) in &plan.check_reads {
-        if !exists(db, &address.database, &address.table)? {
-            let name = table(address);
-            let columns = slots
-                .iter()
-                .map(|s| column(s, "", false))
-                .collect::<Result<Vec<_>>>()?
-                .join(", ");
-            db.execute(&format!("CREATE TABLE {name} ({columns}) STRICT"), [])?;
-            temporary.push(name);
-        }
-    }
-    Ok(temporary)
-}
-
 /// One first-before row for each key in the half-open history interval.
 pub(super) fn first_changes(d: &Definition, from: u64, to: u64) -> String {
     let log = journal(d);
@@ -610,7 +610,7 @@ pub(super) fn first_changes(d: &Definition, from: u64, to: u64) -> String {
 // never serves as evidence of presence.
 pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let Some(from) = &i.from else { return Ok(()) };
-    let d = i.definition.as_ref().unwrap();
+    let d = i.definition.as_ref().ok_or("missing managed input")?;
     let suffix = d.address.stage_suffix();
     let changed = quote(&Stage::Changed(&d.address).name());
     let before = quote(&Stage::Before(&d.address).name());

@@ -116,7 +116,9 @@ fn inspect_columns(db: &Connection, address: &Address, history: bool) -> Result<
     // A rowid alias is non-null even if table_xinfo reports notnull=0.
     // INTEGER PRIMARY KEY DESC and composite keys have a separate index.
     if let [key] = primary.as_slice() {
-        let col = layout.get_mut(key).expect("primary column inspected");
+        let col = layout
+            .get_mut(key)
+            .ok_or("registry: missing primary column")?;
         if !history && col.nullable && col.ty.eq_ignore_ascii_case("INTEGER") {
             col.nullable = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1,?2) WHERE origin='pk')",
@@ -213,7 +215,6 @@ pub(super) fn selected_versions(
     db: &Connection,
     registry: &Address,
     source: &str,
-    _through: u64,
 ) -> Result<BTreeSet<u64>> {
     let mut stmt = db.prepare(&format!(
         "SELECT schema_version FROM {}.SCHEMAS WHERE source=?",

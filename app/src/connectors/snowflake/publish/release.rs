@@ -150,7 +150,7 @@ fn compatible(old: &ReadManifest, new: &ReadManifest, database: &str) -> bool {
         .bindings
         .iter()
         .flat_map(|b| [&b.address, &b.physical])
-        .flat_map(|a| [key(a), key(&a.batches())])
+        .flat_map(|a| [key(a), key(&a.batches()), key(&a.key_image())])
         .collect();
     old.scope == new.scope
         && new
@@ -165,6 +165,7 @@ fn compatible(old: &ReadManifest, new: &ReadManifest, database: &str) -> bool {
             .all(|b| {
                 !touched.contains(&key(&b.physical))
                     && !touched.contains(&key(&b.physical.batches()))
+                    && !touched.contains(&key(&b.physical.key_image()))
             })
 }
 

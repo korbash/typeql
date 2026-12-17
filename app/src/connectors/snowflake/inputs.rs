@@ -45,9 +45,9 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         if !plan.request.reset {
             archive = Archive::read(db, &d.address, Some(&d.target))?;
         }
-        state::verify(db, d, archive.as_ref())?;
+        state::verify(db, plan, archive.as_ref())?;
     } else {
-        state::verify_layout(db, d, previous.as_ref().map(|r| &r.definition))?;
+        state::verify_layout(db, plan, previous.as_ref().map(|r| &r.definition))?;
     }
     let mut discovery = Discovery {
         version: plan.version,
@@ -66,7 +66,6 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         history: None,
     };
     let mut missing = false;
-    let mut checks = Vec::new();
     for a in &plan.reads {
         if d.input.as_ref() == Some(a) {
             let prior = archive.as_ref().map(|ar| &ar.head.plan);
@@ -76,42 +75,13 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
 
             continue;
         }
-        let expected = plan.check_definitions.iter().find(|f| f.address == *a);
         let lower = discovery
             .previous
             .as_ref()
             .and_then(|r| r.positions.iter().find(|p| &p.address == a));
-        let source = Archive::recent(db, a, expected.map(|f| f.target.as_str()), lower)?;
+        let source = Archive::recent(db, a, None, lower)?;
         if let Some(ar) = &source {
-            state::verify_layout(
-                db,
-                &ar.head.receipt.definition,
-                Some(&ar.head.receipt.definition),
-            )?;
-        }
-        if plan.check_reads.iter().any(|(check, _)| check == a) {
-            let hash = match (expected, source) {
-                (Some(def), Some(ar)) => {
-                    let r = &ar.head.receipt;
-                    if *def != r.definition
-                        && !(d.mode == Mode::Ingest
-                            && def.same_check_layout(&r.definition, r.counters.rows_after))
-                    {
-                        return Err("refresh: stale Snowflake integrity input".into());
-                    }
-                    Some(fingerprint(&(r, &ar.head.hash)))
-                }
-                (Some(def), None) => {
-                    state::verify(db, def, None)?;
-                    None
-                }
-                (None, None) => {
-                    Some(ordinary(db, a)?.ok_or("refresh: unavailable integrity input")?)
-                }
-                (None, Some(_)) => return Err("refresh: ordinary check hides managed input".into()),
-            };
-            checks.push((a, hash));
-            continue;
+            state::verify_layout(db, &ar.head.plan, Some(&ar.head.receipt.definition))?;
         }
         let from = discovery
             .previous
@@ -156,8 +126,7 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
     if !Lineage::new(SchemaProfile::Snowflake).compatible(&d.address, inputs, None) {
         return Err(InputIssue::InconsistentLineage.into());
     }
-    let active = checks.iter().filter(|(_, hash)| hash.is_some()).count();
-    let independent = needs_coordination(active, inputs);
+    let independent = needs_coordination(inputs);
     if independent && !db.coordinated {
         return Err("refresh: independent Snowflake inputs require coordinated delivery".into());
     }
@@ -172,8 +141,6 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         &discovery.previous,
         &discovery.intervals,
         &discovery.history,
-        checks,
-        &plan.check_definitions,
         independent,
     )));
     Ok(discovery)
@@ -191,14 +158,13 @@ fn fresh_generation<'a>(
     Ok(())
 }
 
-fn needs_coordination(checks: usize, inputs: &[Interval]) -> bool {
-    checks + inputs.len() > 1
-        && (checks > 0
-            || !inputs.iter().any(|outer| {
-                inputs
-                    .iter()
-                    .all(|other| other.to == outer.to || outer.ancestors.contains(&other.to))
-            }))
+fn needs_coordination(inputs: &[Interval]) -> bool {
+    inputs.len() > 1
+        && (!inputs.iter().any(|outer| {
+            inputs
+                .iter()
+                .all(|other| other.to == outer.to || outer.ancestors.contains(&other.to))
+        }))
 }
 
 fn ordinary(db: &Db, address: &Address) -> Result<Option<String>> {
@@ -253,7 +219,11 @@ fn managed(db: &Db, archive: &Archive, from: Option<Position>, time: u64) -> Res
     ancestors.extend_from_slice(&r.ancestors);
     ancestors.sort();
     let lag = publication_age(
-        archive.writes.last().expect("verified archive").bound(),
+        archive
+            .writes
+            .last()
+            .ok_or("refresh: empty archive")?
+            .bound()?,
         time,
     );
     Ok(Interval {
@@ -434,7 +404,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
             .ok_or_else(|| format!("refresh: missing Snowflake release head for {name}"))?;
         let r = &archive.head.receipt;
         for run in &archive.writes {
-            if let Some(history) = &run.bound().history {
+            if let Some(history) = &run.bound()?.history {
                 raw.extend(
                     history
                         .formats
@@ -443,7 +413,7 @@ pub(super) fn inspect(db: &Db, request: &ReleaseRequest) -> Result<ReleaseSnapsh
                 );
             }
         }
-        state::verify(db, &r.definition, Some(&archive))?;
+        state::verify(db, &archive.head.plan, Some(&archive))?;
         archive.proofs(db, &mut evidence)?;
         heads.push(r.clone());
         contents.push(archive_fingerprint(&archive));

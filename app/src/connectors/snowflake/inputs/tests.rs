@@ -41,11 +41,10 @@ fn a_generation_cannot_restart_from_any_previously_accepted_address() {
 fn check_only_and_unrelated_reads_require_coordination() {
     let a = input("a", Some(3));
     let mut b = input("b", Some(4));
-    assert!(!needs_coordination(0, std::slice::from_ref(&a)));
-    assert!(needs_coordination(1, std::slice::from_ref(&a)));
-    assert!(needs_coordination(0, &[a.clone(), b.clone()]));
+    assert!(!needs_coordination(std::slice::from_ref(&a)));
+    assert!(needs_coordination(&[a.clone(), b.clone()]));
     b.ancestors.push(a.to.clone());
-    assert!(!needs_coordination(0, &[a, b]));
+    assert!(!needs_coordination(&[a, b]));
 }
 
 pub(in super::super) fn publication() -> (RefreshPlan, RefreshReceipt) {

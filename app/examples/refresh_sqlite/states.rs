@@ -75,12 +75,112 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
+// The key image belongs to the acceptance transaction. Store the winning
+// revision (including a tombstone) only for a dependency on current facts.
+fn image_rows(current: &[Slot], source: &str) -> String {
+    if current.is_empty() {
+        return format!("SELECT id FROM {source} GROUP BY id");
+    }
+    let fields = current
+        .iter()
+        .map(|slot| quote(&slot.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT id,revision,{fields} FROM (SELECT id,revision,{fields},row_number() OVER (PARTITION BY id ORDER BY revision DESC) AS _tq_rank FROM {source}) WHERE _tq_rank=1")
+}
+
+fn prepare_image(
+    db: &Connection,
+    plan: &RefreshPlan,
+    h: &HistoryContract,
+    bound: &Discovery,
+) -> Result<()> {
+    let d = &plan.definition;
+    let current = plan.current_fields();
+    let image = table(&d.address.key_image());
+    if let Some(old) = &bound.previous {
+        if old.definition.contract == d.contract {
+            return Ok(());
+        }
+        db.execute(&format!("DROP TABLE {image}"), [])?;
+    }
+    let ty = |name: &str| {
+        storage::affinity(
+            d.slots
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or("missing history key image slot")?,
+        )
+    };
+    let mut fields = format!("id {} NOT NULL PRIMARY KEY", ty("id")?);
+    if !current.is_empty() {
+        fields.push_str(&format!(", revision {} NOT NULL", ty("revision")?));
+        for slot in current {
+            let column = &slot.name;
+            fields.push_str(&format!(", {} {}", quote(column), ty(column)?));
+        }
+    }
+    db.execute(&format!("CREATE TABLE {image}({fields}) STRICT"), [])?;
+    for column in current
+        .iter()
+        .map(|s| &s.name)
+        .filter(|name| **name != h.version)
+    {
+        let key = d.address.key_image();
+        let name = quote(&format!("_tq_owner_{}", fingerprint(&(&key, column))));
+        db.execute(
+            &format!(
+                "CREATE INDEX {}.{name} ON {} ({})",
+                quote(&key.database),
+                quote(&key.table),
+                quote(column)
+            ),
+            [],
+        )?;
+    }
+    if bound.previous.is_some() {
+        db.execute(
+            &format!(
+                "INSERT INTO {image} {}",
+                image_rows(current, &table(&d.address))
+            ),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn extend_image(db: &Connection, plan: &RefreshPlan, batch: u64) -> Result<()> {
+    let d = &plan.definition;
+    let current = plan.current_fields();
+    let image = table(&d.address.key_image());
+    let source = format!("temp.{}", quote(&Stage::Delivery(batch).name()));
+    let projection = image_rows(current, &source);
+    let conflict = if current.is_empty() {
+        "NOTHING".to_owned()
+    } else {
+        let assignments = current
+            .iter()
+            .map(|field| format!("{0}=excluded.{0}", quote(&field.name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "UPDATE SET revision=excluded.revision,{assignments} WHERE excluded.revision>revision"
+        )
+    };
+    db.execute(
+        &format!("INSERT INTO {image} {projection} ON CONFLICT(id) DO {conflict}"),
+        [],
+    )?;
+    Ok(())
+}
 pub(super) fn prepare(
     db: &Connection,
-    d: &Definition,
+    plan: &RefreshPlan,
     contract: &HistoryContract,
     bound: &Discovery,
 ) -> Result<()> {
+    let d = &plan.definition;
     let registry = bound
         .history
         .as_ref()
@@ -91,6 +191,7 @@ pub(super) fn prepare(
     if input.batches.len() != registry.batches.len() {
         return Err("refresh: missing batch summaries".into());
     }
+    prepare_image(db, plan, contract, bound)?;
     let catalogue = table(&d.address.batches());
     if bound.previous.is_none() {
         db.execute_batch(&format!(
@@ -118,30 +219,6 @@ pub(super) fn prepare(
     stage(db, d, contract, registry, &input.to.generation)
 }
 
-pub(super) fn roles<'a>(
-    d: &'a Definition,
-    contract: &'a HistoryContract,
-) -> Result<BTreeMap<&'a String, &'a String>> {
-    // All copies of a structural role use the same physical input.
-    let mut roles = BTreeMap::new();
-    for role in contract.key.iter().chain([
-        &contract.revision,
-        &contract.version,
-        &contract.generation,
-        &contract.batch_id,
-    ]) {
-        let slot = d
-            .slots
-            .iter()
-            .find(|s| s.name == *role)
-            .ok_or("refresh: missing history role")?;
-        roles.insert(&slot.formula, role);
-    }
-    Ok(roles)
-}
-
-// Interpret old states using exactly the same slot and structural role
-// mapping as a newly staged multipart delivery.
 pub(super) fn projection(
     d: &Definition,
     contract: &HistoryContract,
@@ -151,28 +228,7 @@ pub(super) fn projection(
     version: &str,
     read: impl Fn(&str) -> String,
 ) -> Result<String> {
-    let roles = roles(d, contract)?;
-    Ok(d.slots
-        .iter()
-        .map(|slot| {
-            let name = roles.get(&slot.formula).copied().unwrap_or(&slot.name);
-            if name == &contract.generation {
-                generation.into()
-            } else if name == &contract.batch_id {
-                batch.into()
-            } else if name == &contract.version {
-                version.into()
-            } else if name == &contract.revision {
-                read(name)
-            } else if let Some(column) = schema.columns.get(name) {
-                read(column)
-            } else {
-                // Only fields outside the branch have no mapping.
-                "NULL".into()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", "))
+    Ok(contract.project(&d.slots, schema, generation, batch, version, read)?)
 }
 
 pub(super) fn stage(
@@ -228,35 +284,6 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// Check exact correspondence with the entire delivery, including storage classes.
-pub(super) fn check_patch(db: &Connection, d: &Definition, batch: u64) -> Result<()> {
-    let delivery = quote(&Stage::Delivery(batch).name());
-    let fields = |prefix| {
-        slots(d, |s| {
-            let field = quote(&format!("{prefix}{s}"));
-            format!("{field},typeof({field})")
-        })
-    };
-    let differs: bool = db.query_row(
-        &format!(
-            "WITH expected AS MATERIALIZED (
-            SELECT {} FROM temp.{delivery} r
-         ), actual AS MATERIALIZED (SELECT {} FROM temp._tq_stage)
-         SELECT (SELECT count(*) FROM expected) <> (SELECT count(*) FROM actual)
-             OR EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM actual)
-             OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM expected)",
-            fields(""),
-            fields("new_")
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    if differs {
-        return Err(format!("refresh: incomplete or altered state patch for batch {batch}").into());
-    }
-    Ok(())
-}
-
 /// Full audit belongs to release verification and input transfer. Compare each
 /// recorded delivery with its protected receipt and its append-only journal.
 pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
@@ -304,6 +331,18 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
     })? != count
     {
         return Err(lost.into());
+    }
+    let image = table(&d.address.key_image());
+    let run: String = db.query_row(
+        &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
+        [&receipt.plan_id],
+        |row| row.get(0),
+    )?;
+    let plan: RefreshPlan = serde_json::from_str(&run)?;
+    let expected = image_rows(plan.current_fields(), &state);
+    let bad:bool=db.query_row(&format!("WITH actual AS MATERIALIZED ({expected}) SELECT EXISTS(SELECT * FROM {image} EXCEPT SELECT * FROM actual) OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM {image})"),[],|r|r.get(0))?;
+    if bad {
+        return Err("refresh: key image differs from accepted history".into());
     }
     let mut seen = 0u64;
     for (generation, (before, source)) in generations {

@@ -170,6 +170,7 @@ impl HistoryRegistry {
         let reserved = [
             profile.key(&def.address),
             profile.key(&def.address.batches()),
+            profile.key(&def.address.key_image()),
         ];
         let mut owners = BTreeMap::new();
         for schema in self.formats.values() {

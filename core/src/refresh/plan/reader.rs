@@ -49,10 +49,7 @@ impl Table {
             .map(|x| x.cell(store))
             .collect::<Result<Vec<_>>>()?;
         let history = if matches!(rep.fill, Fill::Changes(_)) {
-            Some((
-                rep.fill.read_contract(),
-                bindings::history::contract(store, rep)?,
-            ))
+            Some((&rep.fill, bindings::history::contract(store, rep)?))
         } else {
             None
         };

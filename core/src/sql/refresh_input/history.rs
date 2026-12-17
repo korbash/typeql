@@ -177,7 +177,7 @@ impl<'s, 'a> History<'s, 'a> {
     fn diagnostic(&self, alias: &str) -> Vec<Sql> {
         let input = &self.schema.contract.input;
         let mut output = vec![
-            Sql::text("repeated history pair").aliased("violation"),
+            Sql::int(1).aliased("pair_conflict"),
             Sql::text(format!("{}.{}", input.database, input.table)).aliased("source"),
         ];
         output.extend(
@@ -198,7 +198,7 @@ impl<'s, 'a> History<'s, 'a> {
     fn collisions(&self) -> Result<Query> {
         let batch = self.field(&self.layout.batch_id)?;
         let version = self.field(&self.layout.version)?;
-        // SQLite materializes named CTEs. Join the indexed history directly.
+        // Both adapters expose only the accepted key and delivery witness.
         let mut fields = self.diagnostic("d");
         fields.extend([
             col("p", batch.name, batch.carrier).aliased("old_batch"),
@@ -213,7 +213,7 @@ impl<'s, 'a> History<'s, 'a> {
         let mut select = read("delivery", "d", fields);
         select.joins.push(JoinClause::Equal {
             target: From::aliased(
-                RelationRef::Table(self.schema.dialect.stage(Stage::Old)),
+                RelationRef::Table(self.schema.dialect.stage(Stage::Pairs)),
                 "p",
             ),
             keys: self

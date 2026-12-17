@@ -226,10 +226,14 @@ impl RefreshPlan {
             self.reads
                 .iter()
                 .all(|a| a.valid() && scans.insert(profile.key(a)) && reads.insert(a))
-                && self
-                    .check_reads
-                    .iter()
-                    .all(|(a, _)| reads.contains(a) && checks.insert(a))
+                && self.check_reads.iter().all(|(a, slots)| {
+                    let image = self.definition.history.as_ref().is_some_and(|h| {
+                        *a == self.definition.address.key_image()
+                            && slots.iter().any(|s| s.name == h.version)
+                            && slots.iter().all(|s| self.definition.slots.contains(s))
+                    });
+                    (image || reads.contains(a)) && checks.insert(a)
+                })
                 && self
                     .definition
                     .input

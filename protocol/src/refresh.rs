@@ -257,8 +257,8 @@ impl Definition {
                     .is_some_and(|identity| old.key_identity(previous) == Some(identity)))
     }
 
-    /// Only for FK checks between sources. These depend on key identity
-    /// (preserved by V2) and current references, not future transition rules.
+    /// Physical layout equivalence for integrity checks. Future schema
+    /// approval policy does not change the stored layout.
     /// A legacy Unit layout needs a verified physical row count.
     pub fn same_check_layout(&self, applied: &Self, rows: u64) -> bool {
         if !self.valid_size(rows) {
@@ -423,8 +423,8 @@ pub struct RefreshPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub potential_aliases: Vec<(Address, Address)>,
     pub reads: Vec<Address>,
-    /// Subset of reads used only by integrity checks. Covered by the pin,
-    /// excluded from value lineage. Slots describe empty managed relations.
+    /// Typed slots read for integrity only. A writer's own key image
+    /// shares its position and is separate from the input scans.
     pub check_reads: Vec<(Address, Vec<Slot>)>,
     /// Expected publications for managed integrity-only reads.
     #[serde(default)]

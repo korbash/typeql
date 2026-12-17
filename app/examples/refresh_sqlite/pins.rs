@@ -64,8 +64,6 @@ pub(super) fn discover_on(
     let mut intervals = Vec::new();
 
     let mut history = None;
-    let mut checks = Vec::new();
-    let mut active_checks = 0_usize;
     let mut aliases = BTreeSet::new();
     let mut missing = false;
     for a in &plan.reads {
@@ -92,25 +90,7 @@ pub(super) fn discover_on(
         }
         let head = storage::owned_head(db, a, &settings.scope)?;
         let exists = storage::exists(db, &a.database, &a.table)?;
-        if plan.check_reads.iter().any(|(check, _)| check == a) {
-            let expected = plan.check_definitions.iter().find(|d| d.address == *a);
-            let hash = match (expected, head.map(|(_, receipt)| receipt), exists) {
-                (Some(def), Some(r), true)
-                    if *def == r.definition
-                        || d.mode == Mode::Ingest
-                            && def.same_check_layout(&r.definition, r.counters.rows_after) =>
-                {
-                    // Pin the actual publication and its rules too. The
-                    // expected definitions enter the outer pin below.
-                    Some(fingerprint(&(r.publication, r.definition)))
-                }
-                (Some(def), None, false) if storage::uninitialized(db, def)? => None, // genuinely uninitialized inbound FK relation
-                (None, None, true) => Some(discovery::table_fingerprint(db, a)?),
-                _ => return Err("refresh: stale, missing or unowned integrity input".into()),
-            };
-            active_checks += usize::from(hash.is_some());
-            checks.push((a, hash));
-        } else if let Some((plan, r)) = head {
+        if let Some((plan, r)) = head {
             intervals.push(managed_from_head(db, plan, r, from, time)?);
         } else if exists {
             // Ordinary tables have no journal. Their entire contents identify
@@ -149,15 +129,14 @@ pub(super) fn discover_on(
     if !Lineage::new(SchemaProfile::Sqlite).compatible(&d.address, &intervals, None) {
         return Err(InputIssue::InconsistentLineage.into());
     }
-    // A single published cut covers its ancestors. Separate cuts, including
-    // mutable check-only dependencies, need the consumer's delivery contract.
+    // A single published cut covers its ancestors. Independent inputs require coordination.
     // Equal timestamps, batch numbers or declared lag cannot attest it.
     let nested = intervals.iter().any(|outer| {
         intervals
             .iter()
             .all(|other| other.to == outer.to || outer.ancestors.contains(&other.to))
     });
-    let independent = active_checks + intervals.len() > 1 && (active_checks > 0 || !nested);
+    let independent = intervals.len() > 1 && !nested;
     if independent && !settings.coordinated {
         return Err(
             "refresh: independent inputs require TYPEQL_REFRESH_DELIVERY=coordinated".into(),
@@ -168,8 +147,6 @@ pub(super) fn discover_on(
         d,
         &previous,
         &intervals,
-        checks,
-        &plan.check_definitions,
         independent && settings.coordinated,
     ));
     // Both discovery and execution check the actual old and new definitions.
