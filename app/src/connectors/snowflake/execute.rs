@@ -226,7 +226,7 @@ pub(super) fn history_transaction(
     let mut total = 0u64;
     for job in &plan.jobs {
         match job.role {
-            JobRole::Check => values.push(0),
+            JobRole::Check | JobRole::PairCandidates | JobRole::PairCheck(_) => values.push(0),
             JobRole::Patch { batch: Some(id) } => {
                 let b = bound.intervals[0]
                     .batches

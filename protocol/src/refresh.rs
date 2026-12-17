@@ -256,30 +256,6 @@ impl Definition {
                     .key_identity(slot)
                     .is_some_and(|identity| old.key_identity(previous) == Some(identity)))
     }
-
-    /// Physical layout equivalence for integrity checks. Future schema
-    /// approval policy does not change the stored layout.
-    /// A legacy Unit layout needs a verified physical row count.
-    pub fn same_check_layout(&self, applied: &Self, rows: u64) -> bool {
-        if !self.valid_size(rows) {
-            return false;
-        }
-        if self.mode != Mode::Ingest || applied.mode != Mode::Ingest {
-            return self == applied;
-        }
-        let mut expected = self.clone();
-        expected.contract.clone_from(&applied.contract);
-        expected.on_schema_change = applied.on_schema_change;
-        if applied.single_row.is_none() {
-            expected.single_row = None;
-        }
-        if applied.refresh_semantics.is_none()
-            && self.refresh_semantics == Some(RefreshSemantics::V2)
-        {
-            expected.refresh_semantics = None;
-        }
-        expected == *applied
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -426,9 +402,6 @@ pub struct RefreshPlan {
     /// Typed slots read for integrity only. A writer's own key image
     /// shares its position and is separate from the input scans.
     pub check_reads: Vec<(Address, Vec<Slot>)>,
-    /// Expected publications for managed integrity-only reads.
-    #[serde(default)]
-    pub check_definitions: Vec<Definition>,
     #[serde(default)]
     pub read_equations: Vec<ReadEquation>,
     /// Positive evidence for this calculation's direct ordinary reads.
@@ -474,12 +447,27 @@ pub struct Job {
     pub sql: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairScope {
+    Delivery,
+    Maximum,
+    Earlier,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobRole {
     Check,
-    Candidates { slot: Option<String> },
-    Patch { batch: Option<u64> },
+    /// Batch keys at or below their accepted maximum. Empty skips both lookups.
+    PairCandidates,
+    PairCheck(PairScope),
+    Candidates {
+        slot: Option<String>,
+    },
+    Patch {
+        batch: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

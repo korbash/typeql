@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
     let rules = contract();
     let columns = [
-        column("TENANT", P::Text, false),
-        column("ID", P::Int, false),
+        column("ID", P::Text, false),
         column("R", P::Int, false),
         column("V", P::Int, true),
         column("G", P::Text, false),
@@ -15,12 +14,7 @@ fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
         column("AMOUNT", P::Decimal, true),
         column("FEE", P::Decimal, true),
     ];
-    let schema = Schema::new(
-        &rules,
-        &columns,
-        &["TENANT".into(), "ID".into(), "R".into()],
-        dialect,
-    )?;
+    let schema = Schema::new(&rules, &columns, &["ID".into(), "R".into()], dialect)?;
     let layout = HistoryContract {
         identity: "family".into(),
         branch_formulas: BTreeMap::from([
@@ -34,7 +28,7 @@ fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
                 ]),
             ),
         ]),
-        key: vec!["TENANT".into(), "ID".into()],
+        key: "ID".into(),
         revision: "R".into(),
         version: "V".into(),
         generation: "G".into(),
@@ -48,15 +42,24 @@ fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
             ),
         ]),
     };
-    relation::with_interning(|| History::new(&schema, &layout)?.ingest(&packet, "gen"))
+    relation::with_interning(|| {
+        History::new(&schema, &layout)?.ingest(
+            &packet,
+            "gen",
+            &Address {
+                database: "temp".into(),
+                table: "_tq_old".into(),
+            },
+        )
+    })
 }
 
 fn run(old: &str, raw: &str) -> std::result::Result<Connection, String> {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
-        "CREATE TEMP TABLE _tq_old(TENANT,ID,R,V,G,B,AMOUNT,FEE);
-         CREATE TEMP VIEW _tq_pairs AS SELECT TENANT,ID,R,V,B FROM _tq_old;
-         CREATE TEMP TABLE _tq_delivery_2(_batch_id,TENANT,ID,R,V,G,B,AMOUNT,FEE);",
+        "CREATE TEMP TABLE _tq_old(ID,R,V,G,B,AMOUNT,FEE);
+         CREATE TEMP VIEW _tq_old__typeql_keys AS SELECT * FROM (SELECT *,ROW_NUMBER() OVER(PARTITION BY ID ORDER BY R DESC) AS n FROM _tq_old) WHERE n=1;
+         CREATE TEMP TABLE _tq_delivery_2(_batch_id,ID,R,V,G,B,AMOUNT,FEE);",
     )
     .unwrap();
     if !old.is_empty() {
@@ -76,21 +79,24 @@ fn run(old: &str, raw: &str) -> std::result::Result<Connection, String> {
     Ok(db)
 }
 
-const OLD: &str = "('A',1,5,1,'origin',1,100,NULL), ('A',1,7,NULL,'gen',1,NULL,NULL)";
+const OLD: &str = "('A',5,1,'origin',1,100,NULL), ('A',7,NULL,'gen',1,NULL,NULL)";
 
 #[test]
 fn late_revisions_and_tombstones_are_each_appended_once() {
     let db = run(
         OLD,
         "
-        (2,'A',1,6,2,'gen',2,150,0),
-        (2,'A',1,8,1,'gen',2,100,NULL),
-        (2,'B',1,5,NULL,'gen',2,NULL,NULL)",
+        (2,'A',6,2,'gen',2,150,0),
+        (2,'A',8,1,'gen',2,100,NULL),
+        (2,'B',5,NULL,'gen',2,NULL,NULL)",
     )
     .unwrap();
     assert_eq!(scalar(&db, "SELECT count(*) FROM patch"), 3);
     assert_eq!(scalar(&db, "SELECT count(*) FROM patch WHERE was_present OR NOT is_present OR NOT changed_FEE OR NOT write_FEE OR new_B <> 2"), 0);
-    db.execute_batch("INSERT INTO _tq_old SELECT new_TENANT,new_ID,new_R,new_V,new_G,new_B,new_AMOUNT,new_FEE FROM patch").unwrap();
+    db.execute_batch(
+        "INSERT INTO _tq_old SELECT new_ID,new_R,new_V,new_G,new_B,new_AMOUNT,new_FEE FROM patch",
+    )
+    .unwrap();
     assert_eq!(
         scalar(
             &db,
@@ -109,47 +115,47 @@ fn late_revisions_and_tombstones_are_each_appended_once() {
 #[test]
 fn contradictions_even_on_losing_rows_cannot_be_authorized_by_breaking() {
     for (old, value, repeated) in [
-        (OLD, "(2,'A',1,5,1,'gen',2,101,NULL)", true),
-        (OLD, "(2,'A',1,5,1,'gen',2,100.0,NULL)", true),
-        (OLD, "(2,'A',1,5,2,'gen',2,100,NULL)", true),
+        (OLD, "(2,'A',5,1,'gen',2,101,NULL)", true),
+        (OLD, "(2,'A',5,1,'gen',2,100.0,NULL)", true),
+        (OLD, "(2,'A',5,2,'gen',2,100,NULL)", true),
         (
             "",
-            "(2,'A',1,5,1,'gen',2,1.0,NULL),(2,'A',1,5,1,'gen',2,1,NULL)",
-            true,
-        ),
-        (
-            "",
-            "(2,'A',1,5,2,'gen',2,NULL,0),(2,'A',1,5,2,'gen',2,NULL,NULL)",
+            "(2,'A',5,1,'gen',2,1.0,NULL),(2,'A',5,1,'gen',2,1,NULL)",
             true,
         ),
         (
             "",
-            "(2,'A',1,5,2,'gen',2,NULL,NULL),(2,'A',1,5,NULL,'gen',2,NULL,NULL)",
+            "(2,'A',5,2,'gen',2,NULL,0),(2,'A',5,2,'gen',2,NULL,NULL)",
             true,
         ),
         (
-            "('A',1,5,1,NULL,1,100,NULL)",
-            "(2,'A',1,5,1,'gen',2,100,NULL)",
+            "",
+            "(2,'A',5,2,'gen',2,NULL,NULL),(2,'A',5,NULL,'gen',2,NULL,NULL)",
             true,
         ),
         (
-            "('A',1,5,1,'gen',3,100,NULL)",
-            "(2,'A',1,5,1,'gen',2,100,NULL)",
+            "('A',5,1,NULL,1,100,NULL)",
+            "(2,'A',5,1,'gen',2,100,NULL)",
             true,
         ),
-        ("", "(2,'A',1,5,NULL,'gen',2,0,NULL)", false),
-        ("", "(2,'A',1,5,1,'gen',2,1,0)", false),
-        ("", "(2,'A',1,5,1,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',1,5,0,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',1,5,3,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',1,5,1,'gen',2,'1',NULL)", false),
-        ("", "(2,'A',1,NULL,1,'gen',2,1,NULL)", false),
-        ("", "(2,NULL,1,5,1,'gen',2,1,NULL)", false),
-        ("", "(2,'A',1,5,1,'gen',1,1,NULL)", false),
-        ("", "(2,'A',1,5,1,'wrong',2,1,NULL)", false),
-        ("", "(1,'A',1,5,1,'gen',2,1,NULL)", false),
+        (
+            "('A',5,1,'gen',3,100,NULL)",
+            "(2,'A',5,1,'gen',2,100,NULL)",
+            true,
+        ),
+        ("", "(2,'A',5,NULL,'gen',2,0,NULL)", false),
+        ("", "(2,'A',5,1,'gen',2,1,0)", false),
+        ("", "(2,'A',5,1,'gen',2,NULL,NULL)", false),
+        ("", "(2,'A',5,0,'gen',2,NULL,NULL)", false),
+        ("", "(2,'A',5,3,'gen',2,NULL,NULL)", false),
+        ("", "(2,'A',5,1,'gen',2,'1',NULL)", false),
+        ("", "(2,'A',NULL,1,'gen',2,1,NULL)", false),
+        ("", "(2,NULL,5,1,'gen',2,1,NULL)", false),
+        ("", "(2,'A',5,1,'gen',1,1,NULL)", false),
+        ("", "(2,'A',5,1,'wrong',2,1,NULL)", false),
+        ("", "(1,'A',5,1,'gen',2,1,NULL)", false),
     ] {
-        let raw = format!("{value},(2,'A',1,10,1,'gen',2,42,NULL)");
+        let raw = format!("{value},(2,'A',10,1,'gen',2,42,NULL)");
         assert_eq!(run(old, &raw).unwrap_err() == "pair", repeated, "{value}");
     }
 }

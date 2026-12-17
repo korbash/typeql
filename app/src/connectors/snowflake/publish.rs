@@ -491,15 +491,17 @@ fn check_error(req: &Request, message: &str) -> PublishError {
     let Some((_, json)) = message.split_once(" {") else {
         return PublishError::Rejected;
     };
-    let Ok(pair) = serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(
+    let Ok(mut pair) = serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(
         &format!("{{{json}"),
     ) else {
         return PublishError::Rejected;
     };
-    if pair.pair_conflict != 1 || pair.source != req.source || pair.new_batch != req.batch.batch_id
-    {
+    if pair.pair_conflict != 1 || pair.new_batch != req.batch.batch_id {
         return PublishError::Rejected;
     }
+    // The model uses a physical address. Report the external source whose
+    // batch was fenced by this request, including any contextual alias.
+    pair.source = req.source.to_owned();
     PublishError::RepeatedPair(Box::new(pair.violation()))
 }
 

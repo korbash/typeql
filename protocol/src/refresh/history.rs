@@ -9,7 +9,7 @@ pub struct HistoryContract {
     /// Stable family identity, independent of the set of live branches.
     pub identity: String,
     /// The physical ID is a single column named id. The row key also includes revision.
-    pub key: Vec<String>,
+    pub key: String,
     pub revision: String,
     pub version: String,
     pub generation: String,
@@ -302,7 +302,7 @@ impl Definition {
 impl HistoryContract {
     pub(super) fn validate(&self, d: &Definition) -> Result<(), String> {
         require(
-            self.key == ["id"] && self.revision == "revision",
+            self.key == "id" && self.revision == "revision",
             "history requires exact id and revision columns",
         )?;
         let slots = d
@@ -326,9 +326,12 @@ impl HistoryContract {
                 && d.single_row.is_none()
                 && !self.identity.trim().is_empty()
                 && !d.contract.trim().is_empty()
-                && !self.key.is_empty()
-                && d.key.iter().eq(self.key.iter().chain([&self.revision]))
-                && self.key.iter().all(|key| role(key, None, false))
+                && d.key.iter().eq([&self.key, &self.revision])
+                && role(&self.key, None, false)
+                && matches!(
+                    slots[&self.key].ty.as_str(),
+                    "int" | "decimal" | "double" | "text"
+                )
                 && role(&self.revision, None, false)
                 && matches!(
                     slots[&self.revision].ty.as_str(),
@@ -472,7 +475,7 @@ impl RefreshPlan {
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
             require(job.id == result.id, "mismatched history job result")?;
             match job.role {
-                JobRole::Check => {
+                JobRole::Check | JobRole::PairCandidates | JobRole::PairCheck(_) => {
                     require(result.rows == 0, "cannot publish failed history checks")?
                 }
                 JobRole::Patch { batch: Some(id) } => {
@@ -500,13 +503,25 @@ impl RefreshPlan {
 impl HistoryContract {
     /// A collision witness never includes the payload.
     pub fn pair_fields(&self) -> Vec<String> {
-        let mut fields = self.key.clone();
+        let mut fields = vec![self.key.clone()];
         fields.extend([
             self.revision.clone(),
             self.version.clone(),
             self.batch_id.clone(),
         ]);
         fields
+    }
+
+    /// Keep a delivery witness for the maximum even when it is a tombstone.
+    pub fn image_fields(&self, current: &[Slot]) -> Vec<String> {
+        let mut names = self.pair_fields();
+        names.extend(
+            current
+                .iter()
+                .filter(|s| s.name != self.version)
+                .map(|s| s.name.clone()),
+        );
+        names
     }
 
     /// Structural copies read the same role. Distinct payload copies are
@@ -525,12 +540,13 @@ impl HistoryContract {
             .get(&schema.version)
             .ok_or("unknown history branch")?;
         let mut roles = BTreeMap::new();
-        for name in self.key.iter().chain([
+        for name in [
+            &self.key,
             &self.version,
             &self.batch_id,
             &self.revision,
             &self.generation,
-        ]) {
+        ] {
             let slot = slots
                 .iter()
                 .find(|s| s.name == *name)
@@ -550,7 +566,7 @@ impl HistoryContract {
                 read(name)
             } else if let Some(raw) = schema.columns.get(name) {
                 read(raw)
-            } else if branch.contains_key(name) || self.key.contains(name) {
+            } else if branch.contains_key(name) || self.key == *name {
                 return Err(format!("missing history mapping for {name}"));
             } else {
                 "NULL".into()
@@ -561,8 +577,7 @@ impl HistoryContract {
 }
 
 impl RefreshPlan {
-    /// A key-only image stores just ID. For inverse checks also store
-    /// the maximum revision, its branch tag and the projected values.
+    /// For inverse checks, the branch tag and projected unique fields.
     pub fn current_fields(&self) -> &[Slot] {
         let image = self.definition.address.key_image();
         self.check_reads

@@ -4,6 +4,48 @@ mod candidates;
 mod history;
 mod profiles;
 
+#[test]
+fn singleton_volume_counts_logical_keys_per_publication() {
+    let (mut plan, _) = followup(&[(2, 1)]);
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Incremental;
+    plan.definition.key.clear();
+    plan.action = Action::Incremental;
+    // Derived publications made before the empty-key proof was transmitted
+    // are still readable. Their physical size is bounded by the empty key.
+    let old = serde_json::to_value(&plan.definition).unwrap();
+    assert!(old.get("single_row").is_none());
+    let previous: Definition = serde_json::from_value(old).unwrap();
+    assert!(previous.valid_size(0));
+    assert!(!previous.valid_size(2));
+    plan.definition.single_row = Some(SingleRow::Required);
+    let discovery = plan.request.discovery.as_mut().unwrap();
+    let input = &mut discovery.intervals[0];
+    input.definition = Some(plan.definition.clone());
+    let mut volume = InputVolume {
+        scope: discovery.scope.clone(),
+        publication: input.to.clone(),
+        from: input.from.clone(),
+        rows: 1,
+        journal_rows: Some(1),
+    };
+    assert!(volume.matches(input, &discovery.scope));
+    volume.rows = 0;
+    assert!(!volume.matches(input, &discovery.scope));
+    volume.rows = 1;
+    volume.journal_rows = Some(2);
+    assert!(!volume.matches(input, &discovery.scope));
+    let full = Estimates::for_plan(&plan).full.unwrap();
+    assert_eq!(
+        full.compared_keys,
+        RowRange {
+            min: 1,
+            max: Some(1)
+        }
+    );
+    assert_eq!(full.written_rows, full.compared_keys);
+}
+
 fn address(name: &str) -> Address {
     Address {
         database: "dwh".into(),
@@ -67,7 +109,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         potential_aliases: vec![],
         reads: vec![address("raw"), address("fk")],
         check_reads: vec![(address("fk"), definition.slots.clone())],
-        check_definitions: vec![],
         read_equations: vec![],
         order_independent: false,
         migration: Migration::default(),

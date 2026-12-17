@@ -550,7 +550,8 @@ printf '{"id":"%s","project":"test","version":1,"response":%s}\n' "$id" "$reply"
 
     #[test]
     fn rejects_uncorrelated_or_unknown_fields_without_echoing_adapter_output() {
-        let local=Local::new("printf '%s' '{\"version\":1,\"project\":\"test\",\"id\":\"foreign\",\"response\":{\"op\":\"not_approved\"}}'");
+        let local=Local::new("IFS= read -r line || exit 6
+printf '%s' '{\"version\":1,\"project\":\"test\",\"id\":\"foreign\",\"response\":{\"op\":\"not_approved\"}}'");
         assert_eq!(
             Adapter::new(&local.config)
                 .unwrap()

@@ -243,9 +243,6 @@ impl Suite {
         self.tables
             .extend([table.to_owned(), format!("{table}_CHANGES")]);
         if history {
-            self.sql(&format!(
-                r#"ALTER TABLE {table} ADD SEARCH OPTIMIZATION ON EQUALITY("id","revision")"#
-            ))?;
             let companion = format!("{table}__typeql_batches");
             self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL, \"ROWS\" NUMBER NOT NULL, CONTENT_HASH VARCHAR NOT NULL)"))?;
             self.tables.push(companion);
@@ -254,24 +251,22 @@ impl Suite {
                 .as_array()
                 .map(Vec::as_slice)
                 .unwrap_or_default();
+            let history = &definition["history"];
+            let mut names = ["key", "revision", "version", "batch_id"]
+                .into_iter()
+                .map(|role| history[role].as_str().ok_or("missing history image role"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            names.extend(current.iter().filter_map(|s| s["name"].as_str()));
             let fields = ddl
                 .iter()
                 .filter(|col| {
-                    col.starts_with("\"id\" ")
-                        || !current.is_empty()
-                            && (col.starts_with("\"revision\" ")
-                                || current.iter().any(|slot| {
-                                    slot["name"]
-                                        .as_str()
-                                        .is_some_and(|s| col.starts_with(&format!("\"{s}\" ")))
-                                }))
+                    names
+                        .iter()
+                        .any(|name| col.starts_with(&format!("\"{name}\" ")))
                 })
                 .cloned()
                 .collect::<Vec<_>>();
             self.sql(&format!("CREATE TABLE \"{keys}\"({})", fields.join(",")))?;
-            self.sql(&format!(
-                "ALTER TABLE \"{keys}\" ADD SEARCH OPTIMIZATION ON EQUALITY(*)"
-            ))?;
             self.tables.push(keys);
         }
         Ok(())

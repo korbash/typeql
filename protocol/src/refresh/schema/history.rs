@@ -73,10 +73,7 @@ impl Definition {
             .ok_or("missing revision slot")?;
         bind(&history.revision, &revision.ty, false, &history.revision)?;
         let mut mappings = schema.columns.keys().collect::<BTreeSet<_>>();
-        for (name, nullable) in history
-            .key
-            .iter()
-            .map(|key| (key, false))
+        for (name, nullable) in std::iter::once((&history.key, false))
             .chain(fields.iter().map(|(key, &nullable)| (key, nullable)))
         {
             let slot = slots

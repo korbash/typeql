@@ -426,15 +426,9 @@ impl Evaluator {
         // Aggregates already account for empty observations in their result.
         // A non-null value at the grain of populated groups (such as a row
         // number) can still be absent when applied to a key outside those rows.
-        let keyed_group = matches!(
-            resolved.kind(),
-            Kind::Group {
-                key: Some(_),
-                ..
-            }
-        );
-        let mut dynamic = !covered
-            && (resolved.dynamic(false) || keyed_group && !plan.properties.nullable);
+        let keyed_group = matches!(resolved.kind(), Kind::Group { key: Some(_), .. });
+        let mut dynamic =
+            !covered && (resolved.dynamic(false) || keyed_group && !plan.properties.nullable);
         if dynamic && crate::history::total_key_image(&metric_domain, &resolved, fetch)? {
             dynamic = false;
         }
@@ -445,6 +439,20 @@ impl Evaluator {
             ) {
                 dynamic = !domain.covers(&receiver)?;
             }
+        }
+        // A stored foreign ID does not prove membership in the independent
+        // target family at this cut. The inverse lookup can miss even for
+        // a required reference. Keep that NULL through scalar composition
+        // and in the physical type of a derived column.
+        if matches!(receiver.value, Value::Metric(_))
+            && metric_domain.nominal_roots().is_some_and(|roots| {
+                roots
+                    .iter()
+                    .any(|root| root.namespace == "@sdk" && root.name.starts_with("history:"))
+            })
+            && crate::history::reference(*receiver_id, fetch)?.is_some()
+        {
+            result = result.union(self.builtins.require("Null")?)?;
         }
         let analysis = kernel::analyze(
             &receiver_type,

@@ -28,11 +28,31 @@ pub(super) fn execute_jobs(
         .filter(|_| plan.action != Action::Reset && d.history.is_none())
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
+    let mut have_pairs = None;
     for job in &plan.jobs {
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
-            JobRole::Check => {
+            JobRole::PairCandidates => {
+                let name = quote(&Stage::PairCandidates.name());
+                // Several consecutive drafts can be accepted in one run.
+                // Reuse the layout, never the preceding batch's witnesses.
+                have_pairs = Some(if let Some(nonempty) = have_pairs {
+                    if nonempty {
+                        db.execute(&format!("DELETE FROM temp.{name}"), [])?;
+                    }
+                    db.execute(&format!("INSERT INTO temp.{name} {sql}"), [])? != 0
+                } else {
+                    materialize(db, &name, sql)? != 0
+                });
+                0
+            }
+            JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier)
+                if have_pairs == Some(false) =>
+            {
+                0
+            }
+            JobRole::Check | JobRole::PairCheck(_) => {
                 check_row(db, &job.id, sql, &d.key, d.history.as_ref())?;
                 0
             }
@@ -192,7 +212,7 @@ pub(super) fn check_row(
                     reason.chars().take(256).collect()
                 },
                 version,
-                id: h.key.first().and_then(|k| field(k)),
+                id: field(&h.key),
                 revision: field(&h.revision),
                 column: reason
                     .split_once(" for ")

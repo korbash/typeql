@@ -7,24 +7,6 @@ use crate::{
     storage::ReadCells,
 };
 
-fn total_id(dtype: &Type, null: &Type, path: &str) -> Result<()> {
-    if dtype.is_empty()? || !dtype.disjoint(null)? {
-        return Err(format!("history {path} must be a non-empty type without Null").into());
-    }
-    if let Some(fields) = dtype.product_layout(null)? {
-        for field in fields.iter() {
-            total_id(&field.dtype, null, &format!("{path}.{}", field.name))?;
-        }
-    } else if let Some(crate::sets::Node::Union { parts }) = dtype.logical_node() {
-        for part in parts {
-            if part.product_layout(null)?.is_some() {
-                return Err(format!("history {path} requires a fixed set of roles").into());
-            }
-        }
-    }
-    Ok(())
-}
-
 fn compatible(a: &Type, b: &Type, null: &Type) -> Result<bool> {
     let a = a.without_null(null)?;
     let b = b.without_null(null)?;
@@ -125,7 +107,13 @@ impl Evaluator {
                 else {
                     return Err("history id and revision must be dimensions".into());
                 };
-                total_id(id, null, "id")?;
+                if id.is_empty()?
+                    || !id.disjoint(null)?
+                    || !(id.subtype(self.builtins.require("Number")?)?
+                        || id.subtype(self.builtins.require("String")?)?)
+                {
+                    return Err("tq.history id requires one non-null number or string; combine source fields in the loader".into());
+                }
                 if revision.is_empty()? || !revision.disjoint(null)? {
                     return Err(
                         "history revision must be a non-empty ordered type without Null".into(),

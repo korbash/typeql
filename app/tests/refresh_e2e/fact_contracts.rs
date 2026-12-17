@@ -65,7 +65,10 @@ dwh.DEALS=current
 "#))
 }
 fn case() -> Case {
-    let c = Case::empty(&model());
+    with_model(&model(), false)
+}
+fn with_model(source: &str, early_currency: bool) -> Case {
+    let c = Case::empty(source);
     producer::schema(&c.raw);
     c.raw.execute_batch("INSERT INTO USERS_V1 VALUES(1,7,1,'seven');
  CREATE TABLE EARLY(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL, BUYER_ID INTEGER NOT NULL, AMOUNT REAL NOT NULL);
@@ -79,6 +82,11 @@ fn case() -> Case {
  UNION ALL SELECT _batch_id,id,revision,NULL,NULL,NULL,NULL FROM GONE),
  ranked AS (SELECT s.*,row_number() OVER(PARTITION BY id ORDER BY revision DESC) AS priority FROM states s JOIN BATCHES b ON b.source='raw.EVENTS' AND b.batch_id=s._batch_id)
  SELECT id,version,amount,discount,currency FROM ranked WHERE priority=1 AND version IS NOT NULL;").unwrap();
+    if early_currency {
+        c.raw
+            .execute_batch("ALTER TABLE EARLY ADD COLUMN CURRENCY TEXT")
+            .unwrap();
+    }
     for (i, name) in ["GONE", "EARLY", "LATER", "LATEST"].into_iter().enumerate() {
         c.register_schema("EVENTS", 10 + i as u64, i as u64, name, None);
     }
@@ -86,6 +94,59 @@ fn case() -> Case {
     c.run("USER_HISTORY", &[]);
     c
 }
+#[test]
+fn a_null_only_currency_column_accepts_text_after_the_version_set_expands() {
+    // The column has a scalar carrier even before V3 arrives. V1 forbids
+    // currency for nonnegative amounts and V2 has no currency field.
+    let expanded = model().replace(
+        "V2:declare",
+        r#"V1:declare("currency",tq.String | nil,{when=V1.amount:lt(0)})
+V2:declare"#,
+    );
+    let initial = expanded
+        .lines()
+        .filter(|line| !line.starts_with("V3:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("V1, V2, V3", "V1, V2")
+        .replace(", DealState(3)", "");
+    let start = || {
+        let c = with_model(&initial, true);
+        c.raw.execute_batch("INSERT INTO EARLY VALUES(1,17,1,7,100,NULL); INSERT INTO LATER VALUES(1,18,1,7,80,0)").unwrap();
+        producer::manifest(&c.raw, "EVENTS", 1, false, &[1, 2]);
+        let original = ingest(&c, 1);
+        (c, original)
+    };
+    let (rejected, _) = start();
+    rejected
+        .raw
+        .execute_batch("INSERT INTO EARLY VALUES(2,17,2,7,100,'EUR')")
+        .unwrap();
+    producer::manifest(&rejected.raw, "EVENTS", 2, true, &[1]);
+    rejected.reject("DEAL_HISTORY", None);
+    let (c, original) = start();
+    let layout = || {
+        rows(
+            &c.dwh,
+            "SELECT name,type,[notnull] FROM pragma_table_info('DEALS') ORDER BY cid",
+        )
+    };
+    let before = layout();
+    c.revise(&expanded);
+    let revised = ingest(&c, 1);
+    assert_eq!(
+        revised.receipt.publication.generation,
+        original.receipt.publication.generation
+    );
+    assert_eq!(layout(), before);
+    c.raw
+        .execute_batch("INSERT INTO LATEST VALUES(2,18,2,7,80,0,'EUR')")
+        .unwrap();
+    producer::manifest(&c.raw, "EVENTS", 2, false, &[3]);
+    ingest(&c, 2);
+    assert_eq!(layout(), before);
+}
+
 fn example(c: &Case, batch: u64) {
     c.raw
         .execute_batch(match batch {
@@ -305,6 +366,29 @@ fn optional_discount_inside_a_condition_is_forbidden_when_condition_is_null() {
         rows(&c.dwh, "SELECT DISCOUNT FROM USERS_HISTORY"),
         [vec![Null]]
     );
+}
+
+#[test]
+fn conditional_fields_validate_required_and_forbidden_values_before_selecting_the_maximum() {
+    let source = super::fact_impact::SOURCE
+        .replace("\"discount\", tq.Integer | nil", "\"discount\", tq.Integer");
+    for invalid in [
+        "2,1,7,5,'ok',NULL,NULL",
+        "1,1,7,5,'ok',NULL,'note'",
+        "2,1,7,5,'off',0,NULL",
+    ] {
+        let c = conditional_case(
+            &format!("(1,1,2,1,7,5,'ok',0,NULL),(2,1,{invalid}),(2,1,2,1,7,5,'ok',3,NULL)"),
+            &source,
+        );
+        c.publish("USERS", 1, false);
+        c.draft("USERS", 2, true);
+        c.reject("USERS_HISTORY", None);
+        assert_eq!(
+            rows(&c.dwh, "SELECT revision,DISCOUNT FROM USERS_HISTORY"),
+            [vec![Integer(1), Integer(0)]]
+        );
+    }
 }
 
 #[test]

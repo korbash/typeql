@@ -149,8 +149,8 @@ shop.LINKS=b
         db.execute_batch(&format!("CREATE TEMP TABLE numbers AS WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<{n}) SELECT i FROM seq;
 INSERT INTO dwh.T (id,revision,FIRST_ID,GEN,VER,V,updated_at)
  SELECT CASE WHEN i<={n}/2 THEN 10 ELSE 100+i END,i+2,i,'earlier',1,100+i,0 FROM numbers;
-INSERT INTO dwh.T__typeql_keys(id,revision,VER,V) SELECT 100+i,i+2,1,100+i FROM numbers WHERE i>{n}/2;
-UPDATE dwh.T__typeql_keys SET revision={n}/2+2,V=100+{n}/2 WHERE id=10;
+INSERT INTO dwh.T__typeql_keys(id,revision,VER,FIRST_ID,V) SELECT 100+i,i+2,1,i,100+i FROM numbers WHERE i>{n}/2;
+UPDATE dwh.T__typeql_keys SET revision={n}/2+2,FIRST_ID={n}/2,V=100+{n}/2 WHERE id=10;
 INSERT INTO raw.LIVE SELECT i+100,i+5,i+1,100+i FROM numbers;
 INSERT INTO dwh._tq_batches SELECT 'old','earlier',i,'archived' FROM numbers;
 INSERT INTO raw.GONE VALUES(2,{n}+3,10);

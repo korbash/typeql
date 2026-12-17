@@ -538,15 +538,6 @@ CREATE INDEX {schema}._tq_history_{id} ON {log_name} (version,{lookup});"
     );
     if let Some(h) = &d.history {
         let cols = h.pair_fields();
-        let fields = cols
-            .iter()
-            .map(|name| quote(name))
-            .collect::<Vec<_>>()
-            .join(",");
-        let pairs = quote(&Stage::Pairs.name());
-        db.execute_batch(&format!(
-            "CREATE TEMP VIEW {pairs} AS SELECT {fields} FROM {current}"
-        ))?;
         let name = quote(&d.address.table);
         let indexes = [cols, vec![h.generation.clone(), h.batch_id.clone()]];
         for columns in indexes {

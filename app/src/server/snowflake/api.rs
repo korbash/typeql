@@ -352,7 +352,6 @@ pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> 
         || !managed(&plan.definition)
         || !plan.reads.iter().all(read)
         || !plan.check_reads.iter().all(|(a, _)| read(a))
-        || !plan.check_definitions.iter().all(managed)
         || !plan.read_equations.iter().all(|e| read(&e.address))
         || plan.request.discovery.as_ref().is_some_and(|cut| {
             cut.intervals.iter().any(|i| {

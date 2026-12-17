@@ -55,7 +55,7 @@ fn proposal() -> RefreshPlan {
     let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
     d.history = Some(HistoryContract {
         identity: "family".into(),
-        key: vec!["id".into()],
+        key: "id".into(),
         revision: "revision".into(),
         batch_id: "B".into(),
         generation: "G".into(),
@@ -189,6 +189,15 @@ fn pair_checks_return_only_the_key_and_both_deliveries() {
         (Some(17.into()), Some(21.into()), Some(2))
     );
     assert!(!v.error.contains("private"));
+    let mut aliased = sample.clone();
+    let long = "buyer".repeat(300);
+    aliased["source"] = "physical.TABLE".into();
+    aliased["new_id"] = long.clone().into();
+    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}")) else {
+        panic!("lost long witness")
+    };
+    assert_eq!(v.id, Some(long.into()));
+    assert!(v.error.contains(req.source));
     let mut invalid = sample;
     invalid["new_batch"] = 0.into();
     assert!(matches!(
@@ -430,7 +439,17 @@ impl Fixture {
                         "T0" | "T1" | "T12" => layout(&record.formats[&10].layout),
                         "Sales" => layout(&derived::layout(&plan.definition)?),
                         "Sales_CHANGES" => layout(&derived::journal_layout(&plan.definition)?),
-                        "Sales__typeql_keys" => columns(&[("id", INT)]),
+                        "Sales__typeql_keys" => {
+                            let mut slots = derived::layout(&plan.definition)?;
+                            let fields = plan
+                                .definition
+                                .history
+                                .as_ref()
+                                .unwrap()
+                                .image_fields(plan.current_fields());
+                            slots.retain(|name, _| fields.contains(name));
+                            layout(&slots)
+                        }
                         "Sales__typeql_batches" => columns(&[
                             ("GENERATION", "VARCHAR"),
                             ("BATCH_ID", INT),

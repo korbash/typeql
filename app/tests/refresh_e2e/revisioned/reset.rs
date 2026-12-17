@@ -90,6 +90,52 @@ fn new_generation_preserves_all_transferred_pairs_and_recovers_old_receipts() {
 }
 
 #[test]
+fn reset_requires_explicit_dependent_rebuilds_and_archives_their_old_cuts() {
+    let c = accepted();
+    let deals = c.run("DEALS", &[]);
+    let totals = c.run("BUYER_TOTALS", &[]);
+    let before = managed(&c);
+    assert!(!c.invoke(HISTORY, &["--reset"], None).status.success());
+    move_input(&c);
+    publish(
+        &c,
+        "RESTARTED",
+        1,
+        true,
+        &[Live(18, 31, 1, 7, Some(50), "paid")],
+    );
+    c.reject(HISTORY, None);
+    assert_eq!(managed(&c), before);
+    c.run(HISTORY, &["--reset"]);
+    for (name, old) in [("DEALS", deals), ("BUYER_TOTALS", totals)] {
+        let prior = &old.receipt.publication;
+        let before = managed(&c);
+        assert_eq!(c.preview(name).action, Action::FullRequired);
+        c.reject(name, None);
+        assert_eq!(managed(&c), before);
+        let old_rows = rows(&c.dwh, &format!("SELECT * FROM {name} ORDER BY 1"));
+        let rebuilt = c.run(name, &["--full"]);
+        assert_eq!(rebuilt.plan.action, Action::Reset);
+        assert_ne!(rebuilt.receipt.publication.generation, prior.generation);
+        assert_eq!(rebuilt.receipt.predecessor.as_ref(), Some(prior));
+        assert_eq!(
+            rows(
+                &c.dwh,
+                &format!(
+                    "SELECT * FROM \"_tq_archive_{}\" ORDER BY 1",
+                    prior.generation
+                )
+            ),
+            old_rows
+        );
+    }
+    assert_eq!(
+        rows(&c.dwh, "SELECT COUNT(*) FROM DEAL_HISTORY")[0][0],
+        rusqlite::types::Value::Integer(4)
+    );
+}
+
+#[test]
 fn reset_keeps_every_state_absent_from_the_delta() {
     let c = accepted();
     move_input(&c);

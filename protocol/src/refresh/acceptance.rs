@@ -216,7 +216,7 @@ impl RefreshPlan {
         )?;
         validate_physical(
             profile,
-            std::iter::once(&self.definition).chain(&self.check_definitions),
+            std::iter::once(&self.definition),
             std::iter::once(&self.definition.address).chain(&self.reads),
         )?;
         let mut scans = BTreeSet::from([profile.key(&self.definition.address)]);
@@ -241,14 +241,6 @@ impl RefreshPlan {
                     .is_none_or(|a| reads.contains(a) && !checks.contains(a)),
             "invalid refresh read set",
         )?;
-        let mut expected = BTreeSet::new();
-        for d in &self.check_definitions {
-            d.validate()?;
-            require(
-                checks.contains(&d.address) && expected.insert(&d.address),
-                "unexpected or repeated integrity definition",
-            )?;
-        }
         for e in &self.read_equations {
             require(
                 reads.contains(&e.address)
@@ -446,9 +438,7 @@ impl RefreshPlan {
             ),
         )?;
         validate_fact_owners(
-            std::iter::once(&self.definition)
-                .chain(&self.check_definitions)
-                .chain(proofs.values().map(|p| &p.definition)),
+            std::iter::once(&self.definition).chain(proofs.values().map(|p| &p.definition)),
         )?;
         self.validate_schema_changes(discovery)
     }
@@ -641,12 +631,24 @@ impl RefreshPlan {
                 "verification cannot write",
             );
         }
+        let mut probing = None;
         let mut checked = false;
         let mut patches = vec![];
         let mut candidates = self.candidate_roles(discovery)?;
         for job in &self.jobs {
             match &job.role {
                 JobRole::Check => checked = true,
+                JobRole::PairCheck(PairScope::Delivery) => {
+                    require(source, "unexpected delivery check")?
+                }
+                JobRole::PairCandidates => {
+                    require(source && probing.is_none(), "unexpected pair candidates")?;
+                    probing = Some(PairScope::Maximum);
+                }
+                JobRole::PairCheck(scope) => {
+                    require(probing == Some(*scope), "out-of-order pair lookup")?;
+                    probing = (*scope == PairScope::Maximum).then_some(PairScope::Earlier);
+                }
                 JobRole::Candidates { slot } => {
                     require(
                         patches.is_empty() && candidates.remove(&slot.as_deref()),
@@ -654,13 +656,19 @@ impl RefreshPlan {
                     )?;
                 }
                 JobRole::Patch { batch } => {
-                    require(!source || checked, "missing validation before source patch")?;
+                    require(
+                        probing.is_none() && (!source || checked),
+                        "missing validation before source patch",
+                    )?;
                     checked = false;
                     patches.push(*batch);
                 }
             }
         }
-        require(candidates.is_empty(), "missing refresh candidate job")?;
+        require(
+            probing.is_none() && candidates.is_empty(),
+            "missing refresh candidate job",
+        )?;
         if source {
             let input = discovery
                 .intervals
@@ -862,8 +870,10 @@ impl RefreshPlan {
                     Some(result.rows) == counts.written.checked_add(counts.deleted),
                     "inconsistent refresh patch count",
                 )?,
-                JobRole::Patch { batch: Some(_) } => {
-                    return Err("unexpected batch patch on derived target".into())
+                JobRole::PairCandidates
+                | JobRole::PairCheck(_)
+                | JobRole::Patch { batch: Some(_) } => {
+                    return Err("unexpected history job on derived target".into())
                 }
                 JobRole::Candidates { slot } => {
                     // The union can be smaller than the sum. Subtract

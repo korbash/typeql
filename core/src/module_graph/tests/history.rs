@@ -154,7 +154,7 @@ fn history_identity_and_live_keys_share_one_family_without_sharing_populations()
             buyer.key_type().union(&null)?
         );
         assert_eq!(metric(now.fields["buyer"])?, buyer.key_type());
-        assert_eq!(metric(lookup("foreign_id")?)?, buyer.id);
+        assert_eq!(metric(lookup("foreign_id")?)?, buyer.id.union(&null)?);
         assert_eq!(metric(lookup("live_name")?)?, string.union(&null)?);
         assert_eq!(metric(lookup("generation")?)?, string);
         assert_eq!(

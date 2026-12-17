@@ -319,12 +319,10 @@ fn an_incompatible_change_cannot_be_authorized_by_breaking_or_an_approval() {
 }
 
 #[test]
-fn a_policy_change_does_not_change_foreign_key_layout_or_require_a_new_delivery() {
+fn a_policy_change_does_not_require_a_new_delivery() {
     assert!(serde_json::from_str::<SchemaPolicy>(r#""unchecked""#).is_err());
     let (mut plan, _) = continued(vec![]);
-    let applied = plan.definition.clone();
     plan.definition.on_schema_change = SchemaPolicy::Stop;
-    assert!(plan.definition.same_check_layout(&applied, 1));
     plan.seal();
     plan.validate().unwrap();
     plan.request.discovery.as_mut().unwrap().history = None;

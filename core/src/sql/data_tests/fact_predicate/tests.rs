@@ -209,72 +209,6 @@ fn a_stored_predicate_cannot_mask_an_invalid_physical_value() -> Result<()> {
 }
 
 #[test]
-fn history_products_preserve_nullability_and_correlated_alternatives() -> Result<()> {
-    use crate::storage::cell_operation::Datum;
-    model(Binding::Direct, |store, binding, table, _| {
-        let relation = TestRelation::new(store, binding, table)?;
-        let integer = relation.columns["ID"].clone();
-        let null = Type::builtin(BuiltinKind::Null);
-        let integer = integer.without_null(&null)?;
-        let literal = |i| integer.literal(&Datum::Integer(i));
-        let choices = literal(1)?
-            .product(&literal(2)?)
-            .union(&literal(3)?.product(&literal(4)?))?;
-        let optional = integer.union(&null)?;
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, RAW_VERSION);
-             INSERT INTO raw VALUES (1,2),(1,4),(1,NULL),(3,4),(7,NULL),(NULL,NULL),(NULL,2);",
-        )
-        .unwrap();
-        let paths = BTreeMap::from([
-            ("ID".into(), vec!["id".into(), "1".into()]),
-            ("RAW_VERSION".into(), vec!["id".into(), "2".into()]),
-        ]);
-        for (declared, expected) in [
-            (choices, [0, 1, 1, 0, 1, 1, 1]),
-            (
-                integer.product(&integer).union(&null)?,
-                [0, 0, 1, 0, 1, 0, 1],
-            ),
-            (integer.product(&optional), [0, 0, 0, 0, 0, 1, 1]),
-            (optional.product(&optional), [0, 0, 0, 0, 0, 0, 0]),
-        ] {
-            let problems = history::promises(
-                store,
-                &relation,
-                true,
-                &declared,
-                &BTreeMap::new(),
-                &paths,
-                Sql::int(1),
-                |name| Ok(Sql::column("d", name, PhysicalType::Int, true)),
-            )?;
-            let (bad, _, _) = problems
-                .iter()
-                .find(|(_, _, message)| message == "invalid tuple for id")
-                .unwrap();
-            let mut query = Select::new(vec![
-                Sql::column("d", "rowid", PhysicalType::Int, false).aliased("id"),
-                bad.clone().aliased("invalid"),
-            ]);
-            query.from = Some(From::aliased(RelationRef::Table("raw".into()), "d"));
-            let query = query.query();
-            relation::print_for(&[], &query, Dialect::Snowflake)?;
-            let violations = output(&db, &relation::print_for(&[], &query, Dialect::Sqlite)?);
-            assert_eq!(
-                violations
-                    .into_iter()
-                    .map(|(_, v)| v.unwrap())
-                    .collect::<Vec<_>>(),
-                expected
-            );
-        }
-        Ok(())
-    })
-}
-
-#[test]
 fn history_when_is_checked_against_unmasked_branch_inputs() -> Result<()> {
     model(Binding::Direct, |store, binding, table, _| {
         let relation = TestRelation::new(store, binding, table)?;
@@ -290,7 +224,6 @@ fn history_when_is_checked_against_unmasked_branch_inputs() -> Result<()> {
             store,
             &relation,
             true,
-            &relation.columns["ID"],
             &BTreeMap::from([(1, fields)]),
             &paths,
             Sql::column("d", "BRANCH", PhysicalType::Int, true),

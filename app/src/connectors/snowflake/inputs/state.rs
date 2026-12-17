@@ -54,7 +54,7 @@ fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
             derived::journal_layout(d)?,
         ),
     ];
-    if d.history.is_some() {
+    if let Some(h) = &d.history {
         let columns = [
             ("GENERATION", "VARCHAR"),
             ("BATCH_ID", "NUMBER(38,0)"),
@@ -76,11 +76,8 @@ fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
         .collect();
         tables.push((companion(&d.address, "__typeql_batches"), columns));
         let mut keys = derived::layout(d)?;
-        keys.retain(|name, _| {
-            name == "id"
-                || !current.is_empty()
-                    && (name == "revision" || current.iter().any(|slot| slot.name == *name))
-        });
+        let names = h.image_fields(current);
+        keys.retain(|name, _| names.contains(name));
         tables.push((d.address.key_image(), keys));
     }
     Ok(tables)
@@ -160,15 +157,16 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             return Err("refresh: changed Snowflake journal".into());
         }
     }
-    if d.history.is_some() {
+    if let Some(h) = &d.history {
         if head.receipt.definition.contract == d.contract {
             let image = table(&d.address.key_image());
             let (fields, expected) =
-                ingest::image_projection(head.plan.current_fields(), &table(&d.address));
+                ingest::image_projection(h, head.plan.current_fields(), &table(&d.address));
             if scalar(
                 db,
                 &format!(
-                    r#"WITH expected AS ({expected}) SELECT COUNT(*) FROM expected e FULL JOIN {image} i ON e."id"=i."id" WHERE {}"#,
+                    r#"WITH expected AS ({expected}) SELECT COUNT(*) FROM expected e FULL JOIN {image} i ON {} WHERE {}"#,
+                    ingest::same_id(h, "e", "i"),
                     fields
                         .iter()
                         .map(|n| format!("e.{n} IS DISTINCT FROM i.{n}"))

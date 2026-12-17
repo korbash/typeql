@@ -4,9 +4,9 @@ use typeql_core::read_model::ExplorerOutput;
 use typeql_core::{interrupt, PublishedModel};
 
 mod delivery;
-mod verification;
 mod sql;
 mod storage;
+mod verification;
 
 fn examples<const N: usize>(source: &'static str, marker: &str) -> [&'static str; N] {
     source
@@ -429,6 +429,14 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
     }
     for (param, invalid, expected) in [
         ("id=tq.Integer", "id=tq.Integer | nil", "id"),
+        ("id=tq.Integer", "id=tq.Bool", "id"),
+        ("id=tq.Integer", "id=tq.Date", "id"),
+        ("id=tq.Integer", "id=tq.String | tq.Integer", "id"),
+        (
+            "id=tq.Integer",
+            "id=tq.product{tenant=tq.String,seq=tq.Integer}",
+            "id",
+        ),
         (
             "id=tq.Integer",
             "id=tq.product{tenant=tq.String,seq=tq.Integer | nil}",

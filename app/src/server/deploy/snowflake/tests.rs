@@ -74,11 +74,40 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
         } else {
             &build.build_id
         };
-        let def: Definition = serde_json::from_value(serde_json::json!({
+        let mut def: Definition = serde_json::from_value(serde_json::json!({
             "target": name, "address": managed, "key": ["ID"], "domain":"items",
             "slots": [Slot{name:"ID".into(),ty:"int".into(),nullable:false,formula:formula.into()}],
             "contract":"stable","input":input,"mode": if input.is_some() { Mode::Ingest } else { Mode::Full }
         })).unwrap();
+        if def.input.is_some() {
+            def.key = vec!["id".into(), "revision".into()];
+            def.slots = [
+                ("id", "int", false),
+                ("revision", "int", false),
+                ("VER", "int", true),
+                ("GEN", "text", false),
+                ("BATCH", "int", false),
+            ]
+            .into_iter()
+            .map(|(name, ty, nullable)| Slot {
+                name: name.into(),
+                ty: ty.into(),
+                nullable,
+                formula: name.into(),
+            })
+            .collect();
+            let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
+            def.history = Some(typeql_protocol::refresh::HistoryContract {
+                identity: "items".into(),
+                key: "id".into(),
+                revision: "revision".into(),
+                version: "VER".into(),
+                generation: "GEN".into(),
+                batch_id: "BATCH".into(),
+                branches,
+                branch_formulas: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+            });
+        }
         manifest.bindings.push(ReadBinding {
             name: name.into(),
             definition: fingerprint(&def),
@@ -151,7 +180,14 @@ fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
             completed_at: 1,
             counters: Default::default(),
             results: vec![],
-            history: None,
+            history: d
+                .history
+                .as_ref()
+                .map(|_| typeql_protocol::refresh::HistoryEvidence {
+                    version: d.protocol_version(),
+                    latest: BTreeMap::new(),
+                    digest: fingerprint(&(generation, batch)),
+                }),
         });
     }
     spec.request.accept(&snapshot).unwrap();

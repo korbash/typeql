@@ -92,7 +92,7 @@ pub(super) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
         identity: "family".into(),
-        key: vec!["id".into()],
+        key: "id".into(),
         revision: "revision".into(),
         version: "V".into(),
         generation: "GEN".into(),
@@ -417,7 +417,7 @@ fn history_definition_cannot_rename_a_key_even_with_consistent_slots() {
         *d.key.iter_mut().find(|k| k.as_str() == role).unwrap() = renamed.clone();
         let h = d.history.as_mut().unwrap();
         if role == "id" {
-            h.key[0] = renamed;
+            h.key = renamed;
         } else {
             h.revision = renamed;
         }

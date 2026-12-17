@@ -41,7 +41,7 @@ fn publication() -> Publication {
     let definition = wire::Definition {
         history: Some(wire::HistoryContract {
             identity: "deals".into(),
-            key: vec!["id".into()],
+            key: "id".into(),
             revision: "revision".into(),
             version: "V".into(),
             batch_id: "B".into(),
@@ -205,7 +205,6 @@ fn publication() -> Publication {
         potential_aliases: vec![],
         reads: vec![source.address.clone()],
         check_reads: vec![],
-        check_definitions: vec![],
         read_equations: vec![],
         order_independent: false,
         compiler: crate::ENGINE_HASH.into(),

@@ -75,18 +75,21 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
-// The key image belongs to the acceptance transaction. Store the winning
-// revision (including a tombstone) only for a dependency on current facts.
-fn image_rows(current: &[Slot], source: &str) -> String {
-    if current.is_empty() {
-        return format!("SELECT id FROM {source} GROUP BY id");
-    }
-    let fields = current
+// The maximum is retained for every ID, including tombstones. Only the
+// optional unique-value projections depend on the acceptance checks.
+fn identifiers(names: &[String]) -> String {
+    names
         .iter()
-        .map(|slot| quote(&slot.name))
+        .map(|name| quote(name))
         .collect::<Vec<_>>()
-        .join(", ");
-    format!("SELECT id,revision,{fields} FROM (SELECT id,revision,{fields},row_number() OVER (PARTITION BY id ORDER BY revision DESC) AS _tq_rank FROM {source}) WHERE _tq_rank=1")
+        .join(", ")
+}
+
+fn image_rows(h: &HistoryContract, current: &[Slot], source: &str) -> String {
+    let fields = identifiers(&h.image_fields(current));
+    let keys = quote(&h.key);
+    let revision = quote(&h.revision);
+    format!("SELECT {fields} FROM (SELECT {fields},row_number() OVER (PARTITION BY {keys} ORDER BY {revision} DESC) AS _tq_rank FROM {source}) WHERE _tq_rank=1")
 }
 
 fn prepare_image(
@@ -104,23 +107,31 @@ fn prepare_image(
         }
         db.execute(&format!("DROP TABLE {image}"), [])?;
     }
-    let ty = |name: &str| {
-        storage::affinity(
-            d.slots
+    let fields = h
+        .image_fields(current)
+        .iter()
+        .map(|name| -> Result<_> {
+            let slot = d
+                .slots
                 .iter()
-                .find(|s| s.name == name)
-                .ok_or("missing history key image slot")?,
-        )
-    };
-    let mut fields = format!("id {} NOT NULL PRIMARY KEY", ty("id")?);
-    if !current.is_empty() {
-        fields.push_str(&format!(", revision {} NOT NULL", ty("revision")?));
-        for slot in current {
-            let column = &slot.name;
-            fields.push_str(&format!(", {} {}", quote(column), ty(column)?));
-        }
-    }
-    db.execute(&format!("CREATE TABLE {image}({fields}) STRICT"), [])?;
+                .find(|s| &s.name == name)
+                .ok_or("missing history key image slot")?;
+            Ok(format!(
+                "{} {}{}",
+                quote(name),
+                storage::affinity(slot)?,
+                if slot.nullable { "" } else { " NOT NULL" }
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
+    db.execute(
+        &format!(
+            "CREATE TABLE {image}({fields}, PRIMARY KEY ({})) STRICT",
+            quote(&h.key)
+        ),
+        [],
+    )?;
     for column in current
         .iter()
         .map(|s| &s.name)
@@ -142,7 +153,7 @@ fn prepare_image(
         db.execute(
             &format!(
                 "INSERT INTO {image} {}",
-                image_rows(current, &table(&d.address))
+                image_rows(h, current, &table(&d.address))
             ),
             [],
         )?;
@@ -155,23 +166,18 @@ pub(super) fn extend_image(db: &Connection, plan: &RefreshPlan, batch: u64) -> R
     let current = plan.current_fields();
     let image = table(&d.address.key_image());
     let source = format!("temp.{}", quote(&Stage::Delivery(batch).name()));
-    let projection = image_rows(current, &source);
-    let conflict = if current.is_empty() {
-        "NOTHING".to_owned()
-    } else {
-        let assignments = current
-            .iter()
-            .map(|field| format!("{0}=excluded.{0}", quote(&field.name)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "UPDATE SET revision=excluded.revision,{assignments} WHERE excluded.revision>revision"
-        )
-    };
-    db.execute(
-        &format!("INSERT INTO {image} {projection} ON CONFLICT(id) DO {conflict}"),
-        [],
-    )?;
+    let h = d.history.as_ref().ok_or("missing history image contract")?;
+    let projection = image_rows(h, current, &source);
+    let assignments = h
+        .image_fields(current)
+        .iter()
+        .skip(1)
+        .map(|name| format!("{0}=excluded.{0}", quote(name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let revision = quote(&h.revision);
+    let keys = quote(&h.key);
+    db.execute(&format!("INSERT INTO {image} {projection} ON CONFLICT({keys}) DO UPDATE SET {assignments} WHERE excluded.{revision}>{revision}"),[])?;
     Ok(())
 }
 pub(super) fn prepare(
@@ -339,7 +345,13 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
         |row| row.get(0),
     )?;
     let plan: RefreshPlan = serde_json::from_str(&run)?;
-    let expected = image_rows(plan.current_fields(), &state);
+    let expected = image_rows(
+        d.history
+            .as_ref()
+            .ok_or("missing accepted history contract")?,
+        plan.current_fields(),
+        &state,
+    );
     let bad:bool=db.query_row(&format!("WITH actual AS MATERIALIZED ({expected}) SELECT EXISTS(SELECT * FROM {image} EXCEPT SELECT * FROM actual) OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM {image})"),[],|r|r.get(0))?;
     if bad {
         return Err("refresh: key image differs from accepted history".into());

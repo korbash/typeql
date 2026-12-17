@@ -102,34 +102,6 @@ fn history_requires_all_structural_roles_payload_and_reference_keys() {
 }
 
 #[test]
-fn history_rejects_split_composite_ids_even_with_explicit_row_key() {
-    let source = FAMILY.replace(
-        "id=tq.Integer",
-        "id=tq.product{tenant=tq.String,seq=tq.Integer}",
-    ) + r#"
-n.H=tq.one_of{D,V}
-local H=n.H
-local t=H:materialized_as{
-    database="dwh", table="EVENTS", max_lag=tq.minutes(0),
-    changes={input={database="raw",table="EVENTS"}}
-}
-t.OWNER=H.id.tenant
-t.ITEM=H.id.seq
-t.revision=H.revision
-t.KIND=H.version
-t.SERIES=H.batch.generation
-t.BATCH=H.batch.id
-n.Events=t
-"#;
-    let mut p = Project::new();
-    p.write("schema.lua", Some(&source));
-    rejected(&mut p, "schema.lua", "single id column");
-    let explicit = source.replace("max_lag=", "key={'OWNER','ITEM','revision'}, max_lag=");
-    p.write("schema.lua", Some(&explicit));
-    rejected(&mut p, "schema.lua", "single id column");
-}
-
-#[test]
 fn state_bindings_are_exact_for_read_only_tables_and_writers() {
     let [source, _] = refresh();
     let (users, _) = source.split_once("local H = history.Deal").unwrap();

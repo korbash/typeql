@@ -5,8 +5,8 @@ use std::fmt::Write;
 #[derive(Clone, Copy, Debug)]
 pub enum Stage<'a> {
     Old,
-    /// Narrow accepted-pair lookup, indexed by the complete state key.
-    Pairs,
+    /// Batch rows that may repeat an accepted pair.
+    PairCandidates,
     /// States from all tables of one history delivery.
     Delivery(u64),
     Candidates(Option<&'a str>),
@@ -39,7 +39,7 @@ impl Stage<'_> {
     /// and quotes identifiers, and the executor creates temporary objects.
     pub fn name(self) -> String {
         match self {
-            Self::Pairs => "_tq_pairs".into(),
+            Self::PairCandidates => "_tq_pair_candidates".into(),
             Self::Old => "_tq_old".into(),
             Self::Delivery(batch) => format!("_tq_delivery_{batch}"),
             Self::Candidates(None) => "_tq_candidates".into(),

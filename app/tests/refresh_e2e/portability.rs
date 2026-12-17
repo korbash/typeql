@@ -28,6 +28,35 @@ fn plan(
     assert_eq!(preview.reads, source.reads);
     // Both dialects use the same semantics for these versioned sources.
     assert_eq!(preview.definition, source.definition);
+    if dialect == "snowflake" {
+        if let Some(registry) = &mut cut.history {
+            // The evidence binds physical types on both sides of this cut.
+            let input = preview.definition.input.as_ref().unwrap();
+            for schema in registry.formats.values_mut() {
+                for column in schema.layout.values_mut() {
+                    column.ty = match column.ty.as_str() {
+                        "INTEGER" => "NUMBER(38,0)",
+                        "REAL" => "DECFLOAT",
+                        "TEXT" => "VARCHAR",
+                        other => panic!("unexpected fixture type {other}"),
+                    }
+                    .into();
+                }
+            }
+            for reference in registry.previous.values_mut() {
+                let v = reference.schema_version;
+                *reference = registry.formats[&v].reference(input, v);
+            }
+            cut.previous
+                .as_mut()
+                .unwrap()
+                .history
+                .as_mut()
+                .unwrap()
+                .latest = registry.previous.clone();
+            cut.intervals[0].batches = registry.summaries(input).unwrap();
+        }
+    }
     cut.plan_id = preview.plan_id;
     request.discovery = Some(cut);
     let result = model.refresh_plan(&request).unwrap();
@@ -45,6 +74,19 @@ fn inputs(c: &Case, plan: &RefreshPlan) -> Connection {
     }
     db.execute("ATTACH ?1 AS raw", [c.raw.path().unwrap()])
         .unwrap();
+    if plan.action == Action::Ingest {
+        db.execute("ATTACH ?1 AS accepted", [c.dwh.path().unwrap()])
+            .unwrap();
+        let delivery = Stage::Delivery(2).name();
+        // Recreate the prefix before batch 2 and its normalized delivery.
+        // Every key in the first batch occurs exactly once.
+        db.execute_batch(&format!("ATTACH ':memory:' AS dwh;
+            CREATE TABLE dwh.DEALS_HISTORY AS SELECT * FROM accepted.DEALS_HISTORY WHERE BATCH_ID=1;
+            CREATE TABLE dwh.DEALS_HISTORY__typeql_keys AS
+                SELECT id,revision,VERSION,BATCH_ID FROM dwh.DEALS_HISTORY;
+            CREATE TEMP TABLE {delivery} AS SELECT BATCH_ID AS _batch_id,* FROM accepted.DEALS_HISTORY WHERE BATCH_ID=2;")).unwrap();
+        return db;
+    }
     db.execute("ATTACH ?1 AS dwh", [c.dwh.path().unwrap()])
         .unwrap();
     let deals = Address {
@@ -94,7 +136,12 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
             job.sql
         };
         match &job.role {
-            JobRole::Check => {
+            JobRole::PairCandidates => {
+                let name = Stage::PairCandidates.name();
+                db.execute_batch(&format!("CREATE TEMP TABLE {name} AS {sql}"))
+                    .unwrap();
+            }
+            JobRole::Check | JobRole::PairCheck(_) => {
                 let violations = rows(&db, &sql);
                 assert!(violations.is_empty(), "{}: {violations:?}", job.id);
             }
@@ -124,6 +171,24 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
             JobRole::Patch { .. } => {
                 db.execute(&format!("CREATE TEMP TABLE patch AS {sql}"), [])
                     .unwrap_or_else(|e| panic!("{}: {e}\n{sql}", job.id));
+                if plan.action == Action::Ingest {
+                    let query = "SELECT * FROM patch ORDER BY new_id,new_revision";
+                    let columns = db
+                        .prepare(query)
+                        .unwrap()
+                        .column_names()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                    let patch = rows(&db, query);
+                    assert_eq!(patch.len(), 7);
+                    output.push(Output {
+                        role: job.role,
+                        columns,
+                        rows: patch,
+                    });
+                    continue;
+                }
                 let key = "BUYER_ID";
                 let query = format!("SELECT * FROM patch ORDER BY coalesce(old_{key},new_{key})");
                 let columns = db
@@ -180,12 +245,64 @@ fn execute(c: &Case, plan: RefreshPlan) -> Vec<Output> {
     output
 }
 
+fn published(c: &Case) -> PublishedModel {
+    let root = Path::new(c.raw.path().unwrap()).parent().unwrap();
+    let workspace = typeql_lsp::workspace::Workspace::load(root).unwrap();
+    typeql_lsp::workspace_owner::stop(&workspace).unwrap();
+    Engine::open(root.join(".typeql/model.redb"))
+        .unwrap()
+        .published()
+        .unwrap()
+}
+
+#[test]
+fn a_derived_plan_requires_the_selected_history_definition_even_without_a_journal() {
+    let c = Case::new(&super::example::model());
+    c.users(7..=12);
+    let initial = c.ingest(1, false, super::BEFORE);
+    let next = c.ingest(2, false, &[Deal(17, 7, Some(107), "paid")]);
+    let model = published(&c);
+    for run in [initial, next] {
+        let mut req = run.plan.request;
+        let cut = req.discovery.as_mut().unwrap();
+        let input = cut
+            .intervals
+            .iter_mut()
+            .find(|i| i.to.address.table == "DEALS_HISTORY")
+            .unwrap();
+        input.history = false;
+        if let Some(volume) = &mut input.volume {
+            volume.journal_rows = None;
+        }
+        let def = input.definition.as_mut().unwrap();
+        def.slots
+            .iter_mut()
+            .find(|s| s.name == "AMOUNT")
+            .unwrap()
+            .formula
+            .push('x');
+        let published = input
+            .publications
+            .iter_mut()
+            .find(|p| p.publication == input.to)
+            .unwrap();
+        published.definition = def.clone();
+        let result = model.refresh_plan(&req).unwrap();
+        assert_eq!(
+            result.action,
+            Action::Unavailable,
+            "{:?}",
+            result.diagnostics
+        );
+        assert!(result.jobs.is_empty());
+    }
+}
+
 #[test]
 fn documented_buyer_jobs_match_across_sqlite_and_emulated_snowflake() {
     let c = initial();
-    c.ingest(
+    c.stage(
         2,
-        false,
         &[
             Deal(17, 7, Some(100), "paid"),
             Deal(19, 8, Some(50), "refunded"),
@@ -196,18 +313,16 @@ fn documented_buyer_jobs_match_across_sqlite_and_emulated_snowflake() {
             Deal(24, 12, None, "paid"),
         ],
     );
+    c.draft("DEALS", 2, false);
+    let history = c.run("DEALS_HISTORY", &[]);
+    c.run("DEALS", &[]);
     let totals = c.run("BUYER_TOTALS", &[]);
     c.check_totals();
     // Close only this fixture's disposable CLI owner before reopening
     // the same saved model for the two in-process compiles.
-    let root = Path::new(c.raw.path().unwrap()).parent().unwrap();
-    let workspace = typeql_lsp::workspace::Workspace::load(root).unwrap();
-    typeql_lsp::workspace_owner::stop(&workspace).unwrap();
-    let model = Engine::open(root.join(".typeql/model.redb"))
-        .unwrap()
-        .published()
-        .unwrap();
+    let model = published(&c);
     for (source, action) in [
+        (&history.plan, Action::Ingest),
         (&totals.plan, Action::Incremental),
         (&totals.plan, Action::Full),
     ] {

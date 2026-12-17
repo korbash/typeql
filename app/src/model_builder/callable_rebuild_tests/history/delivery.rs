@@ -116,7 +116,7 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
         parser::Parser,
     };
     use std::{collections::BTreeSet, ops::ControlFlow};
-    use typeql_protocol::refresh::Stage;
+    use typeql_protocol::refresh::{PairScope, Stage};
     let mut p = Project::new();
     let source = source().replace(
         r#"UserV1:declare("name", tq.String)"#,
@@ -130,26 +130,23 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
         .model()
         .history_delivery_jobs(&preview, &generation, &registry(dialect))
         .unwrap();
-    let mut relations = BTreeSet::new();
-    let mut equality_keys = BTreeSet::new();
-    for job in jobs.iter().filter(|j| j.role == JobRole::Check) {
+    let table = &preview.definition.address;
+    let mut validated = Vec::new();
+    for job in &jobs {
+        let mut relations = BTreeSet::new();
+        let mut equality_keys = BTreeSet::new();
+        let mut comparisons = Vec::new();
         for stmt in Parser::parse_sql(&SnowflakeDialect, &job.sql).unwrap() {
-            // Search optimization can probe a direct equality join. Merely
-            // naming the lookup relation does not rule out an unkeyed scan.
             let _ = visit_expressions(&stmt, |expr| {
-                if let Expr::BinaryOp {
-                    left,
-                    op: BinaryOperator::Eq,
-                    right,
-                } = expr
-                {
+                if let Expr::BinaryOp { left, op, right } = expr {
                     if let (Expr::CompoundIdentifier(l), Expr::CompoundIdentifier(r)) =
                         (&**left, &**right)
                     {
                         if let ([src, x], [dst, y]) = (l.as_slice(), r.as_slice()) {
-                            if src != dst {
+                            if src != dst && op == &BinaryOperator::Eq {
                                 equality_keys.extend([x.value.clone(), y.value.clone()]);
                             }
+                            comparisons.push((op.clone(), x.value.clone(), y.value.clone()));
                         }
                     }
                 }
@@ -160,17 +157,60 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
                 ControlFlow::<()>::Continue(())
             });
         }
+        let reads_history = relations.contains(&table.scan());
+        let candidates = relations.contains(&Stage::PairCandidates.name());
+        assert!(!relations.contains(&Stage::Old.name()));
+        assert!(!relations.contains(&Stage::Before(table).name()));
+        if job.role != JobRole::PairCheck(PairScope::Earlier) {
+            assert!(!reads_history, "{relations:?}");
+        }
+        match job.role {
+            JobRole::PairCandidates => {
+                assert!(
+                    relations.contains(&table.key_image().scan()) && equality_keys.contains("id"),
+                    "{relations:?}"
+                );
+                assert!(
+                    comparisons
+                        .iter()
+                        .any(|(op, _, rhs)| *op == BinaryOperator::LtEq && rhs == "revision"),
+                    "{comparisons:?}"
+                );
+                validated.push("image");
+            }
+            JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier) => {
+                let late = job.role == JobRole::PairCheck(PairScope::Earlier);
+                let cmp = if late {
+                    BinaryOperator::Lt
+                } else {
+                    BinaryOperator::Eq
+                };
+                assert!(
+                    candidates
+                        && comparisons.contains(&(
+                            cmp,
+                            "new_revision".into(),
+                            "old_revision".into()
+                        )),
+                    "{comparisons:?}"
+                );
+                if late {
+                    assert!(
+                        reads_history
+                            && equality_keys.contains("id")
+                            && equality_keys.contains("revision")
+                    );
+                    validated.push("late");
+                } else {
+                    validated.push("maximum");
+                }
+            }
+            JobRole::Check if relations.contains(&table.key_image().scan()) => {
+                assert!(equality_keys.contains("NAME"));
+                validated.push("unique");
+            }
+            _ => {}
+        }
     }
-    for name in ["id", "revision", "NAME"] {
-        assert!(equality_keys.contains(name), "{equality_keys:?}");
-    }
-    let table = &preview.definition.address;
-    assert!(relations.contains(&Stage::Pairs.name()), "{relations:?}");
-    assert!(
-        relations.contains(&table.key_image().scan()),
-        "{relations:?}"
-    );
-    assert!(!relations.contains(&table.scan()));
-    assert!(!relations.contains(&Stage::Old.name()));
-    assert!(!relations.contains(&Stage::Before(table).name()));
+    assert_eq!(validated, ["image", "maximum", "late", "unique"]);
 }

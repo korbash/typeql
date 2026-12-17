@@ -136,7 +136,7 @@ pub(crate) fn accepted(
     contract: &HistoryContract,
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
-        let mut rows = physical_rows(table, &contract.key)?;
+        let mut rows = physical_rows(table, std::slice::from_ref(&contract.key))?;
         rows.keys.push(field(table, &contract.revision)?);
         let mut ctes = vec![];
         let mut checks = row_checks(store, table, contract, &ctes, &rows, false)?;
@@ -161,7 +161,7 @@ pub(crate) fn deliveries(
     inputs: &[&HistoryInput],
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
-        let mut actual = physical_rows(table, &contract.key)?;
+        let mut actual = physical_rows(table, std::slice::from_ref(&contract.key))?;
         actual.keys.push(field(table, &contract.revision)?);
         let all = fields(table, &table.columns.keys().cloned().collect::<Vec<_>>())?;
         let fingerprints =
@@ -196,7 +196,8 @@ pub(crate) fn deliveries(
                             Sql::text(&input.source.generation)
                         } else if role(name, &contract.revision) {
                             Sql::column("h", &contract.revision, *ty, true)
-                        } else if let Some(key) = contract.key.iter().find(|key| role(name, key)) {
+                        } else if role(name, &contract.key) {
+                            let key = &contract.key;
                             let raw = format
                                 .columns
                                 .get(key)
@@ -345,7 +346,7 @@ pub(crate) fn snapshot(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let mut observed = physical_rows(table, keys)?;
-        let states = physical_rows(base, &contract.key)?;
+        let states = physical_rows(base, std::slice::from_ref(&contract.key))?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         let mut expected = Rows {
@@ -418,7 +419,7 @@ pub(crate) fn reference(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let observed = physical_rows(table, &table.key)?;
-        let mut states = physical_rows(base, &contract.key)?;
+        let mut states = physical_rows(base, std::slice::from_ref(&contract.key))?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         if kind == Kind::History {
@@ -494,12 +495,7 @@ pub(crate) fn key_columns(
     contract: &HistoryContract,
     count: bool,
 ) -> Result<Vec<ResultColumn>> {
-    let names = contract
-        .key
-        .iter()
-        .chain([&contract.revision])
-        .cloned()
-        .collect::<Vec<_>>();
+    let names = [contract.key.clone(), contract.revision.clone()];
     let mut columns = vec![];
     for (name, ty) in fields(table, &names)? {
         let kind = match ty {

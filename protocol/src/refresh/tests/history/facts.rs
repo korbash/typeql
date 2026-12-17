@@ -18,10 +18,9 @@ fn family_key_and_revision_are_bound_to_the_source() {
         |d| d.slots[2].ty = "time".into(),
         |d| d.history.as_mut().unwrap().identity.clear(),
         |d| d.history.as_mut().unwrap().key.clear(),
-        |d| d.history.as_mut().unwrap().key.push("id".into()),
-        |d| d.history.as_mut().unwrap().key.push("MISSING".into()),
-        |d| d.history.as_mut().unwrap().key.push("revision".into()),
-        |d| d.history.as_mut().unwrap().key.push("B".into()),
+        |d| d.slots[0].ty = "bool".into(),
+        |d| d.slots[0].ty = "variant".into(),
+        |d| d.history.as_mut().unwrap().key = "revision".into(),
         |d| d.history.as_mut().unwrap().version = "missing".into(),
         |d| d.history.as_mut().unwrap().branch_formulas.clear(),
         |d| {
@@ -70,7 +69,7 @@ fn added_source_copies_require_a_pinned_unchanged_equation() {
         |p| p.definition.slots.last_mut().unwrap().nullable = true,
         |p| p.definition.slots.last_mut().unwrap().formula.push('x'),
         |p| p.definition.key[0] = "SECOND_ID".into(),
-        |p| p.definition.history.as_mut().unwrap().key[0] = "SECOND_ID".into(),
+        |p| p.definition.history.as_mut().unwrap().key = "SECOND_ID".into(),
         |p| p.definition.slots[0].formula.push('x'),
     ] {
         let mut bad = plan.clone();

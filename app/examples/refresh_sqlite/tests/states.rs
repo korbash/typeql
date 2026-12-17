@@ -79,7 +79,7 @@ CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);
     ]);
     plan.definition.history = Some(HistoryContract {
         identity: "events".into(),
-        key: vec!["id".into()],
+        key: "id".into(),
         revision: "revision".into(),
         version: "VER".into(),
         generation: "GEN".into(),

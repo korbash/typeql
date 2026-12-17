@@ -94,6 +94,38 @@ fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
 }
 
 #[test]
+fn sqlite_integer_sources_do_not_require_a_numeric_migration() {
+    use typeql_protocol::refresh::RefreshSemantics;
+    let c = Case::new(&managed_source().replace("tq.Number", "tq.Integer"));
+    c.family(
+        "U",
+        ",G INTEGER NOT NULL, WHOLE INTEGER, FRACTIONAL INTEGER",
+    );
+    for batch in 1..=2 {
+        c.raw
+            .execute(
+                "INSERT INTO U(_batch_id,id,G,WHOLE) VALUES(?1,1,77,?1)",
+                [batch],
+            )
+            .unwrap();
+        c.draft("U", batch, false);
+        let source = c.run("U_HISTORY", &[]);
+        assert_eq!(
+            source.receipt.definition.refresh_semantics,
+            Some(RefreshSemantics::V2)
+        );
+        assert_eq!(source.receipt.counters.inserted, 1);
+        let derived = c.run("U", &[]);
+        assert_eq!(derived.receipt.counters.updated, batch - 1);
+        assert_eq!(
+            rows(&c.dwh, "SELECT AMOUNT FROM U"),
+            [vec![Integer(batch as i64)]]
+        );
+    }
+    assert_eq!(c.run("U_HISTORY", &[]).plan.action, Action::Verify);
+}
+
+#[test]
 fn skipped_versions_and_pending_batches_cancel_only_observationally_equal_endpoints() {
     let c = fixture(&(managed_source() + COPY));
     publish(&c, 1, "(1,1,77,1),(1,2,77,1.0),(1,3,77,9007199254740993)");

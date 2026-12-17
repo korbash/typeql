@@ -41,8 +41,7 @@ fn leaves(dtype: &Type, path: &mut Path, result: &mut Vec<Path>) -> Result<()> {
 }
 
 pub(crate) fn key_paths(domain: &Domain) -> Result<Vec<Vec<String>>> {
-    let mut keys = Vec::new();
-    leaves(&domain.id, &mut vec!["id".into()], &mut keys)?;
+    let mut keys = vec![vec!["id".into()]];
     if matches!(
         domain.kind,
         Kind::History | Kind::Filtered | Kind::Branch(_)
@@ -153,12 +152,6 @@ pub(super) fn projections(
     // independent of aliases or declaration order. Derived slices, known
     // keys and current() retain their ordinary choice of columns.
     if matches!(domain.kind, Kind::History | Kind::Branch(_)) {
-        if domain.id.product_layout(&null)?.is_some() {
-            return Err(
-                "history requires a lossless single id column; split composite IDs are unsupported"
-                    .into(),
-            );
-        }
         for name in ["id", "revision"] {
             let copies = found.entry(vec![name.to_owned()]).or_default();
             let index = copies.iter().position(|&i| members[i].0 == name).ok_or_else(|| {
@@ -234,11 +227,8 @@ fn check(
         let index = selected_copy(indices, members, explicit).unwrap_or(indices[0]);
         Ok(members[index].0.clone())
     };
-    let mut key = key_paths(domain)?
-        .into_iter()
-        .map(&mut structure)
-        .collect::<Result<Vec<_>>>()?;
-    let revision = key.pop().ok_or("history requires a revision")?;
+    let key = structure(vec!["id".into()])?;
+    let revision = structure(vec!["revision".into()])?;
     let version = structure(vec!["version".into()])?;
     let generation = structure(vec!["batch".into(), "generation".into()])?;
     let batch_id = structure(vec!["batch".into(), "id".into()])?;
@@ -396,7 +386,7 @@ pub(crate) fn validate(
         }
         return Ok(None);
     };
-if let Fill::Changes(_) = fill {
+    if let Fill::Changes(_) = fill {
         check(&domain, members, None, fetch)?;
     }
     key_paths(&domain).map(Some)
@@ -484,10 +474,6 @@ mod tests {
 
     fn domain(kind: Kind) -> Result<Domain> {
         let text = Type::builtin(BuiltinKind::String);
-        let pair = Type::named_product(&[
-            ("tenant".into(), text.clone()),
-            ("account".into(), text.clone()),
-        ])?;
         Ok(Domain {
             cell: CellId::fixture("history"),
             declaration: CellId::fixture("family"),
@@ -495,7 +481,7 @@ mod tests {
                 namespace: "primary".into(),
                 name: "Deal".into(),
             },
-            id: Type::named_product(&[("local".into(), pair), ("zone".into(), text)])?,
+            id: text,
             revision: Type::builtin(BuiltinKind::Time),
             kind,
             fields: BTreeMap::new(),
@@ -506,21 +492,15 @@ mod tests {
     }
 
     #[test]
-    fn reference_keys_preserve_every_nested_id_role_and_only_states_need_revision() -> Result<()> {
+    fn only_state_references_need_revision() -> Result<()> {
         let history = domain(Kind::History)?;
         let identity = domain(Kind::Identity)?;
         let current = domain(Kind::Current)?;
         let paths = |d: &Domain| -> Result<Vec<String>> {
             Ok(key_paths(d)?.iter().map(|p| p.join(".")).collect())
         };
-        assert_eq!(
-            paths(&history)?,
-            ["id.local.account", "id.local.tenant", "id.zone", "revision"]
-        );
-        assert_eq!(
-            paths(&current)?,
-            ["id.local.account", "id.local.tenant", "id.zone"]
-        );
+        assert_eq!(paths(&history)?, ["id", "revision"]);
+        assert_eq!(paths(&current)?, ["id"]);
         assert_eq!(paths(&current)?, paths(&identity)?);
         assert!(same_carrier(&current, &identity));
         assert!(!same_carrier(&history, &identity));

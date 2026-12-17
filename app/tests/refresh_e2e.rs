@@ -235,16 +235,36 @@ fn neither_direction_of_a_reference_gates_acceptance() {
     c.stage(2, &[Deal(18, 99, Some(40), "paid")]);
     c.publish("DEALS", 2, true);
     c.run("DEALS", &[]);
-    c.check_deals();
+    let check = || {
+        c.run("BUYER_TOTALS", &[]);
+        // Independent current-state oracles. A missing target preserves the
+        // deal, but the metric on that target has no value or group.
+        c.compare("DEALS", fixture::DEAL_COLUMNS, 1,
+            "SELECT d.ID,u.ID,d.AMOUNT,d.STATUS,d.VERSION FROM live_deals d LEFT JOIN live_users u ON u.ID=d.BUYER_ID");
+        c.compare("BUYER_TOTALS","BUYER_ID,TOTAL,DEALS",1,
+            "SELECT u.ID,SUM(d.AMOUNT),COUNT(*) FROM live_deals d JOIN live_users u ON u.ID=d.BUYER_ID WHERE d.STATUS='paid' GROUP BY u.ID");
+    };
+    check();
     assert_eq!(
-        rows(&c.dwh, "SELECT BUYER_ID FROM DEALS WHERE ID=18").len(),
-        1
+        rows(&c.dwh, "SELECT BUYER_ID FROM DEALS WHERE ID=18"),
+        vec![vec![Null]]
     );
     c.delete("USERS", 2, 7);
     c.publish("USERS", 2, true);
     c.run("USERS", &[]);
     assert!(rows(&c.dwh, "SELECT ID FROM USERS WHERE ID=7").is_empty());
+    c.run("DEALS", &[]);
+    check();
     assert_ne!(state(), before);
+    c.raw
+        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES (3,7),(3,99)")
+        .unwrap();
+    c.publish("USERS", 3, false);
+    c.run("USERS", &[]);
+    c.run("DEALS", &[]);
+    check();
+    c.check_deals();
+    c.check_totals();
 }
 
 #[test]

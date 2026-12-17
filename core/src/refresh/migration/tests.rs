@@ -178,21 +178,6 @@ fn legacy_derived_results_require_an_independent_comparison_even_without_table_r
 }
 
 #[test]
-fn legacy_explicit_unit_checks_require_the_verified_size() {
-    use typeql_protocol::refresh::SingleRow;
-    let old = source();
-    let mut new = old.clone();
-    new.contract = "new rules".into();
-    assert!(new.same_check_layout(&old, 0));
-    new.single_row = Some(SingleRow::Required);
-    assert!(!new.same_check_layout(&old, 0));
-    assert!(new.same_check_layout(&old, 1));
-    assert!(!new.same_check_layout(&old, 2));
-    new.input = Some(address("RAW_V2"));
-    assert!(!new.same_check_layout(&old, 1));
-}
-
-#[test]
 fn discovery_distinguishes_static_initial_and_successful_verification() {
     let def = target();
     let mut state = applied(&def);

@@ -111,6 +111,31 @@ END IF;",
         }
     }
 
+    /// Pair jobs only return typed key and delivery fields. Truncating the
+    /// serialized witness would lose long IDs or cut through JSON escapes.
+    pub(super) fn pair_check(&mut self, scope: super::PairScope, sql: &str) {
+        let gated = scope != super::PairScope::Delivery;
+        if gated {
+            self.body.push_str("IF (tq_has_pairs) THEN\n");
+        }
+        writeln!(
+            self.body,
+            "SELECT MAX(example) INTO :tq_example FROM (
+            SELECT TO_JSON(OBJECT_CONSTRUCT_KEEP_NULL(sample_row.*)) AS example
+            FROM ({sql}) sample_row LIMIT 1
+        );
+        IF (tq_example IS NOT NULL) THEN
+            ROLLBACK;
+            RETURN 'check: pair ' || tq_example;
+        END IF;"
+        )
+        .unwrap();
+        if gated {
+            self.body.push_str("END IF;\n");
+        }
+        self.job("0");
+    }
+
     /// Return one bounded violation from the compiler's diagnostic projection.
     /// No customer data is part of a thrown exception or a driver log.
     pub(super) fn check(&mut self, source: &str, id: &str, sql: &str) {
@@ -148,6 +173,7 @@ END IF;",
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
 tq_ok BOOLEAN;
+tq_has_pairs BOOLEAN;
 tq_example VARCHAR;
 tq_written_at TIMESTAMP_TZ(9);
 tq_ms NUMBER;

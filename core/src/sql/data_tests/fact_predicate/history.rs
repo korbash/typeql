@@ -63,7 +63,6 @@ pub(in crate::sql) fn history_violations(
         store,
         relation,
         incoming,
-        &domain.id,
         &domain.branches,
         &paths,
         column(&history.version)?,
@@ -81,12 +80,12 @@ pub(in crate::sql) fn shape(
     column: impl Fn(&str) -> Result<Sql>,
 ) -> Result<Vec<Violation>> {
     let mut bad = Vec::new();
-    for name in
-        history
-            .key
-            .iter()
-            .chain([&history.revision, &history.generation, &history.batch_id])
-    {
+    for name in [
+        &history.key,
+        &history.revision,
+        &history.generation,
+        &history.batch_id,
+    ] {
         bad.push((
             column(name)?.is_null(false),
             HistoryCheck::Required,
@@ -280,7 +279,6 @@ pub(super) fn promises(
     store: &Store,
     relation: &TestRelation<'_>,
     incoming: bool,
-    id: &Type,
     branches: &BTreeMap<i64, BTreeMap<String, CellId>>,
     paths: &BTreeMap<String, Vec<String>>,
     version: Sql,
@@ -327,9 +325,6 @@ pub(super) fn promises(
         });
         Ok(())
     };
-    if id.has_product_type() {
-        product(&mut rows, "id", id, None, None)?;
-    }
     for (name, declared) in &relation.columns {
         if let Some(valid) = refinement(&mut rows, &untrusted, name, declared)? {
             tests.push(Promise {

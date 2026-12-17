@@ -99,7 +99,6 @@ impl Fixture {
             schema_changes: vec![],
             reads: vec![input],
             check_reads: vec![],
-            check_definitions: vec![],
             read_equations: vec![],
             order_independent: false,
             migration: Migration::default(),
