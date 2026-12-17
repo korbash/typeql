@@ -10,6 +10,7 @@ pub enum Stage<'a> {
     /// States from all tables of one history delivery.
     Delivery(u64),
     Candidates(Option<&'a str>),
+    At(&'a Address),
     Before(&'a Address),
     Changed(&'a Address),
 }
@@ -44,6 +45,7 @@ impl Stage<'_> {
             Self::Delivery(batch) => format!("_tq_delivery_{batch}"),
             Self::Candidates(None) => "_tq_candidates".into(),
             Self::Candidates(Some(slot)) => format!("_tq_candidates_{}", component(slot)),
+            Self::At(a) => format!("_tq_at_{}", a.stage_suffix()),
             Self::Before(a) => format!("_tq_before_{}", a.stage_suffix()),
             Self::Changed(a) => format!("_tq_changed_{}", a.stage_suffix()),
         }

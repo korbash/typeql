@@ -34,7 +34,24 @@ pub enum PublishReply {
         published_at: String,
         content_hash: String,
     },
+    PredecessorNotAccepted {
+        reason: PublishReason,
+        source: String,
+        generation: String,
+        batch_id: u64,
+        predecessor_batch_id: u64,
+        examined: bool,
+    },
+    PreviousAttemptUnresolved {
+        reason: PublishReason,
+        source: String,
+        generation: String,
+        batch_id: u64,
+        retry_after_seconds: u64,
+        examined: bool,
+    },
     Rejected {
+        reason: PublishReason,
         source: String,
         generation: String,
         batch_id: u64,
@@ -62,7 +79,37 @@ pub struct Violation {
     pub transition: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishReason {
+    Rejected,
+    PredecessorNotAccepted,
+    PreviousAttemptUnresolved,
+}
+
 impl PublishRequest {
+    pub fn missing_predecessor(&self) -> PublishReply {
+        PublishReply::PredecessorNotAccepted {
+            reason: PublishReason::PredecessorNotAccepted,
+            source: self.source.clone(),
+            generation: self.generation.clone(),
+            batch_id: self.batch_id,
+            predecessor_batch_id: self.batch_id - 1,
+            examined: false,
+        }
+    }
+
+    pub fn unresolved(&self, retry_after_seconds: u64) -> PublishReply {
+        PublishReply::PreviousAttemptUnresolved {
+            reason: PublishReason::PreviousAttemptUnresolved,
+            source: self.source.clone(),
+            generation: self.generation.clone(),
+            batch_id: self.batch_id,
+            retry_after_seconds,
+            examined: false,
+        }
+    }
+
     /// Serde's generic struct decoder also accepts a positional sequence.
     /// Require named JSON objects and decode the original bytes to catch duplicate fields.
     pub fn parse(body: &[u8]) -> Option<Self> {
@@ -99,6 +146,7 @@ impl PublishRequest {
 
     pub fn rejected(&self, violation: Violation) -> PublishReply {
         PublishReply::Rejected {
+            reason: PublishReason::Rejected,
             source: self.source.clone(),
             generation: self.generation.clone(),
             batch_id: self.batch_id,
@@ -154,7 +202,6 @@ mod tests {
             (r#""version":0"#, r#""version":2"#),
             (r#""schema_version":2"#, r#""schema_version":0"#),
             (r#""version":0"#, r#""version":0,"table":"LIVE""#),
-            (r#""parts""#, r#""kind":"delta","parts""#),
             (
                 r#"{"version":0,"schema_version":2,"expected_rows":1}"#,
                 "[0,2,1]",

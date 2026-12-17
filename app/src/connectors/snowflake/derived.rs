@@ -1,6 +1,5 @@
 //! Adapter-owned relations for the planner's read-only jobs. Only their DDL
-//! is allowed before the publication transaction. Every row (including the
-//! first-before image of a skipped interval) is selected under the writer lock.
+//! is allowed before the publication transaction.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -159,9 +158,32 @@ fn earliest(d: &Definition, from: &Position, to: &Position, columns: &str) -> St
     )
 }
 
-fn prior_queries(d: &Definition, old: &Definition, first: &str) -> Result<(String, String)> {
+fn history_cut(d: &Definition, ancestors: &[Position]) -> Result<String> {
+    let h = d.history.as_ref().ok_or("missing history contract")?;
+    let input = d.input.as_ref().ok_or("missing history source")?;
+    let pin = ancestors
+        .iter()
+        .find(|p| &p.address == input)
+        .ok_or("missing accepted history position")?;
+    // Rows carried over from prior generations keep their original witnesses.
+    // The batch is exclusively a visibility bound. Current uses max(revision).
+    Ok(format!(
+        "SELECT * FROM {} WHERE {} <> {} OR {} <= {}",
+        table(&d.address),
+        quote(&h.generation),
+        lit(&pin.generation),
+        quote(&h.batch_id),
+        pin.version
+    ))
+}
+
+fn prior_queries(
+    d: &Definition,
+    old: &Definition,
+    first: &str,
+    table: &str,
+) -> Result<(String, String)> {
     let fields = before_fields(d, old)?;
-    let table = table(&d.address);
     let join = key_match(d);
     let current = list(&fields, |(alias, s)| {
         format!("t.{} AS {}", quote(s), quote(alias))
@@ -206,7 +228,12 @@ fn prior_input(db: &Db, p: &mut Program, i: &Interval) -> Result<()> {
     let old = inputs::prior_input(db, from)?;
     let address = &i.to.address;
     let first = quote(&format!("_tq_first_{}", address.stage_suffix()));
-    let (baseline, changed) = prior_queries(d, &old, &first)?;
+    let upper = if d.history.is_some() {
+        stage(Stage::At(address))
+    } else {
+        table(address)
+    };
+    let (baseline, changed) = prior_queries(d, &old, &first, &upper)?;
     let before = stage(Stage::Before(address));
     let keys = stage(Stage::Changed(address));
     let log = journal_layout(d)?;
@@ -452,8 +479,13 @@ pub(super) fn build(
     p.ddl(format!(
         "CREATE TEMPORARY VIEW {baseline} AS SELECT {fields},UPDATED_AT FROM {current}"
     ));
-    if plan.action == Action::Incremental {
-        for interval in &bound.intervals {
+    for interval in &bound.intervals {
+        if let Some(history) = interval.definition.as_ref().filter(|d| d.history.is_some()) {
+            let name = stage(Stage::At(&interval.to.address));
+            let select = history_cut(history, &interval.ancestors)?;
+            p.ddl(format!("CREATE TEMPORARY VIEW {name} AS {select}"));
+        }
+        if plan.action == Action::Incremental {
             prior_input(db, p, interval)?;
         }
     }
@@ -534,6 +566,50 @@ mod tests {
     }
 
     #[test]
+    fn refresh_sees_the_pinned_cut_even_if_a_batch_commits_between_reads() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let mut d = definition();
+        let mut pin = pos(&d, 1);
+        pin.address.database = "raw".into();
+        d.input = Some(pin.address.clone());
+        d.history = Some(HistoryContract {
+            identity: "item".into(),
+            key: "id".into(),
+            revision: "revision".into(),
+            generation: "gen".into(),
+            batch_id: "delivery".into(),
+            version: "branch".into(),
+            branches: Default::default(),
+            branch_formulas: Default::default(),
+        });
+        let at = |p| history_cut(&d, &[p]);
+        db.execute_batch(&format!(
+            "CREATE TABLE T(gen,delivery,id,revision,branch);
+            INSERT INTO T VALUES('old',40,1,1,1),('g',1,1,4,0),('g',1,2,2,1);
+            CREATE TEMP VIEW pinned AS {};",
+            at(pin.clone())?
+        ))?;
+        let current = |table: &str| {
+            scalar(
+                &db,
+                &format!(
+                    "SELECT sum(id) FROM {table} h
+            WHERE branch<>0 AND revision=(SELECT max(revision) FROM {table} WHERE id=h.id)"
+                ),
+            )
+        };
+        assert_eq!(current("pinned"), 2);
+        db.execute_batch("INSERT INTO T VALUES('g',2,1,3,1),('g',2,2,3,0),('g',2,3,1,1)")?;
+        assert_eq!(current("pinned"), 2);
+        assert_eq!(scalar(&db, "SELECT count(*) FROM pinned"), 3);
+        pin.version = 2;
+        db.execute_batch(&format!("CREATE TEMP VIEW next_cut AS {}", at(pin)?))?;
+        assert_eq!(current("next_cut"), 3);
+        assert_eq!(current("next_cut"), current("T"));
+        Ok(())
+    }
+
+    #[test]
     fn interval_compares_first_before_to_current_with_nullable_tuple_and_absence() -> Result<()> {
         let d = definition();
         let db = Connection::open_in_memory()?;
@@ -551,7 +627,7 @@ mod tests {
              ('g',3,1,6,1,6,1,NULL);",
         )?;
         let first = earliest(&d, &pos(&d, 2), &pos(&d, 4), "*");
-        let (before, changed) = prior_queries(&d, &d, "first_change")?;
+        let (before, changed) = prior_queries(&d, &d, "first_change", &table(&d.address))?;
         db.execute_batch(&format!(
             "CREATE TEMP TABLE first_change AS {first};
             CREATE TEMP TABLE baseline AS {before};

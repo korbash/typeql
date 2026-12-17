@@ -2,6 +2,12 @@ import {test,expect,type Route} from '@playwright/test';
 import {objectAddress} from '../shared/address.ts';
 import type {ExplorerOpened,Inspection} from '../shared/wire.generated.ts';
 
+// These isolated navigation tests mock the entire API. Start in an
+// already opened tab so the client can reach the mocked session endpoint.
+test.beforeEach(async({page})=>{
+ await page.addInitScript(()=>sessionStorage.setItem('typeql-access','ab'.repeat(32)));
+});
+
 function opened(document:Inspection, version='1'):ExplorerOpened {
  const root=document.name;
  return {document,root,version,resource:{version,namespaces:[]},view:{

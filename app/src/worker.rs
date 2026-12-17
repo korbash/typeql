@@ -615,6 +615,11 @@ impl Worker {
                     items,
                 }))
             }
+            SavedRequest::LookupObject { namespace, name } => host
+                .published()?
+                .lookup_object(&namespace, &name)
+                .map(SavedReply::ObjectLookup)
+                .map_err(core_error),
             SavedRequest::Inspect(target) => host
                 .published()?
                 .inspect(target)

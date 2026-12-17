@@ -99,9 +99,7 @@ pub(super) fn verify(
 pub fn active_release(scope: &AccessScope) -> std::result::Result<Option<ReadManifest>, String> {
     let read = || -> Result<Option<ReadManifest>> {
         let db = state::open(scope)?;
-        let rev = db.revision()?.0;
         let found = active(&db)?.map(|(m, _)| m);
-        db.verify_revision(rev)?;
         Ok(found)
     };
     read().map_err(|e| reason(e, UNKNOWN))
@@ -242,13 +240,13 @@ fn switch(db: &Db, state: &mut State, p: &mut Program, release: &Release) -> Res
 
 /// Read the writer and the reader projection under the same writer revision.
 fn confirm(db: &Db, project: &str, m: &ReadManifest, body: &str) -> Result<()> {
-    let (rev, stored) = state::read_raw(db, project)?;
+    let (_, stored) = state::read_raw(db, project)?;
     let expected: State = serde_json::from_str(body)?;
-    expected.validate(db, rev)?;
+    expected.validate(db)?;
     if stored.as_deref() != Some(body) || checked(db, Some(&expected))?.as_ref() != Some(m) {
         return Err("server: the release is not confirmed".into());
     }
-    db.verify_revision(rev)
+    Ok(())
 }
 
 pub(super) fn open(

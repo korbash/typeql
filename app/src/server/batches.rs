@@ -10,14 +10,18 @@ use crate::{
     cli::refresh::saved_plan, connectors::snowflake::publish as adapter,
     model_builder::ModelBuilder, release,
 };
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
 
 use typeql_protocol::refresh::{
     publish::{PublishReply, PublishRequest},
     *,
 };
 
-mod snowflake;
+pub(crate) mod snowflake;
 #[cfg(test)]
 mod tests;
 
@@ -38,17 +42,93 @@ pub(crate) fn snowflake_inputs(
 }
 
 pub struct Publisher {
+    families: Families,
     config: Config,
     resolve: Box<Resolve<'static>>,
 }
 
-#[derive(Debug)]
-pub struct DeferredDraft(pub(crate) ());
+// The mutex protects only admission. No database or model work runs under it.
+#[derive(Default)]
+pub(crate) struct Families {
+    entries: Mutex<HashMap<String, Attempt>>,
+    changed: Condvar,
+}
+enum Attempt {
+    Running(u64),
+    Unresolved(Instant),
+}
+impl Families {
+    fn blocked(attempt: &Attempt, req: &PublishRequest, now: Instant) -> Option<PublishReply> {
+        match attempt {
+            Attempt::Unresolved(until) if now < *until => {
+                Some(req.unresolved((*until - now).as_secs() + 1))
+            }
+            Attempt::Running(id) if *id < req.batch_id => Some(req.missing_predecessor()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn elapse_timeout(&self, source: &str) {
+        let mut entries = self.entries.lock().unwrap();
+        let Some(Attempt::Unresolved(deadline)) = entries.get_mut(source) else {
+            panic!("expected unresolved attempt")
+        };
+        *deadline = Instant::now();
+    }
+
+    fn check(&self, req: &PublishRequest) -> Option<PublishReply> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&req.source)
+            .and_then(|a| Self::blocked(a, req, Instant::now()))
+    }
+
+    pub(crate) fn run(
+        &self,
+        req: &PublishRequest,
+        publish: impl FnOnce() -> PublishReply,
+    ) -> PublishReply {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(attempt) = entries.get(&req.source) {
+            if let Some(reply) = Self::blocked(attempt, req, Instant::now()) {
+                return reply;
+            }
+            if !matches!(attempt, Attempt::Running(_)) {
+                break;
+            }
+            entries = self
+                .changed
+                .wait(entries)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        entries.insert(req.source.clone(), Attempt::Running(req.batch_id));
+        drop(entries);
+        let reply = publish();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let PublishReply::PreviousAttemptUnresolved {
+            retry_after_seconds,
+            ..
+        } = &reply
+        {
+            entries.insert(
+                req.source.clone(),
+                Attempt::Unresolved(Instant::now() + Duration::from_secs(*retry_after_seconds)),
+            );
+        } else {
+            entries.remove(&req.source);
+        }
+        self.changed.notify_all();
+        reply
+    }
+}
 
 impl Publisher {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            families: Families::default(),
             resolve: Box::new(release::model),
         }
     }
@@ -59,7 +139,16 @@ impl Publisher {
             return Ok(PublishReply::Unavailable);
         }
         let journal = Journal::open(config)?;
-        journal.transaction(|tx| {
+        // Hold a shared rollback-journal snapshot across planning. Independent
+        // families can compile concurrently. Only SQLite's own write phase
+        // needs an exclusive commit on the shared files.
+        journal.read(|tx| {
+            let mode: String = tx
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if !matches!(mode.as_str(), "delete" | "truncate" | "persist") {
+                return Err("server: publication needs a rollback journal".into());
+            }
             let generation_id = pinned_generation(tx)?;
             let path = generation(config, &generation_id)?;
             let settings = Settings::server(&path, &config.scope)?;
@@ -149,45 +238,56 @@ impl Publisher {
         &self,
         sources: &[String],
         body: &[u8],
-        attempt: Option<(&str, &str, bool)>,
-    ) -> Result<PublishReply, DeferredDraft> {
+        attempt: Option<(&str, &str)>,
+    ) -> PublishReply {
         let Some(request) = PublishRequest::parse(body) else {
-            return Ok(PublishReply::Invalid);
+            return PublishReply::Invalid;
         };
         if !sources.contains(&request.source) {
-            return Ok(PublishReply::Forbidden);
+            return PublishReply::Forbidden;
         }
-        if self.config.profile == SchemaProfile::Snowflake {
-            let mut deferred = None;
-            let reply = snowflake::respond(
-                &self.config,
-                &*self.resolve,
-                &request,
-                super::snowflake::confirmed_bindings,
-                |delivery, planner| match attempt {
-                    None => adapter::publish(&self.config.scope, delivery, planner),
-                    Some((id, token, recovering)) => {
-                        let result = adapter::publish_claimed(
+        self.families.run(&request, || {
+            if self.config.profile == SchemaProfile::Snowflake {
+                return snowflake::respond(
+                    &self.config,
+                    &*self.resolve,
+                    &request,
+                    super::snowflake::confirmed_bindings,
+                    |delivery, planner| match attempt {
+                        None => adapter::publish(&self.config.scope, delivery, planner),
+                        Some((id, token)) => adapter::publish_claimed(
                             &self.config.scope,
                             delivery,
                             planner,
                             id,
                             token,
-                            recovering,
-                        );
-                        if matches!(result, Err(adapter::PublishError::DeferredDraft)) {
-                            deferred = Some(DeferredDraft(()));
-                        }
-                        result
-                    }
-                },
-            );
-            return deferred.map_or(Ok(reply), Err);
-        }
-        Ok(self
-            .publish_locked(&request)
-            .unwrap_or(PublishReply::Unavailable))
+                        ),
+                    },
+                );
+            }
+            self.publish_locked(&request)
+                .unwrap_or(PublishReply::Unavailable)
+        })
     }
+
+    fn predecessor(&self, request: &PublishRequest) -> Result<bool> {
+        let config = &self.config;
+        let id = request.batch_id - 1;
+        if config.profile == SchemaProfile::Snowflake {
+            return adapter::predecessor(&config.scope, &request.source, id)
+                .map_err(|e| e.to_string());
+        }
+        Journal::open(config)?.read(|tx| {
+            let path = generation(config, &pinned_generation(tx)?)?;
+            Settings::server(&path, &config.scope)?
+                .accepted(&request.source, id)
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
+fn answer(reply: PublishReply) -> (u16, serde_json::Value) {
+    (status(&reply), serde_json::json!(reply))
 }
 
 fn status(reply: &PublishReply) -> u16 {
@@ -195,7 +295,8 @@ fn status(reply: &PublishReply) -> u16 {
         PublishReply::Published { .. } => 200,
         PublishReply::Invalid => 400,
         PublishReply::Forbidden => 403,
-        PublishReply::Conflict => 409,
+        PublishReply::Conflict | PublishReply::PredecessorNotAccepted { .. } => 409,
+        PublishReply::PreviousAttemptUnresolved { .. } => 503,
         PublishReply::Rejected { .. } => 422,
         PublishReply::Unavailable => 503,
     }
@@ -283,28 +384,34 @@ impl BatchPublisher for Publisher {
         body: &[u8],
         id: &str,
         token: &str,
-        recovering: bool,
     ) -> (u16, serde_json::Value) {
-        self.attempt_claimed(sources, body, id, token, recovering)
-            .unwrap_or_else(|_| (503, serde_json::json!(PublishReply::Unavailable)))
+        answer(self.respond(sources, body, Some((id, token))))
     }
 
-    fn attempt_claimed(
+    fn preflight(
         &self,
         sources: &[String],
         body: &[u8],
-        id: &str,
-        token: &str,
-        recovering: bool,
-    ) -> Result<(u16, serde_json::Value), DeferredDraft> {
-        let reply = self.respond(sources, body, Some((id, token, recovering)))?;
-        Ok((status(&reply), serde_json::json!(reply)))
+        enqueue: bool,
+    ) -> Option<(u16, serde_json::Value)> {
+        let request = PublishRequest::parse(body)?;
+        if !sources.contains(&request.source) {
+            return None;
+        }
+        if let Some(reply) = self.families.check(&request) {
+            return Some(answer(reply));
+        }
+        if enqueue && request.batch_id > 1 {
+            match self.predecessor(&request) {
+                Ok(true) => (),
+                Ok(false) => return Some(answer(request.missing_predecessor())),
+                Err(_) => return Some(answer(PublishReply::Unavailable)),
+            }
+        }
+        None
     }
 
     fn publish(&self, sources: &[String], body: &[u8]) -> (u16, serde_json::Value) {
-        let reply = self
-            .respond(sources, body, None)
-            .unwrap_or(PublishReply::Unavailable);
-        (status(&reply), serde_json::json!(reply))
+        answer(self.respond(sources, body, None))
     }
 }

@@ -113,6 +113,11 @@ fn delivery_jobs(plan: &RefreshPlan, id: u64) -> Vec<Job> {
         role: JobRole::Check,
         sql: format!("SELECT * FROM temp.{source} WHERE revision IS NULL"),
     });
+    jobs.extend(JobRole::PAIR_CHECKS.into_iter().map(|role| Job {
+        id: format!("pair-{id}-{role:?}"),
+        role,
+        sql: "SELECT 1 AS empty WHERE 0".into(),
+    }));
     jobs.push(Job {
         id: format!("patch{id}"),
         role: JobRole::Patch { batch: Some(id) },
@@ -144,7 +149,7 @@ fn multipart_manifest_checks_presence_metadata_ownership_and_layout() -> Result<
         "DELETE FROM _TQ_DRAFTS",
         "UPDATE _TQ_DRAFTS SET breaking=3",
         "UPDATE _TQ_DRAFTS SET batch_id=2",
-        "ALTER TABLE BATCHES ADD COLUMN kind TEXT",
+        "ALTER TABLE BATCHES ADD COLUMN extra TEXT",
         "UPDATE _TQ_DRAFTS SET rows=2",
         "UPDATE LIVE SET V=41",
         "UPDATE SCHEMAS SET layout='{}' WHERE version=0",
@@ -230,6 +235,30 @@ fn an_empty_history_still_requires_both_declared_not_null_constraints() -> Resul
         db.execute_batch(&format!("ALTER TABLE T RENAME TO original; {weaker}"))?;
         assert!(f.discover(plan).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn an_old_key_image_layout_cannot_admit_another_delivery() -> Result<()> {
+    let (f, plan) = fixture()?;
+    f.execute(bound(&f, plan.clone())?)?;
+    let db = f.current()?;
+    db.execute_batch(
+        "DROP TABLE T__typeql_keys; CREATE TABLE T__typeql_keys(id INTEGER PRIMARY KEY);",
+    )?;
+    let raw = f.source()?;
+    raw.execute_batch("INSERT INTO LIVE VALUES(50,2,2,10)")?;
+    raw.execute(
+        "INSERT INTO _TQ_DRAFTS VALUES ('raw.EVENTS',2,0,2,1,?)",
+        [combined(&[hash(&[&[50, 2, 10, 2]])])],
+    )?;
+    let next = bound(&f, plan)?;
+    let error = f.execute(next).unwrap_err();
+    assert!(error.to_string().contains("key image"), "{error}");
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM T", [], |row| row.get::<_, usize>(0))?,
+        1
+    );
     Ok(())
 }
 

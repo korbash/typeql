@@ -186,7 +186,7 @@ fn instant(batch: &HistoryBatch) -> Option<String> {
 }
 
 /// Only the sender’s own pair metadata and schema approvals are public.
-fn reply(
+pub(crate) fn reply(
     request: &PublishRequest,
     outcome: std::result::Result<HistoryBatch, PublishError>,
 ) -> PublishReply {
@@ -206,6 +206,7 @@ fn reply(
         Err(PublishError::RepeatedPair(pair)) => request.rejected(*pair),
         Err(PublishError::Rejected) => request.rejected(refusal(INVALID, None)),
         Err(PublishError::ApprovalRequired(ids)) => PublishReply::Rejected {
+            reason: typeql_protocol::refresh::publish::PublishReason::Rejected,
             source: request.source.clone(),
             generation: request.generation.clone(),
             batch_id: request.batch_id,
@@ -214,7 +215,17 @@ fn reply(
                 .map(|id| refusal(APPROVAL, Some(id)))
                 .collect(),
         },
-        Err(PublishError::Unavailable | PublishError::DeferredDraft) => PublishReply::Unavailable,
+        Err(PublishError::PredecessorNotAccepted) => request.missing_predecessor(),
+        Err(PublishError::Unresolved(seconds)) => {
+            // This submission reached SQL. Only later, blocked calls can
+            // honestly report that no examination took place.
+            let mut reply = request.unresolved(seconds);
+            if let PublishReply::PreviousAttemptUnresolved { examined, .. } = &mut reply {
+                *examined = true;
+            }
+            reply
+        }
+        Err(PublishError::Unavailable) => PublishReply::Unavailable,
     }
 }
 

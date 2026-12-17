@@ -1,7 +1,7 @@
 {
   "d01_native_gt_partition": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":5,"path":"project.lua"},{"line":67,"path":"u16.lua"}],"gate":true},
   "d02_overlap_same_tag": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":4,"path":"project.lua"},{"line":67,"path":"u16.lua"}]},
-  "d03_missing_cover": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":5,"path":"project.lua"},{"line":6,"path":"project.lua"}]},
+  "d03_missing_cover": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":5,"path":"project.lua"}]},
   "d04_type_mismatch": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":4,"path":"project.lua"},{"line":86,"path":"u16.lua"}]},
   "d05_const_key_two_parts": {"status":"diagnostic","tables":"u16","diagnostics":[{"code":"sql_lowering","line":23,"path":"project.lua"}],"gate":true},
   "d06_whole_plus_part": {"status":"diagnostic","tables":"u16","diagnostics":[{"line":10,"path":"project.lua"},{"line":11,"path":"project.lua"}]},

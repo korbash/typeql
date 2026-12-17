@@ -545,7 +545,7 @@ impl Snowflake {
             let block = preview.is_none() && query.trim_start().starts_with("EXECUTE IMMEDIATE ");
             if block {
                 body["statement"] = json!(format!(
-                    "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\n{query}"
+                    "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE, STATEMENT_TIMEOUT_IN_SECONDS={};\n{query}", self.options.statement_timeout_seconds
                 ));
                 body["parameters"]["MULTI_STATEMENT_COUNT"] = json!("2");
                 body.as_object_mut().unwrap().remove("bindings");
@@ -1006,26 +1006,41 @@ mod tests {
         let mock = Mock::new(move |i, call| {
             let (status, body) = match i {
                 0 => {
-                    assert!(call.path.starts_with("/api/v2/statements?async=true&requestId="));
+                    assert!(call
+                        .path
+                        .starts_with("/api/v2/statements?async=true&requestId="));
                     assert_eq!(call.body["parameters"]["MULTI_STATEMENT_COUNT"], "2");
                     assert!(call.body.get("bindings").is_none());
-                    assert_eq!(call.body["statement"],
-                        "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE=FALSE;\nEXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'");
+                    let timeout = call.body["timeout"].as_u64().unwrap();
+                    assert!(
+                        timeout > 0
+                            && call.body["statement"]
+                                .as_str()
+                                .unwrap()
+                                .contains(&format!("STATEMENT_TIMEOUT_IN_SECONDS={timeout};"))
+                    );
                     (202, json!({"statementHandle":HANDLE}))
                 }
                 1 => {
                     assert!(call.path.ends_with(HANDLE));
-                    (200, json!({"statementHandle":HANDLE,"statementHandles":[FIRST,LAST]}))
+                    (
+                        200,
+                        json!({"statementHandle":HANDLE,"statementHandles":[FIRST,LAST]}),
+                    )
                 }
                 2 => {
                     assert!(call.path.ends_with(LAST));
-                    (200, json!({"statementHandle":LAST,"resultSetMetaData":{
-                        "numRows":1,"rowType":[{"type":"fixed"}]},"data":[["1"]]}))
+                    (
+                        200,
+                        json!({"statementHandle":LAST,"resultSetMetaData":{
+                        "numRows":1,"rowType":[{"type":"fixed"}]},"data":[["1"]]}),
+                    )
                 }
                 _ => panic!("unexpected statement submission"),
             };
-            (status,body,Duration::ZERO)
-        }).await;
+            (status, body, Duration::ZERO)
+        })
+        .await;
         let rows = mock
             .backend()
             .refresh_statement("EXECUTE IMMEDIATE 'BEGIN RETURN 1; END;'", None)

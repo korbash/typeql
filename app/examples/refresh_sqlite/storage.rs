@@ -171,6 +171,29 @@ pub(super) fn owned_head(
     Ok(Some((plan, receipt)))
 }
 
+// An append after discovery does not invalidate the selected prefix.
+pub(super) fn history_at(
+    db: &Connection,
+    head: &RefreshReceipt,
+    to: &Position,
+) -> Result<(RefreshPlan, RefreshReceipt)> {
+    let schema = quote(&to.address.database);
+    let (id, plan, receipt): (String, String, String) = db.query_row(
+        &format!(
+            "SELECT r.plan_id,r.plan,r.receipt FROM {schema}._tq_publications p
+         JOIN {schema}._tq_runs r ON r.plan_id=json_extract(p.receipt,'$.plan_id')
+         WHERE p.target=? AND p.generation=? AND p.version=?"
+        ),
+        params![head.definition.target, to.generation, to.version],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let (plan, r) = checked_run(&head.definition.target, &id, &plan, &receipt)?;
+    if r.scope != head.scope || r.definition != head.definition || &r.publication != to {
+        return Err("refresh: changed history publication".into());
+    }
+    Ok((plan, r))
+}
+
 pub(super) fn checked_head(
     db: &Connection,
     address: &Address,
@@ -599,13 +622,40 @@ pub(super) fn first_changes(d: &Definition, from: u64, to: u64) -> String {
 // Reconstruct the consumer's lower bound, even when it skipped many versions.
 // First-before includes a presence bit; the value of a nullable key component
 // never serves as evidence of presence.
+pub(super) fn pin_history(db: &Connection, i: &Interval) -> Result<()> {
+    let Some(d) = i.definition.as_ref() else {
+        return Ok(());
+    };
+    let Some(h) = &d.history else { return Ok(()) };
+    let input = d.input.as_ref().ok_or("missing history input")?;
+    let pin = i
+        .ancestors
+        .iter()
+        .find(|p| &p.address == input)
+        .ok_or("missing accepted history position")?;
+    let at = quote(&Stage::At(&d.address).name());
+    db.execute_batch(&format!(
+        "CREATE TEMP VIEW {at} AS SELECT * FROM {} WHERE {} <> '{}' OR {} <= {}",
+        table(&d.address),
+        quote(&h.generation),
+        pin.generation.replace('\'', "''"),
+        quote(&h.batch_id),
+        pin.version
+    ))?;
+    Ok(())
+}
+
 pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let Some(from) = &i.from else { return Ok(()) };
     let d = i.definition.as_ref().ok_or("missing managed input")?;
     let suffix = d.address.stage_suffix();
     let changed = quote(&Stage::Changed(&d.address).name());
     let before = quote(&Stage::Before(&d.address).name());
-    let current = table(&d.address);
+    let current = if d.history.is_some() {
+        quote(&Stage::At(&d.address).name())
+    } else {
+        table(&d.address)
+    };
     // Publish only the actual previous layout. A column added after the
     // lower bound has no old value; a nullable placeholder is not evidence.
     let receipt: String = db.query_row(

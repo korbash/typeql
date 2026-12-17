@@ -52,17 +52,40 @@ pub(crate) struct Domain {
     pub(crate) declaration: CellId,
 }
 
+const HISTORY_NAMESPACE: &str = "@sdk";
+
 // The SDK namespace cannot be used for user publications. Length-prefixing
 // keeps file namespaces, punctuation and similar spellings unambiguous.
 pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
     NominalDeclKey {
-        namespace: "@sdk".into(),
+        namespace: HISTORY_NAMESPACE.into(),
         name: format!(
             "history:{role}:{}:{}{}",
             family.namespace.len(),
             family.namespace,
             family.name
         ),
+    }
+}
+
+/// History branch, key and current populations are nominal subsets in
+/// the reserved history namespace. Their union can include Null or several
+/// target populations. Batch is a separate structural type, not a subset.
+pub(crate) fn reference_type(dtype: &Type) -> bool {
+    use crate::sets::Node;
+    match dtype {
+        Type::OpaqueSubset {
+            declaration,
+            parent,
+            ..
+        } => declaration.namespace == HISTORY_NAMESPACE || reference_type(parent),
+        _ => match dtype.logical_node() {
+            Some(Node::Union { parts } | Node::Intersection { parts }) => {
+                parts.iter().any(reference_type)
+            }
+            Some(Node::Refinement { parent, .. }) => reference_type(parent),
+            _ => false,
+        },
     }
 }
 
@@ -364,11 +387,7 @@ pub(crate) fn total_key_image(
     else {
         return Ok(false);
     };
-    if !dtype.nominal_roots().is_some_and(|roots| {
-        roots.len() == 1
-            && roots[0].namespace == "@sdk"
-            && roots[0].name.starts_with("history:key:")
-    }) {
+    if !reference_type(dtype) {
         return Ok(false);
     }
     Ok(image_history(*key, fetch)?
@@ -556,6 +575,21 @@ pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Optio
     }
 }
 
+/// A projection shared by branches need not have one exact target set.
+fn shared_key(receiver: CellId, owner: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let Some(target) = domain(owner, fetch)?.filter(|d| d.kind == Kind::Identity) else {
+        return Ok(false);
+    };
+    let StaticType::Metric(metric) = &fetch.cell(&receiver)?.result.r#type else {
+        return Ok(false);
+    };
+    let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+    let value = metric.result.without_null(&null)?;
+    Ok(reference_type(&value)
+        && value.subtype(&target.key_type())?
+        && total_key_image(&target.key_type(), &source::for_cell(&owner, fetch)?, fetch)?)
+}
+
 /// Preserve the owner of the first role, including across nested references.
 /// Arbitrary same-name formulas cannot stand in for declared ID projections.
 pub(crate) fn projection(
@@ -605,7 +639,7 @@ pub(crate) fn projection(
                 }) {
                     return Ok(None);
                 }
-            } else {
+            } else if !(name == "id" && path.len() == 1 && shared_key(receiver, owner, fetch)?) {
                 let Some(target) = reference(receiver, fetch)? else {
                     return Ok(None);
                 };

@@ -213,6 +213,7 @@ pub(crate) enum SavedRequest {
     Editor(EditorRead),
     Diagnostic { path: String },
     Check,
+    LookupObject { namespace: String, name: String },
     Inspect(InspectTarget),
     InspectModel(InspectSelector),
     Schema,
@@ -265,6 +266,7 @@ pub(crate) enum SavedReply {
     Editor(Value),
     Diagnostic(DiagnosticReport),
     Checked(Value),
+    ObjectLookup(typeql_core::read_model::ObjectLookup),
     Inspection(Value),
     ModelInspection(Value),
     Schema(Vec<SchemaTable>),
@@ -300,6 +302,7 @@ impl SavedReply {
             | Self::Explorer(reply)
             | Self::Checked(reply) => Ok(reply),
             Self::Diagnostic(reply) => wire(reply),
+            Self::ObjectLookup(reply) => wire(reply),
             Self::Schema(reply) => wire(reply),
             Self::DataTests(reply) => wire(reply),
             Self::RefreshPlan(reply) => wire(reply),

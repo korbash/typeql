@@ -169,7 +169,6 @@ async fn stale_queue_records_cannot_be_replayed() {
         .unwrap()
         .contains("unsupported history publication version"));
     op.as_object_mut().unwrap().remove("version");
-    op["request"]["kind"] = json!("delta");
     row.3 = op.to_string();
     assert!(queue
         .0
@@ -641,8 +640,7 @@ async fn a_wrong_repeat_does_not_hide_the_original_synchronous_receipt() {
 #[derive(Default)]
 struct Cloud {
     publisher: Fake,
-    attempts: Mutex<Vec<(String, String, bool)>>,
-    writer_conflict: AtomicBool,
+    attempts: Mutex<Vec<(String, String)>>,
 }
 impl BatchPublisher for Cloud {
     fn publish(&self, sources: &[String], body: &[u8]) -> (u16, Value) {
@@ -654,24 +652,9 @@ impl BatchPublisher for Cloud {
         body: &[u8],
         id: &str,
         token: &str,
-        recovering: bool,
     ) -> (u16, Value) {
-        lock(&self.attempts).push((id.into(), token.into(), recovering));
+        lock(&self.attempts).push((id.into(), token.into()));
         self.publish(sources, body)
-    }
-    fn attempt_claimed(
-        &self,
-        sources: &[String],
-        body: &[u8],
-        id: &str,
-        token: &str,
-        recovering: bool,
-    ) -> Result<(u16, Value), crate::server::batches::DeferredDraft> {
-        if self.writer_conflict.load(SeqCst) {
-            lock(&self.attempts).push((id.into(), token.into(), recovering));
-            return Err(crate::server::batches::DeferredDraft(()));
-        }
-        Ok(self.publish_claimed(sources, body, id, token, recovering))
     }
 }
 
@@ -787,123 +770,7 @@ async fn replacement_recovers_an_expired_cloud_claim_under_the_original_id() {
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].0, op);
     assert_ne!(attempts[0].1, old);
-    assert!(attempts[0].2);
     worker.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn rolled_back_reference_waits_for_peer_progress_without_revoking_the_writer() {
-    let fixture = Fixture::new();
-    let queue = cloud(&fixture);
-    let publisher = Arc::new(Cloud::default());
-    publisher.writer_conflict.store(true, SeqCst);
-    let op = id(&queue
-        .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
-        .await);
-    let (q, p) = (queue.clone(), publisher.clone());
-    let worker = tokio::spawn(async move { q.run(p).await });
-    until(|| {
-        !lock(&publisher.attempts).is_empty()
-            && queue.0.load("id", &op).unwrap().1[0].op.status == Status::Queued
-    })
-    .await;
-    let old = lock(&publisher.attempts)[0].1.clone();
-    assert!(!queue.0.renew(&op, &old).unwrap());
-    // Neither long-poll hints nor an unrelated notification may bypass
-    // the retry delay. The peer can now finish without a writer barrier.
-    for _ in 0..3 {
-        queue.wake_after_sync();
-        assert_eq!(queue.poll(&all(), &op, 0).await, queued(&op, "queued"));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(lock(&publisher.attempts).len(), 1);
-    publisher.writer_conflict.store(false, SeqCst);
-    assert_eq!(
-        queue.poll(&all(), &op, 20).await,
-        (200, receipt("raw.A", 1, 5))
-    );
-    let attempts = lock(&publisher.attempts);
-    assert_eq!(attempts.len(), 2);
-    assert!(attempts
-        .iter()
-        .all(|(id, _, recovering)| id == &op && !recovering));
-    assert_ne!(attempts[0].1, attempts[1].1);
-    worker.abort();
-}
-
-/// Interrupt the checking -> queued CAS. Either a competing claim won
-/// the revision or the write failed without a definitive response.
-struct InterruptedDeferral {
-    store: sqlite::Local,
-    interrupted: Arc<AtomicBool>,
-    replace: bool,
-}
-
-impl Store for InterruptedDeferral {
-    fn load(&self, filter: &str, value: &str) -> Result<(u64, Vec<Row>)> {
-        self.store.load(filter, value)
-    }
-
-    fn put(&self, rev: u64, id: &str, key: &str, state: &str, body: &str) -> Result<bool> {
-        let next: Operation = serde_json::from_str(body).unwrap();
-        if next.status == Status::Queued && !self.interrupted.load(SeqCst) {
-            let (_, rows) = self.store.load("id", id)?;
-            if let Some(row) = rows.first() {
-                let mut current: Operation = serde_json::from_str(&row.3).unwrap();
-                assert_eq!(current.status, Status::Checking);
-                if self.replace {
-                    current.claim = Some(Claim {
-                        owner: "b".repeat(32),
-                        until: 0,
-                        token: "c".repeat(32),
-                    });
-                    assert!(self.store.put(
-                        rev,
-                        id,
-                        key,
-                        state,
-                        &serde_json::to_string(&current).unwrap()
-                    )?);
-                    self.interrupted.store(true, SeqCst);
-                    return Ok(false);
-                }
-                self.interrupted.store(true, SeqCst);
-                return Err("unconfirmed queue update".into());
-            }
-        }
-        self.store.put(rev, id, key, state, body)
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn stale_or_unconfirmed_deferral_cannot_skip_a_recovery_barrier() {
-    for replace in [true, false] {
-        let fixture = Fixture::new();
-        let mut queue = cloud(&fixture);
-        let interrupted = Arc::new(AtomicBool::new(false));
-        Arc::get_mut(&mut queue.0).unwrap().store = Box::new(InterruptedDeferral {
-            store: sqlite::Local::new(fixture.config.clone()),
-            interrupted: interrupted.clone(),
-            replace,
-        });
-        let publisher = Arc::new(Cloud::default());
-        publisher.writer_conflict.store(true, SeqCst);
-        let op = id(&queue
-            .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
-            .await);
-        let (q, p) = (queue.clone(), publisher.clone());
-        let worker = tokio::spawn(async move { q.run(p).await });
-        until(|| interrupted.load(SeqCst)).await;
-        publisher.writer_conflict.store(false, SeqCst);
-        assert_eq!(
-            queue.poll(&all(), &op, 20).await,
-            (200, receipt("raw.A", 1, 5))
-        );
-        let attempts = lock(&publisher.attempts);
-        assert_eq!(attempts.len(), 2);
-        assert!(!attempts[0].2 && attempts[1].2);
-        worker.abort();
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
@@ -926,7 +793,6 @@ async fn cloud_recovery_is_also_required_after_503_on_the_same_instance() {
     assert_eq!(attempts[0].0, op);
     assert_eq!(attempts[1].0, op);
     assert_ne!(attempts[0].1, attempts[1].1);
-    assert!(!attempts[0].2 && attempts[1].2);
     assert_eq!(lock(&publisher.publisher.published).len(), 1);
     worker.abort();
 }

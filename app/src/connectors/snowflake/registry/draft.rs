@@ -1,5 +1,5 @@
 //! A private delivery. A reader of BATCHES never sees these rows until the
-//! final transaction commits. These functions run under one optimistic REV.
+//! final transaction commits.
 use super::*;
 
 /// Only inspect the requested manifest. The registry's continuity is

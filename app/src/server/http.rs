@@ -41,23 +41,12 @@ pub trait BatchPublisher: Send + Sync + 'static {
         _body: &[u8],
         _id: &str,
         _token: &str,
-        _recovering: bool,
     ) -> (u16, Value) {
         (503, json!({"status":"unavailable"}))
     }
 
-    /// Only proof of no write or confirmed rollback permits rescheduling
-    /// without revoking a previous writer. A 503 or lost acknowledgement
-    /// always requires the normal recovery protocol.
-    fn attempt_claimed(
-        &self,
-        sources: &[String],
-        body: &[u8],
-        id: &str,
-        token: &str,
-        recovering: bool,
-    ) -> Result<(u16, Value), super::batches::DeferredDraft> {
-        Ok(self.publish_claimed(sources, body, id, token, recovering))
+    fn preflight(&self, _sources: &[String], _body: &[u8], _enqueue: bool) -> Option<(u16, Value)> {
+        None
     }
 }
 
@@ -153,7 +142,11 @@ struct Http<P, Q = Queue> {
 type Reply = Response<Full<Bytes>>;
 
 fn reply(code: u16, value: Value) -> Reply {
-    Response::builder()
+    let mut builder = Response::builder();
+    if let Some(seconds) = value["retry_after_seconds"].as_u64() {
+        builder = builder.header(RETRY_AFTER, seconds.to_string());
+    }
+    builder
         .status(StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .header("Content-Type", "application/json")
         .header("Cache-Control", "no-store")
@@ -324,6 +317,9 @@ impl<P: BatchPublisher, Q: Operations> Http<P, Q> {
         // cancel the database work or suppress its scheduler notification.
         let result = tokio::task::spawn_blocking(move || {
             let body = body.to_bytes();
+            if let Some(reply) = self.publisher.preflight(&sources, &body, false) {
+                return reply;
+            }
             if !matches!(self.operations.unfinished(&sources, &body), Ok(false)) {
                 return (503, json!({"status":"unavailable"}));
             }
@@ -522,6 +518,15 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const READ: Duration = Duration::from_millis(100);
+    #[test]
+    fn unresolved_attempt_returns_retry_after() {
+        let response = reply(
+            503,
+            json!({"status":"previous_attempt_unresolved","retry_after_seconds":31}),
+        );
+        assert_eq!(response.headers()[RETRY_AFTER], "31");
+    }
+
     const POST: &str = "POST /api/v1/batches/publish HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer token\r\nConnection: close\r\nContent-Length: 2\r\n\r\n";
     const ASYNC: &str = "POST /api/v1/batches/publish HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer token\r\nPrefer: respond-async\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
     const ID: &str = "0123456789abcdef0123456789abcdef";

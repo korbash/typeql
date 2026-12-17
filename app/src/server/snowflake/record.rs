@@ -1,6 +1,4 @@
-//! The server journal inside the shared `_TQ_SERVER` row. Each transition is
-//! a compare-and-swap on the writer revision that loaders and executors bump
-//! too, so no decision is committed over a state it did not read.
+//! Each administrative transition compares the exact previous journal body.
 use super::{checks::Checked, schedule::Observation};
 use crate::{
     connectors::snowflake::publish::{Generation, Input},

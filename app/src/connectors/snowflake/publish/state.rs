@@ -1,5 +1,4 @@
-//! One state row per protected service schema. All server transitions use
-//! the same writer revision as raw data, approvals and refresh publication.
+//! The journal sequence changes only on administrative transitions.
 use super::generation::Slots;
 use super::writer::Fence;
 use super::*;
@@ -116,7 +115,6 @@ pub(super) fn read_raw(db: &Db, project: &str) -> Result<(u64, Option<String>)> 
     if project.trim().is_empty() {
         return Err("server: missing project".into());
     }
-    let rev = db.revision()?.0;
     let rows = db.query("SELECT OWNER_ID, BODY FROM _TQ_SERVER LIMIT 2")?;
     let body = match rows.as_slice() {
         [] => None,
@@ -126,7 +124,11 @@ pub(super) fn read_raw(db: &Db, project: &str) -> Result<(u64, Option<String>)> 
         },
         _ => return Err("server: ambiguous state".into()),
     };
-    db.verify_revision(rev)?;
+    let rev = body
+        .as_deref()
+        .map(serde_json::from_str::<State>)
+        .transpose()?
+        .map_or(0, |s| s.revision);
     Ok((rev, body))
 }
 
@@ -138,10 +140,9 @@ impl State {
             .ok_or_else(|| "server: refresh outside the pinned Snowflake writer or archive".into())
     }
 
-    pub(super) fn validate(&self, db: &Db, revision: u64) -> Result<()> {
+    pub(super) fn validate(&self, db: &Db) -> Result<()> {
         self.slots.validate(db)?;
-        if self.revision > revision
-            || self.generation.as_ref() != self.slots.primary().map(|s| &s.generation)
+        if self.generation.as_ref() != self.slots.primary().map(|s| &s.generation)
             || self.release.is_some() != self.slots.current.is_some()
         {
             return Err("server: inconsistent Snowflake state".into());
@@ -187,7 +188,7 @@ pub(super) fn read(db: &Db, project: &str) -> Result<(u64, Option<State>)> {
         .map(|body| serde_json::from_str::<State>(&body))
         .transpose()?;
     if let Some(s) = &state {
-        s.validate(db, rev)?;
+        s.validate(db)?;
     }
     Ok((rev, state))
 }
@@ -215,11 +216,11 @@ pub(super) fn prepare(
         Some(body) => serde_json::from_str(body)?,
         None => State::default(),
     };
-    state.validate(db, rev)?;
+    state.validate(db)?;
     let mut p = Program::default();
     change(&mut state, &mut p)?;
     state.revision = rev.checked_add(1).ok_or("server: revision overflow")?;
-    state.validate(db, state.revision)?;
+    state.validate(db)?;
     let body = serde_json::to_string(&state)?;
     let owner = lit(&owner(db, project));
     match &previous {
@@ -238,7 +239,7 @@ pub(super) fn prepare(
     }
     p.affected(1);
     Ok(Transition {
-        sql: p.server_transaction(rev)?,
+        sql: p.server_transaction()?,
         body,
     })
 }

@@ -19,7 +19,7 @@ use typeql_protocol::refresh::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// An exact lookup returned no row. Releasing a pending write still needs
-/// the same absence check under the shared writer lock.
+/// the same absence check in the journal transaction.
 pub(crate) const NO_COMMITTED_RUN: &str = "refresh: no committed run for the requested plan";
 
 fn table(address: &Address) -> String {
@@ -65,8 +65,7 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
             || parts[2].to_ascii_lowercase().starts_with("tq_server_")
             || matches!(
                 parts[2],
-                "_TQ_LOCK"
-                    | "_TQ_APPROVALS"
+                "_TQ_APPROVALS"
                     | "_TQ_RUNS"
                     | "_TQ_SERVER"
                     | "_TQ_BATCH_LOG"
@@ -209,17 +208,14 @@ fn run(db: Db, request: AdapterRequest) -> Result<AdapterResponse> {
         }
         AdapterRequest::InspectRelease(request) => {
             check_addresses(&db, request.targets.values().chain(&request.ordinary))?;
-            let (rev, _) = db.revision()?;
             let snapshot = inputs::inspect(&db, &request)?;
-            db.verify_revision(rev)?;
             request.accept(&snapshot)?;
             Ok(AdapterResponse::Release(snapshot))
         }
         AdapterRequest::Discover(plan) => {
             check_plan(&db, &plan, None)?;
-            let (rev, now) = db.revision()?;
+            let now = db.now_ms()?;
             let result = inputs::discover(&db, &plan, now / 1000);
-            db.verify_revision(rev)?;
             match result {
                 Ok(discovery) => {
                     check_plan(&db, &plan, Some(&discovery))?;
@@ -311,7 +307,6 @@ mod tests {
         assert!(check_paths("DB", [&lower, &address("DB.s", "t")]).is_err());
         assert!(check_paths("DB", [&lower, &address("DB", "s.t")]).is_err());
         for name in [
-            "_TQ_LOCK",
             "_TQ_CHECKS",
             "_TQ_PUBLISH_REQUESTS",
             "_TQ_PUBLISH_LOCK",

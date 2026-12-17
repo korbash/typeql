@@ -2431,7 +2431,7 @@ impl Store {
         }
     }
 
-    fn cell_metric_family(
+    pub(crate) fn cell_metric_family(
         &self,
         namespace: &NameNamespace,
         name: &str,

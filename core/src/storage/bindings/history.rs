@@ -193,8 +193,9 @@ pub(super) fn selected_copy(
 fn reference_target(target: &Domain) -> Result<String> {
     Ok(match target.kind {
         Kind::History => "state".into(),
-        Kind::Identity => "identity".into(),
-        Kind::Current => "current".into(),
+        // Known and current facts share the same family ID encoding.
+        // Each branch formula still fingerprints its exact declaration.
+        Kind::Identity | Kind::Current => "identity".into(),
         Kind::Branch(tag) => digest(&("state branch", tag))?,
         Kind::Filtered => digest(&("state slice", target.cell))?,
     })

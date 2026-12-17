@@ -241,8 +241,6 @@ fn idle_tick_reads_one_cut_and_readiness_does_not_wait_for_a_refresh() {
     });
 
     // The real scheduler holds its control mutex throughout a refresh.
-    // Simulate a live writer with a grant and a concurrent supplier that
-    // advances the outer revision without changing the opened manifest.
     let _busy = service.lock().unwrap();
     let _fence = service
         .dispatch(
@@ -253,12 +251,11 @@ fn idle_tick_reads_one_cut_and_readiness_does_not_wait_for_a_refresh() {
         )
         .unwrap();
     f.db.change(|db| {
-        db.busy_once = true;
         db.status_reads = 0;
     });
     let ready = service.probe().unwrap();
     assert_eq!(ready["status"], "ready");
-    assert_eq!(ready["revision"], before + 2);
+    assert_eq!(ready["revision"], before + 1);
     f.db.change(|db| {
         assert_eq!(db.status_reads, 1);
         assert!(db.status.as_ref().unwrap().fence.is_some());

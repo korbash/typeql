@@ -124,11 +124,14 @@ fn compact_expanded_and_author_views_share_the_published_formula() {
 
     // The pinned reader still presents the text paired with its own Cell, even
     // after a newer revision has published different trivia on disk.
-    let request = crate::requests::explorer_args(&[
-        "--explorer".into(),
-        json!({"method":"open", "selector":{"saved":margin}, "options":{"formulaView":"source"}})
-            .to_string(),
-    ])
+    let request = crate::requests::explorer_args(
+        &[
+            "--explorer".into(),
+            json!({"method":"open", "selector":{"saved":margin}, "options":{"formulaView":"source"}})
+                .to_string(),
+        ],
+        |_| unreachable!(),
+    )
     .unwrap();
     let old = serde_json::to_value(pinned.explorer(request).unwrap()).unwrap();
     assert_eq!(

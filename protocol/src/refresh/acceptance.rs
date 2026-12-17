@@ -631,23 +631,19 @@ impl RefreshPlan {
                 "verification cannot write",
             );
         }
-        let mut probing = None;
+        let mut probing = 0;
         let mut checked = false;
         let mut patches = vec![];
         let mut candidates = self.candidate_roles(discovery)?;
         for job in &self.jobs {
             match &job.role {
                 JobRole::Check => checked = true,
-                JobRole::PairCheck(PairScope::Delivery) => {
-                    require(source, "unexpected delivery check")?
-                }
-                JobRole::PairCandidates => {
-                    require(source && probing.is_none(), "unexpected pair candidates")?;
-                    probing = Some(PairScope::Maximum);
-                }
-                JobRole::PairCheck(scope) => {
-                    require(probing == Some(*scope), "out-of-order pair lookup")?;
-                    probing = (*scope == PairScope::Maximum).then_some(PairScope::Earlier);
+                JobRole::PairCandidates | JobRole::PairCheck(_) => {
+                    require(
+                        source && checked && JobRole::PAIR_CHECKS.get(probing) == Some(&job.role),
+                        "unexpected or out-of-order history pair check",
+                    )?;
+                    probing += 1;
                 }
                 JobRole::Candidates { slot } => {
                     require(
@@ -657,16 +653,17 @@ impl RefreshPlan {
                 }
                 JobRole::Patch { batch } => {
                     require(
-                        probing.is_none() && (!source || checked),
+                        !source || probing == JobRole::PAIR_CHECKS.len(),
                         "missing validation before source patch",
                     )?;
                     checked = false;
+                    probing = 0;
                     patches.push(*batch);
                 }
             }
         }
         require(
-            probing.is_none() && candidates.is_empty(),
+            probing == 0 && candidates.is_empty(),
             "missing refresh candidate job",
         )?;
         if source {

@@ -15,11 +15,7 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("typeql-owner-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("lua/demo")).unwrap();
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        fs::write(
-            root.join("typeql.json"),
-            json!({"library":sdk}).to_string(),
-        )
-        .unwrap();
+        fs::write(root.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
         fs::write(
             root.join("lua/demo/model.lua"),
             "tq.namespace('owner');return true",
@@ -86,6 +82,27 @@ impl Drop for Fixture {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+}
+
+#[test]
+fn check_streams_a_publication_larger_than_one_frame() {
+    let fixture = Fixture::new();
+    // Expand the inventory without the cost of building thousands of formulas.
+    fs::write(
+        fixture.0.join("lua/demo/model.lua"),
+        r#"
+local n = tq.namespace("wide")
+local prefix = string.rep("a", 70000)
+for i = 1, 128 do n[prefix .. i] = tq.Number end
+"#,
+    )
+    .unwrap();
+    let output = fixture.success(&["check"]);
+    assert!(output.stdout.len() > typeql_protocol::protocol::MAX_MESSAGE_BYTES);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["errors"], json!([]));
+    let names = report["names"].as_array().unwrap();
+    assert_eq!(names.iter().filter(|n| n[0] == "wide").count(), 128);
 }
 
 fn explorer_is_running(url: &str, pid: &Value) -> bool {
@@ -186,19 +203,19 @@ fn knowing_the_http_port_does_not_grant_workspace_access() {
                 .send()
                 .unwrap()
                 .status(),
-            403
+            401
         );
     }
     let source = "local result=1";
     let input = json!({"operation":"hover","path":"attack.lua","source":source,"position":{"line":0,"character":5}});
-    for token in [None, Some("guessed")] {
+    for (token, status) in [(None, 401), (Some("guessed"), 403)] {
         let mut request = anonymous
             .post(format!("{origin}/api/code/lsp"))
             .json(&input);
         if let Some(token) = token {
             request = request.header("x-typeql-token", token);
         }
-        assert_eq!(request.send().unwrap().status(), 403);
+        assert_eq!(request.send().unwrap().status(), status);
     }
     #[cfg(target_os = "linux")]
     {
@@ -532,7 +549,10 @@ return Item
     let stale = fixture.run(&["sql", "report.lua", "--max-lag", "14m"]);
     assert!(!stale.status.success(), "{stale:?}");
     let error = String::from_utf8_lossy(&stale.stderr);
-    assert!(error.contains("max_lag") && error.contains("840"), "{error}");
+    assert!(
+        error.contains("max_lag") && error.contains("840"),
+        "{error}"
+    );
     let packet =
         json!({"selector": {"path": typeql_lsp::platform::normalized(&path)}, "max_lag": 840});
     let preview = fixture.run(&["preview", "--compile", &packet.to_string()]);

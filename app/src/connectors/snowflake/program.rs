@@ -1,9 +1,7 @@
-//! One Snowflake Scripting block per SQL API statement. The two executions
-//! use the same expected revision. The first is rolled back for validation in
-//! Rust. The second compares every count again before archiving and committing.
+//! One Snowflake Scripting block per SQL API statement.
 use std::fmt::Write;
 
-pub(super) const ROLLED_BACK: &str = "stale: Snowflake writer advanced revision";
+pub(super) const QUEUE_CHANGED: &str = "queue_changed";
 
 pub(super) fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
@@ -51,6 +49,7 @@ pub(super) fn one_query(sql: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Program {
+    pub(super) start_by_ms: Option<u64>,
     ddl: Vec<String>,
     body: String,
     jobs: usize,
@@ -168,7 +167,7 @@ END IF;",
 
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
-    fn begin(&self, rev: u64, n: usize, lock: &'static str) -> Result<String, &'static str> {
+    fn begin(&self, n: usize) -> Result<String, &'static str> {
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -196,19 +195,28 @@ tq_ms NUMBER;
             }
             writeln!(sql, "{ddl};").unwrap();
         }
+        sql.push_str("BEGIN TRANSACTION;\n");
+        if let Some(latest) = self.start_by_ms {
+            writeln!(sql,"IF (DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) > {latest}) THEN RAISE tq_rejected; END IF;").unwrap();
+        }
+        Ok(sql)
+    }
+
+    pub(super) fn queue_transaction(&self, rev: u64) -> Result<String, &'static str> {
+        let mut sql = self.begin(self.jobs)?;
+        let lock = "_TQ_PUBLISH_LOCK";
         writeln!(
             sql,
-            "BEGIN TRANSACTION;
-UPDATE {lock} SET REV=REV+1 WHERE REV={rev};
+            "UPDATE {lock} SET REV=REV+1 WHERE REV={rev};
 IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN
     ROLLBACK;
-    RETURN '{ROLLED_BACK}';
+    RETURN '{QUEUE_CHANGED}';
 END IF;
 SELECT COUNT(*)=1 AND MAX(REV)={rev}+1 INTO :tq_ok FROM {lock};
 IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         )
         .unwrap();
-        Ok(sql)
+        Ok(self.commit(sql))
     }
 
     pub(super) fn affected(&mut self, n: usize) {
@@ -217,40 +225,29 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         ));
     }
 
-    /// Administrative changes share the refresh writer's CAS.
-    /// They may not mint a refresh receipt or an entry in _TQ_RUNS.
-    pub(super) fn server_transaction(&self, rev: u64) -> Result<String, &'static str> {
-        self.commit(rev, "_TQ_LOCK")
+    pub(super) fn server_transaction(&self) -> Result<String, &'static str> {
+        Ok(self.commit(self.begin(self.jobs)?))
     }
 
-    /// Enqueueing the next request must not wait on a draft validation,
-    /// invalidate it, or confer any right to write the publication tables.
-    pub(super) fn queue_transaction(&self, rev: u64) -> Result<String, &'static str> {
-        self.commit(rev, "_TQ_PUBLISH_LOCK")
-    }
-
-    fn commit(&self, rev: u64, lock: &'static str) -> Result<String, &'static str> {
-        let mut sql = self.begin(rev, self.jobs, lock)?;
+    fn commit(&self, mut sql: String) -> String {
         sql.push_str(&self.body);
         sql.push_str("COMMIT;\nRETURN 'committed';\n");
-        Ok(Self::finish(sql))
+        Self::finish(sql)
     }
 
     #[cfg(test)]
     pub(super) fn render(
         &self,
-        rev: u64,
         plan_id: &str,
         jobs: usize,
         commit: Option<Commit<'_>>,
     ) -> Result<String, &'static str> {
-        self.render_for_runs("_TQ_RUNS", rev, plan_id, jobs, commit)
+        self.render_for_runs("_TQ_RUNS", plan_id, jobs, commit)
     }
 
     pub(super) fn render_for_runs(
         &self,
         runs: &str,
-        rev: u64,
         plan_id: &str,
         jobs: usize,
         commit: Option<Commit<'_>>,
@@ -266,7 +263,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
             _ => return Err("refresh: missing write counters"),
         };
         let n = jobs + totals.len();
-        let mut sql = self.begin(rev, n, "_TQ_LOCK")?;
+        let mut sql = self.begin(n)?;
         // A refresh can append several deliveries in separate statements.
         // All rows written by this one publication have the same timestamp.
         sql.push_str("tq_written_at := CURRENT_TIMESTAMP();\n");
@@ -349,10 +346,9 @@ mod tests {
         let mut p = Program::default();
         p.check("raw.D", "conflict", "SELECT 7 AS ID, 20 AS REV");
         p.job("SQLROWCOUNT");
-        assert!(p.render(1, "id", 2, None).is_err());
+        assert!(p.render("id", 2, None).is_err());
         for counts in [&[0, 1][..], &[0], &[0, 1, 1, 0, 0, 1, 1]] {
             let result = p.render(
-                1,
                 "id",
                 2,
                 Some(Commit {
@@ -379,11 +375,10 @@ mod tests {
             "1".into(),
             "(SELECT COUNT(*) FROM stage)".into(),
         );
-        assert!(p.render(7, "id", 1, None).is_ok());
-        assert!(p.render(7, "id", 2, None).is_err());
+        assert!(p.render("id", 1, None).is_ok());
+        assert!(p.render("id", 2, None).is_err());
         for n in 5..=7 {
             let result = p.render(
-                7,
                 "id",
                 1,
                 Some(Commit {
@@ -395,7 +390,7 @@ mod tests {
             assert_eq!(result.is_ok(), n == 6);
         }
         p.ddl("CREATE TABLE unsafe (N NUMBER)");
-        assert!(p.render(7, "id", 1, None).is_err());
-        assert!(p.server_transaction(8).is_err());
+        assert!(p.render("id", 1, None).is_err());
+        assert!(p.server_transaction().is_err());
     }
 }

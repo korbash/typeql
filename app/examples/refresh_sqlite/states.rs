@@ -101,24 +101,37 @@ fn prepare_image(
     let d = &plan.definition;
     let current = plan.current_fields();
     let image = table(&d.address.key_image());
+    let slots = h
+        .image_fields(current)
+        .into_iter()
+        .map(|name| {
+            d.slots
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or("missing history key image slot")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     if let Some(old) = &bound.previous {
         if old.definition.contract == d.contract {
+            let layout = discovery::schema(db, &d.address.key_image())?;
+            if layout.len() != slots.len()
+                || !layout.iter().zip(&slots).all(|((name, ty), slot)| {
+                    *name == slot.name
+                        && storage::affinity(slot).is_ok_and(|expected| ty == expected)
+                })
+            {
+                return Err(format!("refresh: incompatible key image layout for {image}. Rebuild from verified history before accepting batches").into());
+            }
             return Ok(());
         }
         db.execute(&format!("DROP TABLE {image}"), [])?;
     }
-    let fields = h
-        .image_fields(current)
+    let fields = slots
         .iter()
-        .map(|name| -> Result<_> {
-            let slot = d
-                .slots
-                .iter()
-                .find(|s| &s.name == name)
-                .ok_or("missing history key image slot")?;
+        .map(|slot| -> Result<_> {
             Ok(format!(
                 "{} {}{}",
-                quote(name),
+                quote(&slot.name),
                 storage::affinity(slot)?,
                 if slot.nullable { "" } else { " NOT NULL" }
             ))

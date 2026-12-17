@@ -30,6 +30,27 @@ test('independent SDK exposes its own model and Angular application',async({page
  expect(files).toContain('project.lua');
 });
 
+test('a published name opens graph and type views with tab storage blocked',async({page})=>{
+ const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
+ const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
+ await page.addInitScript(()=>{
+  Object.defineProperty(window,'sessionStorage',{get(){throw new DOMException('blocked','SecurityError');}});
+ });
+ const path=objectAddress({path:'example.Item'});
+ await page.goto(path);
+ await expect(page.getByRole('alert')).toContainText('Нет ключа доступа');
+ await page.goto(path+'?inspect=1#typeql-token='+token);
+ await expect(page.getByRole('heading',{name:'Item',exact:true})).toBeVisible();
+ expect(new URL(page.url()).hash).toBe('');
+ for(const name of ['Граф связей','Типы и подтипы']){
+  const tab=page.getByRole('tab',{name});
+  await tab.click();
+  await expect(tab).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('relationship-graph')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+ }
+});
+
 test('runs a saved file query and displays the returned rows',async({page})=>{
  // A first Playwright run may also compile the Rust test server.
  test.setTimeout(300_000);

@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn publication_reply_requires_a_terminator_even_after_valid_json() {
+    for method in ["check", "rebuild", "report"] {
+        let (reader, mut writer) = Stream::pair().unwrap();
+        protocol::write_body(&mut writer, br#"{"result":{}}"#).unwrap();
+        drop(writer);
+        assert!(read_reply(&reader, method).unwrap_err().contains("disconnected"));
+    }
+}
+
+#[test]
 fn saved_reply_preserves_deep_tuple_inspection() {
     let (reader, writer) = Stream::pair().unwrap();
     let value = (0..150).fold(
@@ -118,7 +128,7 @@ fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
         let connection = std::thread::spawn(move || {
             handle(server, "test-token", &workspace, model, owners, service)
         });
-        (read(&client), connection.join())
+        (read_reply(&client, method), connection.join())
     };
     service
         .panic_in_request

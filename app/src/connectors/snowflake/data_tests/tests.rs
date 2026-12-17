@@ -99,13 +99,16 @@ fn fixture_with_input(
     let db = Db::mock(
         scope.clone(),
         Box::new(move |sql| {
-            if sql.contains("FROM _TQ_LOCK") {
+            if sql.starts_with("SELECT DATE_PART") {
+                return Ok(vec![row(&["50000"])]);
+            }
+            if sql.contains("FROM _TQ_SERVER") {
                 let rev = if first.replace(false) {
                     42
                 } else {
                     revision_after
                 };
-                return Ok(vec![row(&[&rev.to_string(), "50000"])]);
+                return Ok(vec![row(&[&rev.to_string()])]);
             }
             if sql.contains("FROM _TQ_RUNS") {
                 if sql.contains("REFERENCE_CODES") {

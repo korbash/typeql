@@ -7,7 +7,7 @@ pub(super) struct Run {
     pub plan: RefreshPlan,
     pub receipt: RefreshReceipt,
     pub hash: String,
-    rev: u64,
+    sequence: u64,
 }
 
 impl Run {
@@ -17,7 +17,7 @@ impl Run {
         row: &[Option<String>],
         lookup: Option<&RecoveryRequest>,
     ) -> Result<Self> {
-        let [Some(rev), Some(target), Some(address), Some(generation), Some(version), Some(id), Some(plan), Some(receipt), Some(written), Some(hash)] =
+        let [Some(sequence), Some(target), Some(address), Some(generation), Some(version), Some(id), Some(plan), Some(receipt), Some(written), Some(hash)] =
             row
         else {
             return Err("refresh: incomplete Snowflake run archive".into());
@@ -52,7 +52,7 @@ impl Run {
             plan,
             receipt,
             hash: hash.clone(),
-            rev: rev.parse()?,
+            sequence: sequence.parse()?,
         })
     }
 
@@ -78,9 +78,9 @@ impl Run {
 
 fn runs(db: &Db, predicate: &str, lookup: Option<&RecoveryRequest>) -> Result<Vec<Run>> {
     db.query(&format!(
-        "SELECT REV, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
+        "SELECT RUN_SEQ, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
                 WRITTEN::INTEGER, STATE_HASH
-         FROM {} WHERE {predicate} ORDER BY REV",
+         FROM {} WHERE {predicate} ORDER BY RUN_SEQ",
         db.runs_table()?
     ))?
     .iter()
@@ -134,7 +134,7 @@ pub(in super::super) fn prior_input(db: &Db, position: &Position) -> Result<Defi
 }
 
 /// A guarded loader never reconstructs the chain. The append-only log and
-/// managed tables advance together under the same writer revision.
+/// managed tables advance together in the same transaction.
 pub(super) fn head(db: &Db, address: &Address, target: Option<&str>) -> Result<Option<Run>> {
     let location = format!("ADDRESS = {}", lit(&key(db, address)));
     let predicate = match target {
@@ -143,7 +143,7 @@ pub(super) fn head(db: &Db, address: &Address, target: Option<&str>) -> Result<O
     };
     let mut latest = runs(
         db,
-        &format!("{predicate} QUALIFY REV = MAX(REV) OVER ()"),
+        &format!("{predicate} QUALIFY RUN_SEQ = MAX(RUN_SEQ) OVER ()"),
         None,
     )?;
     let Some(run) = latest.pop() else {
@@ -158,7 +158,10 @@ pub(super) fn head(db: &Db, address: &Address, target: Option<&str>) -> Result<O
     }
     if run.plan.action == Action::Verify {
         let written = exact(db, &run.receipt.publication)?;
-        if run.rev <= written.rev || run.proof() != written.proof() || run.hash != written.hash {
+        if run.sequence <= written.sequence
+            || run.proof() != written.proof()
+            || run.hash != written.hash
+        {
             return Err("refresh: verification changed its publication".into());
         }
     }
@@ -180,6 +183,14 @@ impl Archive {
         let Some(last) = head(db, address, target)? else {
             return Ok(None);
         };
+        Self::through(db, last, from).map(Some)
+    }
+
+    pub fn pinned_history(db: &Db, position: &Position, from: Option<&Position>) -> Result<Self> {
+        Self::through(db, exact(db, position)?, from)
+    }
+
+    fn through(db: &Db, last: Run, from: Option<&Position>) -> Result<Self> {
         let head = Rc::new(last);
         let to = &head.receipt.publication;
         let mut writes = Vec::new();
@@ -199,7 +210,7 @@ impl Archive {
         } else {
             writes.push(head.clone());
         }
-        Ok(Some(Self { head, writes }))
+        Ok(Self { head, writes })
     }
     pub fn read(db: &Db, address: &Address, target: Option<&str>) -> Result<Option<Self>> {
         let mut predicate = format!("ADDRESS = {}", lit(&key(db, address)));
@@ -215,7 +226,9 @@ impl Archive {
             if receipt.definition.address != *address
                 || target.is_some_and(|t| t != receipt.definition.target)
                 || run.bound()?.previous.as_ref() != previous.as_ref().map(|r| &r.receipt)
-                || previous.as_ref().is_some_and(|r| r.rev >= run.rev)
+                || previous
+                    .as_ref()
+                    .is_some_and(|r| r.sequence >= run.sequence)
                 || !ids.insert(run.plan.plan_id.clone())
                 || (run.plan.action != Action::Verify
                     && !positions.insert(receipt.publication.clone()))

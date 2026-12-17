@@ -14,7 +14,7 @@ impl std::error::Error for Interrupted {}
 pub(super) const MANAGED: &str =
     "refresh: server-managed Snowflake scope, writes require TypeQL Server";
 
-/// The write right checked under the writer lock before the first DML of
+/// The administrative grant checked before the first DML of
 /// both the trial and the commit. A refusal rolls back and is reported.
 pub(super) struct Guard {
     condition: String,
@@ -119,7 +119,7 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
         .as_ref()
         .ok_or("refresh: missing input cut")?;
     check_plan(db, plan, Some(bound))?;
-    let (rev, started) = db.revision()?;
+    let started = db.now_ms()?;
     let current = inputs::discover(db, plan, bound.now)?;
     if current != *bound
         || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
@@ -133,11 +133,11 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
     let runs = db.runs_table()?;
-    let at_target = format!("FROM {runs} WHERE TARGET={target} OR ADDRESS={address}");
+    let at_target = format!("FROM {runs} WHERE (TARGET={target} OR ADDRESS={address})");
     p.require(match &bound.previous {
         Some(head) => format!(
-            "SELECT COUNT(*)=1 AND MAX(PLAN_ID)={} FROM {runs}
-             WHERE REV=(SELECT MAX(REV) {at_target})",
+            "SELECT COUNT(*)=1 AND MAX(PLAN_ID)={} {at_target}
+             AND RUN_SEQ=(SELECT MAX(RUN_SEQ) {at_target})",
             lit(&head.plan_id)
         ),
         None => format!("SELECT COUNT(*)=0 {at_target}"),
@@ -162,7 +162,7 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
                 p.affected(1);
             }
         }
-        return history_transaction(db, plan, rev, started, p);
+        return history_transaction(db, plan, started, p);
     }
     if plan.action == Action::Verify && plan.jobs.is_empty() {
         let n = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
@@ -176,8 +176,7 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     } else {
         derived::build(db, &mut p, plan, &publication)?;
     }
-    db.verify_revision(rev)?;
-    let trial = p.render_for_runs(&runs, rev, &plan.plan_id, plan.jobs.len(), None)?;
+    let trial = p.render_for_runs(&runs, &plan.plan_id, plan.jobs.len(), None)?;
     let response = db.query(&trial)?;
     check_failure(&response)?;
     let invalid = "refresh: invalid Snowflake accounting response";
@@ -189,12 +188,11 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     };
     let mut values: Vec<u64> = serde_json::from_str(values).map_err(|_| invalid)?;
     let ms = values.pop().ok_or(invalid)?;
-    render_commit(db, plan, rev, started, ms, p, publication, values)
+    render_commit(db, plan, started, ms, p, publication, values)
 }
 pub(super) fn history_transaction(
     db: &Db,
     plan: &RefreshPlan,
-    rev: u64,
     started: u64,
     mut p: Program,
 ) -> Result<String> {
@@ -243,15 +241,14 @@ pub(super) fn history_transaction(
         .checked_add(bound.previous.as_ref().map_or(0, |r| r.counters.rows_after))
         .ok_or("history overflow")?;
     values.extend([total, 0, 0, total, after]);
-    render_commit(db, plan, rev, started, started, p, publication, values)
+    render_commit(db, plan, started, started, p, publication, values)
 }
 fn render_commit(
     db: &Db,
     plan: &RefreshPlan,
-    rev: u64,
     started: u64,
     ms: u64,
-    p: Program,
+    mut p: Program,
     publication: Position,
     values: Vec<u64>,
 ) -> Result<String> {
@@ -279,8 +276,8 @@ fn render_commit(
     let payload = receipt_expression(&receipt, started)?;
     let archive = format!(
         "INSERT INTO {runs}
-(REV,TARGET,ADDRESS,GENERATION,VERSION,PLAN_ID,PLAN,RECEIPT,WRITTEN,STATE_HASH)
-SELECT REV,{target},{address},{},{},{},{},{payload},{},({state}) FROM _TQ_LOCK
+(RUN_SEQ,TARGET,ADDRESS,GENERATION,VERSION,PLAN_ID,PLAN,RECEIPT,WRITTEN,STATE_HASH)
+SELECT (SELECT COALESCE(MAX(RUN_SEQ),0)+1 FROM {runs} WHERE TARGET={target} OR ADDRESS={address}),{target},{address},{},{},{},{},{payload},{},({state})
 WHERE :tq_ms >= {started}",
         lit(&receipt.publication.generation),
         receipt.publication.version,
@@ -297,7 +294,8 @@ WHERE :tq_ms >= {started}",
         archive: &archive,
         deadline: deadline(plan, bound)?,
     };
-    Ok(p.render_for_runs(&runs, rev, &plan.plan_id, plan.jobs.len(), Some(commit))?)
+    db.limit_start(&mut p)?;
+    Ok(p.render_for_runs(&runs, &plan.plan_id, plan.jobs.len(), Some(commit))?)
 }
 
 fn deadline(plan: &RefreshPlan, bound: &Discovery) -> Result<Option<u64>> {

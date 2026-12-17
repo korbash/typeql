@@ -109,9 +109,8 @@ impl Shared {
         mut rev: u64,
         mut head: Entry,
         publisher: &impl BatchPublisher,
-    ) -> Result<Option<(Entry, bool)>> {
+    ) -> Result<Option<Entry>> {
         for _ in 0..ATTEMPTS {
-            let recovering = head.op.status == Status::Checking;
             head.op.status = Status::Checking;
             if self.config.profile == SchemaProfile::Snowflake {
                 head.op.claim = Some(Claim {
@@ -121,7 +120,7 @@ impl Shared {
                 });
             }
             if self.write(self.store.at(rev), &head)? {
-                return Ok(Some((head, recovering)));
+                return Ok(Some(head));
             }
             let fresh = self.heads(publisher)?;
             let Some(current) = fresh.ready.into_iter().find(|e| e.id == head.id) else {
@@ -230,31 +229,22 @@ impl Shared {
         } else {
             None
         };
-        let Some((entry, recovering)) = self.claim(rev, head, publisher)? else {
+        let sources = self.allowed(&head.op.request.source);
+        let body = serde_json::to_vec(&head.op.request).map_err(|_| "queue: invalid request")?;
+        if publisher.preflight(&sources, &body, false).is_some() {
+            return Ok(false);
+        }
+        let Some(entry) = self.claim(rev, head, publisher)? else {
             return Ok(true);
         };
-        let sources = self.allowed(&entry.op.request.source);
-        let body = serde_json::to_vec(&entry.op.request).map_err(|_| "queue: invalid request")?;
         let _renewal = self.heartbeat(&entry);
         let reply = if let Some(claim) = &entry.op.claim {
-            match publisher.attempt_claimed(&sources, &body, &entry.id, &claim.token, recovering) {
-                Ok(reply) => reply,
-                Err(_) => {
-                    // This exact claim proved that no writes survived.
-                    // Keep the usual retry delay, but
-                    // don't advance the shared revision on retry: that
-                    // could abort the very history we're waiting for.
-                    self.settle(&entry, Status::Queued, None)?;
-                    return Ok(false);
-                }
-            }
+            publisher.publish_claimed(&sources, &body, &entry.id, &claim.token)
         } else {
             publisher.publish(&sources, &body)
         };
         let status = match reply.0 {
-            200 => {
-                Status::Published
-            }
+            200 => Status::Published,
             409 | 422 => Status::Failed,
             _ => return Ok(false),
         };

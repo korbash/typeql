@@ -480,6 +480,14 @@ Use `typeql test` in a project with a `spec/` suite. In this SDK run
 with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
 creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
+Editor hovers link saved declarations to the workspace's Explorer. The language
+server asks the workspace owner for it on the first hover, as `typeql
+--web-start` does, and omits the link while Explorer is starting or
+unavailable. `TYPEQL_EXPLORER_URL` (with `TYPEQL_EXPLORER_TOKEN`) selects
+another Explorer; `TYPEQL_EXPLORER_AUTOSTART=0` disables the request. A link
+carries the access key in its `#typeql-token` fragment; a page opened without
+it, or after the owner restarted Explorer, explains which key is missing.
+
 Inspection addresses a saved file's returned dimension or a namespace-qualified
 name. Use a returned filtered dimension to inspect a subset. The legacy
 `--filter` flag and Explorer benchmark were removed.

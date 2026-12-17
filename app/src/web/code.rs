@@ -43,6 +43,20 @@ impl Contexts {
             .map_err(|error| worker_error(error.into()))
     }
 }
+impl Contexts {
+    pub fn current_address(
+        &mut self,
+        path: &str,
+    ) -> ApiResult<typeql_protocol::protocol::SavedAddress> {
+        let root = &self.settings.root;
+        requests::current_address(path, |request| self.workspace.evaluate_saved(root, request))
+            .map_err(|lookup| match lookup {
+                requests::NameLookup::Failed(failure) => worker_error(failure),
+                requests::NameLookup::Unpublished(_) => ApiError::new(404, lookup.to_string()),
+                requests::NameLookup::NeedsDomain(..) => ApiError::new(422, lookup.to_string()),
+            })
+    }
+}
 pub(super) fn worker_error(error: RequestFailure) -> ApiError {
     match error.reason {
         FailureReason::InputsChanged => {

@@ -138,6 +138,7 @@ fn other_profiles_never_reach_the_snowflake_adapter() {
 #[test]
 fn the_http_publisher_routes_snowflake_after_parsing_and_authorization() {
     let publisher = super::super::Publisher {
+        families: Default::default(),
         config: configured("snowflake"),
         resolve: Box::new(unused),
     };
@@ -156,7 +157,7 @@ fn the_http_publisher_routes_snowflake_after_parsing_and_authorization() {
 fn adapter_refusals_keep_their_reasons_private() {
     let request = loader_request("raw.USERS", &generation());
     let rejected = |violations: Value| {
-        json!({"status": "rejected", "source": "raw.USERS", "generation": generation(),
+        json!({"status": "rejected", "reason":"rejected","source": "raw.USERS", "generation": generation(),
                "batch_id": 1, "violations": violations})
     };
     let approval = |id: &str| json!({"error": "schema change requires approval", "transition": id});
@@ -164,10 +165,6 @@ fn adapter_refusals_keep_their_reasons_private() {
         (PublishError::Conflict, (409, json!({"status": "conflict"}))),
         (
             PublishError::Unavailable,
-            (503, json!({"status": "unavailable"})),
-        ),
-        (
-            PublishError::DeferredDraft,
             (503, json!({"status": "unavailable"})),
         ),
         (
@@ -504,8 +501,7 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
 }
 
 /// Opt-in acceptance on a fresh disposable schema prepared as for the
-/// adapter's writer race in docs/typeql-server-snowflake.md: `_TQ_LOCK` at
-/// revision 0, the empty service tables and no row in `_TQ_GUARDS`, with
+/// docs/typeql-server-snowflake.md with the empty service tables and no row in `_TQ_GUARDS`, with
 /// that document's server environment. It changes only the service state,
 /// issues no DDL and publishes nothing, since an unguarded source is closed.
 #[test]

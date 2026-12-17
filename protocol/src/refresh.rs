@@ -470,6 +470,16 @@ pub enum JobRole {
     },
 }
 
+impl JobRole {
+    /// Ordered proof required for each history batch, including empty ones.
+    pub const PAIR_CHECKS: [Self; 4] = [
+        Self::PairCheck(PairScope::Delivery),
+        Self::PairCandidates,
+        Self::PairCheck(PairScope::Maximum),
+        Self::PairCheck(PairScope::Earlier),
+    ];
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshReceipt {

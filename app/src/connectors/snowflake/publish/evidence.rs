@@ -57,7 +57,6 @@ fn bounds(db: &Db, project: &str, revision: u64) -> Result<BTreeMap<String, u64>
                 .ok_or("server: unexpected input name")? = through;
         }
     }
-    db.verify_revision(revision)?;
     Ok(positions)
 }
 
@@ -123,11 +122,10 @@ pub fn check_record(
 
 fn record(db: &Db, project: &str, run_id: &str) -> Result<Option<String>> {
     let (owner, id) = key(db, project, run_id)?;
-    let (rev, stored) = state::read(db, project)?;
+    let (_, stored) = state::read(db, project)?;
     let rows = db.query(&format!(
         "SELECT BODY FROM _TQ_CHECKS WHERE OWNER_ID={owner} AND RUN_ID={id} LIMIT 2"
     ))?;
-    db.verify_revision(rev)?;
     match rows.as_slice() {
         [] => Ok(None),
         [row] if stored.is_some() => match row.as_slice() {

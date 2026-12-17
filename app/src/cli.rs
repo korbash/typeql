@@ -467,7 +467,12 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
                 if mode == "--compile" {
                     check_declarations(&model)?;
                 }
-                let request = crate::requests::explorer_args(args)?;
+                let request = crate::requests::explorer_args(args, |path| {
+                    crate::requests::current_address(path, |request| {
+                        model.execute_saved(request, || false)
+                    })
+                    .map_err(|failure| failure.to_string())
+                })?;
                 let contract = crate::requests::explorer_contract(&request);
                 let reply =
                     model.execute_saved(SavedRequest::Explorer(Box::new(request)), || false)?;
@@ -759,7 +764,7 @@ mod tests {
                 packet["max_lag"] = json!(seconds);
             }
             let args = ["--compile".into(), packet.to_string()];
-            let request = crate::requests::explorer_args(&args).unwrap();
+            let request = crate::requests::explorer_args(&args, |_| unreachable!()).unwrap();
             let saved = SavedRequest::Explorer(Box::new(request));
             let wire = saved::wire(saved).unwrap();
             assert_eq!(

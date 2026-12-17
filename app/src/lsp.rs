@@ -258,6 +258,67 @@ fn configured_explorer(root: &Path) -> Option<Explorer> {
             .unwrap_or_else(|_| root.join(".typeql/previews").to_string_lossy().into_owned()),
     })
 }
+/// The Explorer that editor links open. `TYPEQL_EXPLORER_URL` overrides it;
+/// otherwise the workspace owner's Explorer is requested once, on the first
+/// editor read, in the background: a read waits for it briefly at most and
+/// omits the link while it is starting or unavailable.
+/// `TYPEQL_EXPLORER_AUTOSTART=0` disables the request.
+enum ExplorerLink {
+    Idle,
+    Starting(mpsc::Receiver<Result<Explorer, String>>),
+    Ready(Explorer),
+    Failed(std::time::Instant),
+    Disabled,
+}
+impl ExplorerLink {
+    const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+    const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+    fn new() -> Self {
+        if std::env::var("TYPEQL_EXPLORER_AUTOSTART").as_deref() == Ok("0") {
+            Self::Disabled
+        } else {
+            Self::Idle
+        }
+    }
+    fn get(&mut self, root: &Path) -> Option<Explorer> {
+        if let Some(explorer) = configured_explorer(root) {
+            return Some(explorer);
+        }
+        if matches!(self, Self::Failed(at) if at.elapsed() >= Self::RETRY_AFTER) {
+            *self = Self::Idle;
+        }
+        let mut wait = std::time::Duration::ZERO;
+        if matches!(self, Self::Idle) {
+            let (send, receive) = mpsc::channel();
+            let root = root.to_owned();
+            std::thread::spawn(move || {
+                let explorer = Workspace::load(&root)
+                    .and_then(|workspace| crate::workspace_owner::Client::connect(&workspace))
+                    .and_then(|client| crate::web::explorer(&client));
+                let _ = send.send(explorer);
+            });
+            *self = Self::Starting(receive);
+            wait = Self::FIRST_WAIT;
+        }
+        if let Self::Starting(receive) = self {
+            match receive.recv_timeout(wait) {
+                Ok(Ok(explorer)) => *self = Self::Ready(explorer),
+                Ok(Err(error)) => {
+                    eprintln!("typeql-lsp: Explorer links unavailable: {error}");
+                    *self = Self::Failed(std::time::Instant::now());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    *self = Self::Failed(std::time::Instant::now())
+                }
+            }
+        }
+        match self {
+            Self::Ready(explorer) => Some(explorer.clone()),
+            _ => None,
+        }
+    }
+}
 struct Queue {
     sender: Option<mpsc::Sender<Job>>,
     dispatch: Option<std::thread::JoinHandle<()>>,
@@ -364,6 +425,7 @@ fn serve_inner<W: Write + Send + 'static>(
     let job_model = model.clone();
     let evaluate = std::thread::spawn(move || {
         let mut worker = Worker::default();
+        let mut explorer = ExplorerLink::new();
         worker.configure_editor_policy();
         while let Ok(job) = admitted.recv() {
             if job.cancel.load(Ordering::Acquire) {
@@ -450,7 +512,7 @@ fn serve_inner<W: Write + Send + 'static>(
                                 uri,
                                 position,
                                 None,
-                                configured_explorer(&job_root).as_ref(),
+                                explorer.get(&job_root).as_ref(),
                             )
                         }
                     }

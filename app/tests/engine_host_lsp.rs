@@ -363,3 +363,33 @@ fn failed_notifications_leave_lsp_requests_available() {
     string_hover(&lsp.hover_ready(32));
     lsp.stop();
 }
+
+#[test]
+fn hover_links_the_owners_explorer_unless_autostart_is_disabled() {
+    for autostart in [true, false] {
+        let mut lsp = Lsp::explorer(autostart);
+        lsp.open(SOURCE);
+        // The owner's Explorer starts in the background; hovers never wait for it long.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut id = 2;
+        let text = loop {
+            let reply = lsp.hover_ready(id);
+            string_hover(&reply);
+            let text = reply["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if !autostart || text.contains("#typeql-token=") || Instant::now() > deadline {
+                break text;
+            }
+            id += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(
+            text.contains("http://localhost:") && text.contains("?inspect=1#typeql-token="),
+            autostart,
+            "{text}"
+        );
+        lsp.stop();
+    }
+}

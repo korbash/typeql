@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::path::Path;
-use typeql_core::read_model::{DisplayRequest, ExplorerRequest, SavedOpen};
+use typeql_core::read_model::{DisplayRequest, ExplorerRequest, ObjectLookup, SavedOpen};
 use typeql_protocol::protocol::SavedAddress;
 #[derive(Clone, Debug)]
 #[cfg(test)]
@@ -127,7 +127,10 @@ pub(crate) fn evaluate_explorer(
             .ok_or("Missing explorer arguments")?,
     )
     .map_err(|error| error.to_string())?;
-    let request = explorer_args(&args)?;
+    let request = explorer_args(&args, |path| {
+        current_address(path, |request| worker.evaluate_saved(root, request))
+            .map_err(|failure| failure.to_string())
+    })?;
     let contract = explorer_contract(&request);
     let reply = worker.evaluate_saved(root, SavedRequest::Explorer(Box::new(request)))?;
     Ok(explorer_wire(contract, reply)?)
@@ -146,7 +149,62 @@ pub(crate) fn explorer_wire(contract: Option<&str>, reply: SavedReply) -> Result
     Ok(result)
 }
 
-pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> {
+/// Why a `namespace.Name` path has no current publication to open.
+pub(crate) enum NameLookup {
+    Failed(RequestFailure),
+    Unpublished(String),
+    /// Only metrics carry the name; their keys include a declaration domain.
+    NeedsDomain(String, Vec<String>),
+}
+impl std::fmt::Display for NameLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Failed(failure) => write!(f, "{}", failure.message),
+            Self::Unpublished(path) => write!(f, "Имя {path} не опубликовано"),
+            Self::NeedsDomain(path, domains) => write!(
+                f,
+                "{path} — метрика; её ключ включает домен ({}). Откройте её по ссылке из редактора",
+                domains.join(", ")
+            ),
+        }
+    }
+}
+/// The current publication of the object key `(namespace, Name)`: the path's
+/// last segment is the name. A metric key also needs its domain, which the
+/// path cannot name, so metric names are reported rather than guessed.
+pub(crate) fn current_address(
+    path: &str,
+    read: impl FnOnce(SavedRequest) -> Result<SavedReply, RequestFailure>,
+) -> Result<SavedAddress, NameLookup> {
+    let unpublished = || NameLookup::Unpublished(path.to_owned());
+    let (namespace, name) = path.rsplit_once('.').ok_or_else(unpublished)?;
+    let request = SavedRequest::LookupObject {
+        namespace: namespace.to_owned(),
+        name: name.to_owned(),
+    };
+    let SavedReply::ObjectLookup(result) = read(request).map_err(NameLookup::Failed)? else {
+        return Err(NameLookup::Failed("Unexpected object lookup response".into()));
+    };
+    match result {
+        ObjectLookup::Found(cell) => Ok(SavedAddress {
+            cell: cell.to_string(),
+            namespace: namespace.to_owned(),
+            name: name.to_owned(),
+            domain: None,
+        }),
+        ObjectLookup::Metrics(domains) => Err(NameLookup::NeedsDomain(
+            path.to_owned(),
+            domains.into_iter().map(|id| id.to_string()).collect(),
+        )),
+        ObjectLookup::Missing => Err(unpublished()),
+    }
+}
+
+/// `resolve` finds the current publication of a `namespace.Name` path.
+pub(crate) fn explorer_args(
+    args: &[String],
+    resolve: impl FnOnce(&str) -> Result<SavedAddress, String>,
+) -> Result<ExplorerRequest, String> {
     let mode = args.first().map(String::as_str);
     if !matches!(mode, Some("--explorer" | "--compile")) {
         return Err(EXPLORER_NEEDS_SAVED.into());
@@ -180,10 +238,18 @@ pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> 
             ExplorerRequest::Display(request)
         });
     }
-    if let Some(address) = fields
-        .get("selector")
-        .and_then(|selector| selector.get("saved"))
-    {
+    let selector = fields.get("selector");
+    let address = match (
+        selector.and_then(|selector| selector.get("saved")),
+        selector.and_then(|selector| selector.get("path")?.as_str()),
+    ) {
+        (Some(address), _) => Some(SavedAddress::parse(address)?),
+        (None, Some(path)) if method.as_deref() == Some("open") && !path.ends_with(".lua") => {
+            Some(resolve(path)?)
+        }
+        _ => None,
+    };
+    if let Some(address) = address {
         if method.as_deref() != Some("open") {
             return Err("Эта операция для сохранённого Cell/Name пока недоступна.".into());
         }
@@ -198,7 +264,7 @@ pub(crate) fn explorer_args(args: &[String]) -> Result<ExplorerRequest, String> 
             .transpose()
             .map_err(|error| error.to_string())?;
         return Ok(ExplorerRequest::Open(SavedOpen {
-            address: SavedAddress::parse(address)?,
+            address,
             document_url,
             options,
         }));

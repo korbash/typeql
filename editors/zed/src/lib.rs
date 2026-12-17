@@ -1,3 +1,5 @@
+// The language server validates descriptors; the extension reads locations only.
+#[allow(dead_code)]
 #[path = "../../../app/src/descriptor.rs"]
 mod contract;
 use zed::lsp::{Completion, CompletionKind};
@@ -25,8 +27,40 @@ fn server_command(
         env,
     }
 }
+/// Project and library of `typeql.json` with the overrides of
+/// `typeql.local.json`; an error names the file it comes from.
+fn locations(
+    descriptor: &str,
+    local: Option<&str>,
+) -> std::result::Result<contract::Locations, (&'static str, String)> {
+    let mut config = contract::locations(descriptor).map_err(|e| ("typeql.json", e))?;
+    if let Some(local) = local {
+        let local = contract::locations(local).map_err(|e| ("typeql.local.json", e))?;
+        if local.sdk {
+            return Err((
+                "typeql.local.json",
+                "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
+            ));
+        }
+        config.project = local.project.or(config.project);
+        config.library = local.library.or(config.library);
+    }
+    Ok(config)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_locations_and_leaves_other_members_to_the_language_server() {
+        let descriptor = r#"{"project":"../consumer","library":"/sdk",
+            "execution":{"max_rows":1e400},"future_section":{"x":[1]}}"#;
+        let config = super::locations(descriptor, None).unwrap();
+        assert_eq!(config.project.as_deref(), Some("../consumer"));
+        assert_eq!(config.library.as_deref(), Some("/sdk"));
+        let local = super::locations(descriptor, Some(r#"{"library":"/local","other":1}"#));
+        assert_eq!(local.unwrap().library.as_deref(), Some("/local"));
+        assert!(super::locations(descriptor, Some(r#"{"sdk":{}}"#)).is_err());
+        assert!(super::locations(r#"{"project":7}"#, None).is_err());
+    }
     #[test]
     fn launches_only_the_sdk_executable_with_an_empty_tool_path() {
         for suffix in ["", ".exe"] {
@@ -71,24 +105,11 @@ impl zed::Extension for TypeQlExtension {
         for _ in 0..8 {
             let path = format!("{project}/typeql.json");
             let source = worktree.read_text_file(&path)?;
-            let mut config: serde_json::Value =
-                contract::parse(&source).map_err(|error| format!("{path}: {error}"))?;
             let local_path = format!("{project}/typeql.local.json");
-            if let Ok(source) = worktree.read_text_file(&local_path) {
-                let local: serde_json::Value =
-                    contract::parse(&source).map_err(|error| format!("{local_path}: {error}"))?;
-                if local.get("sdk").is_some() {
-                    return Err(
-                        "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
-                    );
-                }
-                for key in ["project", "library"] {
-                    if let Some(value) = local.get(key).filter(|v| !v.is_null()) {
-                        config[key] = value.clone();
-                    }
-                }
-            }
-            if let Some(next) = config["project"].as_str() {
+            let local = worktree.read_text_file(&local_path).ok();
+            let config = locations(&source, local.as_deref())
+                .map_err(|(file, error)| format!("{project}/{file}: {error}"))?;
+            if let Some(next) = config.project.as_deref() {
                 project = if absolute(next) {
                     next.replace('\\', "/")
                 } else {
@@ -107,7 +128,7 @@ impl zed::Extension for TypeQlExtension {
                     .map(|(root, _)| root.to_owned())
             });
             let library = contract::library(
-                config["library"].as_str(),
+                config.library.as_deref(),
                 worktree
                     .read_text_file(&format!("{project}/lua/typeql/runtime/lsp_request.lua"))
                     .is_ok(),

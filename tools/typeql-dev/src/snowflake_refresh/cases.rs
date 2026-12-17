@@ -172,11 +172,6 @@ impl Suite {
             self.rejected(self.refresh(HISTORY, &[])?, Rejection::Registry)?;
             self.publish(&format!("UPDATE _TQ_DRAFTS SET {valid} WHERE {source}"))?;
         }
-        let mut changed = self.refresh(HISTORY, &[])?;
-        changed.env("TYPEQL_R9_MODE", "changed_check");
-        self.rejected(changed, Rejection::ChangedInput)?;
-        require(self.dir.join("mutated").exists(), "check_input")?;
-        self.concurrent_input(HISTORY)?;
         eprintln!("R9 PASS rejected_initial_batch");
         Ok(())
     }
@@ -354,7 +349,7 @@ impl Suite {
             )],
         )?;
         self.apply(HISTORY, &[])?;
-        self.materialize(10)?;
+        self.apply("dwh.DEAL_IDS", &[])?;
         self.batch(
             "IN_DEALS",
             11,
@@ -366,9 +361,47 @@ impl Suite {
                 ),
             )],
         )?;
-        let receipt = self.apply(HISTORY, &[])?;
+        // Hold the Execute request for cut 10 while the same history
+        // advances to 11. Both revisions change the same two IDs.
+        let mut command = self.refresh("dwh.DEALS", &[])?;
+        command.env("TYPEQL_R9_MODE", "pinned");
+        let receipt = thread::scope(|scope| -> Result<Value> {
+            let derived = scope.spawn(|| command.output());
+            let marker = self.dir.join("executing");
+            for _ in 0..1200 {
+                if marker.exists() || derived.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let accepted = if marker.exists() {
+                self.apply(HISTORY, &[])
+            } else {
+                Err("missing bound refresh".into())
+            };
+            fs::write(self.dir.join("accepted"), b"yes")?;
+            require(
+                derived
+                    .join()
+                    .map_err(|_| "derived thread")??
+                    .status
+                    .success(),
+                "bound_refresh",
+            )?;
+            accepted
+        })?;
+        require(
+            self.scalar(&comparison(
+                10,
+                "DEALS",
+                "ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT",
+                "SELECT * FROM live",
+            ))? == "1",
+            "pinned_cut",
+        )?;
+        eprintln!("R9 PASS pinned_cut");
         self.apply("dwh.DEAL_IDS", &[])?;
-        self.race()?;
+        self.apply("dwh.DEALS", &[])?;
         self.apply(TOTALS, &[])?;
         self.recover(HISTORY, &receipt)?;
         self.compare(11)?;
@@ -376,95 +409,6 @@ impl Suite {
             (SELECT COUNT(*) FROM DEALS_CHANGES WHERE "old_AMOUNT"='{A}'::DECFLOAT
                AND "new_AMOUNT"='{B}'::DECFLOAT AND "key_ID"=9007199254740992)=1
             AND (SELECT COUNT(*) FROM DEAL_HISTORY WHERE "id"=9007199254740992 AND "revision" IN ({A},{B}))=2"#))
-    }
-
-    fn race(&self) -> Result<()> {
-        let start = |flags: &[&str]| -> Result<_> {
-            Ok(self
-                .refresh("dwh.DEALS", flags)?
-                .env("TYPEQL_R9_MODE", "race")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()?)
-        };
-        let before = self
-            .scalar("SELECT COUNT(*) FROM _TQ_RUNS")?
-            .parse::<u64>()?;
-        let first = start(&[])?;
-        let second = start(&["--full"]);
-        let a = first.wait_with_output()?;
-        let b = second?.wait_with_output()?;
-        let (winner, loser, won, lost) = if a.status.success() {
-            (a, b, "delta", "full")
-        } else {
-            (b, a, "full", "delta")
-        };
-        require(
-            winner.status.success() && loser.status.code() == Some(1),
-            "writer_race",
-        )?;
-        let accepted: Value = serde_json::from_slice(&winner.stdout)?;
-        let sent: Value = serde_json::from_slice(&fs::read(self.dir.join(won))?)?;
-        let bytes = fs::read(self.dir.join(lost))?;
-        let rejected: Value = serde_json::from_slice(&bytes)?;
-        let diagnostics = String::from_utf8_lossy(&loser.stderr);
-        let winner_id = attempted(&String::from_utf8_lossy(&winner.stderr))
-            .ok_or("missing winner")?
-            .to_owned();
-        let loser_id = attempted(&diagnostics).ok_or("missing loser")?;
-        let previous = &sent["execute"]["request"]["discovery"]["previous"]["publication"];
-        require(
-            previous.is_object()
-                && winner_id != loser_id
-                && sent["execute"] == accepted["plan"]
-                && accepted["receipt"]["plan_id"] == winner_id
-                && accepted["receipt"]["predecessor"] == *previous
-                && rejected["execute"]["request"]["discovery"]["previous"]["publication"]
-                    == *previous
-                && rejected["execute"]["plan_id"] == loser_id,
-            "race_predecessor",
-        )?;
-        require(
-            diagnostics.contains("stale: Snowflake")
-                || Rejection::BeforeCommit.matches(&loser.stdout, &diagnostics),
-            "unexpected_race_failure",
-        )?;
-        // A lost response alone proves nothing about the losing plan.
-        // Replay its exact bytes after the winner, require a stale cut and
-        // confirm that even this forced replay left all data unchanged.
-        let prior = self.state(0)?;
-        let mut retry = Command::new(env::current_exe()?);
-        for (name, value) in self.refresh("dwh.DEALS", &[])?.get_envs() {
-            if let Some(value) = value {
-                retry.env(name, value);
-            }
-        }
-        let mut child = retry
-            .current_dir(&self.dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let sent = child.stdin.take().unwrap().write_all(&bytes);
-        let output = child.wait_with_output()?;
-        sent?;
-        let response: Value = serde_json::from_slice(&output.stdout)?;
-        require(
-            response["error"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("stale: Snowflake"))
-                && self.state(0)? == prior,
-            "stale_race_retry",
-        )?;
-        self.recover("dwh.DEALS", &accepted)?;
-        self.assertion(
-            "one_winner",
-            &format!(
-                "(SELECT COUNT(*) FROM _TQ_RUNS)={} AND
-                (SELECT COUNT(*) FROM _TQ_RUNS WHERE PLAN_ID='{winner_id}')=1 AND
-                (SELECT COUNT(*) FROM _TQ_RUNS WHERE PLAN_ID='{loser_id}')=0",
-                before + 1
-            ),
-        )
     }
 
     fn temporal(&self) -> Result<()> {
@@ -603,7 +547,7 @@ impl Suite {
                     .find(|p| p["address"]["table"] == "DEAL_HISTORY")
             })
             .ok_or("missing history input")?;
-        let previous=self.scalar("SELECT RECEIPT FROM _TQ_RUNS WHERE TARGET='dwh.BUYER_TOTALS' ORDER BY REV DESC LIMIT 1")?;
+        let previous=self.scalar("SELECT RECEIPT FROM _TQ_RUNS WHERE TARGET='dwh.BUYER_TOTALS' ORDER BY RUN_SEQ DESC LIMIT 1")?;
         let old: Value = serde_json::from_str(&previous)?;
         let archived = old["positions"]
             .as_array()

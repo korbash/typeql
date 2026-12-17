@@ -1,6 +1,7 @@
 //! Acceptance of §1 of materialization-refresh.md with a real producer and
 //! CLI. A failed test retains the model, both databases, seed and first diff.
 mod oracle;
+mod reference_reads;
 #[path = "../../examples/support/history.rs"]
 pub(super) mod producer;
 mod scheduler;

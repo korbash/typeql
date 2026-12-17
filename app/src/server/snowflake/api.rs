@@ -139,7 +139,7 @@ pub(crate) trait Store: Send + Sync {
                 Ok(Some(receipt))
             }
             // Absence here is only a proposal to revoke. End must prove
-            // absence again under the same writer lock as Execute.
+            // absence again in the journal transaction.
             AdapterResponse::Error(message) if message == snowflake::NO_COMMITTED_RUN => Ok(None),
             AdapterResponse::Error(message) => Err(message),
             _ => Err("server: the archive did not return this exact sealed plan".into()),
@@ -379,7 +379,6 @@ fn advance(revision: u64) -> Result<u64> {
 
 impl<B: Store> Server<B> {
     /// Status reads the active manifest and writer row under one revision.
-    /// A concurrent supplier can advance the lock without changing the fence.
     pub(super) fn load(&self) -> Result<(u64, Option<Record>)> {
         let (revision, row) = self.bridge.status()?;
         let Some(status) = row else {
@@ -394,7 +393,7 @@ impl<B: Store> Server<B> {
             return Err("server: this installation requires snowflake_queue".into());
         }
         if status.revision == 0
-            || status.revision > revision
+            || status.revision != revision
             || record.projected(&self.config, status.revision)? != *status
         {
             return Err(MISMATCH.into());
@@ -486,7 +485,7 @@ impl<B: Store> Server<B> {
     }
 
     /// Resolve exactly one grant. Never re-send Execute during recovery.
-    /// End tests archive presence and revokes under the same writer lock.
+    /// End tests archive presence and revokes in one transaction.
     fn finish(&self, fence: &Fence, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
         for _ in 0..RETRIES {
             let (revision, mut record) = self.initialized()?;

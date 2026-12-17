@@ -52,9 +52,9 @@ const FORWARDED_ENVIRONMENT: &[&str] = &[
 
 #[test]
 fn owner_launch_excludes_consumer_settings() {
-    assert!(FORWARDED_ENVIRONMENT.iter().all(|name|
-        !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")
-    ));
+    assert!(FORWARDED_ENVIRONMENT
+        .iter()
+        .all(|name| !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")));
 }
 
 /// The Explorer variables of this process, sent with every Explorer request.
@@ -69,7 +69,7 @@ pub(crate) fn explorer_environment() -> Value {
     )
 }
 
-const PROTOCOL: u32 = 5;
+const PROTOCOL: u32 = 6;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -88,7 +88,44 @@ fn read(stream: &Stream) -> Result<Value, String> {
 fn write(stream: &Stream, value: &Value) -> Result<(), String> {
     protocol::write_message(&mut &*stream, value)
 }
+// Publication reports include all names and cells. Stream a single JSON
+// document as bounded byte frames, terminated by an empty frame. A dropped
+// connection before that terminator is never a successful partial report.
+fn publication_reply(method: &str) -> bool {
+    matches!(method, "check" | "rebuild" | "report")
+}
+
+struct ReportFrames<'a>(&'a Stream);
+
+impl Write for ReportFrames<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = bytes.len().min(protocol::MAX_MESSAGE_BYTES);
+        if n > 0 {
+            protocol::write_body(&mut self.0, &bytes[..n]).map_err(std::io::Error::other)?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 fn read_reply(stream: &Stream, method: &str) -> Result<Value, String> {
+    if publication_reply(method) {
+        let mut reader = BufReader::new(stream);
+        let mut report = Vec::new();
+        loop {
+            let done = protocol::read_frame_with(&mut reader, |bytes| {
+                report.extend_from_slice(bytes);
+                Ok(bytes.is_empty())
+            })?
+            .ok_or("Workspace owner disconnected during publication report")?;
+            if done {
+                return serde_json::from_slice(&report).map_err(|error| error.to_string());
+            }
+        }
+    }
     if method == "execute_saved" {
         return protocol::read_frame_with(
             &mut BufReader::new(stream),
@@ -99,6 +136,12 @@ fn read_reply(stream: &Stream, method: &str) -> Result<Value, String> {
     read(stream)
 }
 fn write_reply(stream: &Stream, method: &str, value: &Value) -> Result<(), String> {
+    if publication_reply(method) {
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, ReportFrames(stream));
+        serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        return protocol::write_body(&mut &*stream, &[]);
+    }
     let encode = |value: &Value| {
         if method == "execute_saved" {
             // Display types can contain deep products. Use the same binary framing
@@ -128,7 +171,7 @@ fn write_reply(stream: &Stream, method: &str, value: &Value) -> Result<(), Strin
 fn result(value: Value) -> Result<Value, String> {
     operation_result(value).map_err(String::from)
 }
-fn operation_result(value: Value) -> Result<Value, RequestFailure> {
+fn operation_result(mut value: Value) -> Result<Value, RequestFailure> {
     if let Some(error) = value["error"].as_str() {
         let reason =
             serde_json::from_value(value["reason"].clone()).unwrap_or(FailureReason::Internal);
@@ -140,7 +183,7 @@ fn operation_result(value: Value) -> Result<Value, RequestFailure> {
             data,
         })
     } else {
-        Ok(value["result"].clone())
+        Ok(value.get_mut("result").map(Value::take).unwrap_or_default())
     }
 }
 fn private_file(path: &Path) -> Result<File, String> {
@@ -761,7 +804,7 @@ fn handle(
         &stream,
         method,
         &match answer {
-            Ok(value) => json!({"result":value}),
+            Ok(value) => Value::Object([("result".into(), value)].into_iter().collect()),
             Err(error) => json!({"error":error.message,"reason":error.reason,"data":error.data}),
         },
     )

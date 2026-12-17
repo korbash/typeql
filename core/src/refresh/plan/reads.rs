@@ -177,7 +177,15 @@ impl Planner<'_> {
                 .collect::<Vec<_>>();
             new.dependencies.insert(scan.clone(), dependencies.clone());
             old.dependencies.insert(scan.clone(), dependencies);
-            new.pin(&scan, &scan)?;
+            // Acceptance can advance between discovery and execution. Bind all
+            // history scans to the accepted prefix of this plan, including
+            // full recomputations and the upper side of incremental jobs.
+            let at = if expected.as_ref().is_some_and(|d| d.history.is_some()) {
+                dialect.stage(Stage::At(read))
+            } else {
+                scan.clone()
+            };
+            new.pin(&scan, &at)?;
             if interval.breaking {
                 breaking.insert(scan.clone());
             }
@@ -193,7 +201,7 @@ impl Planner<'_> {
                     old.pin(&scan, &name)?;
                     changed_keys.insert(scan, (read, definition.key));
                 } else if interval.from.as_ref() == Some(&interval.to) {
-                    old.pin(&scan, &scan)?;
+                    old.pin(&scan, &at)?;
                     old.unchanged.insert(scan);
                 } else {
                     // This address remains available for current values only.

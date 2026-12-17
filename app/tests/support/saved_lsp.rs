@@ -31,6 +31,13 @@ impl Lsp {
         Self::configured(delay, restricted, false)
     }
     pub(super) fn configured(delay: f64, restricted: bool, dependency: bool) -> Self {
+        Self::connect(Self::project(delay, dependency), restricted)
+    }
+    /// A client whose environment leaves Explorer links to the workspace owner.
+    pub(super) fn explorer(autostart: bool) -> Self {
+        Self::capabilities(Self::project(0.0, false), false, true, autostart)
+    }
+    fn project(delay: f64, dependency: bool) -> PathBuf {
         let root = std::env::temp_dir().join(format!("typeql-host-lsp-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("demo")).unwrap();
         let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,12 +63,12 @@ impl Lsp {
             source
         };
         fs::write(root.join("demo/model.lua"), source).unwrap();
-        Self::connect(root, restricted)
+        root
     }
     pub(super) fn connect(root: PathBuf, restricted: bool) -> Self {
-        Self::capabilities(root, restricted, true)
+        Self::capabilities(root, restricted, true, false)
     }
-    fn capabilities(root: PathBuf, restricted: bool, pull: bool) -> Self {
+    fn capabilities(root: PathBuf, restricted: bool, pull: bool, autostart: bool) -> Self {
         // These scenarios include production request/cancellation deadlines.
         // `typeql-dev check` builds the matching release SDK before this suite.
         let binary = lsp_test_binary();
@@ -69,7 +76,8 @@ impl Lsp {
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
-            .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+            .env("TYPEQL_EXPLORER_AUTOSTART", if autostart { "1" } else { "0" })
+            .env_remove("TYPEQL_EXPLORER_URL")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" })
             .env("TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS", "1")

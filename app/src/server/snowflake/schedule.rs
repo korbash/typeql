@@ -72,7 +72,7 @@ impl Observation {
 
 impl Record {
     /// Keep observations in the opening CAS itself. The first idle pass
-    /// must not advance the global revision just to rediscover these heads.
+    /// must not advance the journal position just to rediscover these heads.
     pub(super) fn opening_tasks(&mut self, opened: &super::Opened, tasks: &[Task]) -> Result<()> {
         let heads: BTreeMap<_, _> = opened
             .snapshot

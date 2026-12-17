@@ -31,4 +31,7 @@ no selection the extension looks in that directory. It starts the selected
 `bin/typeql` (`bin/typeql.exe` on Windows) with `--stdio` and passes
 `TYPEQL_ROOT` and `TYPEQL_LIBRARY_ROOT`. Run `typeql doctor` in the same project
 with the same SDK on `PATH` to check both roots and the active pin.
+The extension reads only `project`, `library` and whether `sdk` is present;
+the language server and the CLI validate the whole descriptor, so a new section
+never stops the extension from starting them.
 See [consumer configuration](../../README.md#consumer-configuration).

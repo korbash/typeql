@@ -1,16 +1,48 @@
 //! Pure descriptor contract shared by the native runtime and WASM editor adapter.
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+/// The members of a descriptor object, each as its exact JSON text.
+fn members(source: &str) -> Result<BTreeMap<String, &RawValue>, String> {
+    let raw: &RawValue = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    if !raw.get().starts_with('{') {
+        return Err("descriptor must be an object".into());
+    }
+    serde_json::from_str(raw.get()).map_err(|e| e.to_string())
+}
+/// Where the editor finds the project and its SDK. Only the editor adapter
+/// reads it; the native runtime validates with `parse`.
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct Locations {
+    pub project: Option<String>,
+    pub library: Option<String>,
+    /// Whether the descriptor declares an SDK dependency.
+    pub sdk: bool,
+}
+/// The location members alone, for the editor adapter that starts the
+/// language server. Every other member is left unread: validating the whole
+/// descriptor belongs to the language server and the CLI (`parse`).
+#[allow(dead_code)]
+pub fn locations(source: &str) -> Result<Locations, String> {
+    let members = members(source)?;
+    let text = |key: &str| -> Result<Option<String>, String> {
+        members.get(key).map_or(Ok(None), |member| {
+            serde_json::from_str(member.get())
+                .map_err(|_| format!("descriptor {key} must be a string"))
+        })
+    };
+    Ok(Locations {
+        project: text("project")?,
+        library: text("library")?,
+        sdk: members.contains_key("sdk"),
+    })
+}
 /// The descriptor as a JSON object. The `execution` member, when present,
 /// holds the section's exact JSON text as a string: the section belongs to
 /// Snowflake execution alone, which checks every value of it (a number such as
 /// `1e400` that no JSON value can hold included) with the key it belongs to.
 pub fn parse(source: &str) -> Result<serde_json::Value, String> {
-    use serde_json::value::RawValue;
-    let raw: &RawValue = serde_json::from_str(source).map_err(|e| e.to_string())?;
-    if !raw.get().starts_with('{') {
-        return Err("descriptor must be an object".into());
-    }
-    let members: std::collections::BTreeMap<String, &RawValue> =
-        serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+    let members = members(source)?;
     let mut object = serde_json::Map::new();
     for (key, member) in members {
         let value = if key == "execution" {

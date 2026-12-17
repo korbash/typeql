@@ -1,6 +1,5 @@
 //! Opt-in R9 producer checks on the synthetic user history after temporal().
 use super::*;
-use std::sync::Barrier;
 
 const USERS: &str = "dwh.USER_HISTORY";
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -27,8 +26,6 @@ fn publication(schema: &str, batch: u64, hashes: &[(u64, String)]) -> String {
          DECLARE matched NUMBER; existing NUMBER;
          BEGIN
            BEGIN TRANSACTION;
-           UPDATE _TQ_LOCK SET REV=REV+1;
-           IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN ROLLBACK; RETURN 'lock'; END IF;
            {checks}
            SELECT COUNT(*) INTO :existing FROM (SELECT * FROM BATCHES WHERE {selected} UNION ALL SELECT * FROM _TQ_DRAFTS WHERE {selected});
            IF (existing <> 0) THEN
@@ -96,7 +93,7 @@ impl Suite {
         self.bad_manifests()?;
         self.drafts_hidden(&prefix, &before)?;
 
-        // Two separate SQL API requests race for the same publication.
+        // Retry only after the previous SQL statement finished.
         self.repeat_delivery(&eleven, ["published", "replay"])?;
         self.user_cut(11)?;
         self.assertion(
@@ -110,8 +107,7 @@ impl Suite {
           AND NOT EXISTS(SELECT * FROM "USER_HISTORY__typeql_batches" WHERE BATCH_ID>11)"#,
         )?;
 
-        // Discard the result after the server call. Both restarted
-        // producers must infer the outcome from the original manifest.
+        // Resolve a lost response by replaying the immutable manifest.
         drop(self.sql(&twelve)?);
         self.repeat_delivery(&twelve, ["replay", "replay"])?;
         let accepted = self.user_cut(12)?;
@@ -197,21 +193,10 @@ impl Suite {
     }
 
     fn repeat_delivery(&self, sql: &str, expected: [&str; 2]) -> Result<()> {
-        let start = Barrier::new(2);
-        let run = || {
-            start.wait();
-            self.scalar(sql).ok()
-        };
-        let (a, b) = thread::scope(|s| {
-            let other = s.spawn(run);
-            (run(), other.join())
-        });
-        let mut replies = [a, b.map_err(|_| "producer thread failed")?];
-        replies.sort();
-        require(
-            replies.each_ref().map(Option::as_deref) == expected.map(Some),
-            "producer_race",
-        )
+        for result in expected {
+            require(self.scalar(sql)? == result, "producer_replay")?;
+        }
+        Ok(())
     }
 
     fn bad_manifests(&self) -> Result<()> {
@@ -353,15 +338,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn publisher_serializes_before_reading_and_retries_without_rewriting() {
+    fn publisher_checks_the_draft_and_retries_without_rewriting() {
         let sql = publication("R9", 11, &[(0, "part_zero".into()), (1, "part_one".into())]);
-        let lock = sql.find("UPDATE _TQ_LOCK").unwrap();
         let reread = sql.find("FROM BATCHES").unwrap();
         let replay = sql.find("RETURN 'replay'").unwrap();
         let insert = sql.find("INSERT INTO _TQ_DRAFTS").unwrap();
         for part in ["part_zero", "part_one"] {
             let hash = sql.find(part).unwrap();
-            assert!(lock < hash && hash < reread);
+            assert!(hash < reread);
         }
         assert!(reread < replay && replay < insert);
         assert!(sql.contains("existing = 1 AND matched = 0"));

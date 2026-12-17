@@ -429,6 +429,7 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
     }
     for (param, invalid, expected) in [
         ("id=tq.Integer", "id=tq.Integer | nil", "id"),
+        ("id=tq.Integer", "id=tq.Number", "id"),
         ("id=tq.Integer", "id=tq.Bool", "id"),
         ("id=tq.Integer", "id=tq.Date", "id"),
         ("id=tq.Integer", "id=tq.String | tq.Integer", "id"),

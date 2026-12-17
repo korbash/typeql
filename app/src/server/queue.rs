@@ -176,7 +176,7 @@ struct Operation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     after: Vec<u64>,
     /// Snowflake only. A second controller defers replay while the first
-    /// should still be alive. Actual publication is fenced by _TQ_LOCK.
+    /// should still be alive. Publication also checks the active claim token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim: Option<Claim>,
     /// The publisher's original reply of a final attempt.
@@ -542,6 +542,14 @@ impl Queue {
             return unavailable();
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let check = publisher.clone();
+        let allowed = sources.to_vec();
+        let payload = body.to_vec();
+        match tokio::task::spawn_blocking(move || check.preflight(&allowed, &payload, true)).await {
+            Ok(Some(reply)) => return reply,
+            Ok(None) => (),
+            Err(_) => return unavailable(),
+        }
         let saved = request.clone();
         match self
             .blocking(move |s| {

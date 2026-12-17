@@ -91,6 +91,18 @@ pub(super) fn discover_on(
         let head = storage::owned_head(db, a, &settings.scope)?;
         let exists = storage::exists(db, &a.database, &a.table)?;
         if let Some((plan, r)) = head {
+            let (plan, r) =
+                match bound.and_then(|b| b.intervals.iter().find(|i| &i.to.address == a)) {
+                    Some(i)
+                        if r.definition.history.is_some()
+                            && i.definition.as_ref() == Some(&r.definition)
+                            && r.publication.generation == i.to.generation
+                            && r.publication.version > i.to.version =>
+                    {
+                        storage::history_at(db, &r, &i.to)?
+                    }
+                    _ => (plan, r),
+                };
             intervals.push(managed_from_head(db, plan, r, from, time)?);
         } else if exists {
             // Ordinary tables have no journal. Their entire contents identify

@@ -109,10 +109,10 @@ impl Evaluator {
                 };
                 if id.is_empty()?
                     || !id.disjoint(null)?
-                    || !(id.subtype(self.builtins.require("Number")?)?
+                    || !(id.subtype(self.builtins.require("Integer")?)?
                         || id.subtype(self.builtins.require("String")?)?)
                 {
-                    return Err("tq.history id requires one non-null number or string; combine source fields in the loader".into());
+                    return Err("tq.history id requires one non-null integer or string. Combine source fields in the loader".into());
                 }
                 if revision.is_empty()? || !revision.disjoint(null)? {
                     return Err(

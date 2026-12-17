@@ -379,3 +379,127 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     app.queue.close().await;
     model.shutdown();
 }
+
+#[tokio::test]
+async fn missing_and_stale_access_keys_are_told_apart() {
+    let directory = Directory::new();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(
+        directory.0.join("typeql.json"),
+        json!({"library":repository}).to_string(),
+    )
+    .unwrap();
+    let model = crate::model_builder::ModelBuilder::owned(
+        crate::workspace::Workspace::load(&directory.0).unwrap(),
+    )
+    .unwrap();
+    model.register_owner();
+    let settings = Settings::with_environment(&directory.0, Default::default()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let server = tokio::spawn(async move {
+        serve(listener, settings, Arc::new(Fixture), stop, ACCESS.into()).await
+    });
+    let client = reqwest::Client::new();
+    let stale = "2".repeat(64);
+    for (token, status, reason) in [
+        (None, 401, "token_missing"),
+        (Some(""), 401, "token_missing"),
+        (Some(stale.as_str()), 403, "token_stale"),
+        (Some("short"), 403, "token_stale"),
+    ] {
+        let mut request = client.get(format!("{base}/api/session"));
+        if let Some(token) = token {
+            request = request.header("x-typeql-token", token);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status, "{token:?}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["reason"], reason, "{token:?}: {body}");
+    }
+    let session = client
+        .get(format!("{base}/api/session"))
+        .header("x-typeql-token", ACCESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(session.status(), 200);
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    model.shutdown();
+}
+
+#[tokio::test]
+async fn a_namespace_path_opens_the_current_publication_of_the_name() {
+    let directory = Directory::new();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(
+        directory.0.join("model.lua"),
+        "local ns=tq.namespace('deals')\nns.Deal=tq.dimension()\nns.Deal:with_namespace(ns):declare('amount',tq.Number)\nreturn true\n",
+    )
+    .unwrap();
+    fs::write(
+        directory.0.join("typeql.json"),
+        json!({"library":repository}).to_string(),
+    )
+    .unwrap();
+    let model = crate::model_builder::ModelBuilder::owned(
+        crate::workspace::Workspace::load(&directory.0).unwrap(),
+    )
+    .unwrap();
+    model.register_owner();
+    let crate::saved::SavedReply::Inspection(candidates) = model
+        .execute_saved(
+            crate::saved::SavedRequest::Inspect(
+                typeql_core::read_model::InspectTarget::Namespace {
+                    namespace: "deals".into(),
+                    name: None,
+                },
+            ),
+            || false,
+        )
+        .unwrap()
+    else {
+        panic!("expected an inspection");
+    };
+    let saved = json!({"cell":candidates["Deal"][0]["cell"],"namespace":"deals","name":"Deal"});
+    let domain = candidates
+        .as_object()
+        .unwrap()
+        .keys()
+        .find_map(|key| key.strip_prefix("amount\0"))
+        .unwrap();
+    let settings = Settings::with_environment(&directory.0, Default::default()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    let server = tokio::spawn(async move {
+        serve(listener, settings, Arc::new(Fixture), stop, ACCESS.into()).await
+    });
+    let client = client_builder().build().unwrap();
+    let open = |selector: Value| {
+        let input = json!({"selector": selector});
+        post(&client, &base, ACCESS, "/api/explorer/open", input)
+    };
+    let by_cell = open(json!({"saved":saved})).await;
+    assert_eq!(by_cell.status(), 200);
+    let by_cell: Value = by_cell.json().await.unwrap();
+    let by_name = open(json!({"path":"deals.Deal"})).await;
+    assert_eq!(by_name.status(), 200);
+    let by_name: Value = by_name.json().await.unwrap();
+    assert_eq!(by_name["document"], by_cell["document"]);
+    let missing = open(json!({"path":"deals.Missing"})).await;
+    assert_eq!(missing.status(), 404);
+    assert!(missing.text().await.unwrap().contains("deals.Missing"));
+    // The metric key includes its domain, which a namespace path cannot name.
+    let metric = open(json!({"path":"deals.amount"})).await;
+    assert_eq!(metric.status(), 422);
+    let error = metric.text().await.unwrap();
+    assert!(error.contains("deals.amount") && error.contains(domain));
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    model.shutdown();
+}

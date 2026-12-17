@@ -12,7 +12,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
     <div class="explorer-sidebar" [class.collapsed]="collapsed()">
       <div class="explorer-sidebar-heading"><strong>TypeQL Explorer</strong><button (click)="collapse.emit()" [attr.aria-label]="collapsed() ? 'Развернуть панель' : 'Свернуть панель'" [title]="collapsed() ? 'Развернуть панель' : 'Свернуть панель'">{{collapsed() ? '»' : '«'}}</button></div>
       <div class="explorer-tabs" role="tablist" aria-label="Представление модели" aria-orientation="vertical">
-        @for (tab of tabs; track tab.id) { <button role="tab" [attr.aria-selected]="mode() === tab.id" [class.selected]="mode() === tab.id" [disabled]="(tab.id === 'graph' || tab.id === 'types') && !graphAvailable()" [title]="tab.name" (click)="modeChange.emit(tab.id)"><span aria-hidden="true">{{tab.icon}}</span><span class="tab-label">{{tab.name}}</span></button> }
+        @for (tab of tabs; track tab.id) { <button role="tab" [attr.aria-selected]="mode() === tab.id" [class.selected]="mode() === tab.id" [disabled]="graphTab(tab.id) && !graphAvailable()" [attr.aria-label]="tab.name" [title]="graphTab(tab.id) && !graphAvailable() ? graphUnavailable : tab.name" (click)="modeChange.emit(tab.id)"><span aria-hidden="true">{{tab.icon}}</span><span class="tab-label">{{tab.name}}</span></button> }
       </div>
       @if (!collapsed()) {
         <div class="explorer-sidebar-body" [attr.aria-busy]="busy()">
@@ -154,6 +154,8 @@ export class ExplorerSidebar {
   choose = output<string>();
   modeChange = output<'description'|'graph'|'types'|'code'>(); collapse = output<void>();
   tabs = [{id:'description' as const,name:'Описание',icon:'≡'}, {id:'graph' as const,name:'Граф связей',icon:'⋈'}, {id:'types' as const,name:'Типы и подтипы',icon:'⊆'}, {id:'code' as const,name:'Код',icon:'‹›'}];
+  readonly graphUnavailable = 'Граф и типы доступны для сохранённого объекта: откройте dimension или метрику по ссылке из редактора';
+  graphTab(id: string) { return id === 'graph' || id === 'types'; }
   search = signal(''); showAll = signal(false); closed = signal(new Set<string>()); open = signal(new Set<string>());
   namespaceSearch = signal('');
   namespaceSort = signal<NamespaceSort>('available');

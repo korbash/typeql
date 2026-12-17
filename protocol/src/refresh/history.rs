@@ -328,10 +328,7 @@ impl HistoryContract {
                 && !d.contract.trim().is_empty()
                 && d.key.iter().eq([&self.key, &self.revision])
                 && role(&self.key, None, false)
-                && matches!(
-                    slots[&self.key].ty.as_str(),
-                    "int" | "decimal" | "double" | "text"
-                )
+                && matches!(slots[&self.key].ty.as_str(), "int" | "text")
                 && role(&self.revision, None, false)
                 && matches!(
                     slots[&self.revision].ty.as_str(),

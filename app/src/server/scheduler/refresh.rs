@@ -8,7 +8,7 @@ use typeql_protocol::refresh::{
 };
 
 /// The only write path of a bound plan. SQLite records each attempt in its
-/// local journal. Snowflake fences it with the shared writer revision.
+/// local journal. Snowflake fences it with a journal grant.
 pub(crate) trait Writer {
     fn bootstrap(&self) -> bool;
     fn discover(&self, plan: &RefreshPlan) -> Result<Option<Discovery>>;

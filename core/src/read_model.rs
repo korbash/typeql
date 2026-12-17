@@ -9,7 +9,7 @@
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::{
-    storage::{CellNameKey as Key, DeclarationLocation, NameMetadata, ProjectName, Store},
+    storage::{CellId, CellNameKey as Key, DeclarationLocation, NameMetadata, ProjectName, Store},
     CoreError,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,14 @@ pub use crate::sql::CompiledQuery;
 pub use crate::storage::{CellName, CellNameKey, CellUser};
 pub use request::*;
 pub use typeql_protocol::protocol::SavedSource;
+
+/// Resolution of a public object key on one published revision.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectLookup {
+    Found(CellId),
+    Metrics(Vec<CellId>),
+    Missing,
+}
 
 pub type CellInventory = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -235,6 +243,24 @@ impl PublishedModel {
             };
             Ok((file.source, errors))
         })
+    }
+
+    /// Only a missing object needs a range read for same-name metric domains.
+    pub fn lookup_object(&self, namespace: &str, name: &str) -> Result<ObjectLookup, CoreError> {
+        let store = self.reader()?;
+        if let Some(binding) = store.cell_get_name(&Key::object(namespace, name))? {
+            return Ok(ObjectLookup::Found(binding.cell));
+        }
+        let mut domains: Vec<_> = store
+            .cell_metric_family(&namespace.into(), name)?
+            .into_iter()
+            .filter_map(|(key, _)| key.domain().copied())
+            .collect();
+        if domains.is_empty() {
+            return Ok(ObjectLookup::Missing);
+        }
+        domains.sort_unstable();
+        Ok(ObjectLookup::Metrics(domains))
     }
 
     pub fn inspect(&self, target: InspectTarget) -> Result<Inspection, CoreError> {
@@ -1509,6 +1535,12 @@ mod saved_explorer_tests {
             engine.0.command(crate::Transaction::Commit).unwrap();
             cell
         });
+        let mut domains = vec![CellId::fixture("left"), CellId::fixture("right")];
+        domains.sort_unstable();
+        assert_eq!(
+            engine.published().unwrap().lookup_object("sample", "score").unwrap(),
+            ObjectLookup::Metrics(domains)
+        );
         let open = |domain: Option<&str>| {
             ExplorerRequest::Open(SavedOpen {
                 address: typeql_protocol::protocol::SavedAddress {
@@ -1549,6 +1581,10 @@ mod saved_explorer_tests {
             .unwrap()
             .to_string()
             .contains("удалено или изменено"));
+        assert_eq!(
+            engine.published().unwrap().lookup_object("sample", "score").unwrap(),
+            ObjectLookup::Metrics(vec![CellId::fixture("right")])
+        );
         let right = engine
             .published()
             .unwrap()
@@ -1679,6 +1715,14 @@ mod saved_explorer_tests {
             })
         };
         let published = engine.published().unwrap();
+        assert_eq!(
+            published.lookup_object("sample", "missing").unwrap(),
+            ObjectLookup::Missing
+        );
+        assert_eq!(
+            published.lookup_object("sample", "first").unwrap(),
+            ObjectLookup::Found(cell)
+        );
         let before = published.cells().unwrap();
         for (name, line, doc) in [("first", 3, "First export"), ("second", 9, "Second export")] {
             let opened = serde_json::to_value(published.explorer(open(name)).unwrap()).unwrap();

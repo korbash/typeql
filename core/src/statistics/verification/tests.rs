@@ -146,12 +146,12 @@ fn publication() -> Publication {
                 content_hash: format!("{batch_id:064x}"),
             }],
         });
-        for role in [
-            wire::JobRole::Check,
-            wire::JobRole::Patch {
+        for role in std::iter::once(wire::JobRole::Check)
+            .chain(wire::JobRole::PAIR_CHECKS)
+            .chain([wire::JobRole::Patch {
                 batch: Some(batch_id),
-            },
-        ] {
+            }])
+        {
             jobs.push(wire::Job {
                 id: format!("job-{}", jobs.len()),
                 role,

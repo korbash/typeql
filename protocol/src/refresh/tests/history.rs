@@ -88,6 +88,64 @@ fn refresh(plan: &mut RefreshPlan) {
     plan.seal();
 }
 
+fn add_pair_checks(plan: &mut RefreshPlan, receipt: &mut RefreshReceipt) {
+    for index in (0..plan.jobs.len()).rev() {
+        let JobRole::Patch { batch: Some(batch) } = plan.jobs[index].role else {
+            continue;
+        };
+        for role in JobRole::PAIR_CHECKS.into_iter().rev() {
+            let id = format!("pair-{batch}-{role:?}");
+            plan.jobs.insert(
+                index,
+                Job {
+                    id: id.clone(),
+                    role,
+                    sql: "SELECT 1 WHERE FALSE".into(),
+                },
+            );
+            receipt.results.insert(
+                index,
+                JobResult {
+                    id,
+                    rows: 0,
+                    duration_us: None,
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn each_batch_requires_the_complete_pair_proof() {
+    let (plan, _) = continued(vec![
+        (batch(2, vec![part(1, 10, 1)]), 1),
+        (batch(3, vec![part(1, 10, 0)]), 0),
+    ]);
+    for (i, job) in plan.jobs.iter().enumerate() {
+        if JobRole::PAIR_CHECKS.contains(&job.role) {
+            let mut bad = plan.clone();
+            bad.jobs[i].role = JobRole::Check;
+            bad.seal();
+            assert!(bad.validate().is_err());
+        }
+    }
+    let mut bad = plan;
+    bad.jobs
+        .retain(|job| !JobRole::PAIR_CHECKS.contains(&job.role));
+    bad.seal();
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn approximate_or_unscaled_numeric_history_ids_are_not_supported() {
+    let (plan, _) = history(1);
+    for ty in ["double", "decimal"] {
+        let mut d = plan.definition.clone();
+        d.slots[0].ty = ty.into();
+        assert!(d.history.as_ref().unwrap().validate(&d).is_err());
+    }
+}
+
 pub(super) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
@@ -142,12 +200,13 @@ pub(super) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
         )],
         ..Default::default()
     });
+    add_pair_checks(&mut plan, &mut receipt);
     refresh(&mut plan);
     receipt.version = HISTORY_VERSION;
     receipt.definition = plan.definition.clone();
     receipt.plan_id = plan.plan_id.clone();
     receipt.history = plan.history_evidence().unwrap();
-    receipt.results[1].rows = rows;
+    receipt.results.last_mut().unwrap().rows = rows;
     receipt.counters = Counters {
         operations: rows,
         inserted: rows,
@@ -382,7 +441,9 @@ fn history_number_keys_keep_one_carrier_across_empty_parts() {
             .iter_mut()
             .find(|s| s.name == role)
             .unwrap();
-        slot.ty = "decimal".into();
+        if role == "revision" {
+            slot.ty = "decimal".into();
+        }
         let input = plan.request.discovery.as_ref().unwrap().intervals[0]
             .to
             .clone();
@@ -446,6 +507,7 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
         })
         .collect::<Vec<_>>();
     let (mut plan, mut receipt) = followup(&counts);
+    add_pair_checks(&mut plan, &mut receipt);
     receipt.version = HISTORY_VERSION;
     receipt.definition = prior.definition.clone();
     receipt.counters.inserted = inserted;
@@ -535,8 +597,8 @@ fn receipts_require_one_insert_per_delivered_row() {
     ]);
     assert_eq!(r.counters.rows_after, 5);
     let changes: &[fn(&mut RefreshReceipt)] = &[
-        |r| r.results[1].rows -= 1,
-        |r| r.results[3].rows += 1,
+        |r| r.results[1 + JobRole::PAIR_CHECKS.len()].rows -= 1,
+        |r| r.results.last_mut().unwrap().rows += 1,
         |r| {
             r.counters.inserted = 0;
             r.counters.written = 0;

@@ -374,6 +374,62 @@ impl Case {
 }
 
 #[test]
+fn refresh_reads_its_pinned_history_even_if_publication_advances_before_execution() {
+    use std::process::Stdio;
+    use typeql_protocol::refresh::{AdapterRequest, AdapterResponse};
+
+    let c = super::initial();
+    c.stage(2, &[Deal(17, 7, Some(41), "paid")]);
+    c.publish("DEALS", 2, false);
+    let planned = c.preview("DEALS");
+    let expected = rows(
+        &c.raw,
+        &format!("SELECT {DEAL_COLUMNS} FROM live_deals ORDER BY ID"),
+    );
+
+    c.delete("DEALS", 3, 17);
+    c.stage(3, &[Deal(44, 9, Some(22), "paid")]);
+    c.publish("DEALS", 3, false);
+    let adapter = Path::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+        .parent()
+        .unwrap()
+        .join("examples")
+        .join(format!("refresh_sqlite{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Command::new(adapter)
+        .env(
+            "TYPEQL_REFRESH_SCOPE",
+            serde_json::to_string(&planned.request.scope).unwrap(),
+        )
+        .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
+        .env("TYPEQL_REFRESH_SQLITE", c.project.join("managed.db"))
+        .env("TYPEQL_REFRESH_RAW", c.project.join("raw.db"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(
+        child.stdin.take().unwrap(),
+        &AdapterRequest::Execute(planned),
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let response: AdapterResponse = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        matches!(response, AdapterResponse::Published(_)),
+        "{response:?}"
+    );
+    assert_eq!(
+        rows(
+            &c.dwh,
+            &format!("SELECT {DEAL_COLUMNS} FROM DEALS ORDER BY ID")
+        ),
+        expected
+    );
+    assert_eq!(c.run("DEALS", &[]).position("DEALS_HISTORY"), 3);
+    c.check_deals();
+}
+
+#[test]
 fn revisions_continue_across_live_and_deleted_rows_in_one_delivery() {
     let c = super::initial();
     c.delete("DEALS", 2, 17);

@@ -61,12 +61,19 @@ impl Model {
     }
 
     fn family(&mut self, name: &str, number: CellId) -> Result<(CellId, CellId, CellId)> {
+        let integer = self.put(
+            Operation::Set(SetRecipe::Structural(Type::refined(
+                Type::builtin(BuiltinKind::Number),
+                crate::sets::Predicate::Integer,
+            ))),
+            &[],
+        )?;
         let family = self.put(
             Operation::HistoryFamily(NominalDeclKey {
                 namespace: "shop".into(),
                 name: name.into(),
             }),
-            &[number, number],
+            &[integer, number],
         )?;
         let live = self.put(Operation::HistoryBranch(Some(1)), &[family])?;
         let deleted = self.put(Operation::HistoryBranch(None), &[family])?;

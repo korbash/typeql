@@ -8,8 +8,6 @@ use std::{env, fs, thread, time::Duration};
 
 #[path = "cases.rs"]
 mod cases;
-#[path = "concurrent.rs"]
-mod concurrent;
 #[path = "fixtures.rs"]
 mod fixtures;
 #[path = "producer.rs"]
@@ -49,7 +47,7 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
             "isolated_schema",
         )?;
         let Some(package) = env::args_os().nth(1) else {
-            return proxy(&backend);
+            return proxy();
         };
         let mut suite = Suite {
             backend,
@@ -175,38 +173,31 @@ impl Suite {
         self.invoke(self.refresh(target, flags)?, 0)
     }
 
-    fn state(&self, lock_writes: u64) -> Result<Rows> {
+    fn state(&self) -> Result<Rows> {
         let terms = self
             .tables
             .iter()
             .map(|name| format!("SELECT '{name}',COUNT(*),HASH_AGG(*) FROM \"{name}\""))
             .collect::<Vec<_>>();
-        self.sql(&format!("{} UNION ALL SELECT '_TQ_LOCK',COUNT(*),MAX(REV)-{lock_writes} FROM _TQ_LOCK ORDER BY 1", terms.join(" UNION ALL ")))
+        self.sql(&format!("{} ORDER BY 1", terms.join(" UNION ALL ")))
     }
 
     fn unchanged(&self, command: Command, status: i32) -> Result<Value> {
-        let before = self.state(0)?;
+        let before = self.state()?;
         let report = self.invoke(command, status)?;
-        require(self.state(0)? == before, "publication_changed")?;
+        require(self.state()? == before, "publication_changed")?;
         Ok(report)
     }
 
     fn rejected(&self, mut command: Command, reason: Rejection) -> Result<()> {
-        let before = self.state(0)?;
+        let before = self.state()?;
         let output = command.output()?;
         require(
             output.status.code() == Some(1)
                 && reason.matches(&output.stdout, &String::from_utf8_lossy(&output.stderr)),
             "unexpected_rejection",
         )?;
-        // The check-input test injects two committed writes into a single
-        // row. No publication or unrelated lock advance is permitted.
-        let writes = if matches!(reason, Rejection::ChangedInput) {
-            2
-        } else {
-            0
-        };
-        require(self.state(writes)? == before, "rejected_write")?;
+        require(self.state()? == before, "rejected_write")?;
         eprintln!("R9 PASS {reason:?}");
         Ok(())
     }
@@ -246,7 +237,6 @@ enum Rejection {
     Registry,
     Lag,
     Stop,
-    ChangedInput,
     BeforeCommit,
     RevisionConflict,
     Dialect,
@@ -282,11 +272,6 @@ impl Rejection {
                 !writing
                     && (stderr.contains("registry: ")
                         || stderr.contains("refresh: invalid Snowflake refresh metadata"))
-            }
-            Self::ChangedInput => {
-                writing
-                    && (stderr.contains("stale: Snowflake")
-                        || stderr.contains("changed Snowflake contents"))
             }
             Self::BeforeCommit => {
                 writing && stderr.contains("Recovery failed") && stderr.contains("no committed run")
@@ -337,14 +322,14 @@ fn binary(package: &Path, name: &str) -> PathBuf {
 fn transaction(dml: &str) -> String {
     format!(
         "EXECUTE IMMEDIATE $$ BEGIN BEGIN TRANSACTION;
-           UPDATE _TQ_LOCK SET REV=REV+1; {dml}; COMMIT; RETURN 'ok';
+           {dml}; COMMIT; RETURN 'ok';
            EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE; END; $$"
     )
 }
 
 // The CLI intentionally suppresses adapter stderr. Forward only query IDs
 // via a private side channel, and preserve the original wire bytes.
-fn proxy(backend: &Backend) -> Result<()> {
+fn proxy() -> Result<()> {
     let mut bytes = Vec::new();
     std::io::stdin().read_to_end(&mut bytes)?;
     let request: Value = serde_json::from_slice(&bytes)?;
@@ -355,31 +340,15 @@ fn proxy(backend: &Backend) -> Result<()> {
     let execute = request.get("execute").is_some();
     let root = PathBuf::from(env::var_os("TYPEQL_R9_SDK").ok_or("missing test SDK")?);
     let mode = env::var("TYPEQL_R9_MODE").unwrap_or_default();
-    if execute && mode == "during_execute" {
+    if execute && mode == "pinned" {
         fs::write("executing", b"yes")?;
-    }
-    if execute && mode == "race" {
-        let mine = if request["execute"]["request"]["full"] == true {
-            "full"
-        } else {
-            "delta"
-        };
-        // Both CLI processes must bind before either sends Execute.
-        fs::write(format!("{mine}.tmp"), &bytes)?;
-        fs::rename(format!("{mine}.tmp"), mine)?;
-        for _ in 0..1200 {
-            if Path::new("full").exists() && Path::new("delta").exists() {
+        for _ in 0..6000 {
+            if Path::new("accepted").exists() {
                 break;
             }
             thread::sleep(Duration::from_millis(100));
         }
-        require(
-            Path::new("full").exists() && Path::new("delta").exists(),
-            "writer_barrier",
-        )?;
-    }
-    if execute && mode == "changed_check" {
-        change_check(backend, "u7", "changed")?;
+        require(Path::new("accepted").exists(), "accept_timeout")?;
     }
     let mut child = Command::new(binary(&root, "typeql-refresh-snowflake"))
         .stdin(Stdio::piped())
@@ -402,10 +371,6 @@ fn proxy(backend: &Backend) -> Result<()> {
             trace.write_all(format!("{line}\n").as_bytes())?;
         }
     }
-    if execute && mode == "changed_check" {
-        change_check(backend, "changed", "u7")?;
-        fs::write("mutated", b"yes")?;
-    }
     if execute
         && mode == "lost"
         && status.success()
@@ -416,17 +381,6 @@ fn proxy(backend: &Backend) -> Result<()> {
     }
     std::io::stdout().write_all(&stdout)?;
     require(status.success(), "adapter_exit")
-}
-
-fn change_check(backend: &Backend, before: &str, after: &str) -> Result<()> {
-    let rows = (backend.query)(&format!(
-        "EXECUTE IMMEDIATE $$ DECLARE affected NUMBER; BEGIN
-        BEGIN TRANSACTION; UPDATE _TQ_LOCK SET REV=REV+1;
-        UPDATE USER_HISTORY SET NAME='{after}' WHERE \"id\"=7 AND VERSION=1 AND NAME='{before}';
-        affected:=SQLROWCOUNT; COMMIT; RETURN affected;
-        EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE; END; $$"
-    ))?;
-    require(rows == vec![vec![Some("1".into())]], "check_count")
 }
 
 #[cfg(test)]
@@ -443,9 +397,7 @@ mod tests {
     #[test]
     fn rejected_launch_does_not_prove_a_rejected_publication() {
         assert!(!Rejection::Lag.matches(b"", "no SDK"));
-        assert!(!Rejection::ChangedInput.matches(b"", "stale: Snowflake input"));
         let attempted = format!("refresh plan_id={}\nstale: Snowflake input", "a".repeat(64));
-        assert!(Rejection::ChangedInput.matches(b"", &attempted));
         assert!(!Rejection::Scope.matches(b"", &attempted));
     }
 }

@@ -1,6 +1,5 @@
 //! In-process consumer for a full, owner-generated data-test manifest.
-//! Each SQL API call can use a new session. All readers and writers share
-//! _TQ_LOCK, and the scheduler also re-inspects the release on both sides.
+//! Verify both the administrative journal and the input positions around each check.
 use super::{check_addresses, db::Db, inputs, Result as DbResult};
 use inputs::Archives;
 use typeql_core::statistics::{CompletedRun, HistoryInput, StatisticsManifest, FORMAT_VERSION};
@@ -94,20 +93,25 @@ fn pinned<T>(
                 .flat_map(|h| h.positions.iter().chain(&h.ancestors).map(|p| &p.address)),
         ),
     )?;
-    let (rev, now) = db.revision()?;
-    if rev != expected_rev {
-        return Err("data tests: stale Snowflake revision".into());
-    }
+    let check_journal = || -> DbResult<()> {
+        if db.query("SELECT PARSE_JSON(BODY):revision FROM _TQ_SERVER LIMIT 2")?
+            != [vec![Some(expected_rev.to_string())]]
+        {
+            return Err("data tests: changed server journal".into());
+        }
+        Ok(())
+    };
+    check_journal()?;
+    let now = db.now_ms()?;
     let archives = inputs::verification_archives(db, request, snapshot)?;
     let current = archives.is_some();
     let result = archives.map(|a| operation(a, now / 1000)).transpose();
     // Re-reading the archive verifies the original dialect, role, heads
-    // and database/schema pin. Reject the entire answer if any writer
-    // advanced the revision, including a change only to ordinary inputs.
+    // and database/schema pin.
     if inputs::verification_archives(db, request, snapshot)?.is_some() != current {
         return Err("data tests: changed Snowflake input positions".into());
     }
     db.context()?;
-    db.verify_revision(expected_rev)?;
+    check_journal()?;
     result
 }

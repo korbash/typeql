@@ -440,19 +440,25 @@ impl Evaluator {
                 dynamic = !domain.covers(&receiver)?;
             }
         }
-        // A stored foreign ID does not prove membership in the independent
-        // target family at this cut. The inverse lookup can miss even for
-        // a required reference. Keep that NULL through scalar composition
-        // and in the physical type of a derived column.
-        if matches!(receiver.value, Value::Metric(_))
-            && metric_domain.nominal_roots().is_some_and(|roots| {
-                roots
-                    .iter()
-                    .any(|root| root.namespace == "@sdk" && root.name.starts_with("history:"))
-            })
-            && crate::history::reference(*receiver_id, fetch)?.is_some()
-        {
-            result = result.union(self.builtins.require("Null")?)?;
+        // A reference value carries an identity, not proof that its target
+        // exists. An image or group of those values has the same limitation.
+        // Reading a member of its own population still has the usual proof.
+        if crate::history::reference_type(&metric_domain) {
+            let lookup = match Domain::dimension_cell(receiver_id, fetch)? {
+                None => true,
+                Some(set) => {
+                    let population = set.population().unfiltered();
+                    // Domain already reduces a complete history key image
+                    // to its nominal population. Compare canonical populations.
+                    population.observed_key().is_some()
+                        && Domain::metric_cell(selected_id, fetch)?.is_none_or(|owner| {
+                            owner.population().unfiltered().id() != population.id()
+                        })
+                }
+            };
+            if lookup {
+                result = result.union(self.builtins.require("Null")?)?;
+            }
         }
         let analysis = kernel::analyze(
             &receiver_type,

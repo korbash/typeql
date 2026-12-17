@@ -165,6 +165,18 @@ impl Settings {
         self.existing(&tx, request)
     }
 
+    pub fn accepted(&self, source: &str, batch_id: u64) -> Result<bool> {
+        let db = self.open_raw()?;
+        Ok(db.query_row(
+            &format!(
+                "SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=?",
+                table(&self.registry)
+            ),
+            params![source, batch_id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Recover a synchronous correction from the public manifest and the
     /// immutable server receipt, even if its row counts differ from a failed
     /// attempt. This does not publish or change the queue.
@@ -253,6 +265,9 @@ impl Settings {
             [source],
             |row| row.get(0),
         )?;
+        if id > last.saturating_add(1) {
+            return Ok(Some(request.missing_predecessor()));
+        }
         Ok((last.checked_add(1) != Some(id)).then_some(PublishReply::Conflict))
     }
 

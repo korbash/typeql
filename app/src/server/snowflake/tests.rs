@@ -1,5 +1,4 @@
-//! Offline controller tests. Two servers share a simulated serialized writer,
-//! not their mutex, a process-local cache or an executor response.
+//! Offline controller tests share the persisted journal across restarts.
 mod opening;
 
 use super::{
@@ -45,8 +44,6 @@ struct Database {
     drop_pointer: bool,
     drop_evidence: bool,
     evidence: std::collections::BTreeMap<String, String>,
-    busy_once: bool,
-    before_end: Option<(RefreshPlan, RefreshReceipt)>,
 }
 
 #[derive(Default, Clone)]
@@ -64,9 +61,6 @@ impl Store for Memory {
         db.status_reads += 1;
         if db.offline {
             return Err("unavailable".into());
-        }
-        if std::mem::take(&mut db.busy_once) {
-            db.revision += 1;
         }
         let mut stored = db.status.clone();
         if let Some(status) = &mut stored {
@@ -87,13 +81,6 @@ impl Store for Memory {
 
     fn apply(&self, revision: u64, next: &Status, change: Change<'_>) -> Result<Reply> {
         let mut db = self.0.lock().unwrap();
-        if matches!(&change, Change::End(..)) {
-            if let Some(committed) = db.before_end.take() {
-                db.archive = Some(committed);
-                db.writes += 1;
-                db.revision += 1;
-            }
-        }
         if db.revision != revision || db.offline {
             return Err("stale: another commit".into());
         }
@@ -168,7 +155,6 @@ impl Store for Memory {
         }
         let receipt = receipt(plan);
         db.writes += 1;
-        db.revision += 1;
         db.archive = Some((plan.clone(), receipt.clone()));
         if db.lose_reply {
             return Err("lost execute response".into());
@@ -386,11 +372,9 @@ fn receipt(plan: &RefreshPlan) -> RefreshReceipt {
 }
 
 #[test]
-fn restart_recovers_the_exact_grant_despite_higher_writer_revision() {
+fn restart_recovers_the_exact_grant_after_a_lost_reply() {
     let f = Fixture::new();
     let (fence, plan) = f.begin();
-    // An independent supplier moves the lock before the fenced commit.
-    f.db.change(|d| d.revision += 1);
     assert!(f.db.execute(&fence, &plan).is_err());
     let restarted = f.server();
     assert!(restarted.initialize().is_err());
@@ -412,7 +396,7 @@ fn restart_recovers_the_exact_grant_despite_higher_writer_revision() {
 }
 
 #[test]
-fn only_locked_absence_can_revoke_an_unanswered_grant() {
+fn only_confirmed_absence_can_revoke_an_unanswered_grant() {
     let f = Fixture::new();
     let (fence, plan) = f.begin();
     f.db.change(|d| d.offline = true);
@@ -436,18 +420,6 @@ fn only_locked_absence_can_revoke_an_unanswered_grant() {
         receipt(&plan)
     );
     f.db.change(|d| assert_eq!((d.grants, d.writes, d.revocations), (2, 1, 1)));
-}
-
-#[test]
-fn a_racing_commit_between_the_lookup_and_revocation_wins_exactly_once() {
-    let f = Fixture::new();
-    let (fence, plan) = f.begin();
-    f.db.change(|d| d.before_end = Some((plan.clone(), receipt(&plan))));
-    f.server().reconcile().unwrap();
-    let (_, record) = f.server().initialized().unwrap();
-    assert_eq!(record.completed.unwrap().attempt, fence.operation.id);
-    assert!(record.revoked.is_none());
-    f.db.change(|d| assert_eq!((d.writes, d.revocations), (1, 0)));
 }
 
 #[test]
@@ -506,7 +478,6 @@ fn a_lost_open_reply_needs_the_actual_reader_pointer_and_complete_mapping() {
     let f = Fixture::new();
     f.write_owner(f.owner());
     f.open().unwrap();
-    f.db.change(|d| d.busy_once = true);
     let (_, active) = f.server().initialized().unwrap();
     assert_eq!(active.active.unwrap().manifest.release, f.generation);
     f.db.change(|d| d.reader.as_mut().unwrap().bindings[0].physical.table = "OTHER".into());

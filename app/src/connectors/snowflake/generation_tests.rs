@@ -28,13 +28,12 @@ fn session(closed: bool, saved: bool, blocks: Rc<RefCell<Vec<String>>>) -> Db {
     Db::mock(
         receipt.scope,
         Box::new(move |sql| {
-            if sql.starts_with("SELECT REV, TARGET") {
+            if sql.starts_with("SELECT RUN_SEQ, TARGET") {
                 assert!(sql.contains(&format!("FROM {runs} WHERE ")), "{sql}");
                 return Ok(if saved { vec![record.clone()] } else { vec![] });
             }
-            if sql.starts_with("SELECT REV, DATE_PART") {
-                assert!(sql.contains("FROM _TQ_LOCK"));
-                return Ok(vec![row(&["42", "50000"])]);
+            if sql.starts_with("SELECT DATE_PART") {
+                return Ok(vec![row(&["50000"])]);
             }
             if sql.starts_with("DESCRIBE TABLE ") {
                 let layout = if sql.contains("_CHANGES") {
@@ -150,7 +149,7 @@ fn ordinary_sources_change_the_release_pin_even_at_the_same_row_count() {
     let db = Db::mock(
         receipt.scope.clone(),
         Box::new(move |sql| {
-            if sql.starts_with("SELECT REV, TARGET") {
+            if sql.starts_with("SELECT RUN_SEQ, TARGET") {
                 assert!(sql.contains(&format!("FROM {CLOSED} WHERE ADDRESS")));
                 return Ok(vec![]);
             }
@@ -224,7 +223,7 @@ fn recovery_never_falls_back_to_another_generations_run() {
 }
 
 #[test]
-fn trial_commit_and_post_commit_replay_share_one_archive_and_the_control_lock() {
+fn trial_commit_and_post_commit_replay_share_the_selected_archive() {
     let blocks = Rc::new(RefCell::new(Vec::new()));
     let db = session(true, false, blocks.clone());
     let (mut plan, _) = inputs::tests::publication();
@@ -240,9 +239,11 @@ fn trial_commit_and_post_commit_replay_share_one_archive_and_the_control_lock() 
     let blocks = blocks.borrow();
     assert_eq!(blocks.len(), 2);
     for block in blocks.iter() {
-        assert!(block.contains("UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=42"));
         assert!(block.contains(&format!("FROM {CLOSED} WHERE PLAN_ID=")));
-        assert!(block.contains(&format!("FROM {CLOSED} WHERE TARGET=")));
+        // Trial and commit must guard the same head, including aliases
+        // of the physical address, in the selected generation.
+        assert!(block.contains(&format!("FROM {CLOSED} WHERE (TARGET=")));
+        assert!(block.contains(" OR ADDRESS="));
         assert!(!block.contains("FROM _TQ_RUNS"));
     }
     assert!(!blocks[0].contains(&format!("INSERT INTO {CLOSED}")));

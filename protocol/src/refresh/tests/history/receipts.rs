@@ -14,8 +14,8 @@ fn binds_each_result_to_the_exact_interval_job_and_definition() {
         |r| r.breaking = false,
         |r| r.completed_at = 54,
         |r| r.results[0].rows = 1,
-        |r| r.results[1].rows = 0,
-        |r| r.results[1].id = "validate".into(),
+        |r| r.results.last_mut().unwrap().rows = 0,
+        |r| r.results.last_mut().unwrap().id = "validate".into(),
         |r| r.results.clear(),
         |r| r.counters.operations = 0,
         |r| r.counters.rows_after = 2,
@@ -68,8 +68,8 @@ fn rejects_stale_pins_gaps_unverified_patches_and_unscoped_requests() {
                 .pinned_reads = false
         },
         |p| p.jobs.swap(0, 1),
-        |p| p.jobs[1].role = JobRole::Patch { batch: Some(2) },
-        |p| p.jobs[1].id = "validate".into(),
+        |p| p.jobs.last_mut().unwrap().role = JobRole::Patch { batch: Some(2) },
+        |p| p.jobs.last_mut().unwrap().id = "validate".into(),
     ];
     for (i, change) in mutations.iter().enumerate() {
         let mut bad = plan.clone();
@@ -87,7 +87,7 @@ fn the_first_delivery_neither_loses_nor_invents_rows() {
         bad.counters.inserted = rows;
         bad.counters.written = rows;
         bad.counters.rows_after = rows;
-        bad.results[1].rows = rows;
+        bad.results.last_mut().unwrap().rows = rows;
         assert!(plan.accept(&bad).is_err());
     }
 }
@@ -139,7 +139,7 @@ fn reset_requires_an_explicit_new_source_and_a_fresh_publication_generation() {
     assert!(plan.accept(&receipt).is_err());
     receipt.publication.generation = "generation-b".into();
     plan.accept(&receipt).unwrap();
-    receipt.results[1].rows = 2;
+    receipt.results.last_mut().unwrap().rows = 2;
     assert!(plan.accept(&receipt).is_err());
     plan.request.reset = false;
     plan.seal();
@@ -211,7 +211,10 @@ fn a_fixed_tuple_role_is_part_of_the_row_key_and_survives_the_wire() {
     plan.definition.fixed_key_role = Some("tenant A".into());
     plan.seal();
     let restored = wire(&plan);
-    assert_eq!(restored.definition.fixed_key_role, plan.definition.fixed_key_role);
+    assert_eq!(
+        restored.definition.fixed_key_role,
+        plan.definition.fixed_key_role
+    );
     assert!(!restored.definition.is_scalar_key());
     assert!(restored.definition.same_row_key(&plan.definition));
     plan.definition.fixed_key_role = Some("tenant B".into());

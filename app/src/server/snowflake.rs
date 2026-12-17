@@ -1,5 +1,5 @@
 //! Test-mode service for one owner-provisioned Snowflake project. Every
-//! controller and publication uses the shared writer revision. The local
+//! controller serializes derived refreshes. The local
 //! working directory holds only attested trees and ephemeral model caches.
 mod api;
 mod authority;

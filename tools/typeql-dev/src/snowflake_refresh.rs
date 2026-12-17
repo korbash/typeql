@@ -153,11 +153,6 @@ fn report_event(line: &str) -> Option<&str> {
         return (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
             .then(|| line.strip_prefix("typeql-refresh-snowflake: ").unwrap());
     }
-    if let Some(waiting) = line.strip_prefix("R9 WAITING query_id=") {
-        return (waiting.len() == 36
-            && waiting.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-        .then(|| &line[3..]);
-    }
     let event = line.strip_prefix("R9 ")?;
     let (kind, name) = event.split_once(' ')?;
     (matches!(kind, "START" | "PASS" | "FAIL")
@@ -181,11 +176,6 @@ mod tests {
     fn log_rejects_raw_diagnostics() {
         let line = "typeql-refresh-snowflake: query_id=12345678-9abc-def0-1234-56789abcdef0";
         assert!(report_event(line).is_some());
-        assert_eq!(
-            report_event("R9 WAITING query_id=12345678-9abc-def0-1234-56789abcdef0"),
-            Some("WAITING query_id=12345678-9abc-def0-1234-56789abcdef0")
-        );
-        assert_eq!(report_event("R9 WAITING query_id=invalid"), None);
         assert_eq!(report_event("R9 PASS release"), Some("PASS release"));
         for rejected in [
             format!("{line} raw data"),

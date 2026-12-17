@@ -26,6 +26,20 @@ t.GENERATION=U.batch.generation
 t.BATCH_ID=U.batch.id
 t.NAME=U.name
 dwh.USER_HISTORY=t
+local other=tq.history{id=tq.Integer,revision=tq.Integer}
+local W=other(1)
+W:declare("label",tq.String)
+history.Item=tq.one_of{W,other("deleted")}
+local I=history.Item
+local item=I:materialized_as {database="dwh",table="ITEM_HISTORY",
+    changes={input={database="raw",table="ITEMS"}}}
+item.id=I.id
+item.revision=I.revision
+item.VERSION=I.version
+item.GENERATION=I.batch.generation
+item.BATCH_ID=I.batch.id
+item.LABEL=I.label
+dwh.ITEM_HISTORY=item
 "#;
 
 #[test]
@@ -69,7 +83,7 @@ fn http_publication() {
             raw.query_row("SELECT count(*) FROM _tq_published", [], |row| row
                 .get::<_, usize>(0))
                 .unwrap(),
-            5
+            6
         );
         drop(raw);
         fs::remove_dir_all(path).unwrap();
@@ -84,7 +98,7 @@ fn http_publication() {
         "read_scope":{"connection":"sqlite","role":"reader","policy":"all"},
         "repository":root.join("main.json"),"journal":root.join("typeql-server.sqlite"),
         "adapter":std::env::current_exe().unwrap(), "listen":addr,
-        "loaders":[{"token_env":"TQ_TEST_USERS","sources":["raw.USERS"]}]
+        "loaders":[{"token_env":"TQ_TEST_USERS","sources":["raw.USERS","raw.ITEMS"]}]
     }))
     .unwrap();
     let export = root.join("export");
@@ -116,6 +130,11 @@ fn http_publication() {
           '{"id":"id"}');
         INSERT INTO SCHEMAS SELECT source,11,1,'LIVE',
           json_set(layout,'$.NAME',json('{"type":"TEXT","nullable":false}')),'{"id":"id","NAME":"NAME"}' FROM SCHEMAS;
+        CREATE TABLE ITEM_GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+        CREATE TABLE ITEM_LIVE(LABEL TEXT NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
+        INSERT INTO SCHEMAS SELECT 'raw.ITEMS',schema_version,version,'ITEM_'||input_table,
+            replace(layout,'NAME','LABEL'),replace(columns,'NAME','LABEL') FROM SCHEMAS;
+        INSERT INTO ITEM_LIVE VALUES('book',1,5,10);
         INSERT INTO LIVE VALUES('Alice',1,5,10),('Bob',2,9,10),('conflict',3,9,10);
     "#).unwrap();
     // Hold the real publisher inside the journal transaction, before the
@@ -128,20 +147,17 @@ fn http_publication() {
     let (started, checking) = mpsc::channel();
     let (resume, released) = mpsc::channel();
     let producer = Publisher {
+        families: Default::default(),
         config: config.clone(),
         resolve: Box::new({
             let model = model.clone();
             let expected = build.clone();
             let hold = hold.clone();
             let released = Mutex::new(released);
-            move |config, actual| {
+            move |_config, actual| {
                 if actual != &expected {
                     return Err("different build".into());
                 }
-                // A second instance cannot switch contracts during compilation.
-                let lock = Connection::open(&config.journal).unwrap();
-                lock.busy_timeout(Duration::ZERO).unwrap();
-                assert!(lock.execute_batch("BEGIN IMMEDIATE").is_err());
                 if hold.swap(false, Ordering::SeqCst) {
                     started.send(()).unwrap();
                     released
@@ -200,17 +216,21 @@ fn http_publication() {
     send(&wrong, 400);
     wrong = request.clone();
     wrong["parts"] = json!([deleted]);
-    send(&wrong, 422);
-    // Drop the reply immediately after commit. Concurrent retries return
-    // exactly the same timestamp and hashes without a second publication.
-    drop(
-        client
-            .post(&endpoint)
-            .bearer_auth("x".repeat(32))
-            .json(&request)
-            .send()
+    let mut next = request.clone();
+    next["batch_id"] = json!(2);
+    next["parts"] = json!([live]);
+    let gap = send(&next, 409);
+    assert_eq!(gap["reason"], "predecessor_not_accepted");
+    assert_eq!(gap["predecessor_batch_id"], 1);
+    assert_eq!(gap["examined"], false);
+    assert_eq!(send(&wrong, 422)["reason"], "rejected");
+    assert_eq!(send(&next, 409), gap);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM BATCHES", [], |r| r.get::<_, usize>(0))
             .unwrap(),
+        0
     );
+    // Race the first two submissions, then lose and replay the response.
     let saved = std::thread::scope(|s| {
         let a = s.spawn(|| send(&request, 200));
         let b = s.spawn(|| send(&request, 200));
@@ -222,10 +242,9 @@ fn http_publication() {
     assert!(saved.get("parts").is_none());
     assert_eq!(saved["content_hash"].as_str().unwrap().len(), 64);
     let first = request.clone();
-    assert!(saved.get("kind").is_none());
-    let mut obsolete = first.clone();
-    obsolete["kind"] = json!("delta");
-    send(&obsolete, 400);
+    let mut invalid = first.clone();
+    invalid["unexpected"] = json!(true);
+    send(&invalid, 400);
     request["batch_id"] = json!(2);
     request["parts"] = json!([live]);
     send(&request, 409);
@@ -278,13 +297,25 @@ fn http_publication() {
     checking.recv_timeout(Duration::from_secs(15)).unwrap();
     // Readiness and acceptance remain live under the journal reservation.
     server::reconcile(&config, &journal).unwrap();
+    // A different family finishes while the first is still checking.
+    let mut other = first.clone();
+    other["source"] = json!("raw.ITEMS");
+    assert_eq!(send(&other, 200)["rows"], 1);
     assert_eq!(enqueue(&request), second);
     send(&request, 503);
     assert_eq!(poll(&second, 0, 202)["status"], "checking");
     request["batch_id"] = json!(3);
-    let third = enqueue(&request);
-    assert_ne!(third, second);
-    assert_eq!(poll(&third, 1, 202)["status"], "queued");
+    let gap = send(&request, 409);
+    assert_eq!(gap["predecessor_batch_id"], 2);
+    let response = client
+        .post(&endpoint)
+        .bearer_auth("x".repeat(32))
+        .header("Prefer", "respond-async")
+        .json(&request)
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json::<Value>().unwrap(), gap);
     let published = std::thread::scope(|s| {
         s.spawn(|| {
             std::thread::sleep(Duration::from_millis(100));
@@ -292,7 +323,12 @@ fn http_publication() {
         });
         poll(&second, 20, 200)
     });
+    assert_eq!(send(&next, 200), published);
+    let third = enqueue(&request);
     let conflict = poll(&third, 20, 422);
+    let mut fourth = request.clone();
+    fourth["batch_id"] = json!(4);
+    assert_eq!(send(&fourth, 409)["predecessor_batch_id"], 3);
     assert_eq!(send(&request, 422), conflict);
     assert_eq!(poll(&second, 0, 200), published);
     assert_eq!(conflict["violations"][0]["id"], 10);
@@ -320,9 +356,12 @@ fn http_publication() {
     assert_eq!(send(&first, 200), saved);
     assert_eq!(poll(&third, 0, 422), conflict);
     assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM BATCHES", [], |row| row
-            .get::<_, usize>(0))
-            .unwrap(),
+        db.query_row(
+            "SELECT COUNT(*) FROM BATCHES WHERE source='raw.USERS'",
+            [],
+            |row| row.get::<_, usize>(0)
+        )
+        .unwrap(),
         3
     );
     // Equal and conflicting repeats against accepted history both fail.

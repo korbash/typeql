@@ -1,11 +1,10 @@
 use super::*;
 
 #[test]
-fn standalone_wire_omits_kind_and_seals_transition_id() {
+fn standalone_wire_seals_transition_id() {
     let (plan, receipt) = continued(vec![(batch(2, vec![part(1, 11, 0)]), 0)]);
     let wire = serde_json::to_string(&plan).unwrap();
     assert!(!wire.contains("delivery_predecessors"));
-    assert!(!wire.contains("\"kind\""));
     let restored: RefreshPlan = serde_json::from_str(&wire).unwrap();
     restored.accept(&receipt).unwrap();
     let state = restored.request.discovery.as_ref().unwrap();

@@ -1,5 +1,4 @@
-//! Snowflake metadata reads. The caller checks the shared revision around
-//! each operation and conditionally advances it in the publication transaction.
+//! Snowflake metadata reads pinned by target and input positions.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,7 +78,22 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
             .previous
             .as_ref()
             .and_then(|r| r.positions.iter().find(|p| &p.address == a));
-        let source = Archive::recent(db, a, None, lower)?;
+        let mut source = Archive::recent(db, a, None, lower)?;
+        if let (Some(ar), Some(pin)) = (
+            &source,
+            bound.and_then(|b| b.intervals.iter().find(|i| &i.to.address == a)),
+        ) {
+            let latest = &ar.head.receipt;
+            // Another acceptance only appends states. Reconstruct the
+            // original proof from the exact publication in the run log.
+            if latest.definition.history.is_some()
+                && pin.definition.as_ref() == Some(&latest.definition)
+                && latest.publication.generation == pin.to.generation
+                && latest.publication.version > pin.to.version
+            {
+                source = Some(Archive::pinned_history(db, &pin.to, lower)?);
+            }
+        }
         if let Some(ar) = &source {
             state::verify_layout(db, &ar.head.plan, Some(&ar.head.receipt.definition))?;
         }
@@ -359,8 +373,7 @@ pub(super) fn exists_for_verification(db: &Db, address: &Address) -> Result<bool
     state::exists(db, address)
 }
 
-/// Checks and release inspection bind the same immutable contents. A writer
-/// revision alone also advances on journal updates that leave all data intact.
+/// Checks and release inspection bind the same immutable contents.
 pub(super) fn release_pin(
     db: &Db,
     request: &ReleaseRequest,

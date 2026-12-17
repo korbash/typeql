@@ -18,7 +18,6 @@ fn setup() -> (Rc<Server>, Db, RefreshPlan, RefreshReceipt) {
     let (plan, receipt) = inputs::tests::publication();
     let server = Rc::new(Server::default());
     let db = server.db(receipt.scope.clone());
-    server.rev.set(7);
     let mut slots = generation::Slots::default();
     slots.reserve(&db, &slot()).unwrap();
     server.set_state(&State {
@@ -71,12 +70,7 @@ fn a_grant_binds_one_attempt_of_one_plan_in_the_pinned_generation() {
     let [block] = <[String; 1]>::try_from(server.blocks.take()).unwrap();
     ordered(
         &block,
-        &[
-            "UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=7;",
-            "UPDATE _TQ_SERVER SET BODY=",
-            " AND BODY=",
-            "COMMIT;",
-        ],
+        &["UPDATE _TQ_SERVER SET BODY=", " AND BODY=", "COMMIT;"],
     );
     let stored = server.state().unwrap();
     assert_eq!(stored.journal, "granted");
@@ -182,15 +176,7 @@ fn settling_proves_the_outcome_under_the_lock_and_drops_the_grant() {
         "SELECT COUNT(*)=0 FROM _TQ_RUNS WHERE PLAN_ID={}",
         lit(&plan.plan_id)
     );
-    ordered(
-        &block,
-        &[
-            "WHERE REV=8;",
-            &absent,
-            "UPDATE _TQ_SERVER SET BODY=",
-            "COMMIT;",
-        ],
-    );
+    ordered(&block, &[&absent, "UPDATE _TQ_SERVER SET BODY=", "COMMIT;"]);
     let state = server.state().unwrap();
     assert_eq!(state.operation, None);
     assert_eq!(state.journal, "settled");
@@ -227,7 +213,6 @@ fn the_writer_generation_is_pinned_once() {
     ordered(
         &block,
         &[
-            "WHERE REV=0;",
             "SELECT COUNT(*)=0 FROM _TQ_SERVER",
             "INSERT INTO _TQ_SERVER (OWNER_ID, BODY) VALUES (",
             "COMMIT;",
@@ -254,7 +239,6 @@ fn a_state_written_before_the_server_api_loads_and_keeps_its_fields() {
     let server = Rc::new(Server::default());
     let (plan, receipt) = inputs::tests::publication();
     let db = server.db(receipt.scope);
-    server.rev.set(3);
     *server.body.borrow_mut() = Some(r#"{"journal":"main","inputs":{}}"#.into());
     let (_, old) = state::read(&db, PROJECT).unwrap();
     let old = old.unwrap();
@@ -266,13 +250,13 @@ fn a_state_written_before_the_server_api_loads_and_keeps_its_fields() {
         }
     );
     assert_eq!(state::view(old).fence, None);
-    generation::change(&db, PROJECT, 3, "pinned", &slot(), true).unwrap();
-    let fence = begin(&db, PROJECT, 4, "granted", &operation("attempt-1", &plan)).unwrap();
-    assert!(state::save_state(&db, PROJECT, 5, "saved", None).is_err());
+    generation::change(&db, PROJECT, 0, "pinned", &slot(), true).unwrap();
+    let fence = begin(&db, PROJECT, 1, "granted", &operation("attempt-1", &plan)).unwrap();
+    assert!(state::save_state(&db, PROJECT, 2, "saved", None).is_err());
     let saved = server.state().unwrap();
     assert_eq!(saved.generation.as_deref(), Some("g1"));
     assert_eq!(saved.operation, Some(fence.operation));
-    assert_eq!(saved.revision, 5);
+    assert_eq!(saved.revision, 2);
 }
 
 #[test]
@@ -344,25 +328,20 @@ fn the_candidate_and_current_keep_separate_archives_during_recovery() {
     forged.operation.generation = "old".into();
     assert!(end(&db, PROJECT, 8, "wrong", &forged, &plan).is_err());
     assert!(server.lookups.borrow().is_empty());
-    server.race_on_lookup.set(true);
-    assert!(end(&db, PROJECT, 8, "revoke", &fence, &plan).is_err());
-    assert!(server.blocks.borrow().is_empty());
-    assert_eq!(server.state().unwrap().operation.as_ref(), Some(&op));
     server.runs.borrow_mut().push(archived(&plan, &receipt));
     assert_eq!(
-        end(&db, PROJECT, 9, "settled", &fence, &plan).unwrap(),
+        end(&db, PROJECT, 8, "settled", &fence, &plan).unwrap(),
         Some(receipt)
     );
     let runs = r#"FROM "DB"."ARCHIVE"."_TQ_RUNS" WHERE PLAN_ID"#;
     let lookups = server.lookups.take();
-    assert_eq!(lookups.len(), 2);
+    assert_eq!(lookups.len(), 1);
     assert!(lookups.iter().all(|sql| sql.contains(runs)));
     let blocks = server.blocks.take();
     assert_eq!(blocks.len(), 1);
     ordered(
         &blocks[0],
         &[
-            "UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=9;",
             "SELECT COUNT(*)=1",
             runs,
             "UPDATE _TQ_SERVER SET BODY=",

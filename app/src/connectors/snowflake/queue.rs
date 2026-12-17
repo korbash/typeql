@@ -1,8 +1,7 @@
 //! Durable queue of asynchronous publication requests in the protected
 //! control schema. The owner initializes it once in the closed installation.
 //! _TQ_PUBLISH_LOCK serializes queue metadata only. The ordinary publisher
-//! validates, commits and replays the manifest under the independent _TQ_LOCK.
-//! No transaction spans the two locks.
+//! validates, commits and replays the manifest in a separate transaction.
 //!
 //! ```sql
 //! CREATE TABLE _TQ_PUBLISH_LOCK (REV NUMBER(38,0) NOT NULL);
@@ -292,7 +291,7 @@ fn write(db: &Db, owner: &str, rev: u64, change: &Change, insert: bool) -> Resul
     let reply = db.query(&p.queue_transaction(rev)?)?;
     match reply.as_slice() {
         [row] if matches!(row.as_slice(), [Some(s)] if s == "committed") => Ok(true),
-        [row] if matches!(row.as_slice(), [Some(s)] if s.starts_with("stale: ")) => Ok(false),
+        [row] if matches!(row.as_slice(), [Some(s)] if s == program::QUEUE_CHANGED) => Ok(false),
         _ => Err(UNCONFIRMED.into()),
     }
 }
@@ -458,7 +457,6 @@ mod tests {
         fn transaction(&self, block: &str) -> Result<Rows> {
             assert!(block.contains("UPDATE _TQ_PUBLISH_LOCK"));
             assert!(block.contains("FROM _TQ_PUBLISH_LOCK"));
-            assert!(!block.contains("_TQ_LOCK"));
             let (text, values) = shape(block);
             let mut values = values.into_iter();
             let mut staged = self.rows.borrow().clone();
@@ -470,7 +468,7 @@ mod tests {
                     s.strip_prefix("UPDATE _TQ_PUBLISH_LOCK SET REV=REV+1 WHERE REV=")
                 {
                     if rev.parse::<u64>()? != self.rev.get() {
-                        let stale = "stale: Snowflake writer advanced revision";
+                        let stale = program::QUEUE_CHANGED;
                         return Ok(vec![vec![Some(stale.into())]]);
                     }
                     count = 1;

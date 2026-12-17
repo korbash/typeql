@@ -310,7 +310,13 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
         "SELECT count(*) FROM tq_server_operations WHERE receipt IS NULL AND NOT cancelled";
     let offline = || {
         let mut command = f.server();
-        command.env("TYPEQL_REFRESH_FAIL", "after_commit_offline");
+        // Async admission reads the predecessor even when receipt recovery
+        // is offline. Use the same accepted registry as the first writer.
+        command
+            .env("TYPEQL_REFRESH_RAW", f.project.join("raw.sqlite"))
+            .env_remove("TYPEQL_REFRESH_BATCHES")
+            .env_remove("TYPEQL_REFRESH_SCOPE")
+            .env("TYPEQL_REFRESH_FAIL", "after_commit_offline");
         command
     };
     assert!(!offline().arg("--check").output().unwrap().status.success());

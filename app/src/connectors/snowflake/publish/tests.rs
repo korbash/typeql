@@ -86,20 +86,29 @@ fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<P
             };
             let id = batch.batch_id;
             Ok(HistoryDelivery {
-                jobs: vec![
-                    Job {
-                        id: format!("check-{id}"),
-                        role: JobRole::Check,
-                        sql: format!("SELECT {id} AS checked WHERE FALSE"),
-                    },
-                    Job {
-                        id: format!("patch-{id}"),
-                        role: JobRole::Patch { batch: Some(id) },
-                        sql: format!("SELECT {id} AS patched"),
-                    },
-                ],
+                jobs: [Job {
+                    id: format!("check-{id}"),
+                    role: JobRole::Check,
+                    sql: format!("SELECT {id} AS checked WHERE FALSE"),
+                }]
+                .into_iter()
+                .chain(pair_jobs(id))
+                .chain([Job {
+                    id: format!("patch-{id}"),
+                    role: JobRole::Patch { batch: Some(id) },
+                    sql: format!("SELECT {id} AS patched"),
+                }])
+                .collect(),
             })
         }),
+    })
+}
+
+fn pair_jobs(id: u64) -> impl Iterator<Item = Job> {
+    JobRole::PAIR_CHECKS.into_iter().map(move |role| Job {
+        id: format!("pair-{id}-{role:?}"),
+        role,
+        sql: "SELECT 1 WHERE FALSE".into(),
     })
 }
 
@@ -251,6 +260,15 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
             sql: "SELECT 1".into(),
         },
     ];
+    plan.jobs.splice(1..1, pair_jobs(1));
+    receipt.results.splice(
+        0..0,
+        pair_jobs(1).map(|job| JobResult {
+            id: job.id,
+            rows: 0,
+            duration_us: None,
+        }),
+    );
     plan.seal();
     receipt.plan_id = plan.plan_id.clone();
     receipt.version = plan.version;
@@ -283,27 +301,18 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
 #[derive(Default)]
 struct Fixture {
     revision: Cell<u64>,
-    stale_refusal: Cell<bool>,
     offered: Cell<bool>,
-    move_offer: Cell<bool>,
     approved: Cell<bool>,
     lookups: RefCell<Vec<String>>,
     committed: Cell<bool>,
-    move_on_state: Cell<bool>,
+    second: Cell<bool>,
     readbacks: Cell<usize>,
-    corrupt_retry: Cell<bool>,
-    move_readbacks: Cell<usize>,
-    drop_manifest: Cell<bool>,
-    stale: Cell<bool>,
-    stale_once: Cell<bool>,
     unknown: Cell<bool>,
-    lost_claim: Cell<bool>,
     corrupt: Cell<bool>,
     wrong_receipt_generation: Cell<bool>,
     unguarded: Cell<bool>,
     extra_part: Cell<bool>,
     reject: Cell<bool>,
-    fail_barrier: Cell<bool>,
     writes: RefCell<Vec<String>>,
 }
 
@@ -316,15 +325,20 @@ impl Fixture {
         );
         let owner = state::owner(&db, PROJECT);
         let fixture = self.clone();
-        let record = record();
+        let mut record = record();
         let role = db.scope.role.clone();
         let mut active = record.input.clone();
         if self.committed.get() {
             active.bootstrap = false;
             active.contract = "new release".into();
         }
+        if self.second.get() {
+            record.batch.batch_id = 2;
+            record.input = active.clone();
+        }
         let state = serde_json::to_string(&state::State {
             journal: "main".into(),
+            revision: self.revision.get(),
             inputs: [(SOURCE.into(), active)].into(),
             ..Default::default()
         })
@@ -333,33 +347,27 @@ impl Fixture {
             db.scope,
             Box::new(move |sql| {
                 let s = fixture.as_ref();
-                if sql.starts_with("SELECT REV, DATE_PART") {
-                    return Ok(vec![row(&[&s.revision.get().to_string(), "20123"])]);
+                if sql.starts_with("SELECT DATE_PART") {
+                    return Ok(vec![row(&["20123"])]);
                 }
-                if sql.starts_with("SELECT l.REV, s.PRESENT") {
-                    if s.move_on_state.replace(false) {
-                        s.revision.set(s.revision.get() + 1);
-                    }
-                    let mut observed = row(&[&s.revision.get().to_string(), "1", &owner, &state]);
-                    observed.resize(10, None);
+                if sql.starts_with("SELECT s.PRESENT") {
+                    let mut observed = row(&["1", &owner, &state]);
+                    observed.resize(9, None);
                     observed.extend(row(&["DB", "CONTROL", &role]));
                     return Ok(vec![observed]);
                 }
                 if sql.starts_with("SELECT IFF((") {
                     assert!(sql.contains("_TQ_PUBLISH_REQUESTS"));
-                    return Ok(vec![row(&[if s.lost_claim.get() { "0" } else { "1" }])]);
+                    return Ok(vec![row(&["1"])]);
                 }
                 if sql.starts_with("SELECT OWNER_ID") {
-                    if s.move_on_state.replace(false) {
-                        s.revision.set(s.revision.get() + 1);
-                    }
                     return Ok(vec![row(&[&owner, &state])]);
                 }
                 if sql.starts_with("SELECT GENERATION,PROTOCOL,DATE_PART") {
                     return Ok(if s.unguarded.get() {
                         vec![]
                     } else {
-                        vec![row(&[&record.input.generation, "locked-v1", "20123"])]
+                        vec![row(&[&record.input.generation, "sequential-v1", "20123"])]
                     });
                 }
                 if sql.starts_with("SELECT SOURCE,BATCH_ID") {
@@ -368,27 +376,31 @@ impl Fixture {
                         sql.contains("MAX(BATCH_ID)") || sql.contains("AND BATCH_ID="),
                         "unbounded delivery read: {sql}"
                     );
-                    return Ok(if s.committed.get() && sql.contains("AND BATCH_ID=1") {
-                        vec![row(&[
-                            SOURCE,
-                            &record.batch.batch_id.to_string(),
-                            "false",
-                            "20123000000",
-                            "0",
-                            EMPTY,
-                        ])]
-                    } else {
-                        vec![]
-                    });
+                    return Ok(
+                        if s.committed.get()
+                            && sql.contains(&format!(
+                                "AND BATCH_ID={}",
+                                if s.second.get() { 2 } else { 1 }
+                            ))
+                        {
+                            vec![row(&[
+                                SOURCE,
+                                if s.second.get() { "2" } else { "1" },
+                                "false",
+                                "20123000000",
+                                "0",
+                                EMPTY,
+                            ])]
+                        } else {
+                            vec![]
+                        },
+                    );
                 }
                 if sql.starts_with("SELECT b.SOURCE,b.BATCH_ID") {
                     assert!(sql.contains("SCHEMA_VERSION IN (12) GROUP BY SCHEMA_VERSION"));
                     return Ok(vec![]);
                 }
                 if sql.starts_with("SELECT ID FROM _TQ_APPROVALS") {
-                    if s.move_offer.get() {
-                        s.revision.set(s.revision.get() + 1);
-                    }
                     return Ok(if s.approved.get() {
                         vec![row(&[sql.split('\'').nth(1).unwrap()])]
                     } else {
@@ -404,15 +416,13 @@ impl Fixture {
                 }
                 if sql.starts_with("SELECT BODY FROM _TQ_BATCH_LOG") {
                     s.readbacks.set(s.readbacks.get() + 1);
-                    // An independent writer commits after reading BATCHES,
-                    // while the publisher is checking the original receipt.
-                    if s.readbacks.get() <= s.move_readbacks.get() {
-                        s.revision.set(s.revision.get() + 1);
-                        if s.drop_manifest.get() {
-                            s.committed.set(false);
-                        }
+                    let mut saved = record.clone();
+                    if s.second.get() {
+                        saved.batch.batch_id = 2;
+                        saved.input.bootstrap = false;
+                        saved.input.contract = "new release".into();
                     }
-                    let mut body = serde_json::to_value(&record)?;
+                    let mut body = serde_json::to_value(&saved)?;
                     if s.wrong_receipt_generation.get() {
                         body["input"]["generation"] = serde_json::json!(fingerprint(&SOURCE));
                     }
@@ -490,7 +500,13 @@ impl Fixture {
                         .collect());
                 }
                 if sql.starts_with("SELECT 1 FROM") {
-                    return Ok(if s.extra_part.get() {
+                    return Ok(if sql.contains("BATCHES") {
+                        if s.committed.get() {
+                            vec![row(&["1"])]
+                        } else {
+                            vec![]
+                        }
+                    } else if s.extra_part.get() {
                         vec![row(&["1"])]
                     } else {
                         vec![]
@@ -507,8 +523,7 @@ impl Fixture {
                         } else {
                             (
                                 "0",
-                                if s.corrupt.get() || s.corrupt_retry.get() && s.readbacks.get() > 1
-                                {
+                                if s.corrupt.get() {
                                     "substitution"
                                 } else {
                                     EMPTY
@@ -522,7 +537,7 @@ impl Fixture {
                 if sql.starts_with("SELECT COALESCE(SUM") {
                     return Ok(vec![row(&[
                         "0",
-                        if s.corrupt.get() || s.corrupt_retry.get() && s.readbacks.get() > 1 {
+                        if s.corrupt.get() {
                             "substitution"
                         } else {
                             EMPTY
@@ -541,43 +556,24 @@ impl Fixture {
                 if sql.starts_with("EXECUTE IMMEDIATE") {
                     s.writes.borrow_mut().push(sql.into());
                     if sql.contains("_TQ_PUBLISH_REQUESTS") {
-                        assert!(
-                            sql.find("UPDATE _TQ_LOCK").unwrap()
-                                < sql.rfind("_TQ_PUBLISH_REQUESTS").unwrap()
-                        );
                         assert!(!sql.contains("_TQ_PUBLISH_LOCK"));
                         if sql.contains("former-claim") {
                             return Err("operation was reassigned".into());
                         }
-                        if !sql.contains("INSERT INTO _TQ_BATCH_LOG") {
-                            if s.fail_barrier.get() {
-                                return Err("unknown barrier".into());
-                            }
-                            s.revision.set(s.revision.get() + 1);
-                            return Ok(vec![row(&["committed"])]);
-                        }
                     }
-
                     if s.unknown.get() {
-                        return Err(program::ROLLED_BACK.into());
-                    }
-                    if s.stale.get() || s.stale_once.replace(false) {
-                        s.revision.set(s.revision.get() + 1);
-                        return Ok(vec![row(&["stale: Snowflake writer advanced revision"])]);
+                        return Err("lost request".into());
                     }
                     if sql.contains("INSERT INTO _TQ_OFFERS") {
                         s.offered.set(true);
-                        s.revision.set(s.revision.get() + 1);
                         return Ok(vec![row(&["committed"])]);
                     }
                     if s.reject.get() {
-                        if s.stale_refusal.get() {
-                            s.revision.set(s.revision.get() + 1);
-                        }
                         return Ok(vec![row(&["check: invalid state"])]);
                     }
-                    s.committed.set(true);
-                    s.revision.set(s.revision.get() + 1);
+                    if s.committed.replace(true) {
+                        s.second.set(true);
+                    }
                     return Err("interrupted after commit".into());
                 }
                 panic!("unexpected SQL {sql}")
@@ -609,7 +605,6 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     for step in [
         "CREATE TEMPORARY",
         "BEGIN TRANSACTION;",
-        "UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=0",
         "_TQ_GUARDS",
         "SELECT COUNT(*)=0",
         "INSERT INTO _TQ_BATCH_LOG",
@@ -657,95 +652,11 @@ fn an_immediate_replay_rechecks_only_the_original_receipt_after_a_refresh() {
     let req = request(&saved.batch);
     assert_eq!(run(&mut f.db(), &req, bind).unwrap(), saved.batch);
     assert_eq!(f.readbacks.get(), 1);
-    // Another scheduled refresh may run. Grant, completion
-    // and the observation can advance REV during this immediate replay.
-    f.move_on_state.set(true);
-    f.move_readbacks.set(3);
+    f.revision.set(2);
     let result = run(&mut f.db(), &req, |_, _, _| panic!("replay must not plan"));
     assert_eq!(result.unwrap(), saved.batch);
-    assert_eq!(f.readbacks.get(), 4);
-    assert_eq!(f.writes.borrow().len(), 1);
-}
-
-#[test]
-fn losing_a_manifest_or_a_stable_read_never_turns_replay_into_a_new_publication() {
-    for drop_manifest in [false, true] {
-        let f = Rc::new(Fixture::default());
-        f.committed.set(true);
-        f.move_readbacks.set(usize::MAX);
-        f.drop_manifest.set(drop_manifest);
-        let batch = record().batch;
-        assert!(run(&mut f.db(), &request(&batch), |_, _, _| panic!(
-            "replay must not plan"
-        ))
-        .is_err());
-        assert_eq!(
-            f.readbacks.get(),
-            if drop_manifest { 1 } else { READ_ATTEMPTS }
-        );
-        assert!(f.writes.borrow().is_empty());
-    }
-}
-
-#[test]
-fn replay_measures_again_instead_of_trusting_the_result_from_a_stale_revision() {
-    let f = Rc::new(Fixture::default());
-    f.committed.set(true);
-    f.move_readbacks.set(1);
-    f.corrupt_retry.set(true);
-    let batch = record().batch;
-    let err = run(&mut f.db(), &request(&batch), |_, _, _| {
-        panic!("replay must not plan")
-    })
-    .unwrap_err();
-    assert_eq!(
-        err.downcast_ref::<PublishError>(),
-        Some(&PublishError::Conflict)
-    );
     assert_eq!(f.readbacks.get(), 2);
-    assert!(f.writes.borrow().is_empty());
-}
-
-#[test]
-fn a_racing_initial_read_and_then_a_lost_cas_never_send_the_new_batch_twice() {
-    let f = Rc::new(Fixture::default());
-    f.move_on_state.set(true);
-    f.stale.set(true);
-    let batch = record().batch;
-    assert!(run(&mut f.db(), &request(&batch), bind).is_err());
-    assert_eq!(f.revision.get(), 2);
-    assert!(!f.committed.get());
-    assert_eq!(f.readbacks.get(), 0);
     assert_eq!(f.writes.borrow().len(), 1);
-}
-
-#[test]
-fn no_implicit_retry_after_our_own_unknown_commit() {
-    let f = Rc::new(Fixture::default());
-    let saved = record();
-    let req = request(&saved.batch);
-    f.move_readbacks.set(1);
-    assert!(run(&mut f.db(), &req, bind).is_err());
-    assert_eq!(f.readbacks.get(), 1);
-    assert_eq!(
-        run(&mut f.db(), &req, |_, _, _| panic!(
-            "explicit replay must not plan"
-        ))
-        .unwrap(),
-        saved.batch
-    );
-    assert_eq!(f.writes.borrow().len(), 1);
-}
-
-#[test]
-fn refusal_from_an_obsolete_revision_is_not_final() {
-    let f = Rc::new(Fixture::default());
-    f.reject.set(true);
-    f.stale_refusal.set(true);
-    let failure = run(&mut f.db(), &request(&record().batch), bind).unwrap_err();
-    assert!(failure.is::<db::RevisionChanged>());
-    assert_eq!(f.writes.borrow().len(), 1);
-    assert!(!f.committed.get());
 }
 
 #[test]
@@ -765,13 +676,9 @@ fn an_undeclared_physical_part_rejects_a_draft_and_conflicts_on_replay() {
 }
 
 #[test]
-fn a_racing_writer_check_failure_or_unknown_post_commit_state_never_gives_success() {
+fn a_check_failure_never_commits() {
     let req = record();
     let f = Rc::new(Fixture::default());
-    f.stale.set(true);
-    assert!(run(&mut f.db(), &request(&req.batch), bind).is_err());
-    assert!(!f.committed.get());
-    f.stale.set(false);
     f.reject.set(true);
     assert_eq!(
         run(&mut f.db(), &request(&req.batch), bind)
@@ -838,50 +745,9 @@ fn journal_rejects_foreign_owners_and_stale_predecessors_before_dml() {
     let writes = f.writes.borrow();
     assert_eq!(writes.len(), 1);
     let sql = &writes[0];
-    assert!(sql.contains("UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=0"));
     assert!(sql.contains("UPDATE _TQ_SERVER SET BODY="));
     assert!(sql.contains(&record().input.plan_id));
     assert_eq!(sql.matches("COMMIT;").count(), 1);
-}
-
-/// Real SQL API. Dedicated, operator-prepared, single-use empty schema only.
-/// Never issue DDL, clean up a foreign session, or accept a table argument.
-#[test]
-#[ignore = "requires an explicitly provisioned disposable Snowflake schema"]
-fn live_snowflake_server_writer_race() {
-    use std::{env, sync::Barrier, thread};
-    let database = env::var("TYPEQL_REFRESH_TEST_DATABASE").expect("test database");
-    let schema = env::var("TYPEQL_SERVER_TEST_SCHEMA").expect("test schema");
-    assert!(
-        !database.is_empty()
-            && database
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    );
-    assert!(schema
-        .strip_prefix("TQ_SERVER_TEST_")
-        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())));
-    assert_eq!(env::var("SNOWFLAKE_DATABASE").unwrap(), database);
-    assert_eq!(env::var("SNOWFLAKE_SCHEMA").unwrap(), schema);
-    let scope: AccessScope =
-        serde_json::from_str(&env::var("TYPEQL_REFRESH_SCOPE").unwrap()).unwrap();
-    let (rev, old) = load(&scope, &schema).unwrap();
-    assert_eq!((rev, old.is_none()), (0, true));
-    let start = Barrier::new(2);
-    let race = |value| {
-        start.wait();
-        save(&scope, &schema, rev, value).is_ok()
-    };
-    let (first, second) = thread::scope(|s| {
-        let handle = s.spawn(|| race("first"));
-        let other = race("second");
-        (handle.join().unwrap(), other)
-    });
-    assert_ne!(first, second);
-    let expected = if first { "first" } else { "second" };
-    assert_eq!(load(&scope, &schema).unwrap(), (1, Some(expected.into())));
-    assert!(save(&scope, &schema, rev, "stale").is_err());
-    assert_eq!(load(&scope, &schema).unwrap(), (1, Some(expected.into())));
 }
 
 mod live;
@@ -898,7 +764,6 @@ fn the_planner_resolves_the_pinned_build_once_at_the_writer_revision() {
     })
     .unwrap();
     assert_eq!(calls, [107]);
-    assert!(f.writes.borrow()[0].contains("WHERE REV=107"));
 }
 
 #[test]
@@ -907,49 +772,31 @@ fn a_reassigned_queue_attempt_is_fenced_before_refusal_and_before_data_dml() {
     let id = "c".repeat(32);
     let b = record().batch;
     let req = request(&b);
-    // A restart cannot report a refusal on an unconfirmed barrier.
-    f.fail_barrier.set(true);
-    assert!(run_claimed(
-        &mut f.db(),
-        &req,
-        |_, _, _| panic!("planned before barrier"),
-        &id,
-        "current",
-        true
-    )
-    .is_err());
-    assert_eq!(f.revision.get(), 0);
-    f.fail_barrier.set(false);
     f.reject.set(true);
-    let rejected = run_claimed(&mut f.db(), &req, bind, &id, "current", true).unwrap_err();
+    let rejected = run_claimed(&mut f.db(), &req, bind, &id, "current").unwrap_err();
     assert_eq!(
         rejected.downcast_ref::<PublishError>(),
         Some(&PublishError::Rejected)
     );
-    assert_eq!(f.revision.get(), 1);
     // A resumed old worker sees a corrected draft. Its operation proof
     // must still fail inside the actual data transaction.
     f.reject.set(false);
-    assert!(run_claimed(&mut f.db(), &req, bind, &id, "former-claim", false).is_err());
+    assert!(run_claimed(&mut f.db(), &req, bind, &id, "former-claim").is_err());
     assert!(!f.committed.get());
     let new_id = "d".repeat(32);
-    let receipt = run_claimed(&mut f.db(), &req, bind, &new_id, "corrected", false).unwrap();
+    let receipt = run_claimed(&mut f.db(), &req, bind, &new_id, "corrected").unwrap();
     assert!(f.committed.get());
     let writes = f.writes.borrow().len();
-    // An ambiguous result on that same worker also requires the barrier
-    // and immutable replay, with no second publication.
     let replay = run_claimed(
         &mut f.db(),
         &req,
         |_, _, _| panic!("replay replanned"),
         &new_id,
         "retry",
-        true,
     )
     .unwrap();
     assert_eq!(receipt, replay);
-    assert_eq!(f.writes.borrow().len(), writes + 1);
-    assert!(!f.writes.borrow().last().unwrap().contains("_TQ_BATCH_LOG"));
+    assert_eq!(f.writes.borrow().len(), writes);
 }
 
 #[test]
@@ -976,11 +823,6 @@ fn branch_approval_is_reused_only_on_the_same_verified_delivery() {
     assert_eq!(offered(), id);
     assert_eq!(f.writes.borrow().len(), 1);
     assert!(!f.writes.borrow()[0].contains("INSERT INTO _TQ_BATCH_LOG"));
-    f.move_offer.set(true);
-    assert!(run(&mut f.db(), &req, bind)
-        .unwrap_err()
-        .is::<db::RevisionChanged>());
-    f.move_offer.set(false);
     f.approved.set(true);
     f.reject.set(true);
     // Confirmation passes the policy, but does not bypass the data checks.
@@ -997,79 +839,95 @@ fn branch_approval_is_reused_only_on_the_same_verified_delivery() {
 }
 
 #[test]
-fn queued_writer_rechecks_once_only_after_an_exact_rollback_and_live_claim() {
-    let id = "a".repeat(32);
-    let b = record().batch;
-    let req = request(&b);
-    for mode in ["once", "twice", "transient", "second_unknown", "reassigned"] {
+fn uncertain_statement_closes_only_its_family_until_the_server_deadline() {
+    use crate::server::batches::Families;
+    use typeql_protocol::refresh::publish::{PublishReply, PublishRequest, RequestedPart};
+    for committed in [false, true] {
         let f = Rc::new(Fixture::default());
-        f.stale_once.set(mode != "transient");
-        f.stale.set(mode == "twice");
-        f.unknown.set(mode == "transient");
-        f.lost_claim.set(mode == "reassigned");
-        let mut revisions = vec![];
-        let result = run_claimed(
-            &mut f.db(),
-            &req,
-            |rev, input, status| {
-                revisions.push(rev);
-                if mode == "second_unknown" && revisions.len() == 2 {
-                    f.unknown.set(true);
-                }
-                bind(rev, input, status)
-            },
-            &id,
-            "worker",
-            false,
-        );
-        if matches!(mode, "once" | "twice" | "second_unknown") {
-            assert_eq!(revisions, [0, 1]);
-            assert_eq!(f.writes.borrow().len(), 2);
-            assert!(f.writes.borrow()[1].contains("WHERE REV=1"));
-        } else {
-            // A transport exception with identical text is not proof
-            // that a pending server-side statement was rolled back.
-            assert_eq!(revisions, [0]);
-            assert_eq!(f.writes.borrow().len(), 1);
-        }
-        assert_eq!(result.is_ok(), mode == "once");
+        let batch = record().batch;
+        let req = request(&batch);
+        let wire = PublishRequest {
+            source: SOURCE.into(),
+            generation: req.generation.into(),
+            batch_id: 1,
+            breaking: false,
+            parts: batch
+                .parts
+                .iter()
+                .map(|p| RequestedPart {
+                    version: p.version,
+                    schema_version: p.schema_version,
+                    expected_rows: p.rows,
+                })
+                .collect(),
+        };
+        let families = Families::default();
+        let send = || {
+            families.run(&wire, || {
+                let result = run(&mut f.db(), &req, bind)
+                    .map_err(|e| *e.downcast::<PublishError>().unwrap());
+                crate::server::batches::snowflake::reply(&wire, result)
+            })
+        };
+        // The SQL API has lost the response before the manifest is visible.
+        f.unknown.set(true);
+        assert!(matches!(
+            send(),
+            PublishReply::PreviousAttemptUnresolved { .. }
+        ));
+        let reads = f.lookups.borrow().len();
+        let retry = send();
+        assert!(matches!(
+            retry,
+            PublishReply::PreviousAttemptUnresolved {
+                examined: false,
+                retry_after_seconds: 1..,
+                ..
+            }
+        ));
+        assert_eq!(f.lookups.borrow().len(), reads);
+        assert_eq!(f.writes.borrow().len(), 1);
+        let other = PublishRequest {
+            source: "raw.OTHER".into(),
+            ..wire.clone()
+        };
         assert_eq!(
-            result
-                .as_ref()
-                .err()
-                .and_then(|e| e.downcast_ref::<PublishError>()),
-            (mode == "twice").then_some(&PublishError::DeferredDraft),
-            "{mode}"
+            families.run(&other, || PublishReply::Conflict),
+            PublishReply::Conflict
         );
+        f.unknown.set(false);
+        f.committed.set(committed);
+        families.elapse_timeout(SOURCE);
+        let result = send();
+        assert!(matches!(result, PublishReply::Published { .. }));
+        assert_eq!(send(), result);
+        assert_eq!(f.writes.borrow().len(), if committed { 1 } else { 2 });
     }
 }
-
 #[test]
-fn two_prewrite_revision_changes_defer_the_claim_without_a_recovery_write() {
+fn an_unaccepted_predecessor_skips_compilation_and_draft_checks() {
     let f = Rc::new(Fixture::default());
-    let batch = record().batch;
-    let req = request(&batch);
-    let id = "b".repeat(32);
-    let failure = run_claimed(
-        &mut f.db(),
-        &req,
-        |rev, input, status| {
-            f.revision.set(rev + 1);
-            bind(rev, input, status)
-        },
-        &id,
-        "first",
-        false,
-    )
-    .unwrap_err();
-    assert_eq!(
-        failure.downcast_ref::<PublishError>(),
-        Some(&PublishError::DeferredDraft)
-    );
-    assert_eq!(f.revision.get(), 2);
+    let first = record().batch;
+    let mut next = first.clone();
+    next.batch_id = 2;
+    let gap = || {
+        let e = run(&mut f.db(), &request(&next), |_, _, _| {
+            panic!("examined a future batch")
+        })
+        .unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<PublishError>(),
+            Some(&PublishError::PredecessorNotAccepted)
+        );
+    };
+    gap();
     assert!(f.writes.borrow().is_empty());
-    run_claimed(&mut f.db(), &req, bind, &id, "second", false).unwrap();
-    assert_eq!(f.revision.get(), 3);
+    f.reject.set(true);
+    assert!(run(&mut f.db(), &request(&first), bind).is_err());
+    gap();
     assert_eq!(f.writes.borrow().len(), 1);
-    assert!(f.writes.borrow()[0].contains("INSERT INTO _TQ_BATCH_LOG"));
+    f.reject.set(false);
+    assert_eq!(run(&mut f.db(), &request(&first), bind).unwrap(), first);
+    assert_eq!(run(&mut f.db(), &request(&next), bind).unwrap(), next);
+    assert!(f.second.get());
 }

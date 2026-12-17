@@ -14,7 +14,6 @@ fn setup() -> (Rc<Server>, Db) {
         role: "WRITER".into(),
         policy: "all".into(),
     });
-    server.rev.set(7);
     let mut slots = Slots::default();
     slots
         .reserve(
@@ -119,7 +118,6 @@ fn the_manifest_inputs_and_journal_switch_in_one_writer_transaction() {
     ordered(
         block,
         &[
-            "UPDATE _TQ_LOCK SET REV=REV+1 WHERE REV=7;",
             "SELECT COUNT(*)=0 FROM TQ_SERVER_RELEASES WHERE RELEASE='first'",
             "SELECT COUNT(*)=0 FROM TQ_SERVER_ACTIVE",
             "INSERT INTO TQ_SERVER_RELEASES",
@@ -146,7 +144,6 @@ fn the_manifest_inputs_and_journal_switch_in_one_writer_transaction() {
     ordered(
         block,
         &[
-            "WHERE REV=8;",
             "MAX(RELEASE)='first' FROM TQ_SERVER_ACTIVE",
             "MAX(MANIFEST)=",
             "MAX(SCOPE)=",
@@ -169,7 +166,7 @@ fn the_manifest_inputs_and_journal_switch_in_one_writer_transaction() {
 
 #[test]
 fn confirmation_distinguishes_loss_before_and_after_commit() {
-    for reply in [Reply::Lost, Reply::Stale, Reply::CommitLost, Reply::Commit] {
+    for reply in [Reply::Lost, Reply::CommitLost, Reply::Commit] {
         let (server, db) = setup();
         server.reply.set(reply);
         server.hidden.set(reply == Reply::Commit);
@@ -227,7 +224,7 @@ fn stale_or_malformed_requests_never_send_a_transaction() {
     server.set_state(&state);
     assert!(issue(&db, 7, &first, None).is_err());
     assert!(server.blocks.borrow().is_empty());
-    assert_eq!(server.rev.get(), 7);
+    assert_eq!(server.state().unwrap().revision, 7);
 }
 
 #[test]
@@ -301,7 +298,7 @@ fn promotion_binds_both_schemas_and_preserves_every_previous_address() {
         assert!(promote(&second).is_err());
     }
     assert!(server.blocks.borrow().is_empty());
-    assert_eq!(server.rev.get(), 9);
+    assert_eq!(server.state().unwrap().revision, 9);
     second.bindings[0].physical = Address {
         database: "READ_2".into(),
         table: "Sales".into(),

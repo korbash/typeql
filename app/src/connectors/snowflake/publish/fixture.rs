@@ -17,13 +17,10 @@ pub(super) enum Reply {
     CommitLost,
     /// Lose the request before it reaches the database.
     Lost,
-    /// A racing writer took the revision first.
-    Stale,
 }
 
 #[derive(Default)]
 pub(super) struct Server {
-    pub(super) rev: Cell<u64>,
     pub(super) body: RefCell<Option<String>>,
     owner: RefCell<String>,
     pub(super) active: RefCell<Option<String>>,
@@ -32,7 +29,6 @@ pub(super) struct Server {
     /// Rows of `_TQ_RUNS` for any lookup by plan ID.
     pub(super) runs: RefCell<db::Rows>,
     pub(super) lookups: RefCell<Vec<String>>,
-    pub(super) race_on_lookup: Cell<bool>,
     pub(super) reply: Cell<Reply>,
     /// Readers see no active release despite a committed reply.
     pub(super) hidden: Cell<bool>,
@@ -112,7 +108,7 @@ impl Server {
     }
 
     fn answer(&self, sql: &str) -> Result<db::Rows> {
-        if sql.starts_with("SELECT l.REV, s.PRESENT") {
+        if sql.starts_with("SELECT s.PRESENT") {
             let mut rows =
                 self.answer("SELECT a.RELEASE, r.MANIFEST, r.SCOPE, r.PROFILE, r.ROUTE,")?;
             if rows.is_empty() {
@@ -121,7 +117,7 @@ impl Server {
             return Ok(rows
                 .into_iter()
                 .map(|mut active| {
-                    let mut result = row(&[&self.rev.get().to_string()]);
+                    let mut result = vec![];
                     if let Some(body) = &*self.body.borrow() {
                         result.extend(row(&["1", &self.owner.borrow(), body]));
                     } else {
@@ -134,9 +130,6 @@ impl Server {
                     result
                 })
                 .collect());
-        }
-        if sql.starts_with("SELECT REV, DATE_PART") {
-            return Ok(vec![row(&[&self.rev.get().to_string(), "20123"])]);
         }
         if sql.starts_with("SELECT OWNER_ID, BODY FROM _TQ_SERVER") {
             let owner = self.owner.borrow();
@@ -168,14 +161,11 @@ impl Server {
             return Ok(rows);
         }
         // Blocks also mention _TQ_RUNS. Only the archive lookup reads rows.
-        if sql.starts_with("SELECT REV, TARGET")
+        if sql.starts_with("SELECT RUN_SEQ, TARGET")
             && (sql.contains("FROM _TQ_RUNS WHERE PLAN_ID")
                 || sql.contains("\"_TQ_RUNS\" WHERE PLAN_ID"))
         {
             self.lookups.borrow_mut().push(sql.to_owned());
-            if self.race_on_lookup.replace(false) {
-                self.rev.set(self.rev.get() + 1);
-            }
             return Ok(self.runs.borrow().clone());
         }
         if sql.starts_with("EXECUTE IMMEDIATE ") {
@@ -183,14 +173,9 @@ impl Server {
             self.blocks.borrow_mut().push(block.clone());
             match self.reply.get() {
                 Reply::Lost => return Err("request lost".into()),
-                Reply::Stale => {
-                    self.rev.set(self.rev.get() + 1);
-                    return Ok(vec![row(&["stale: Snowflake writer advanced revision"])]);
-                }
                 Reply::Commit | Reply::CommitLost => {}
             }
             self.apply(&block)?;
-            self.rev.set(self.rev.get() + 1);
             if self.reply.get() == Reply::CommitLost {
                 return Err("reply lost".into());
             }

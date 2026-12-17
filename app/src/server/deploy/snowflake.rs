@@ -52,7 +52,7 @@ pub struct View {
     pub inputs: BTreeMap<String, u64>,
 }
 
-/// The controller implements every write with the shared revision CAS.
+/// The controller implements every write with a conditional journal transition.
 /// No transition can overtake an unsettled executor operation. Read errors
 /// are indeterminate. A changed cut or concurrent writer returns "stale:".
 pub trait Storage {

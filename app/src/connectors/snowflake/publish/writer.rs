@@ -1,6 +1,6 @@
 //! Write right of TypeQL Server refreshes. A grant names one operation, its
 //! sealed bound plan and the pinned writer generation. The standard Execute
-//! compares the exact stored state under the shared writer lock before its
+//! compares the exact stored state before its
 //! first write, in the trial and in the commit. Any later transition of the
 //! state therefore revokes the grant, including a release switch.
 use super::state::{self, transition, Operation, State};
@@ -89,7 +89,7 @@ pub(super) fn begin(
 }
 
 /// Run the standard Execute of the bound plan under the grant. Its trial
-/// and its commit check the grant under the writer lock before any write.
+/// and its commit check the grant before any write.
 /// A revoked, switched or superseded grant and a late worker write nothing.
 pub fn refresh(
     scope: &AccessScope,
@@ -113,6 +113,9 @@ pub(super) fn run(
         grant(db, project, fence, plan).map_err(|e| RefreshError::Failed(reason(e, UNKNOWN)))?;
     execute::publish(db, plan, &guard).map_err(|e| {
         if e.is::<execute::Interrupted>() {
+            // Keep the controller grant until a lost commit cannot still be
+            // executing. Settlement re-reads the exact plan after this wait.
+            std::thread::sleep(std::time::Duration::from_secs(db.uncertainty_seconds()));
             RefreshError::Lost
         } else {
             RefreshError::Failed(reason(e, "refresh: invalid Snowflake refresh metadata"))
@@ -128,10 +131,10 @@ fn grant(db: &Db, project: &str, fence: &Fence, plan: &RefreshPlan) -> Result<ex
         return Err("refresh: Snowflake access scope mismatch".into());
     }
     let op = &fence.operation;
-    let (rev, body) = state::read_raw(db, project)?;
+    let (_, body) = state::read_raw(db, project)?;
     let body = body.ok_or(REVOKED)?;
     let current: State = serde_json::from_str(&body)?;
-    current.validate(db, rev)?;
+    current.validate(db)?;
     if plan.plan_id != op.plan_id
         || current.revision != fence.revision
         || current.operation.as_ref() != Some(op)
@@ -150,7 +153,7 @@ fn grant(db: &Db, project: &str, fence: &Fence, plan: &RefreshPlan) -> Result<ex
     ))
 }
 
-/// Settle the operation: return its receipt, or prove under the writer lock
+/// Settle the operation: return its receipt, or prove from the run archive
 /// that none exists, then drop the operation and its grant. This is also the
 /// revocation. After a lost reply, read `status` and repeat if still pending.
 pub fn end_refresh(
@@ -194,11 +197,7 @@ pub(super) fn end(
         {
             return Err("server: no such pending refresh".into());
         }
-        // Consult only the authenticated archive. A commit racing this lookup
-        // changes REV. Check it before attempting the transaction, then prove
-        // the same outcome again while holding the common writer lock.
         receipt = execute::replay(db, plan)?;
-        db.verify_revision(rev)?;
         p.require(format!(
             "SELECT COUNT(*)={} FROM {runs} WHERE PLAN_ID={}",
             u8::from(receipt.is_some()),

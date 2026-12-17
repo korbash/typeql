@@ -42,9 +42,8 @@ pub enum PublishError {
     Rejected,
     RepeatedPair(Box<typeql_protocol::refresh::publish::Violation>),
     ApprovalRequired(Vec<String>),
-    /// No write was attempted or the transaction confirmed its rollback.
-    /// The same operation may return to the queue without a recovery fence.
-    DeferredDraft,
+    PredecessorNotAccepted,
+    Unresolved(u64),
     Unavailable,
 }
 
@@ -93,7 +92,7 @@ impl Request<'_> {
 }
 pub(super) fn guard_sql(source: &str, generation: &str) -> String {
     format!(
-        "SELECT COUNT(*)=1 AND MAX(GENERATION)={} AND MAX(PROTOCOL)='locked-v1' FROM _TQ_GUARDS WHERE SOURCE={}",
+        "SELECT COUNT(*)=1 AND MAX(GENERATION)={} AND MAX(PROTOCOL)='sequential-v1' FROM _TQ_GUARDS WHERE SOURCE={}",
         lit(generation), lit(source)
     )
 }
@@ -143,7 +142,7 @@ fn guard(db: &Db, req: &Request) -> Result<u64> {
         return Err("server: missing loader guard".into());
     };
     match row.as_slice() {
-        [Some(generation), Some(protocol), Some(ms)] if protocol == "locked-v1" => {
+        [Some(generation), Some(protocol), Some(ms)] if protocol == "sequential-v1" => {
             if generation == req.generation {
                 Ok(ms.parse()?)
             } else {
@@ -197,21 +196,6 @@ fn offer(db: &Db, record: &mut Confirmation, stamp: u64, possible: bool) -> Resu
     Ok((id, exists))
 }
 
-/// Only these outcomes prove that this attempt has made no persistent
-/// changes. SQL errors and an unknown commit never carry this marker.
-#[derive(Debug)]
-struct StaleDraft;
-impl std::fmt::Display for StaleDraft {
-    fn fmt(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
-        out.write_str("stale: delivery needs a new revision")
-    }
-}
-impl std::error::Error for StaleDraft {}
-
-fn rolled_back(rows: &db::Rows) -> bool {
-    matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Some(message)] if message == program::ROLLED_BACK))
-}
-
 fn submit(
     db: &Db,
     req: &Request,
@@ -227,6 +211,9 @@ fn submit(
     if !input.valid(db) || input.generation != req.generation || input.address.scan() != req.source
     {
         return Err(PublishError::Conflict.into());
+    }
+    if req.batch.batch_id > 1 && !accepted(db, req.source, req.batch.batch_id - 1)? {
+        return Err(PublishError::PredecessorNotAccepted.into());
     }
     let Proposal { plan, jobs } = planner(rev, input, &status)?;
     plan.validate()?;
@@ -306,7 +293,7 @@ fn submit(
             pinned_reads: true,
             consistent_inputs: true,
         },
-        pin: db.archive_pin(fingerprint(&(rev, &registry, &previous))),
+        pin: db.archive_pin(fingerprint(&(&registry, &previous))),
         now: stamp / 1000,
         previous,
         intervals: vec![interval],
@@ -359,15 +346,13 @@ fn submit(
                 lit(&offer_id)
             ));
             p.affected(1);
-            let rows = db.query(&p.server_transaction(rev)?)?;
-            if rolled_back(&rows) {
-                return Err(StaleDraft.into());
-            }
+            db.limit_start(&mut p)?;
+            let rows = db
+                .query(&p.server_transaction()?)
+                .map_err(|_| PublishError::Unresolved(db.uncertainty_seconds()))?;
             if rows != [vec![Some("committed".to_owned())]] {
                 return Err("schema proposal could not be pinned".into());
             }
-        } else {
-            db.verify_revision(rev)?;
         }
         return Err(PublishError::ApprovalRequired(pending).into());
     }
@@ -396,12 +381,9 @@ fn submit(
         ));
     }
     append(&mut p, &record)?;
-    let sql = execute::history_transaction(db, &bound, rev, stamp, p)?;
-    if db.revision()?.0 != rev {
-        return Err(StaleDraft.into());
-    }
+    let sql = execute::history_transaction(db, &bound, stamp, p)?;
     let response = db.query(&sql);
-    if let Ok(rows) = response {
+    if let Ok(rows) = &response {
         if let [row] = rows.as_slice() {
             if let [Some(message)] = row.as_slice() {
                 if message.starts_with("check: ") {
@@ -409,21 +391,36 @@ fn submit(
                 }
             }
         }
-        if rolled_back(&rows) {
-            return Err(StaleDraft.into());
-        }
     }
-    // A definite reply and a lost reply require the same independent
-    // readback of exactly this number. Never resubmit the transaction.
-    let now = db.revision()?.0;
-    let manifest =
-        draft::get(db, req.source, req.batch.batch_id)?.ok_or("unknown publication outcome")?;
+    // A missing manifest is not proof of rollback after a lost response.
+    let manifest = match draft::get(db, req.source, req.batch.batch_id) {
+        Ok(Some(saved)) => saved,
+        _ if response.is_err() => {
+            return Err(PublishError::Unresolved(db.uncertainty_seconds()).into())
+        }
+        _ => return Err("unknown publication outcome".into()),
+    };
     if manifest.batch != record.batch {
         return Err("server: another delivery occupied the same number".into());
     }
-    let result = replay(db, req, &manifest, Some(&record))?;
-    db.verify_revision(now)?;
-    Ok(result)
+    replay(db, req, &manifest, Some(&record))
+}
+
+fn accepted(db: &Db, source: &str, id: u64) -> Result<bool> {
+    let rows = db.query(&format!(
+        "SELECT 1 FROM {} WHERE SOURCE={} AND BATCH_ID={id} LIMIT 2",
+        table(&db.registry),
+        lit(source)
+    ))?;
+    match rows.as_slice() {
+        [] => Ok(false),
+        [_] => Ok(true),
+        _ => Err("registry: ambiguous predecessor".into()),
+    }
+}
+
+pub(crate) fn predecessor(scope: &AccessScope, source: &str, id: u64) -> Result<bool> {
+    accepted(&state::open(scope)?, source, id)
 }
 
 fn run(
@@ -433,9 +430,6 @@ fn run(
 ) -> Result<HistoryBatch> {
     guarded_run(db, req, planner, None)
 }
-
-/// Another writer can move REV while a client replays a batch. Retry only the read.
-const READ_ATTEMPTS: usize = 4;
 
 enum Delivery {
     Published(HistoryBatch),
@@ -449,40 +443,14 @@ struct NewDelivery {
 }
 
 fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
-    let mut observed = None;
-    for _ in 0..READ_ATTEMPTS {
-        let (rev, state) = match state::snapshot(db, req.project) {
-            Err(e) if e.is::<db::RevisionChanged>() => continue,
-            outcome => outcome?,
-        };
-        let status = state.ok_or("server: missing state")?;
-        db.set_runs_schema(status.runs_schema.as_deref())?;
-        let stamp = match guard(db, req) {
-            Ok(ms) => ms,
-            Err(error) => {
-                db.verify_revision(rev)?;
-                return Err(error);
-            }
-        };
-        let original = draft::get(db, req.source, req.batch.batch_id)?;
-        if observed
-            .as_ref()
-            .is_some_and(|first| Some(first) != original.as_ref())
-        {
-            // A disappearing or changing published manifest is never a
-            // fresh draft, even if a newer revision would allow its number.
-            return Err("server: published manifest changed during replay".into());
-        }
-        let Some(original) = original else {
-            return Ok(Delivery::New(Box::new(NewDelivery { rev, stamp, status })));
-        };
-        let result = replay(db, req, &original, None);
-        if db.revision()?.0 == rev {
-            return result.map(Delivery::Published);
-        }
-        observed = Some(original);
+    let (rev, state) = state::snapshot(db, req.project)?;
+    let status = state.ok_or("server: missing state")?;
+    db.set_runs_schema(status.runs_schema.as_deref())?;
+    let stamp = guard(db, req)?;
+    if let Some(original) = draft::get(db, req.source, req.batch.batch_id)? {
+        return replay(db, req, &original, None).map(Delivery::Published);
     }
-    Err(db::RevisionChanged.into())
+    Ok(Delivery::New(Box::new(NewDelivery { rev, stamp, status })))
 }
 
 // Only the two pair checks have a payload-free projection. Keep every other
@@ -518,17 +486,7 @@ fn guarded_run(
         Delivery::Published(batch) => return Ok(batch),
         Delivery::New(delivery) => delivery,
     };
-    let rev = delivery.rev;
-    let outcome = submit(db, req, *delivery, proof, planner);
-    if outcome.as_ref().is_err_and(|e| {
-        matches!(
-            e.downcast_ref::<PublishError>(),
-            Some(PublishError::Rejected | PublishError::RepeatedPair(_) | PublishError::Conflict)
-        )
-    }) {
-        db.verify_revision(rev)?;
-    }
-    outcome
+    submit(db, req, *delivery, proof, planner)
 }
 
 /// Check a predecessor after an interrupted synchronous correction. A
@@ -541,12 +499,11 @@ pub(crate) fn confirmed(
     batch_id: u64,
 ) -> Result<bool> {
     let db = state::open(scope)?;
-    let (rev, stored) = state::read(&db, project)?;
+    let (_, stored) = state::read(&db, project)?;
     if stored.is_none() {
         return Ok(false);
     }
     let Some(batch) = draft::get(&db, source, batch_id)? else {
-        db.verify_revision(rev)?;
         return Ok(false);
     };
     let request = Request {
@@ -557,24 +514,18 @@ pub(crate) fn confirmed(
     };
     guard(&db, &request)?;
     replay(&db, &request, &batch, None)?;
-    db.verify_revision(rev)?;
     Ok(true)
 }
 
-/// A recovering attempt first fences the previous owner. If the earlier
-/// transaction has entered _TQ_LOCK, the barrier must wait for its outcome.
-/// Otherwise that transaction will observe the replacement claim. Never
-/// hold the queue lock during a data transaction.
 pub(crate) fn publish_claimed(
     scope: &AccessScope,
     req: &Request,
     planner: impl FnMut(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
     id: &str,
     token: &str,
-    recovering: bool,
 ) -> std::result::Result<HistoryBatch, PublishError> {
     state::open(scope)
-        .and_then(|mut db| run_claimed(&mut db, req, planner, id, token, recovering))
+        .and_then(|mut db| run_claimed(&mut db, req, planner, id, token))
         .map_err(|e| {
             e.downcast::<PublishError>()
                 .map(|v| *v)
@@ -585,39 +536,15 @@ pub(crate) fn publish_claimed(
 fn run_claimed(
     db: &mut Db,
     req: &Request,
-    mut planner: impl FnMut(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
+    planner: impl FnMut(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
     id: &str,
     token: &str,
-    recovering: bool,
 ) -> Result<HistoryBatch> {
     let proof = super::queue::proof(db, req.project, id, token)?;
-    if recovering {
-        let rev = db.revision()?.0;
-        let mut fence = Program::default();
-        fence.require(proof.clone());
-        let rows = db.query(&fence.server_transaction(rev)?)?;
-        if rows != [vec![Some("committed".to_owned())]] {
-            return Err("server: unconfirmed queue recovery".into());
-        }
-    }
-    let first = guarded_run(db, req, &mut planner, Some(&proof));
-    if first.as_ref().is_err_and(|e| e.is::<StaleDraft>()) {
-        // Exactly one fresh attempt on this same claim. The transaction
-        // checks the token again after acquiring the shared data lock.
-        if db.query(&format!("SELECT IFF(({proof}),1,0)"))? != [vec![Some("1".into())]] {
-            return Err("server: queue claim changed before retry".into());
-        }
-        return match guarded_run(db, req, planner, Some(&proof)) {
-            // Both attempts proved that they committed nothing. A recovery
-            // fence here could invalidate the refresh that changed REV.
-            Err(error) if error.is::<StaleDraft>() => Err(PublishError::DeferredDraft.into()),
-            other => other,
-        };
-    }
-    first
+    guarded_run(db, req, planner, Some(&proof))
 }
 
-/// The planner must use the trusted build at the given global writer revision. The
+/// The planner must use the trusted build at the given journal position. The
 /// callback runs on the server and is never part of a loader's wire format.
 pub fn publish(
     scope: &AccessScope,

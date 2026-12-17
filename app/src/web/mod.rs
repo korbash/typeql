@@ -25,7 +25,7 @@ use in_flight::Queue;
 use serde_json::{json, Value};
 use settings::Settings;
 pub(crate) use snowflake::Snowflake;
-pub use start::start;
+pub use start::{explorer, start};
 use std::{
     convert::Infallible,
     path::Path,
@@ -39,6 +39,8 @@ use typeql_core::read_model::{DisplayRequest, DisplayTarget, ExplorerRequest, Sa
 pub struct ApiError {
     pub status: u16,
     pub message: String,
+    /// A stable code the frontend maps to its own explanation.
+    pub reason: Option<&'static str>,
 }
 pub type ApiResult<T> = Result<T, ApiError>;
 impl ApiError {
@@ -46,6 +48,13 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            reason: None,
+        }
+    }
+    pub fn with_reason(self, reason: &'static str) -> Self {
+        Self {
+            reason: Some(reason),
+            ..self
         }
     }
     pub fn internal(error: impl std::fmt::Display) -> Self {
@@ -166,8 +175,11 @@ fn integer(value: &Value) -> Option<u64> {
             .map(|n| n as u64)
     })
 }
+/// A `namespace.Name` path: the last dot separates the name from its namespace.
 fn valid_path(value: &Value) -> bool {
-    value.as_str().is_some_and(|s|s.len()<=1000&&matches(r"^(queries|dimensions|metrics|base|tables|types|namespaces)\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$",s))
+    value.as_str().is_some_and(|s| {
+        s.len() <= 1000 && matches(r"^[^.\x00-\x1f\x7f]+(\.[^.\x00-\x1f\x7f]+)+$", s)
+    })
 }
 
 fn json_response(status: u16, value: Value) -> Response<Full<Bytes>> {
@@ -222,7 +234,13 @@ async fn handle(
     let result = tokio::select! {biased;_=cancel.cancelled()=>Err(ApiError::new(499,"Запрос отменён")),result=route(app,request,cancel.clone())=>result};
     let response = match result {
         Ok(response) => response,
-        Err(error) => json_response(error.status, json!({"error":error.message})),
+        Err(error) => json_response(
+            error.status,
+            match error.reason {
+                Some(reason) => json!({"error":error.message,"reason":reason}),
+                None => json!({"error":error.message}),
+            },
+        ),
     };
     Ok(response)
 }
@@ -263,17 +281,21 @@ async fn route(
         ));
     }
     if path.starts_with("/api/") {
-        let supplied = headers
-            .get("x-typeql-token")
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or_default();
-        if supplied.len() != app.token.len()
-            || !openssl::memcmp::eq(supplied.as_bytes(), app.token.as_bytes())
+        let Some(supplied) = headers.get("x-typeql-token").filter(|h| !h.is_empty()) else {
+            return Err(ApiError::new(
+                401,
+                "Нет ключа доступа. Откройте Explorer по ссылке из редактора или командой typeql --web-start",
+            )
+            .with_reason("token_missing"));
+        };
+        let supplied = supplied.as_bytes();
+        if supplied.len() != app.token.len() || !openssl::memcmp::eq(supplied, app.token.as_bytes())
         {
             return Err(ApiError::new(
                 403,
-                "Откройте Explorer по ссылке из редактора или typeql --web-start",
-            ));
+                "Ключ устарел — Explorer перезапущен; откройте новую ссылку",
+            )
+            .with_reason("token_stale"));
         }
     }
     if post {
@@ -343,7 +365,6 @@ async fn route(
         (_, true, "/api/explorer/open" | "/api/explorer/view") => {
             let selector =
                 address::validate(input.get("selector").cloned().unwrap_or_else(|| json!({})))?;
-            let address = address::saved(&selector)?;
             let options = input
                 .get("options")
                 .cloned()
@@ -351,12 +372,30 @@ async fn route(
                 .transpose()
                 .map_err(|error| ApiError::new(422, error.to_string()))?;
             let document_url = input["documentUrl"].as_str().map(str::to_owned);
-            app.explore(ExplorerRequest::Open(SavedOpen {
-                address,
-                document_url,
-                options,
-            }))
-            .await?
+            let open = |address| {
+                ExplorerRequest::Open(SavedOpen {
+                    address,
+                    document_url,
+                    options,
+                })
+            };
+            match selector["path"]
+                .as_str()
+                .filter(|_| selector.get("saved").is_none())
+            {
+                // `/m/namespace.Name` reads the Name's current publication.
+                Some(path) => {
+                    let path = path.to_owned();
+                    let key = app.request_key(&input)?;
+                    app.queue
+                        .run(key, move |contexts| {
+                            let address = contexts.current_address(&path)?;
+                            contexts.explore(open(address))
+                        })
+                        .await?
+                }
+                None => app.explore(open(address::saved(&selector)?)).await?,
+            }
         }
         (_, true, "/api/compile" | "/api/execute") => {
             if input.get("filters").is_some() {
@@ -604,11 +643,7 @@ pub(crate) async fn serve_owned(
 pub fn run(root: &Path) -> Result<i32, String> {
     let workspace = crate::workspace::Workspace::load(root)?;
     let client = crate::workspace_owner::Client::connect(&workspace)?;
-    let explorer: Explorer = serde_json::from_value(client.call(
-        "explorer",
-        json!({"environment": crate::workspace_owner::explorer_environment()}),
-    )?)
-    .map_err(|e| e.to_string())?;
+    let explorer = explorer(&client)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

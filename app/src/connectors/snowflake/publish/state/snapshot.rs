@@ -1,15 +1,13 @@
-//! A single Snowflake statement sees one committed cut. In particular a
-//! writer advancing REV during a health probe cannot split the guard from
-//! the journal or invalidate an otherwise consistent reader projection.
+//! Read the administrative journal and release pointer in one statement.
 use super::*;
 
 // Each left join preserves the difference between a missing row and a
 // malformed row with NULL values. Any duplicate on either side fans out
 // to at least two rows, even if all the values happen to be identical.
-pub(super) const SNAPSHOT: &str = "SELECT l.REV, s.PRESENT, s.OWNER_ID, s.BODY, a.PRESENT,
+pub(super) const SNAPSHOT: &str = "SELECT s.PRESENT, s.OWNER_ID, s.BODY, a.PRESENT,
          a.RELEASE, r.MANIFEST, r.SCOPE, r.PROFILE, r.ROUTE,
          CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE()
-    FROM _TQ_LOCK l
+    FROM (SELECT 1) anchor
     LEFT JOIN (SELECT 1 AS PRESENT, OWNER_ID, BODY FROM _TQ_SERVER) s ON TRUE
     LEFT JOIN (SELECT 1 AS PRESENT, RELEASE FROM TQ_SERVER_ACTIVE) a ON TRUE
     LEFT JOIN TQ_SERVER_RELEASES r ON r.RELEASE=a.RELEASE LIMIT 2";
@@ -26,18 +24,17 @@ pub(super) fn decode(db: &Db, project: &str, rows: db::Rows) -> Result<(u64, Opt
     let [row] = rows.as_slice() else {
         return Err("server: missing writer or ambiguous state".into());
     };
-    let [Some(rev), present, key, body, pointer, fields @ ..] = row.as_slice() else {
+    let [present, key, body, pointer, fields @ ..] = row.as_slice() else {
         return Err("server: malformed writer observation".into());
     };
     if fields.len() != 5 {
         return Err("server: malformed writer observation".into());
     }
-    let rev = rev.parse()?;
     let stored = match (present.as_deref(), key, body) {
         (None, None, None) => None,
         (Some("1"), Some(key), Some(body)) if key == &owner(db, project) => {
             let state: State = serde_json::from_str(body)?;
-            state.validate(db, rev)?;
+            state.validate(db)?;
             Some(state)
         }
         _ => return Err("server: foreign or malformed state".into()),
@@ -48,7 +45,10 @@ pub(super) fn decode(db: &Db, project: &str, rows: db::Rows) -> Result<(u64, Opt
         _ => return Err("release: malformed active pointer".into()),
     };
     let active = release::verify(db, stored.as_ref(), observed)?;
-    Ok((rev, stored.map(|s| Status { active, ..view(s) })))
+    Ok((
+        stored.as_ref().map_or(0, |s| s.revision),
+        stored.map(|s| Status { active, ..view(s) }),
+    ))
 }
 
 #[cfg(test)]
@@ -69,14 +69,12 @@ mod tests {
             scope,
             Box::new(move |sql| {
                 probe.set(probe.get() + 1);
-                assert!(sql.contains("FROM _TQ_LOCK l"));
                 assert!(sql.contains("FROM _TQ_SERVER) s ON TRUE"));
                 assert!(sql.contains("FROM TQ_SERVER_ACTIVE) a ON TRUE"));
                 assert!(
                     sql.ends_with("LEFT JOIN TQ_SERVER_RELEASES r ON r.RELEASE=a.RELEASE LIMIT 2")
                 );
-                let mut row = vec![None; 10];
-                row[0] = Some("19".into());
+                let mut row = vec![None; 9];
                 row.extend([
                     Some("DB".into()),
                     Some("CONTROL".into()),
@@ -85,14 +83,13 @@ mod tests {
                 Ok(vec![row])
             }),
         );
-        assert_eq!(snapshot(&db, "test").unwrap(), (19, None));
+        assert_eq!(snapshot(&db, "test").unwrap(), (0, None));
         assert_eq!(count.get(), 1);
-        let mut row = vec![None; 10];
-        row[0] = Some("19".into());
+        let row = vec![None; 9];
         assert!(decode(&db, "test", vec![row.clone(), row.clone()]).is_err());
-        for field in 0..10 {
+        for field in 0..9 {
             let mut bad = row.clone();
-            bad[field] = if field == 0 { None } else { Some("1".into()) };
+            bad[field] = Some("1".into());
             assert!(decode(&db, "test", vec![bad]).is_err(), "column {field}");
         }
     }

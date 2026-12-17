@@ -8,19 +8,6 @@ use crate::web::{
 };
 use std::env;
 
-/// A verified change between two reads of the publication revision.
-/// Only read-only callers can safely restart this observation.
-#[derive(Debug)]
-pub(super) struct RevisionChanged;
-
-impl std::fmt::Display for RevisionChanged {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("stale: Snowflake publication scope changed, replan")
-    }
-}
-
-impl std::error::Error for RevisionChanged {}
-
 pub(super) type Rows = Vec<Vec<Option<String>>>;
 type Transport = Box<dyn Fn(&str, Option<&[String]>) -> Result<Rows>>;
 
@@ -61,7 +48,7 @@ fn config() -> Result<SnowflakeConfig> {
     })
 }
 
-fn transport(config: SnowflakeConfig) -> Result<Transport> {
+fn transport(config: SnowflakeConfig) -> Result<(Transport, u64)> {
     // Reuse Explorer's key-pair authentication, request IDs, timeout, polling,
     // gzip and partition handling. No .env file, preview cap, or value decoder.
     let mut vars = std::collections::HashMap::new();
@@ -80,17 +67,20 @@ fn transport(config: SnowflakeConfig) -> Result<Transport> {
         .build()?;
     let client = Snowflake::new(config, &limits)
         .map_err(|_| "refresh: cannot initialize Snowflake SQL API")?;
-    Ok(Box::new(move |sql, counters| {
-        runtime
-            .block_on(client.refresh_statement(sql, counters))
-            .map_err(|_| "refresh: Snowflake SQL API statement failed".into())
-    }))
+    Ok((
+        Box::new(move |sql, counters| {
+            runtime
+                .block_on(client.refresh_statement(sql, counters))
+                .map_err(|_| "refresh: Snowflake SQL API statement failed".into())
+        }),
+        limits.statement_timeout_seconds.value,
+    ))
 }
 
 /// For the opt-in SDK acceptance fixture. Never reachable from the adapter
 /// request enum or Explorer. The harness prepares and inspects its own schema.
 pub fn query(sql: &str) -> std::result::Result<Vec<Vec<Option<String>>>, String> {
-    let run = || -> Result<Rows> { transport(config()?)?(sql, None) };
+    let run = || -> Result<Rows> { transport(config()?)?.0(sql, None) };
     run().map_err(|e| e.to_string())
 }
 
@@ -107,9 +97,11 @@ pub(super) struct Db {
     pub(super) registry: Address,
     pub(super) source_lag: Option<u64>,
     pub(super) serialized: bool,
+    pub(super) timeout_seconds: u64,
     run: Transport,
 }
 
+const START_SECONDS: u64 = 10;
 impl Db {
     #[cfg(test)]
     pub(super) fn mock(scope: AccessScope, run: Box<dyn Fn(&str) -> Result<Rows>>) -> Self {
@@ -125,6 +117,7 @@ impl Db {
                 table: "BATCHES".into(),
             },
             source_lag: None,
+            timeout_seconds: 120,
             run: Box::new(move |sql, _| run(sql)),
         }
     }
@@ -150,6 +143,7 @@ impl Db {
             database: database.into(),
             table: table.into(),
         };
+        let (run, timeout_seconds) = transport(config.clone())?;
         let db = Self {
             scope,
             database: config.database.clone(),
@@ -162,8 +156,12 @@ impl Db {
                 .map(|s| s.parse::<u64>())
                 .transpose()
                 .map_err(|_| "refresh: invalid source lag")?,
-            run: transport(config)?,
+            run,
+            timeout_seconds,
         };
+        if !db.serialized {
+            return Err("refresh: TYPEQL_REFRESH_WRITERS=serialized requires one sequential writer per source and target".into());
+        }
         Ok(db)
     }
 
@@ -305,33 +303,25 @@ impl Db {
         Ok(rows)
     }
 
-    /// All supplier, ordinary, managed and approvals writers increment the
-    /// same revision as their first DML in the transaction changing data.
-    /// No DDL or role/policy changes are allowed while the scope is open.
-    pub(super) fn revision(&self) -> Result<(u64, u64)> {
-        if !self.serialized {
-            return Err(
-                "refresh: TYPEQL_REFRESH_WRITERS=serialized requires the shared revision protocol"
-                    .into(),
-            );
-        }
-        let rows = self.query(
-            "SELECT REV, DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) FROM _TQ_LOCK LIMIT 2",
-        )?;
-        match rows.as_slice() {
-            [row] => match row.as_slice() {
-                [Some(rev), Some(ms)] => Ok((rev.parse()?, ms.parse()?)),
-                _ => Err("refresh: invalid Snowflake lock record".into()),
-            },
-            _ => Err("refresh: _TQ_LOCK must have exactly one revision row".into()),
-        }
+    // A submission delayed in transit may start at most ten seconds
+    // after our server-clock sample. Allow five seconds for cancellation.
+    pub(super) fn limit_start(&self, p: &mut Program) -> Result<()> {
+        p.start_by_ms = Some(self.now_ms()? + START_SECONDS * 1000);
+        Ok(())
+    }
+    pub(super) fn uncertainty_seconds(&self) -> u64 {
+        self.timeout_seconds + START_SECONDS + 5
     }
 
-    pub(super) fn verify_revision(&self, rev: u64) -> Result<()> {
-        if self.revision()?.0 != rev {
-            return Err(RevisionChanged.into());
+    pub(super) fn now_ms(&self) -> Result<u64> {
+        let rows = self.query("SELECT DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP())")?;
+        match rows.as_slice() {
+            [row] => match row.as_slice() {
+                [Some(ms)] => Ok(ms.parse()?),
+                _ => Err("refresh: invalid Snowflake timestamp".into()),
+            },
+            _ => Err("refresh: missing Snowflake timestamp".into()),
         }
-        Ok(())
     }
 }
 
@@ -342,7 +332,7 @@ mod tests {
 
     #[test]
     fn control_observation_checks_quoting_and_every_rows_context_in_two_requests() {
-        let query = "SELECT REV, CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE() FROM _TQ_LOCK LIMIT 2";
+        let query = "SELECT 7, CURRENT_DATABASE(), CURRENT_SCHEMA(), CURRENT_ROLE()";
         for fault in [
             "", "quoting", "database", "schema", "role", "null", "missing",
         ] {

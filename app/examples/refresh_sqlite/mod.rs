@@ -400,11 +400,9 @@ impl Settings {
                 plan.action,
                 &plan.migration.copies,
             )?;
-            if plan.action == Action::Incremental {
-                for input in bound
-                    .intervals
-                    .iter()
-                    .filter(|i| i.history && i.definition.is_some())
+            for input in &bound.intervals {
+                storage::pin_history(db, input)?;
+                if plan.action == Action::Incremental && input.history && input.definition.is_some()
                 {
                     storage::prior_input(db, input)?;
                 }

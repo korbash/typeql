@@ -27,9 +27,11 @@ fn lossless_native_storage_keeps_numeric_observation_classes() {
 #[test]
 fn snowflake_requires_exact_carriers() {
     let profile = SchemaProfile::Snowflake;
+    assert!(profile.lossless("NUMBER(38,0)", "int"));
     for (declared, target) in [
         ("", "int"),
         ("INTEGER", "int"),
+        ("NUMBER(12,0)", "int"),
         ("NUMBER(38,1)", "int"),
         ("NUMBER(38,0)", "double"),
         ("DOUBLE", "decimal"),
