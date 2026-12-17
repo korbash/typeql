@@ -203,7 +203,7 @@ fn boundaries(db: &Connection, table: &str) -> Result<BTreeMap<String, u64>> {
     let name = table.replace('"', "\"\"");
     let mut statement = db
         .prepare(&format!(
-            "SELECT source,min(batch_id),max(batch_id),count(DISTINCT batch_id)
+            "SELECT source,min(batch_id),max(batch_id),count(*)
          FROM \"{name}\" GROUP BY source"
         ))
         .map_err(|_| "deploy: cannot read BATCHES")?;
@@ -240,7 +240,7 @@ fn refresh_shared(
     let mut advanced = BTreeSet::new();
     for head in ordered {
         head.validate_history_evidence()?;
-        let pending = if let Some(source) = &head.definition.input {
+        if let Some(source) = &head.definition.input {
             let name = format!("{}.{}", source.database, source.table);
             let latest = inputs
                 .get(&name)
@@ -250,20 +250,17 @@ fn refresh_shared(
                 .iter()
                 .find(|p| p.address == *source)
                 .ok_or("deploy: missing applied source position")?;
-            if applied.version > *latest {
+            if applied.version != *latest {
                 return Err("stale: published inputs advanced during preparation".into());
             }
-            applied.version < *latest
-        } else {
-            false
-        };
+        }
         let stale = head.positions.iter().chain(&head.ancestors).any(|p| {
             advanced.contains(&p.address)
                 || heads
                     .iter()
                     .any(|h| h.publication.address == p.address && h.publication != *p)
         });
-        if pending || stale {
+        if stale {
             run(&head.definition.target)?;
             advanced.insert(head.publication.address.clone());
         }
@@ -310,7 +307,7 @@ fn plan_transition(
     if next != source {
         let name = format!("{}.{}", next.database, next.table);
         if !inputs.contains_key(&name) {
-            return Err(format!("deploy: missing initial snapshot for {name}"));
+            return Err(format!("deploy: missing initial batch for {name}"));
         }
         plan.resets.insert(head.definition.target.clone());
     }
@@ -388,10 +385,8 @@ fn changes(
             if old.input.is_some()
                 && (next.definition.input != old.input
                     || next.definition.contract != old.contract
-                    || next.definition.fact != old.fact
                     || next.definition.history != old.history
-                    || ((old.fact.is_some() || old.history.is_some())
-                        && next.definition.slots != old.slots))
+                    || ((old.history.is_some()) && next.definition.slots != old.slots))
             {
                 plan_transition(
                     &mut plan,
@@ -477,14 +472,20 @@ mod tests {
         let history = head("H", 2, position("RAW", 2));
         let heads = [final_head, late, history];
         assert!(heads[1].definition.every.is_none());
-        for (latest, expected) in [(2, vec!["B", "A"]), (3, vec!["H", "B", "A"])] {
+        assert!(
+            refresh_shared(&heads, &[("raw.RAW".into(), 3)].into(), |_| panic!(
+                "cannot ingest on the scheduler"
+            ))
+            .is_err()
+        );
+        {
             let mut scheduled = Vec::new();
-            refresh_shared(&heads, &[("raw.RAW".into(), latest)].into(), |t| {
+            refresh_shared(&heads, &[("raw.RAW".into(), 2)].into(), |t| {
                 scheduled.push(t.to_owned());
                 Ok(())
             })
             .unwrap();
-            assert_eq!(scheduled, expected);
+            assert_eq!(scheduled, ["B", "A"]);
         }
         let failed = refresh_shared(&heads, &[("raw.RAW".into(), 2)].into(), |t| {
             Err(format!("failed {t}"))
@@ -553,15 +554,15 @@ mod tests {
     }
 
     #[test]
-    fn multipart_registry_pins_complete_prefix_and_detects_gaps() {
+    fn registry_pins_complete_prefix_and_detects_gaps() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE BATCHES(source,batch_id,version);
-            INSERT INTO BATCHES VALUES('raw.X',1,1),('raw.X',2,0),('raw.X',2,1);",
+            "CREATE TABLE BATCHES(source,batch_id,breaking,published_at,rows,content_hash,PRIMARY KEY(source,batch_id));
+            INSERT INTO BATCHES VALUES('raw.X',1,0,1,1,'a'),('raw.X',2,0,2,2,'b');",
         )
         .unwrap();
         assert_eq!(boundaries(&db, "BATCHES").unwrap()["raw.X"], 2);
-        db.execute("INSERT INTO BATCHES VALUES('raw.X',4,1)", [])
+        db.execute("INSERT INTO BATCHES VALUES('raw.X',4,0,4,1,'c')", [])
             .unwrap();
         assert!(boundaries(&db, "BATCHES").is_err());
     }

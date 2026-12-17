@@ -17,10 +17,8 @@ pub(super) fn validate(d: &Definition) -> Result<()> {
     let mut names = BTreeSet::new();
     for slot in &d.slots {
         let n = slot.name.to_ascii_lowercase();
-        if matches!(
-            n.as_str(),
-            "updated_at" | "_op" | "_batch_id" | "_seq" | "_updated_at"
-        ) || n.starts_with("_tq_")
+        if matches!(n.as_str(), "updated_at" | "_batch_id")
+            || n.starts_with("_tq_")
             || !names.insert(n)
         {
             return Err("refresh: reserved or duplicate SQLite column".into());
@@ -64,15 +62,6 @@ pub(super) fn is_batch_table(db: &Connection, address: &Address) -> Result<bool>
     )?)
 }
 
-fn has_first_schema(db: &Connection, database: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_tq_batches', ?)
-         WHERE name='first_schema')",
-        [database],
-        |r| r.get(0),
-    )?)
-}
-
 pub(super) fn initialize(db: &Connection, d: &Definition) -> Result<()> {
     let schema = quote(&d.address.database);
     db.execute_batch(&format!(
@@ -88,16 +77,10 @@ pub(super) fn initialize(db: &Connection, d: &Definition) -> Result<()> {
             PRIMARY KEY(target,generation,version)
          );
          CREATE TABLE IF NOT EXISTS {schema}._tq_batches(
-            target TEXT, generation TEXT, batch_id INTEGER, batch TEXT NOT NULL, first_schema TEXT,
+            target TEXT, generation TEXT, batch_id INTEGER, batch TEXT NOT NULL,
             PRIMARY KEY(target,generation,batch_id)
          );"
     ))?;
-    if d.input.is_some() && !has_first_schema(db, &d.address.database)? {
-        db.execute(
-            &format!("ALTER TABLE {schema}._tq_batches ADD COLUMN first_schema TEXT"),
-            [],
-        )?;
-    }
     Ok(())
 }
 
@@ -144,7 +127,7 @@ fn checked_run(
 }
 
 // Publication holds an IMMEDIATE transaction and needs only the protected
-// ownership and cursor. Full archive validation remains mandatory on refresh.
+// ownership and cursor. Only release and transfer verify the archive.
 pub(super) fn owned_head(
     db: &Connection,
     address: &Address,
@@ -203,7 +186,6 @@ pub(super) fn checked_head(
             "refresh: unavailable or modified state, changed scope or physical address".into(),
         );
     }
-    history::verify(db, &receipt.definition, scope)?;
     states::verify(db, &receipt)?;
     Ok(Some((plan, receipt)))
 }
@@ -233,17 +215,7 @@ pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Re
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
     let a = &d.address;
     let schema = quote(&a.database);
-    if d.history.is_some()
-        && (exists(db, &a.database, &a.batches().table)?
-            || (exists(db, &a.database, "_tq_state_evidence")?
-                && db.query_row(
-                    &format!(
-                        "SELECT EXISTS(SELECT 1 FROM {schema}._tq_state_evidence WHERE target=?)"
-                    ),
-                    [&d.target],
-                    |r| r.get::<_, bool>(0),
-                )?))
-    {
+    if d.history.is_some() && exists(db, &a.database, &a.batches().table)? {
         return Ok(false);
     }
     Ok(!exists(db, &a.database, &format!("{}_CHANGES", a.table))?
@@ -255,223 +227,7 @@ pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
             )?))
 }
 
-/// The shared raw prefix cannot attest that *this* consumer accepted its
-/// lower bound. Bind its own ledger row to the saved plan and receipt.
-pub(super) fn check_raw_position(
-    db: &Connection,
-    applied: &RefreshPlan,
-    raw: &Interval,
-    registry: Option<&SchemaRegistry>,
-) -> Result<()> {
-    let d = &applied.definition;
-    let lost = "refresh: accepted batch history unavailable";
-    let from = raw.from.as_ref().ok_or(lost)?;
-    let bound = applied.request.discovery.as_ref().ok_or(lost)?;
-    let interval = bound.intervals.iter().find(|i| i.to == *from).ok_or(lost)?;
-    let schema = quote(&d.address.database);
-    let json: String = db.query_row(
-        &format!("SELECT batch FROM {schema}._tq_batches WHERE target=? AND generation=? AND batch_id=?"),
-        params![d.target, from.generation, from.version],
-        |r| r.get(0),
-    ).optional()?.ok_or(lost)?;
-    let saved: Batch = serde_json::from_str(&json).map_err(|_| lost)?;
-    let last = interval.batches.last();
-    if saved.batch_id != from.version || last.is_some_and(|b| b != &saved) {
-        return Err(lost.into());
-    }
-    // Verify can adopt the exact versioned representation of a legacy
-    // direct batch without inserting another ledger row. The resulting
-    // head still commits to that schema, even across subsequent verifies.
-    if let Some(before) = &bound.schemas {
-        let changed = "registry: accepted input schema changed or missing";
-        let current = registry.ok_or(changed)?;
-        let previous = last.or(before.previous.as_ref()).ok_or(changed)?;
-        if (!before.direct && current.direct) || current.previous.as_ref() != Some(previous) {
-            return Err(changed.into());
-        }
-    }
-    Ok(())
-}
-
-fn raw_ledger(
-    db: &Connection,
-    d: &Definition,
-    generation: &str,
-    after: u64,
-) -> Result<Option<String>> {
-    if !exists(db, &d.address.database, "_tq_batches")? {
-        return Ok(None);
-    }
-    // The ledger retains one record per accepting target. Compare the union
-    // of prefixes for this scope and raw generation, including a different
-    // consumer's successful first load. Never use max(batch_id) as proof.
-    let schema = quote(&d.address.database);
-    // Resetting A -> B -> A cannot reuse A's original snapshot as the
-    // start of another generation. A different target may still read A.
-    if after == 0
-        && db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {schema}._tq_batches WHERE target=? AND generation=?)"
-            ),
-            params![d.target, generation],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Err("refresh: reset requires an input address not yet used by this target".into());
-    }
-    // A read-only proposal may encounter a ledger from before the direct
-    // layout was pinned. Never infer historical nullability from those rows.
-    let first = if has_first_schema(db, &d.address.database)? {
-        "b.first_schema"
-    } else {
-        "NULL"
-    };
-    // Read each head receipt once, independently of its history length.
-    Ok(Some(format!(
-        "WITH consumers AS MATERIALIZED (
-           SELECT h.target FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
-           WHERE json_extract(r.receipt,'$.scope.connection')=?2
-             AND json_extract(r.receipt,'$.scope.role')=?3
-             AND json_extract(r.receipt,'$.scope.policy')=?4
-         )
-         SELECT b.batch_id,b.batch,{first} AS origin FROM {schema}._tq_batches b
-         JOIN consumers USING(target)
-         WHERE b.generation=?1"
-    )))
-}
-
-/// A state consumer already compared its own entire prefix to the saved
-/// manifests. Compare new summaries to any faster consumer of this source.
-pub(super) fn check_shared_states(
-    db: &Connection,
-    d: &Definition,
-    scope: &AccessScope,
-    interval: &Interval,
-    available_through: Option<u64>,
-    recheck: bool,
-) -> Result<()> {
-    let after = interval.from.as_ref().map_or(0, |p| p.version);
-    let end = &interval.to;
-    let Some(ledger) = raw_ledger(db, d, &end.generation, after)? else {
-        return Ok(());
-    };
-    let mut statement = db.prepare(&format!(
-        "SELECT DISTINCT batch_id,batch FROM ({ledger} AND b.batch_id>?5
-         AND (b.batch_id<=?6 OR (?7 IS NOT NULL AND b.batch_id>?7)))"
-    ))?;
-    let mut rows = statement.query(params![
-        end.generation,
-        scope.connection,
-        scope.role,
-        scope.policy,
-        after,
-        end.version,
-        (!recheck).then_some(available_through.unwrap_or(end.version))
-    ])?;
-    while let Some(row) = rows.next()? {
-        let id: u64 = row.get(0)?;
-        let saved: Batch = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
-        if interval.batches.get(usize::try_from(id - after - 1)?) != Some(&saved) {
-            return Err(format!("registry: missing or modified shared state batch {id}").into());
-        }
-    }
-    Ok(())
-}
-
-/// Stream the shared ledger in lockstep with the registry scan. Even an
-/// initial load may have to check the history of a much older consumer.
-pub(super) fn raw_prefix(
-    db: &Connection,
-    d: &Definition,
-    settings: &Settings,
-    generation: &str,
-    window: discovery::Window,
-) -> Result<discovery::Prefix> {
-    let scope = &settings.scope;
-    let Some(ledger) = raw_ledger(db, d, generation, window.after)? else {
-        return discovery::discover(db, &settings.registry, d, &mut std::iter::empty(), window);
-    };
-    let sql = format!(
-        "SELECT DISTINCT batch_id,batch,origin FROM ({ledger} AND b.batch_id<=?5) ORDER BY batch_id"
-    );
-    let mut statement = db.prepare(&sql)?;
-    let rows = statement.query_map(
-        params![
-            generation,
-            scope.connection,
-            scope.role,
-            scope.policy,
-            window.through
-        ],
-        |row| {
-            Ok((
-                row.get::<_, u64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        },
-    )?;
-    // Consumers can have accepted the same direct delivery before and
-    // after its registration as version 1. Discovery checks every distinct
-    // representation against the immutable supplier batch.
-    let mut prior = 0;
-    let mut layouts = BTreeSet::new();
-    let mut legacy_direct = false;
-    let mut accepted = rows.map(|row| -> Result<Batch> {
-        let (id, json, schema) = row?;
-        let batch: Batch = serde_json::from_str(&json)?;
-        if id == 0 || id > prior + 1 || batch.batch_id != id {
-            return Err("registry: inconsistent shared batch history".into());
-        }
-        if id == 1 {
-            if let Some(schema) = schema {
-                layouts.insert(schema);
-            } else if batch.schema_version.is_none() {
-                legacy_direct = true;
-            }
-        }
-        prior = id;
-        Ok(batch)
-    });
-    let recheck = window.recheck;
-    let prefix = discovery::discover(db, &settings.registry, d, &mut accepted, window)?;
-    // Registration belongs to the source in this scope. Even a consumer
-    // without a predecessor must honor another consumer's committed Verify.
-    let current = &prefix.first_schema;
-    if current.registered && legacy_direct && layouts.is_empty() {
-        return Err("registry: legacy layout lacks nullability, run Verify on the original direct input before registering its schema".into());
-    }
-    for saved in layouts {
-        let previous: discovery::FirstSchema = serde_json::from_str(&saved)
-            .map_err(|_| "registry: invalid first schema in batch history")?;
-        if previous.layout != current.layout || previous.registered && !current.registered {
-            return Err("registry: accepted first input schema changed or missing".into());
-        }
-    }
-    // A faster consumer may already have accepted a suffix beyond the
-    // chosen prefix. Do not silently report a truncated supplier registry
-    // as complete. Re-pinning a nonempty interval deliberately ignores
-    // future numbers, including concurrent appends by other consumers.
-    if !recheck {
-        let seen = prefix.available_through.unwrap_or(prefix.through);
-        let missing: bool = db.query_row(
-            &format!("SELECT EXISTS({ledger} AND b.batch_id>?5)"),
-            params![generation, scope.connection, scope.role, scope.policy, seen],
-            |r| r.get(0),
-        )?;
-        if missing {
-            return Err("registry: previously accepted history is missing".into());
-        }
-    }
-    Ok(prefix)
-}
-
-pub(super) fn save(
-    db: &Connection,
-    plan: &RefreshPlan,
-    r: &RefreshReceipt,
-    first_schema: Option<&discovery::FirstSchema>,
-) -> Result<()> {
+pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> Result<()> {
     let d = &r.definition;
     let schema = quote(&d.address.database);
     let program = serde_json::to_string(plan)?;
@@ -485,17 +241,7 @@ pub(super) fn save(
         .checked_add(json.len())
         .is_none_or(|n| n > RECOVERY_PAYLOAD)
     {
-        let multiple = plan
-            .request
-            .discovery
-            .iter()
-            .flat_map(|d| &d.intervals)
-            .any(|i| i.batches.len() > 1);
-        let reason = if multiple {
-            "refresh: recovery reply exceeds the size budget, reduce TYPEQL_REFRESH_MAX_BATCHES and replan"
-        } else {
-            "refresh: recovery reply exceeds the size budget for this publication"
-        };
+        let reason = "refresh: recovery reply exceeds the size budget for this publication";
         return Err(reason.into());
     }
     db.execute(
@@ -503,7 +249,6 @@ pub(super) fn save(
         params![r.plan_id, program, json],
     )?;
     if plan.action != Action::Verify {
-        history::save(db, d, &r.scope)?;
         let logical_rows = r.counters.inserted + r.counters.deleted + r.counters.updated;
         // A contract boundary invalidates old transition assumptions for
         // readers that span it, even when the data itself did not change.
@@ -515,12 +260,7 @@ pub(super) fn save(
                 .unwrap()
                 .previous
                 .as_ref()
-                .is_some_and(|p| {
-                    // A fact contract can add columns without changing
-                    // any transition involving existing slots.
-                    plan.migration.transitions
-                        || (d.fact.is_none() && p.definition.contract != d.contract)
-                });
+                .is_some_and(|p| plan.migration.transitions || p.definition.contract != d.contract);
         db.execute(
             &format!("INSERT INTO {schema}._tq_publications VALUES(?,?,?,?,?,?)"),
             params![
@@ -546,23 +286,7 @@ pub(super) fn save(
             }
         }
     }
-    // Verify can adopt the exact registered form of an existing direct
-    // stream. Record the mode even when no new batch or version was written.
-    if d.history.is_some() {
-        states::save(db, r)?;
-    } else if let Some(source) = &d.input {
-        let first = first_schema.ok_or("refresh: missing input schema pin")?;
-        let changed = db.execute(
-            &format!(
-                "UPDATE {schema}._tq_batches SET first_schema=?
-                      WHERE target=? AND generation=? AND batch_id=1"
-            ),
-            params![serde_json::to_string(first)?, d.target, fingerprint(source)],
-        )?;
-        if changed != 1 {
-            return Err("refresh: missing first batch in accepted history".into());
-        }
-    }
+
     let n = if let Some(previous) = &plan.request.discovery.as_ref().unwrap().previous {
         db.execute(&format!("UPDATE {schema}._tq_heads SET plan_id=? WHERE target=? AND address=? AND plan_id=?"),
             params![r.plan_id,d.target,d.address.table,previous.plan_id])?
@@ -659,20 +383,7 @@ pub(super) fn prepare(
     let schema = quote(&d.address.database);
     let current = table(&d.address);
     let log = journal(d);
-    let old = if action == Action::Reset && d.history.is_some() {
-        // Retain every existing state, timestamp and first-batch reference.
-        // Only the publication counter and change log start a new generation.
-        let prior = previous.ok_or("refresh: reset requires previous generation")?;
-        let archive = quote(&format!(
-            "_tq_archive_{}_changes",
-            prior.publication.generation
-        ));
-        db.execute_batch(&format!(
-            "CREATE TABLE {schema}.{archive} AS SELECT * FROM {log};
-             DELETE FROM {log};"
-        ))?;
-        Some(&prior.definition)
-    } else if action == Action::Reset {
+    let old = if action == Action::Reset && d.history.is_none() {
         let prior = previous.ok_or("refresh: reset requires previous generation")?;
         let archive = format!("_tq_archive_{}", prior.publication.generation);
         // A modern SQLite RENAME also rewrites views, triggers and foreign
@@ -705,25 +416,29 @@ pub(super) fn prepare(
                 "refresh: reset would redirect a dependent view, trigger or foreign key".into(),
             );
         }
-        if d.can_transfer_fact_history(&prior.definition) {
-            // The first snapshot checks transitions against actual old
-            // facts, with the old column names and types. Its patch still
-            // populates an empty generation through Stage::Old below.
-            let before = quote(&Stage::Before(&prior.definition.address).name());
-            let fields = slots(&prior.definition, quote);
-            db.execute(
-                &format!(
-                    "CREATE TEMP VIEW {before} AS SELECT {fields} FROM {schema}.{}",
-                    quote(&archive)
-                ),
-                [],
-            )?;
-        }
         None
     } else {
         previous.map(|r| &r.definition)
     };
     if let Some(before) = old {
+        if action == Action::Reset {
+            let prior = previous.ok_or("refresh: transfer requires previous history")?;
+            let archive = quote(&format!(
+                "_tq_archive_{}_changes",
+                prior.publication.generation
+            ));
+            let id = uuid::Uuid::new_v4().simple();
+            let log_name = quote(&format!("{}_CHANGES", d.address.table));
+            let changes = change_columns(before)?;
+            let change_key = unique_key(before, "key_");
+            let lookup = keys(before, |k| quote(&format!("key_{k}")), ", ");
+            db.execute_batch(&format!(
+                "ALTER TABLE {log} RENAME TO {archive};
+CREATE TABLE {log} (version INTEGER NOT NULL,{changes}) STRICT;
+CREATE UNIQUE INDEX {schema}._tq_version_{id} ON {log_name} (version,{change_key});
+CREATE INDEX {schema}._tq_history_{id} ON {log_name} (version,{lookup});"
+            ))?;
+        }
         if !d.same_row_key(before)
             || before.slots.iter().any(|a| {
                 !d.slots
@@ -796,13 +511,37 @@ pub(super) fn prepare(
     // of independent properties in the new fact layout.
     // Derived targets still use the previous layout for comparison.
     let fields = slots(
-        if d.fact.is_some() || d.history.is_some() {
+        if d.history.is_some() {
             d
         } else {
             old.unwrap_or(d)
         },
         quote,
     );
+    if let Some(h) = &d.history {
+        let before = quote(&Stage::Before(&d.address).name());
+        db.execute_batch(&format!(
+            "CREATE TEMP VIEW {before} AS SELECT {fields} FROM {current}"
+        ))?;
+        let name = quote(&d.address.table);
+        let mut indexes = vec![vec![h.generation.clone(), h.batch_id.clone()]];
+        for slot in &d.slots {
+            if !d.key.contains(&slot.name) {
+                indexes.push(vec![slot.name.clone(), "id".into(), "revision".into()]);
+            }
+        }
+        for columns in indexes {
+            let id = fingerprint(&(&d.address, &columns));
+            let columns = columns
+                .iter()
+                .map(|n| quote(n))
+                .collect::<Vec<_>>()
+                .join(",");
+            db.execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS {schema}._tq_probe_{id} ON {name}({columns})"
+            ))?;
+        }
+    }
     let changes = change_columns(d)?;
     let key = unique_key(d, "key_");
     let baseline = quote(&Stage::Old.name());
@@ -903,16 +642,13 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
         .iter()
         .filter(|s| !old.definition.slots.iter().any(|o| o.name == s.name))
     {
-        // A fact key's formula also carries its role. Use the same retained
-        // observation as the writer. Leave unrelated additions out of both
-        // images if there is no proof across this consumer's whole interval.
-        let origin = if d.fact.is_some() {
-            d.copy_source(&old.definition, added).ok().flatten()
+        let origin = if d.history.is_some() {
+            d.history_copy_source(&old.definition, added).ok().flatten()
         } else {
             old.definition
                 .slots
                 .iter()
-                .find(|o| d.same_fact_value(o, added))
+                .find(|o| o.formula == added.formula)
         };
         if let Some(origin) = origin {
             let alias = quote(&added.name);

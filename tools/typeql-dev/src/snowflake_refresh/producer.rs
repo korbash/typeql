@@ -8,22 +8,20 @@ const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b785
 // Each statement runs in a fresh SQL API session. Freeze the expected
 // manifest (including its original timestamp) outside BATCHES before
 // issuing either write. No retry may silently regenerate this expectation.
+fn aggregate(hashes: &[(u64, String)]) -> String {
+    let parts = hashes
+        .iter()
+        .map(|(version, sql)| format!("SELECT {version} AS S, N,DIGEST FROM ({sql})"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    format!("SELECT COALESCE(SUM(N),0) N, LOWER(SHA2(COALESCE(LISTAGG(IFF(N>0,DIGEST,NULL),'') WITHIN GROUP (ORDER BY S),''),256)) DIGEST FROM ({parts})")
+}
+
 fn publication(schema: &str, batch: u64, hashes: &[(u64, String)]) -> String {
     let source = format!("SOURCE='{schema}.IN_USERS'");
     let selected = format!("{source} AND BATCH_ID={batch}");
-    let checks = hashes
-        .iter()
-        .map(|(version, hash)| {
-            format!(
-                "SELECT COUNT(*) INTO :matched FROM R9_READY r, ({hash}) d
-         WHERE r.BATCH_ID={batch} AND r.VERSION={version}
-           AND r.\"ROWS\"=1 AND d.N=1 AND r.CONTENT_HASH=d.DIGEST;
-         IF (matched <> 1) THEN ROLLBACK; RETURN 'changed'; END IF;"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let parts = hashes.len();
+    let sql = aggregate(hashes);
+    let checks=format!("SELECT COUNT(*) INTO :matched FROM R9_READY r, ({sql}) d WHERE r.BATCH_ID={batch} AND r.\"ROWS\"=d.N AND r.CONTENT_HASH=d.DIGEST; IF (matched <> 1) THEN ROLLBACK; RETURN 'changed'; END IF;");
     format!(
         "EXECUTE IMMEDIATE $$
          DECLARE matched NUMBER; existing NUMBER;
@@ -32,20 +30,20 @@ fn publication(schema: &str, batch: u64, hashes: &[(u64, String)]) -> String {
            UPDATE _TQ_LOCK SET REV=REV+1;
            IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN ROLLBACK; RETURN 'lock'; END IF;
            {checks}
-           SELECT COUNT(*) INTO :existing FROM BATCHES WHERE {selected};
+           SELECT COUNT(*) INTO :existing FROM (SELECT * FROM BATCHES WHERE {selected} UNION ALL SELECT * FROM _TQ_DRAFTS WHERE {selected});
            IF (existing <> 0) THEN
              SELECT COUNT(*) INTO :matched FROM (
                SELECT * FROM R9_READY WHERE {selected}
-               MINUS SELECT * FROM BATCHES WHERE {selected});
+               MINUS SELECT * FROM (SELECT * FROM BATCHES WHERE {selected} UNION ALL SELECT * FROM _TQ_DRAFTS WHERE {selected}));
              ROLLBACK;
-             IF (existing = {parts} AND matched = 0) THEN RETURN 'replay'; END IF;
+             IF (existing = 1 AND matched = 0) THEN RETURN 'replay'; END IF;
              RETURN 'conflict';
            END IF;
-           SELECT COUNT(DISTINCT BATCH_ID) INTO :matched FROM BATCHES
+           SELECT COUNT(*) INTO :matched FROM BATCHES
              WHERE {source} AND BATCH_ID BETWEEN 1 AND {batch}-1;
            IF (matched <> {batch}-1) THEN ROLLBACK; RETURN 'gap'; END IF;
-           INSERT INTO BATCHES SELECT * FROM R9_READY WHERE {selected};
-           IF (COALESCE(SQLROWCOUNT, 0) <> {parts}) THEN ROLLBACK; RETURN 'parts'; END IF;
+           INSERT INTO _TQ_DRAFTS SELECT * FROM R9_READY WHERE {selected};
+           IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN ROLLBACK; RETURN 'parts'; END IF;
            COMMIT;
            RETURN 'published';
          EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE; END; $$"
@@ -108,7 +106,7 @@ impl Suite {
               AND COUNT_IF(VERSION=1 AND NAME='first')=1
               AND COUNT_IF(VERSION IS NULL AND NAME IS NULL)=1
              FROM USER_HISTORY WHERE "id"=80)
-          AND (SELECT COUNT(*)=2 FROM BATCHES WHERE SOURCE LIKE '%.IN_USERS' AND BATCH_ID>=11)
+          AND (SELECT COUNT(*)=1 FROM BATCHES WHERE SOURCE LIKE '%.IN_USERS' AND BATCH_ID>=11)
           AND NOT EXISTS(SELECT * FROM "USER_HISTORY__typeql_batches" WHERE BATCH_ID>11)"#,
         )?;
 
@@ -122,49 +120,19 @@ impl Suite {
             r#"
           (SELECT COUNT(*)=3 AND COUNT_IF(BATCH_ID=12 AND NAME='restored')=1
              FROM USER_HISTORY WHERE "id"=80)
-          AND (SELECT COUNT(*)=3 FROM BATCHES WHERE SOURCE LIKE '%.IN_USERS' AND BATCH_ID>=11)
+          AND (SELECT COUNT(*)=2 FROM BATCHES WHERE SOURCE LIKE '%.IN_USERS' AND BATCH_ID>=11)
           AND (SELECT COUNT(*)=2 FROM IN_USERS_11 WHERE "_batch_id" IN (11,12))
           AND (SELECT COUNT(*)=1 FROM IN_USERS_10 WHERE "_batch_id"=11)
-          AND (SELECT COUNT(*)=12 AND COUNT(DISTINCT BATCH_ID)=12
+          AND (SELECT COUNT(*)=12
                  FROM "USER_HISTORY__typeql_batches")"#,
         )?;
 
         let original = self.user_state()?;
-        self.sql(
-            r#"CREATE TABLE R9_ORIGINAL_ROWS AS SELECT * FROM IN_USERS_11 WHERE "_batch_id"=11"#,
-        )?;
-        self.sql(&format!(
-            "CREATE TABLE R9_ORIGINAL_MANIFEST AS SELECT * FROM BATCHES
-             WHERE SOURCE='{}.IN_USERS' AND BATCH_ID=11",
-            self.schema
-        ))?;
-
-        // Deliberate corruption in this disposable schema only. Replaying
-        // the accepted prefix must detect the same-count raw substitution.
+        // The producer can audit its original while ordinary refresh trusts accepted state.
         self.publish(r#"UPDATE IN_USERS_11 SET NAME='swapped' WHERE "_batch_id"=11"#)?;
         require(self.scalar(&eleven)? == "changed", "producer_substitution")?;
-        self.rejected(self.refresh(USERS, &[])?, Rejection::Registry)?;
-        // A matching replacement hash must still disagree with the
-        // original accepted manifest in the consumer's archive.
-        let source = format!("{}.IN_USERS", self.schema);
-        let layout = self.scalar(&format!(
-            "SELECT LAYOUT FROM SCHEMAS WHERE SOURCE='{source}' AND SCHEMA_VERSION=11"
-        ))?;
-        let hash = (self.backend.hash_sql)("IN_USERS_11", 11, &layout)?;
-        self.publish(&format!(
-            "UPDATE BATCHES SET CONTENT_HASH=(SELECT DIGEST FROM ({hash}))
-                WHERE SOURCE='{source}' AND BATCH_ID=11 AND VERSION=1"
-        ))?;
-        self.rejected(self.refresh(USERS, &[])?, Rejection::ChangedManifest)?;
-
-        // Restore the exact raw rows and all parts of the manifest in one
-        // transaction. Discovery must freshly verify the restored prefix.
-        self.publish(&format!(
-            r#"DELETE FROM IN_USERS_11 WHERE "_batch_id"=11;
-            INSERT INTO IN_USERS_11 SELECT * FROM R9_ORIGINAL_ROWS;
-            DELETE FROM BATCHES WHERE SOURCE='{source}' AND BATCH_ID=11;
-            INSERT INTO BATCHES SELECT * FROM R9_ORIGINAL_MANIFEST"#,
-        ))?;
+        self.user_cut(12)?;
+        self.publish(r#"UPDATE IN_USERS_11 SET NAME='first' WHERE "_batch_id"=11"#)?;
         let verified = self.user_cut(12)?;
         require(
             verified["plan"]["action"] == "verify"
@@ -179,12 +147,11 @@ impl Suite {
 
     fn user_cut(&self, n: u64) -> Result<Value> {
         let report = self.apply(USERS, &[])?;
-        let d = &report["plan"]["request"]["discovery"];
+
         let receipt = &report["receipt"];
         require(
             receipt["positions"][0]["address"]["table"] == "IN_USERS"
-                && receipt["positions"][0]["version"] == n
-                && d["available_through"].is_null(),
+                && receipt["positions"][0]["version"] == n,
             "producer_cut",
         )?;
         Ok(report)
@@ -214,23 +181,17 @@ impl Suite {
     fn prepare_delivery(&self, batch: u64, versions: &[u64]) -> Result<String> {
         let source = format!("{}.IN_USERS", self.schema);
         let mut hashes = Vec::new();
-        let mut parts = Vec::new();
+
         for &version in versions {
             let id = version + 10;
             let layout = self.scalar(&format!(
                 "SELECT LAYOUT FROM SCHEMAS WHERE SOURCE='{source}' AND SCHEMA_VERSION={id}"
             ))?;
             let hash = (self.backend.hash_sql)(&format!("IN_USERS_{id}"), batch, &layout)?;
-            parts.push(format!(
-                "SELECT '{source}',{batch},{version},{id},'delta',FALSE,
-                 stamp,'{}',p.* FROM ({hash}) p CROSS JOIN ts",
-                json!(versions)
-            ));
-            hashes.push((version, hash));
+            hashes.push((id, hash));
         }
         self.publish(&format!(
-            "INSERT INTO R9_READY WITH ts AS (SELECT CURRENT_TIMESTAMP()::TIMESTAMP_TZ(9) stamp) {}",
-            parts.join(" UNION ALL ")
+            "INSERT INTO R9_READY SELECT '{source}',{batch},FALSE,CURRENT_TIMESTAMP()::TIMESTAMP_TZ(9),N,DIGEST FROM ({})",aggregate(&hashes)
         ))?;
         Ok(publication(&self.schema, batch, &hashes))
     }
@@ -254,10 +215,7 @@ impl Suite {
     }
 
     fn bad_manifests(&self) -> Result<()> {
-        for (copy, predicate) in [
-            ("R9_GAP", "BATCH_ID=12"),
-            ("R9_PARTIAL", "BATCH_ID=11 AND VERSION=1"),
-        ] {
+        for (copy, predicate) in [("R9_GAP", "BATCH_ID=12"), ("R9_PARTIAL", "BATCH_ID=11")] {
             self.sql(&format!(
                 "CREATE TABLE {copy} AS SELECT * FROM BATCHES
                  UNION ALL SELECT * FROM R9_READY WHERE {predicate}"
@@ -400,16 +358,16 @@ mod tests {
         let lock = sql.find("UPDATE _TQ_LOCK").unwrap();
         let reread = sql.find("FROM BATCHES").unwrap();
         let replay = sql.find("RETURN 'replay'").unwrap();
-        let insert = sql.find("INSERT INTO BATCHES").unwrap();
+        let insert = sql.find("INSERT INTO _TQ_DRAFTS").unwrap();
         for part in ["part_zero", "part_one"] {
             let hash = sql.find(part).unwrap();
             assert!(lock < hash && hash < reread);
         }
         assert!(reread < replay && replay < insert);
-        assert!(sql.contains("existing = 2 AND matched = 0"));
+        assert!(sql.contains("existing = 1 AND matched = 0"));
         assert!(sql.contains("SOURCE='R9.IN_USERS' AND BATCH_ID=11"));
-        assert!(sql.contains("MINUS SELECT * FROM BATCHES"));
-        assert_eq!(sql.matches("INSERT INTO BATCHES").count(), 1);
+        assert!(sql.contains("MINUS SELECT * FROM (SELECT * FROM BATCHES"));
+        assert_eq!(sql.matches("INSERT INTO _TQ_DRAFTS").count(), 1);
         assert!(!sql.contains("UPDATE BATCHES"));
         assert!(!sql.contains("DELETE FROM BATCHES"));
     }

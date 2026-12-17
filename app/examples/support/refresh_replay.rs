@@ -55,42 +55,6 @@ impl Aggregate<Option<f64>, SqlValue> for Measure {
 }
 
 // Both modes use the unmodified copy with the new source but the old target.
-// Here the lower cut is always the initial snapshot and the only changes
-// are amount updates. The users table stays at its initial position.
-fn stage(raw: &Path, base: &Path) -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
-    db.execute("ATTACH ? AS raw", [raw.to_str().ok_or("raw path")?])?;
-    db.execute("ATTACH ? AS dwh", [base.to_str().ok_or("managed path")?])?;
-    let input = |table: &str| Address {
-        database: "dwh".into(),
-        table: table.into(),
-    };
-    let before = Stage::Before(&input("DEALS")).name();
-    db.execute_batch(&format!(
-        "CREATE TEMP VIEW {} AS SELECT BUYER_ID,TOTAL,DEALS FROM dwh.BUYER_TOTALS;
-         CREATE TEMP TABLE {before} AS
-            SELECT d.ID,d.BUYER_ID,d.AMOUNT,d.STATUS,d.VERSION,
-                   strftime('%Y-%m-%dT%H:%M:%S.000000000Z',b.published_at,'unixepoch') AS INGESTED_AT
-              FROM raw.DEALS d JOIN raw.BATCHES b ON b.source='raw.DEALS' AND b.batch_id=d._batch_id
-             WHERE d._batch_id=1;
-         CREATE TEMP TABLE {} AS
-            SELECT ID FROM (SELECT * FROM {before}
-                EXCEPT SELECT ID,BUYER_ID,AMOUNT,STATUS,VERSION,INGESTED_AT FROM dwh.DEALS);
-         CREATE TEMP VIEW {} AS SELECT ID,VERSION,INGESTED_AT FROM dwh.USERS;
-         CREATE TEMP TABLE {} (ID);",
-        Stage::Old.name(),
-        Stage::Changed(&input("DEALS")).name(),
-        Stage::Before(&input("USERS")).name(),
-        Stage::Changed(&input("USERS")).name(),
-    ))?;
-    Ok(db)
-}
-
-pub(super) fn observe(raw: &Path, base: &Path, plan: &Value, target: &mut Value) -> Result<()> {
-    let db = stage(raw, base)?;
-    observe_jobs(&db, plan, target)
-}
-
 // Before the branch, history already contains both batches but DEALS and
 // BUYER_TOTALS still hold their initial states. All new pairs have batch 2.
 pub(super) fn observe_history(

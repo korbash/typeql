@@ -24,19 +24,12 @@ pub(super) fn users(c: &Case) {
     c.raw
         .execute("INSERT INTO USERS_DELETED VALUES(1,13,1)", [])
         .unwrap();
-    manifest(&c.raw, "USERS", 1, "snapshot", false, &[0, 1]);
+    manifest(&c.raw, "USERS", 1, false, &[0, 1]);
 }
 
-pub(crate) fn publish(
-    c: &Case,
-    source: &str,
-    batch: i64,
-    kind: &str,
-    breaking: bool,
-    events: &[Event],
-) {
+pub(crate) fn publish(c: &Case, source: &str, batch: i64, breaking: bool, events: &[Event]) {
     c.trace(&format!(
-        "publish {source} {batch} {kind} breaking={breaking} {events:?}"
+        "publish {source} {batch} breaking={breaking} {events:?}"
     ));
     let tx = c.raw.unchecked_transaction().unwrap();
     let mut parts = BTreeSet::new();
@@ -61,16 +54,13 @@ pub(crate) fn publish(
         }
     }
     tx.commit().unwrap();
-    if kind == "snapshot" {
-        parts.extend([0, 1, 2]);
-    } else if parts.is_empty() {
+    if parts.is_empty() {
         parts.insert(2);
     }
     manifest(
         &c.raw,
         source,
         batch,
-        kind,
         breaking,
         &parts.into_iter().collect::<Vec<_>>(),
     );

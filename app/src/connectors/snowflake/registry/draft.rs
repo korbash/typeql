@@ -4,111 +4,52 @@ use super::*;
 
 /// Only inspect the requested manifest. The registry's continuity is
 /// established by the append transaction, independently of refresh cuts.
-fn lookup(db: &Db, source: &str, requested: Option<u64>) -> Result<Option<HistoryBatch>> {
+pub(in super::super) fn get(
+    db: &Db,
+    source: &str,
+    number: u64,
+) -> Result<Option<publish::Confirmation>> {
     let predicate = format!("SOURCE={}", lit(source));
-    let number = requested.map_or_else(
-        || {
-            format!(
-                "(SELECT MAX(BATCH_ID) FROM {} WHERE {predicate})",
-                table(&db.registry)
-            )
-        },
-        |id| id.to_string(),
-    );
     let rows = manifest_rows(db, source, &format!("{predicate} AND BATCH_ID={number}"))?;
     let Some(header) = rows.first() else {
         return Ok(None);
     };
-    let first = requested.unwrap_or(required(header, 1)?.parse()?);
-    Ok(Some(manifest(&rows, first)?))
-}
-
-pub(in super::super) fn manifest(rows: &[Row], id: u64) -> Result<HistoryBatch> {
-    let mut batches = parse_manifests(rows, id)?;
-    if batches.len() != 1 {
+    if rows.len() != 1 {
         return Err("registry: ambiguous batch number".into());
     }
-    Ok(batches.remove(0))
-}
-
-pub(in super::super) fn get(db: &Db, source: &str, id: u64) -> Result<Option<HistoryBatch>> {
-    lookup(db, source, Some(id))
-}
-
-pub(in super::super) fn tail(db: &Db, source: &str) -> Result<Option<HistoryBatch>> {
-    lookup(db, source, None)
-}
-
-/// One witness per *format*, independently of the number of published
-/// deliveries waiting for refresh. The protected log fixes the meaning of
-/// SCHEMAS even if the latest delivery used another representation.
-pub(in super::super) fn pending_formats(
-    db: &Db,
-    definition: &Definition,
-    accepted: u64,
-    id: u64,
-    measured: &BTreeMap<u64, HistorySchema>,
-) -> Result<BTreeMap<u64, HistorySchema>> {
-    if accepted >= id {
-        return Err("registry: draft precedes the accepted history".into());
+    let id = required(header, 1)?.parse::<u64>()?;
+    let records = db.query(&format!(
+        "SELECT BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID={id} LIMIT 2",
+        lit(source)
+    ))?;
+    let [record] = records.as_slice() else {
+        return Err(publish::PublishError::Conflict.into());
+    };
+    let confirmation: publish::Confirmation = serde_json::from_str(required(record, 0)?)?;
+    if batch(header, confirmation.batch.parts.clone())? != confirmation.batch {
+        return Err(publish::PublishError::Conflict.into());
     }
-    if accepted + 1 == id {
+    Ok(Some(confirmation))
+}
+
+/// Resolve only the most recent accepted mapping per branch.
+pub(in super::super) fn previous(
+    db: &Db,
+    input: &Address,
+    latest: &BTreeMap<u64, SchemaRef>,
+) -> Result<BTreeMap<u64, HistorySchema>> {
+    if latest.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let input = definition.input.as_ref().ok_or("missing history input")?;
-    let source = input.scan();
-    let rows = db.query(&format!(
-        "WITH pending AS (
-           SELECT VERSION, SCHEMA_VERSION, MAX(BATCH_ID) AS LAST_ID
-           FROM {} WHERE SOURCE={source} AND BATCH_ID>{accepted} AND BATCH_ID<{id}
-           GROUP BY VERSION, SCHEMA_VERSION
-         )
-         SELECT p.VERSION, p.SCHEMA_VERSION, p.LAST_ID, l.BODY
-         FROM pending p LEFT JOIN _TQ_BATCH_LOG l
-           ON l.SOURCE={source} AND l.BATCH_ID=p.LAST_ID",
-        table(&db.registry),
-        source = lit(&source)
-    ))?;
-    let mut expected = BTreeMap::new();
-    for row in rows {
-        let version = required(&row, 0)?.parse::<u64>()?;
-        let number = required(&row, 1)?.parse::<u64>()?;
-        let last = required(&row, 2)?.parse::<u64>()?;
-        let schema =
-            publish::previous_format(db, input, last, version, number, required(&row, 3)?)?;
-        if !(accepted + 1..id).contains(&last) || expected.insert(number, schema).is_some() {
-            return Err("registry: ambiguous or changed pending format".into());
-        }
-    }
-    if expected.is_empty() {
-        return Err("registry: missing pending history evidence".into());
-    }
-    // measure verified both registry layouts and all selected physical
-    // formats under this REV. Reuse those observations only in this attempt.
-    let missing = expected
-        .keys()
-        .copied()
-        .filter(|n| !measured.contains_key(n))
-        .collect::<BTreeSet<_>>();
-    let additional = if missing.is_empty() {
-        BTreeMap::new()
-    } else {
-        formats::load_selected(
-            db,
-            Some(&definition.address),
-            &formats::schemas(db),
-            &source,
-            input,
-            &missing,
-        )?
-    };
-    for (number, schema) in &expected {
-        if measured.get(number).or_else(|| additional.get(number)) != Some(schema) {
-            return Err("registry: changed pending history layout".into());
-        }
-        definition.validate_history_schema(schema, SchemaProfile::Snowflake)?;
-    }
-    Ok(expected)
+    let selected = latest.values().map(|s| s.schema_version).collect();
+    formats::load_selected(
+        db,
+        None,
+        &formats::schemas(db),
+        &input.scan(),
+        input,
+        &selected,
+    )
 }
 
 fn unselected(db: &Db, source: &str, selected: &BTreeSet<&str>) -> Result<Vec<Address>> {
@@ -116,7 +57,7 @@ fn unselected(db: &Db, source: &str, selected: &BTreeSet<&str>) -> Result<Vec<Ad
     let schemas = formats::schemas(db);
     let mut others = Vec::new();
     for row in db.query(&format!(
-        "SELECT DISTINCT INPUT_TABLE FROM {} WHERE SOURCE={}",
+        "SELECT INPUT_TABLE FROM {} WHERE SOURCE={}",
         table(&schemas),
         lit(source)
     ))? {
@@ -228,83 +169,6 @@ pub(in super::super) fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn row(id: &str, part: &str) -> Row {
-        [
-            "raw.S",
-            id,
-            part,
-            "31",
-            "delta",
-            "false",
-            "1700000000000000001",
-            "[1]",
-            "0",
-            "h",
-        ]
-        .map(|s| Some(s.to_string()))
-        .to_vec()
-    }
-
-    #[test]
-    fn individual_manifest_does_not_infer_numbers_from_row_count() {
-        let (_, receipt) = inputs::tests::publication();
-        let db = Db::mock(
-            receipt.scope,
-            Box::new(|sql| {
-                assert!(sql.starts_with("SELECT SOURCE,BATCH_ID"));
-                assert!(sql.contains("WHERE SOURCE='raw.S' AND BATCH_ID="));
-                if sql.contains("AND BATCH_ID=(SELECT MAX(BATCH_ID)") {
-                    return Ok(vec![row("50000", "1")]);
-                }
-                if sql.contains("AND BATCH_ID=35\n") {
-                    return Ok(vec![row("35", "1")]);
-                }
-                assert!(sql.contains("AND BATCH_ID=50001\n"));
-                Ok(vec![])
-            }),
-        );
-        assert_eq!(tail(&db, "raw.S").unwrap().unwrap().batch_id, 50000);
-        assert_eq!(get(&db, "raw.S", 35).unwrap().unwrap().batch_id, 35);
-        assert_eq!(get(&db, "raw.S", 50001).unwrap(), None);
-        assert!(manifest(&[row("35", "1")], 34).is_err());
-        assert!(manifest(&[row("35", "1"), row("35", "1")], 35).is_err());
-        assert!(manifest(&[row("35", "1"), row("36", "1")], 35).is_err());
-        assert!(manifest(&[row("1", "1")], 1).is_err());
-        assert!(manifest(&[row("0", "1")], 0).is_err());
-        let mut partial = row("35", "1");
-        partial[7] = Some("[1,2]".into());
-        assert!(manifest(&[partial], 35).is_err());
-    }
-
-    #[test]
-    fn pending_format_requires_the_immutable_witness_even_when_refresh_lags() {
-        let (mut plan, receipt) = inputs::tests::publication();
-        plan.definition.input = Some(Address {
-            database: "raw".into(),
-            table: "S".into(),
-        });
-        let db = Db::mock(
-            receipt.scope,
-            Box::new(|sql| {
-                assert!(sql.starts_with("WITH pending AS"));
-                assert!(sql.contains("BATCH_ID>15 AND BATCH_ID<50000"));
-                assert!(sql.contains("GROUP BY VERSION, SCHEMA_VERSION"));
-                Ok(vec![vec![
-                    Some("1".into()),
-                    Some("2".into()),
-                    Some("29".into()),
-                    None,
-                ]])
-            }),
-        );
-        let measured = BTreeMap::new();
-        assert!(pending_formats(&db, &plan.definition, 15, 16, &measured)
-            .unwrap()
-            .is_empty());
-        assert!(pending_formats(&db, &plan.definition, 15, 15, &measured).is_err());
-        assert!(pending_formats(&db, &plan.definition, 15, 50000, &measured).is_err());
-    }
 
     #[test]
     fn probes_share_a_round_trip_and_check_every_index_even_across_chunks() {

@@ -67,7 +67,7 @@ fn input(raw: &Connection, source: &str) -> HistoryInput {
         "registry":{
             "formats":{"10":format(0,&format!("{source}_DELETED")),"11":format(1,&format!("{source}_V1"))},
             "previous":{},"confirmations":[],
-            "batches":[{"batch_id":1,"kind":"snapshot","breaking":false,"published_at":1,"published_at_nanos":1,
+            "batches":[{"batch_id":1,"breaking":false,"published_at":1,"published_at_nanos":1,
             "parts":[{"version":0,"schema_version":10,"rows":0,"content_hash":empty},
                      {"version":1,"schema_version":11,"rows":1,"content_hash":published}]}]
         },
@@ -150,8 +150,8 @@ dwh.ORDER_HISTORY = orders
         INSERT INTO USERS VALUES(17,'Ann');
         CREATE TABLE NAMES(NAME TEXT NOT NULL, USERS INTEGER) STRICT;
         INSERT INTO NAMES VALUES('Ann',1);
-        CREATE TABLE USER_HISTORY__typeql_batches(GENERATION TEXT,BATCH_ID INTEGER,PUBLISHED_AT TEXT,BREAKING INTEGER,KIND TEXT);
-        INSERT INTO USER_HISTORY__typeql_batches VALUES('g',1,'1970-01-01T00:00:01.000000001Z',0,'snapshot');
+        CREATE TABLE USER_HISTORY__typeql_batches(GENERATION TEXT,BATCH_ID INTEGER,PUBLISHED_AT TEXT,BREAKING INTEGER);
+        INSERT INTO USER_HISTORY__typeql_batches VALUES('g',1,'1970-01-01T00:00:01.000000001Z',0);
         CREATE TABLE ORDER_HISTORY__typeql_batches AS SELECT * FROM USER_HISTORY__typeql_batches;").unwrap();
 
     let build = |inputs: &[HistoryInput], slice: &str| {

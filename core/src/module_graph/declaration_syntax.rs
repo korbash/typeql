@@ -2,7 +2,7 @@
 use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
 use crate::refresh::{
-    Address, Changes, Fill, Mutation, Refresh, RefreshMode, SchemaPolicy, TransitionGraph,
+    Address, Changes, Fill, Refresh, RefreshMode, SchemaPolicy,
 };
 use crate::storage::cell_operation::{Datum, TableKey};
 
@@ -111,46 +111,6 @@ fn duration(graph: &Graph, entries: &Entries, field: &str) -> Result<Option<u64>
     Ok(Some(seconds))
 }
 
-fn mutation(column: &str, value: &LuaArgument) -> Result<Mutation> {
-    let path = format!("changes.mutable.{column}");
-    if matches!(
-        value.scalar().map(|s| &s.value),
-        Some(crate::lua_boundary::LuaDatum::Boolean(true))
-    ) {
-        return Ok(Mutation::Any);
-    }
-    let entries = options(value, &format!("{path} expects true or a transition graph"))?;
-    let mut graph = TransitionGraph::new();
-    for (state, edges) in entries {
-        let TableKey::Name(state) = state else {
-            return Err(format!("{path} requires string states").into());
-        };
-        let message = format!("{path}.{state} expects a dense list of destination strings");
-        let mut targets = BTreeSet::new();
-        for target in dense_list(options(edges, &message)?, &message)? {
-            let target = target.string().ok_or(message.as_str())?;
-            if !entries.contains_key(&TableKey::Name(target.into())) {
-                return Err(format!("{path}.{state} names undeclared state {target}").into());
-            }
-            if !targets.insert(target.to_owned()) {
-                return Err(format!("{path}.{state} repeats destination {target}").into());
-            }
-        }
-        // A self-loop is implicit, but an explicitly repeated edge is an error.
-        targets.remove(state);
-        graph.insert(state.clone(), targets);
-    }
-    Ok(Mutation::Graph(graph))
-}
-
-pub(super) fn legacy_changes_option(storage: &LuaArgument) -> Option<String> {
-    let changes = option(storage.entries()?, "changes")?.entries()?;
-    ["allow_delete", "mutable"]
-        .into_iter()
-        .find(|key| option(changes, key).is_some())
-        .map(str::to_owned)
-}
-
 fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
     match (option(storage, "changes"), option(storage, "refresh")) {
         (None, None) => Ok(Fill::Unmanaged),
@@ -161,7 +121,7 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
             let changes = options(changes, "changes expects a table")?;
             option_names(
                 changes,
-                &["input", "on_schema_change", "allow_delete", "mutable"],
+                &["input", "on_schema_change"],
                 "changes",
             )?;
             let input = option(changes, "input")
@@ -194,24 +154,9 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
                         ),
                     },
                 };
-            let allow_delete =
-                match option(changes, "allow_delete").map(|v| v.scalar().map(|s| &s.value)) {
-                    None => false,
-                    Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
-                    _ => return Err("changes.allow_delete expects a boolean".into()),
-                };
-            let mut mutable = BTreeMap::new();
-            if let Some(fields) = option(changes, "mutable") {
-                for (column, value) in options(fields, "changes.mutable expects a table")? {
-                    let name = record_field(column, "changes.mutable")?;
-                    mutable.insert(name.to_owned(), mutation(name, value)?);
-                }
-            }
             Ok(Fill::Changes(Changes {
                 input,
                 on_schema_change,
-                allow_delete,
-                mutable,
             }))
         }
         (None, Some(refresh)) => {

@@ -187,7 +187,8 @@ impl Suite {
             "_TQ_LOCK(REV NUMBER(38,0) NOT NULL)",
             "_TQ_APPROVALS(ID VARCHAR)",
             "_TQ_RUNS(REV NUMBER,TARGET VARCHAR,ADDRESS VARCHAR,GENERATION VARCHAR,VERSION NUMBER,PLAN_ID VARCHAR,PLAN VARCHAR,RECEIPT VARCHAR,WRITTEN BOOLEAN,STATE_HASH VARCHAR)",
-            "BATCHES(SOURCE VARCHAR,BATCH_ID NUMBER,VERSION NUMBER,SCHEMA_VERSION NUMBER,KIND VARCHAR,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),PARTS VARCHAR,\"ROWS\" NUMBER,CONTENT_HASH VARCHAR)",
+            "BATCHES(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER,CONTENT_HASH VARCHAR, PRIMARY KEY(SOURCE,BATCH_ID))",
+            "_TQ_DRAFTS(SOURCE VARCHAR,BATCH_ID NUMBER,BREAKING BOOLEAN,PUBLISHED_AT TIMESTAMP_TZ(9),\"ROWS\" NUMBER,CONTENT_HASH VARCHAR, PRIMARY KEY(SOURCE,BATCH_ID))",
             "SCHEMAS(SOURCE VARCHAR,SCHEMA_VERSION NUMBER,VERSION NUMBER,INPUT_TABLE VARCHAR,LAYOUT VARCHAR,\"COLUMNS\" VARCHAR)",
         ] {
             self.sql(&format!("CREATE TABLE {ddl}"))?;
@@ -243,7 +244,7 @@ impl Suite {
             .extend([table.to_owned(), format!("{table}_CHANGES")]);
         if history {
             let companion = format!("{table}__typeql_batches");
-            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL,KIND VARCHAR NOT NULL)"))?;
+            self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL)"))?;
             self.tables.push(companion);
         }
         Ok(())
@@ -263,13 +264,7 @@ impl Suite {
     // The test only submits synthetic literals. Publish the entire delivery
     // including all raw rows and registry parts in one coordinated transaction.
     pub(super) fn batch(&self, source: &str, n: u64, parts: &[(u64, &str)]) -> Result<()> {
-        let kind = if n == 1 { "snapshot" } else { "delta" };
-        let mut versions = parts
-            .iter()
-            .map(|(schema, _)| schema % 10)
-            .collect::<Vec<_>>();
-        versions.sort();
-        let versions = json!(versions);
+        let mut hashes = vec![];
         let seconds = self
             .scalar("SELECT DATE_PART(epoch_second,CURRENT_TIMESTAMP())-60")?
             .parse::<u64>()?;
@@ -281,12 +276,9 @@ impl Suite {
                 dml.push(format!("INSERT INTO {table} {values}"));
             }
             let hash = (self.backend.hash_sql)(&table, n, &layout.to_string())?;
-            dml.push(format!(
-                "INSERT INTO BATCHES SELECT '{}.{source}',{n},{version},{schema},'{kind}',FALSE,
-                TO_TIMESTAMP_TZ({seconds}123456789,9),'{versions}',p.* FROM ({hash}) p",
-                self.schema
-            ));
+            hashes.push(format!("SELECT {schema} AS S,N,DIGEST FROM ({hash})"));
         }
+        dml.push(format!("INSERT INTO _TQ_DRAFTS SELECT '{}.{source}',{n},FALSE,TO_TIMESTAMP_TZ({seconds}123456789,9),COALESCE(SUM(N),0), LOWER(SHA2(COALESCE(LISTAGG(IFF(N>0,DIGEST,NULL),'') WITHIN GROUP (ORDER BY S),''),256)) FROM ({})",self.schema,hashes.join(" UNION ALL ")));
         self.publish(&dml.join("; "))
     }
 }

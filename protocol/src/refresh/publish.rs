@@ -1,6 +1,6 @@
 //! Loader HTTP v1. The server derives physical addresses, hashes, proof of
 //! validation and publication time. None of those are loader-supplied.
-use super::{BatchKind, HistoryBatch, HistoryPart};
+use super::HistoryBatch;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -9,7 +9,6 @@ pub struct PublishRequest {
     pub source: String,
     pub generation: String,
     pub batch_id: u64,
-    pub kind: BatchKind,
     #[serde(default)]
     pub breaking: bool,
     pub parts: Vec<RequestedPart>,
@@ -30,11 +29,10 @@ pub enum PublishReply {
         source: String,
         generation: String,
         batch_id: u64,
-        kind: BatchKind,
         breaking: bool,
         rows: u64,
         published_at: String,
-        parts: Vec<HistoryPart>,
+        content_hash: String,
     },
     Rejected {
         source: String,
@@ -48,7 +46,7 @@ pub enum PublishReply {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Violation {
     pub error: String,
@@ -65,19 +63,16 @@ pub struct Violation {
 }
 
 impl PublishRequest {
-    /// Serde's generic struct decoder also accepts a positional sequence and
-    /// enum unit variants as maps. HTTP only admits named JSON objects and
-    /// a string kind. Preserve the typed decode of the original bytes so
-    /// duplicate fields fail rather than collapsing in a JSON map.
+    /// Serde's generic struct decoder also accepts a positional sequence.
+    /// Require named JSON objects and decode the original bytes to catch duplicate fields.
     pub fn parse(body: &[u8]) -> Option<Self> {
         let request: Self = serde_json::from_slice(body).ok()?;
         let shape: serde_json::Value = serde_json::from_slice(body).ok()?;
-        (shape.get("kind")?.is_string()
-            && shape
-                .get("parts")?
-                .as_array()?
-                .iter()
-                .all(|p| p.is_object())
+        (shape
+            .get("parts")?
+            .as_array()?
+            .iter()
+            .all(|p| p.is_object())
             && request.valid())
         .then_some(request)
     }
@@ -120,7 +115,6 @@ impl PublishRequest {
     ) -> Result<PublishReply, String> {
         if !self.valid()
             || self.batch_id != batch.batch_id
-            || self.kind != batch.kind
             || self.breaking != batch.breaking
             || !self
                 .parts
@@ -137,11 +131,10 @@ impl PublishRequest {
             source: self.source.clone(),
             generation: self.generation.clone(),
             batch_id: batch.batch_id,
-            kind: batch.kind,
             breaking: batch.breaking,
-            rows: batch.parts.iter().map(|p| p.rows).sum(),
+            rows: batch.manifest_rows()?,
             published_at,
-            parts: batch.parts.clone(),
+            content_hash: batch.content_hash(),
         })
     }
 }
@@ -151,7 +144,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_named_json_and_strictly_increasing_parts() {
-        let input = r#"{"source":"raw.USERS","generation":"initial","batch_id":42,"kind":"delta","parts":[{"version":0,"schema_version":2,"expected_rows":1},{"version":1,"schema_version":3,"expected_rows":1532}]}"#;
+        let input = r#"{"source":"raw.USERS","generation":"initial","batch_id":42,"parts":[{"version":0,"schema_version":2,"expected_rows":1},{"version":1,"schema_version":3,"expected_rows":1532}]}"#;
         let request = PublishRequest::parse(input.as_bytes()).unwrap();
         assert!(!request.breaking);
         for (from, to) in [
@@ -161,7 +154,7 @@ mod tests {
             (r#""version":0"#, r#""version":2"#),
             (r#""schema_version":2"#, r#""schema_version":0"#),
             (r#""version":0"#, r#""version":0,"table":"LIVE""#),
-            (r#""delta""#, r#"{"delta":null}"#),
+            (r#""parts""#, r#""kind":"delta","parts""#),
             (
                 r#"{"version":0,"schema_version":2,"expected_rows":1}"#,
                 "[0,2,1]",

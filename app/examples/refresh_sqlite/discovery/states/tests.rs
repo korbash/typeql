@@ -103,3 +103,23 @@ fn deleted_state_hashes_follow_the_published_integer_vectors() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rowid_aliases_and_ordinary_columns() -> Result<()> {
+    let db = connection()?;
+    db.execute_batch("ATTACH ':memory:' AS raw")?;
+    let raw = |name: &str| Address {
+        database: "raw".into(),
+        table: name.into(),
+    };
+    db.execute_batch(
+        "CREATE TABLE raw.A(ID INTEGER PRIMARY KEY, V TEXT NOT NULL);
+         CREATE TABLE raw.B(ID INTEGER PRIMARY KEY DESC);
+         CREATE TABLE raw.C(ID INTEGER,K INTEGER,PRIMARY KEY(ID,K));",
+    )?;
+    let cols = inspect(&db, &raw("A"))?.layout;
+    assert!(!cols["ID"].nullable && !cols["V"].nullable);
+    assert!(inspect(&db, &raw("B"))?.layout["ID"].nullable);
+    assert!(inspect(&db, &raw("C"))?.layout["ID"].nullable);
+    Ok(())
+}

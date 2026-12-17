@@ -14,8 +14,7 @@ dwh.PREDECESSORS = w
 "#;
 
 fn ingest(c: &Case, batch: i64, events: &[Event]) -> Cut {
-    let kind = if batch == 1 { "snapshot" } else { "delta" };
-    publish(c, "DEALS", batch, kind, false, events);
+    publish(c, "DEALS", batch, false, events);
     let cut = Cut::read(&c.raw, batch).unwrap();
     let history = c.run("DEAL_HISTORY", &[]);
     cut.check_history(c, generation(&history, batch));
@@ -50,7 +49,7 @@ fn inserting_between_revisions_rewrites_the_successor_but_not_current() {
         vec![Live(17, 20, 2, 8, Some(0), "paid")],
         vec![Deleted(17, 25)],
         vec![unchanged],
-        vec![unchanged],
+        vec![],
     ];
     let mut previous = Cut::default();
     for (i, events) in batches.iter().enumerate() {
@@ -68,7 +67,12 @@ fn inserting_between_revisions_rewrites_the_successor_but_not_current() {
         let expected = predecessors(&cut);
         for flags in [&[][..], &["--full"]] {
             let run = c.run("PREDECESSORS", flags);
-            c.assert_rows("PREDECESSORS", "id,revision,PREV_REV,PREV_AMOUNT", 2, &expected);
+            c.assert_rows(
+                "PREDECESSORS",
+                "id,revision,PREV_REV,PREV_AMOUNT",
+                2,
+                &expected,
+            );
             if flags.is_empty() && matches!(batch, 3 | 4) {
                 assert_eq!(run.plan.action, Action::Incremental);
                 let counts = &run.receipt.counters;

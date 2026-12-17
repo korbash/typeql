@@ -22,7 +22,6 @@ pub use http::{serve, BatchPublisher};
 pub use journal::{pinned_generation, status, Journal};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
-pub(crate) static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Start only against trusted main metadata. A restart of an open release
 /// never silently follows a new main or overwrites the active build.

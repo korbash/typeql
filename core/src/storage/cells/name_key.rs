@@ -444,9 +444,9 @@ impl std::fmt::Display for NameKey {
                 ProjectName::WriterCandidate { address, publication } => {
                     write!(f, "{publication} writing {address}")
                 }
-                ProjectName::ArrivalOwner(root) => write!(f, "ingested_at owner for {root}"),
+                ProjectName::ArrivalOwner(root) => write!(f, "history owner for {root}"),
                 ProjectName::ArrivalCandidate { root, publication } => {
-                    write!(f, "{publication} providing ingested_at for {root}")
+                    write!(f, "{publication} providing history for {root}")
                 }
                 ProjectName::DefaultNamespace(path) => write!(f, "default namespace of {path}"),
                 ProjectName::BindingInput { binding, slot } => {

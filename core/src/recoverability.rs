@@ -28,7 +28,7 @@ use crate::invertibility::{
 use crate::semantic_plan::{
     domains::Domain,
     identity::{BaseIdentity, BuiltinKind},
-    subject::{cells, member_inputs, push_conjuncts, term, OtherKind, Term},
+    subject::{cells, member_inputs, term, OtherKind, Term},
     values::Value,
     Type,
 };
@@ -53,7 +53,10 @@ fn missing_property_does_not_expand_shared_terms_into_a_tree() {
     for i in 0..40u8 {
         shared = Arc::new(Term::Other {
             cell: CellId::digest(&[i]),
-            kind: OtherKind::Arithmetic { operator: Operator::Add, operands: [None, None] },
+            kind: OtherKind::Arithmetic {
+                operator: Operator::Add,
+                operands: [None, None],
+            },
             parts: vec![shared.clone(), shared],
         });
     }
@@ -65,11 +68,25 @@ fn missing_property_does_not_expand_shared_terms_into_a_tree() {
             assert!(calls <= DIAGNOSTIC_NODES);
             Ok("S.a".to_owned())
         };
-        let term = Term::Project { parent, role: "x".into() };
-        let columns = [StoredColumn { name: "C".into(), physical: "C".into(), term }];
-        let mut deriver = Deriver { columns: &columns, fetch: &mut fetch, names: &mut names };
+        let term = Term::Project {
+            parent,
+            role: "x".into(),
+        };
+        let columns = [StoredColumn {
+            name: "C".into(),
+            physical: "C".into(),
+            term,
+        }];
+        let mut deriver = Deriver {
+            columns: &columns,
+            fetch: &mut fetch,
+            names: &mut names,
+        };
         let values = deriver.unfold().unwrap();
-        let message = deriver.missing("S.a", &wanted, &values.0).unwrap().unwrap_err();
+        let message = deriver
+            .missing("S.a", &wanted, &values.0)
+            .unwrap()
+            .unwrap_err();
         if let Some(expected) = expected {
             assert_eq!(message, format!("S.a: колонка C хранит {expected}; у проекции нет обратной, задайте :with_inverse"));
         } else {
@@ -103,7 +120,9 @@ fn only_a_narrowed_null_can_replace_a_missing_column() -> Result<()> {
         let recipes = deriver.derive_on_part("D.field", &field, declared, &null, &stored)??;
         assert!(matches!(recipes.as_slice(), [(Recipe::Column { column }, _)] if column == "F"));
     }
-    assert!(deriver.derive_all("D.field", &field, &null, &absent)?.is_err());
+    assert!(deriver
+        .derive_all("D.field", &field, &null, &absent)?
+        .is_err());
     let recipes = deriver.derive_on_part("D.field", &field, &nullable, &null, &absent)??;
     assert!(matches!(recipes.as_slice(), [(Recipe::Constant { dtype }, _)] if dtype == &null));
 
@@ -147,25 +166,40 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
         let population = CellId::fixture("User");
         let selected = store.cell_put(&CellFormula {
             operation: Operation::SourceField {
-                key: MetricDeclKey { namespace: "shop".into(), name: name.into(), domain: population },
+                key: MetricDeclKey {
+                    namespace: "shop".into(),
+                    name: name.into(),
+                    domain: population,
+                },
                 unique,
                 fixture_identity: false,
             },
             inputs: vec![],
         })?;
-        let source = Source::Nominal { domain: domain.clone() };
+        let source = Source::Nominal {
+            domain: domain.clone(),
+        };
         let metric = MetricPlan {
             shape: crate::model::MetricShape::Scalar,
             expression: Expr::Node(Box::new(crate::formula::Expression {
                 meta: crate::formula::Metadata::default(),
-                kind: crate::formula::ExpressionKind::Field { plan: source.clone(), name: name.into() },
+                kind: crate::formula::ExpressionKind::Field {
+                    plan: source.clone(),
+                    name: name.into(),
+                },
             })),
             source,
             properties: crate::metric_properties::Properties { nullable: false },
             unique,
         };
-        let dtype = MetricType { domain: domain.clone(), result: Type::builtin(BuiltinKind::String) };
-        store.cell_complete(&selected, &Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?)?;
+        let dtype = MetricType {
+            domain: domain.clone(),
+            result: Type::builtin(BuiltinKind::String),
+        };
+        store.cell_complete(
+            &selected,
+            &Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?,
+        )?;
         columns.push(StoredColumn {
             name: name.into(),
             physical: name.into(),
@@ -183,14 +217,21 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
     let mut fetch = store.fetch();
     for start in [0, 1] {
         let mut names = |id: &CellId| Ok(format!("User.{id}"));
-        let mut deriver = Deriver { columns: &columns[start..], fetch: &mut fetch, names: &mut names };
+        let mut deriver = Deriver {
+            columns: &columns[start..],
+            fetch: &mut fetch,
+            names: &mut names,
+        };
         let values = deriver.unfold()?;
         let choices = deriver.derive_all("Deal.buyer", &target, &domain, &values)??;
         assert_eq!(choices.len(), expected.len() + usize::from(start == 0));
-        let keys = choices.into_iter().filter_map(|(recipe, _)| match recipe {
-            Recipe::Reference { key, .. } => Some(key),
-            _ => None,
-        }).collect::<Vec<_>>();
+        let keys = choices
+            .into_iter()
+            .filter_map(|(recipe, _)| match recipe {
+                Recipe::Reference { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         assert_eq!(keys, expected);
     }
 
@@ -199,19 +240,33 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
     let pair = Arc::new(Term::Leaf(CellId::fixture("Deal.parties")));
     let mut stored = Vec::new();
     for role in ["1", "2"] {
-        let projection = Arc::new(Term::Project { parent: Arc::clone(&pair), role: role.into() });
+        let projection = Arc::new(Term::Project {
+            parent: Arc::clone(&pair),
+            role: role.into(),
+        });
         for column in &columns[1..] {
             let mut term = column.term.clone();
-            let Term::Apply { receiver, .. } = &mut term else { unreachable!() };
+            let Term::Apply { receiver, .. } = &mut term else {
+                unreachable!()
+            };
             *receiver = Arc::clone(&projection);
             let name = format!("{}_{}", column.name, role);
-            stored.push(StoredColumn { name: name.clone(), physical: name, term });
+            stored.push(StoredColumn {
+                name: name.clone(),
+                physical: name,
+                term,
+            });
         }
     }
     let mut names = |id: &CellId| Ok(format!("User.{id}"));
-    let mut deriver = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names };
+    let mut deriver = Deriver {
+        columns: &stored,
+        fetch: &mut fetch,
+        names: &mut names,
+    };
     let values = deriver.unfold()?;
-    let solutions = deriver.derive_all("Deal.parties", &pair, &domain.product(&domain), &values)??;
+    let solutions =
+        deriver.derive_all("Deal.parties", &pair, &domain.product(&domain), &values)??;
     let [(Recipe::Tuple { roles, .. }, _)] = solutions.as_slice() else {
         panic!("one tuple with independent role choices expected");
     };
@@ -290,19 +345,16 @@ fn recovery_term_shares_each_immutable_graph_input() {
     };
     assert!(Arc::ptr_eq(&parts[0].1, &parts[1].1));
     for cell in cells {
-        assert!(store
-            .require_cell(&cell)
-            .unwrap()
-            .subject
-            .get()
-            .is_some());
+        assert!(store.require_cell(&cell).unwrap().subject.get().is_some());
     }
 }
 
 /// The same rule supplies the explicit inverse for derivation and for an
 /// independent data check. The logical DAG contains only the forward value.
 pub(crate) fn explicit(subject: &Term, fetch: &mut Fetch) -> Result<Option<ExplicitInverse>> {
-    let Term::Annotated { cell, .. } = subject else { return Ok(None) };
+    let Term::Annotated { cell, .. } = subject else {
+        return Ok(None);
+    };
     Ok(match inverse_step(fetch.cell(cell)?.as_ref(), fetch)? {
         InverseStep::Explicit(inverse) => Some(inverse),
         _ => None,
@@ -460,7 +512,9 @@ impl Recipe {
 pub(crate) fn reference_type(
     value: &crate::semantic_plan::values::StaticType,
 ) -> Result<Option<Type>> {
-    let crate::semantic_plan::values::StaticType::Metric(metric) = value else { return Ok(None) };
+    let crate::semantic_plan::values::StaticType::Metric(metric) = value else {
+        return Ok(None);
+    };
     Ok(Some(metric.result.without_null(&null())?))
 }
 
@@ -473,7 +527,10 @@ pub(crate) struct ApplicablePath {
 
 impl ApplicablePath {
     fn prove(receiver: Domain, declaration: Domain) -> Result<Option<Self>> {
-        Ok(declaration.covers(&receiver)?.then_some(Self { receiver, declaration }))
+        Ok(declaration.covers(&receiver)?.then_some(Self {
+            receiver,
+            declaration,
+        }))
     }
 
     /// Reading on the declaration population alone proves membership
@@ -545,7 +602,10 @@ fn suffix_coverage_preserves_the_non_null_receiver_and_its_membership() -> Resul
         identity::NominalDeclKey,
         values::{MetricType, StaticType},
     };
-    let key = |name: &str| NominalDeclKey { namespace: "shop".into(), name: name.into() };
+    let key = |name: &str| NominalDeclKey {
+        namespace: "shop".into(),
+        name: name.into(),
+    };
     let user = Type::Base(BaseIdentity::Declared(key("User")));
     let vip = Type::subset(key("Vip"), user.clone());
     let buyer = StaticType::Metric(MetricType {
@@ -615,7 +675,9 @@ pub(crate) fn application_paths(
         if !matches!(formula.operation, Operation::Member(_)) {
             break;
         }
-        let Some((receiver, selected)) = member_inputs(&formula, fetch)? else { break };
+        let Some((receiver, selected)) = member_inputs(&formula, fetch)? else {
+            break;
+        };
         if !matches!(fetch.read(&receiver)?.1.value, Value::Metric(_)) {
             break;
         }
@@ -625,11 +687,14 @@ pub(crate) fn application_paths(
     }
     chain.reverse();
     let chain: Arc<[CellId]> = chain.into();
-    Ok(receivers.into_iter().enumerate().map(move |(index, receiver)| ApplicationPath {
-        receiver,
-        start: chain.len() - index - 1,
-        chain: Arc::clone(&chain),
-    }))
+    Ok(receivers
+        .into_iter()
+        .enumerate()
+        .map(move |(index, receiver)| ApplicationPath {
+            receiver,
+            start: chain.len() - index - 1,
+            chain: Arc::clone(&chain),
+        }))
 }
 
 /// The scalar continuation of a recovered fact. Each frame carries the
@@ -659,9 +724,13 @@ pub(crate) trait Build {
     fn restrict(&mut self, key: CellId, base: &Type) -> Result<CellId>;
 
     /// Row conditions and single-table proofs must never leave the read.
-    fn follows_references(&self) -> bool { false }
+    fn follows_references(&self) -> bool {
+        false
+    }
     /// May this failure eliminate just one candidate? Strict by default.
-    fn rejects_probe(&self, _error: &crate::CoreError) -> bool { false }
+    fn rejects_probe(&self, _error: &crate::CoreError) -> bool {
+        false
+    }
 
     fn linked(
         &mut self,
@@ -679,10 +748,12 @@ pub(crate) fn implementation_choice(
     mut complete: impl FnMut(CellFormula) -> Result<CellId>,
 ) -> Result<CellId> {
     let mut cells = cells.into_iter();
-    let first = cells.next().ok_or_else(|| {
-        crate::CoreError::Internal("empty implementation choice".into())
-    })?;
-    let Some(second) = cells.find(|&cell| cell != first) else { return Ok(first) };
+    let first = cells
+        .next()
+        .ok_or_else(|| crate::CoreError::Internal("empty implementation choice".into()))?;
+    let Some(second) = cells.find(|&cell| cell != first) else {
+        return Ok(first);
+    };
     let mut seen = std::collections::HashSet::from([first, second]);
     let mut inputs = vec![CellInput::Cell(first), CellInput::Cell(second)];
     for cell in cells {
@@ -690,7 +761,10 @@ pub(crate) fn implementation_choice(
             inputs.push(CellInput::Cell(cell));
         }
     }
-    complete(CellFormula { operation: Operation::ImplementationChoice, inputs })
+    complete(CellFormula {
+        operation: Operation::ImplementationChoice,
+        inputs,
+    })
 }
 
 /// The implementation cell of a recipe over the read of its table.
@@ -844,10 +918,7 @@ pub(crate) fn implementation(
                 });
             }
             let tuple = build.complete(CellFormula {
-                operation: Operation::Product {
-                    named,
-                    fields,
-                },
+                operation: Operation::Product { named, fields },
                 inputs,
             })?;
             let condition = match presence {
@@ -1021,54 +1092,8 @@ impl DeterminedValues {
     /// Restrict substitution *after* unfolding. An independently recovered
     /// operand is evidence for a predicate, a stored result of it is not.
     pub(crate) fn retain_fields(&mut self, fields: &std::collections::BTreeSet<CellId>) {
-        self.0.retain(|value| {
-            matches!(&value.term, Term::Leaf(field) if fields.contains(field))
-        });
-    }
-
-    /// A stored predicate and every recipe derived from its slot cannot
-    /// independently establish that same predicate. Keep proper operands,
-    /// including stored subexpressions, available to the ordinary rewrite.
-    pub(crate) fn exclude_filter_results(
-        &mut self,
-        conditions: &[CellId],
-        fetch: &mut Fetch,
-    ) -> Result<bool> {
-        let mut excluded = std::collections::HashSet::new();
-        for condition in conditions {
-            crate::interrupt::check()?;
-            let predicate = term(condition, fetch)?;
-            if predicate.direct_slot().is_some() {
-                continue;
-            }
-            let bucket = predicate.bucket();
-            for value in &self.0 {
-                if value.term.bucket() == bucket && value.term == predicate {
-                    excluded.insert(value.root);
-                }
-            }
-        }
-        if excluded.is_empty() {
-            return Ok(false);
-        }
-        self.0.retain(|value| !excluded.contains(&value.root));
-        Ok(true)
-    }
-
-    /// The raw operands of a population filter may be tuple roles.
-    /// Matching the complete term during rewrite still distinguishes roles.
-    pub(crate) fn retain_filter_fields(
-        &mut self,
-        fields: &std::collections::BTreeSet<CellId>,
-    ) -> bool {
-        let before = self.0.len();
-        self.0.retain(|value| {
-            value
-                .term
-                .direct_slot()
-                .is_some_and(|(field, _)| fields.contains(&field))
-        });
-        self.0.len() != before
+        self.0
+            .retain(|value| matches!(&value.term, Term::Leaf(field) if fields.contains(field)));
     }
 }
 
@@ -1327,19 +1352,17 @@ impl Deriver<'_, '_> {
                 cell,
                 kind: OtherKind::Arithmetic { .. },
                 ..
-            } => {
-                match inverse_step(self.fetch.cell(cell)?.as_ref(), self.fetch)? {
-                    InverseStep::Arithmetic(input, undo) => {
-                        let premise = format!("правило 5: {}", self.render(&item.term)?);
-                        vec![(
-                            term(&input, self.fetch)?,
-                            Recipe::Arithmetic { value, undo },
-                            Some(premise),
-                        )]
-                    }
-                    _ => vec![],
+            } => match inverse_step(self.fetch.cell(cell)?.as_ref(), self.fetch)? {
+                InverseStep::Arithmetic(input, undo) => {
+                    let premise = format!("правило 5: {}", self.render(&item.term)?);
+                    vec![(
+                        term(&input, self.fetch)?,
+                        Recipe::Arithmetic { value, undo },
+                        Some(premise),
+                    )]
                 }
-            }
+                _ => vec![],
+            },
             Term::Annotated { value: forward, .. } => {
                 let Some(inverse) = explicit(&item.term, self.fetch)? else {
                     return Ok(vec![]);
@@ -1417,10 +1440,15 @@ impl Deriver<'_, '_> {
         // Rule 7: a narrowed Null can supply a missing column. A property
         // declared as Null has no such proof, and a stored Null still has
         // its own equation and physical dependencies.
-        if recovery_literal(dtype).is_some_and(|literal| {
-            !literal.is_null() || (declared != dtype && direct.is_none())
-        }) {
-            return Ok(Ok(vec![(Recipe::Constant { dtype: dtype.clone() }, vec![])]));
+        if recovery_literal(dtype)
+            .is_some_and(|literal| !literal.is_null() || (declared != dtype && direct.is_none()))
+        {
+            return Ok(Ok(vec![(
+                Recipe::Constant {
+                    dtype: dtype.clone(),
+                },
+                vec![],
+            )]));
         }
         if direct.is_none() {
             if let Some(derivation) = self.tuple(subject, target, declared, dtype, values, depth)? {
@@ -1442,7 +1470,9 @@ impl Deriver<'_, '_> {
         if let Some(keys) = references {
             return Ok(keys);
         }
-        Ok(self.missing(subject, target, values)?.map(|solution| vec![solution]))
+        Ok(self
+            .missing(subject, target, values)?
+            .map(|solution| vec![solution]))
     }
 
     /// No rule: the column and the operation where invertibility stops.
@@ -1477,7 +1507,10 @@ impl Deriver<'_, '_> {
             Term::Presence { .. } | Term::Member { .. } => "is".into(),
             Term::Project { .. } => "проекции".into(),
             Term::Tuple(_) => "кортежа".into(),
-            Term::Annotated { .. } | Term::Restricted { .. } | Term::Leaf(_) | Term::Literal(..) => "этой операции".into(),
+            Term::Annotated { .. }
+            | Term::Restricted { .. }
+            | Term::Leaf(_)
+            | Term::Literal(..) => "этой операции".into(),
         };
         Ok(Err(format!(
             "{subject}: колонка {physical} хранит {stored}; у {operation} нет обратной, задайте :with_inverse"
@@ -1497,43 +1530,6 @@ impl Deriver<'_, '_> {
         // A cell denotes one expression on this read only. Another read,
         // set of allowed equations or reference policy needs a fresh map.
         self.rewrite_at(condition, &values.0, build, &mut HashMap::new(), 0)
-    }
-
-    /// Necessary tests of a stored population. Prefer each complete filter,
-    /// including any direct representation. Only an unrepresented AND lets
-    /// us require its operands separately. A failed rewrite can already
-    /// have built most of its inputs, so reuse the same memo for all of them.
-    pub(crate) fn filter_tests(
-        &mut self,
-        conditions: &[CellId],
-        build: &mut dyn Build,
-        values: &DeterminedValues,
-    ) -> Result<std::collections::BTreeSet<CellId>> {
-        let mut memo = HashMap::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut tests = std::collections::BTreeSet::new();
-        let mut pending = conditions.to_vec();
-        while let Some(cell) = pending.pop() {
-            if !seen.insert(cell) {
-                continue;
-            }
-            if let Some(test) = self.rewrite_at(&cell, &values.0, build, &mut memo, 0)? {
-                tests.insert(test);
-                continue;
-            }
-            // Follow only the same unguarded body as rewrite_node.
-            if let Term::Other { cell: body, .. } = term(&cell, self.fetch)? {
-                if body != cell {
-                    pending.push(body);
-                    continue;
-                }
-            }
-            let node = self.fetch.cell(&cell)?;
-            if push_conjuncts(&node.formula, &mut pending) == Some(false) {
-                tests.insert(build.literal(&Datum::Boolean(false))?);
-            }
-        }
-        Ok(tests)
     }
 
     fn rewrite_at(
@@ -1628,16 +1624,15 @@ impl Deriver<'_, '_> {
         build: &mut dyn Build,
     ) -> Result<Option<CellId>> {
         let mut rejected = None;
-        let mut implement = |recipe: &Recipe, fetch: &mut Fetch| {
-            match implementation(recipe, build, fetch) {
+        let mut implement =
+            |recipe: &Recipe, fetch: &mut Fetch| match implementation(recipe, build, fetch) {
                 Ok(cell) => Ok(Some(cell)),
                 Err(error) if !build.rejects_probe(&error) => Err(error),
                 Err(error) => {
                     rejected.get_or_insert(error);
                     Ok(None)
                 }
-            }
-        };
+            };
         let direct = match direct {
             Some(found) => implement(&found.recipe, self.fetch)?,
             None => None,
@@ -1650,11 +1645,23 @@ impl Deriver<'_, '_> {
                 continue;
             };
             let target = term(&cut.receiver, self.fetch)?;
-            let Some(Ok(keys)) = self.references("reference", &target, proof.receiver.upper(), values, 0)?
-            else { continue };
+            let Some(Ok(keys)) =
+                self.references("reference", &target, proof.receiver.upper(), values, 0)?
+            else {
+                continue;
+            };
             for (recipe, _) in keys {
-                let Recipe::Reference { value, key, restrict } = recipe else { continue };
-                let Some(domain) = Domain::metric_cell(&key, self.fetch)? else { continue };
+                let Recipe::Reference {
+                    value,
+                    key,
+                    restrict,
+                } = recipe
+                else {
+                    continue;
+                };
+                let Some(domain) = Domain::metric_cell(&key, self.fetch)? else {
+                    continue;
+                };
                 let Some(lookup) = proof.lookup_domain(&domain, restrict.as_ref())? else {
                     uncovered = Some(key);
                     continue;
@@ -1699,7 +1706,10 @@ impl Deriver<'_, '_> {
         use crate::sets::Node;
         let null = null();
         let present = dtype.without_null(&null)?;
-        let Some(fields) = present.product_layout(&null)?.filter(|fields| !fields.is_empty()) else {
+        let Some(fields) = present
+            .product_layout(&null)?
+            .filter(|fields| !fields.is_empty())
+        else {
             return Ok(None);
         };
         let mut fields = fields.to_vec();
@@ -1756,7 +1766,12 @@ impl Deriver<'_, '_> {
             };
             let wide = original.as_ref().map_or(&field.dtype, |role| &role.dtype);
             let mut options = match self.derive_at(
-                &role_subject, component, wide, &field.dtype, values, depth + 1,
+                &role_subject,
+                component,
+                wide,
+                &field.dtype,
+                values,
+                depth + 1,
             )? {
                 Ok(options) => options,
                 Err(error) => return Ok(Some(Err(error))),
@@ -1784,7 +1799,11 @@ impl Deriver<'_, '_> {
                     variants.push(variant);
                     alternatives.push(recipe);
                 }
-                premises.push(format!("компонент {}: {}", field.name, variants.join(" или ")));
+                premises.push(format!(
+                    "компонент {}: {}",
+                    field.name,
+                    variants.join(" или ")
+                ));
                 Recipe::Choice { alternatives }
             };
             roles.push((field.name.clone(), recipe));
@@ -1909,7 +1928,9 @@ impl Deriver<'_, '_> {
                     }
                     let crate::semantic_plan::values::StaticType::Metric(key_type) =
                         self.fetch.read(selected)?.1.r#type
-                    else { continue };
+                    else {
+                        continue;
+                    };
                     let stored_type = if dtype.disjoint(&null())?
                         || !matches!(
                             self.fetch.cell(selected)?.formula.operation,
@@ -2012,7 +2033,9 @@ impl Deriver<'_, '_> {
         for (value, key) in candidates {
             match self.decode_reference(subject, target, values, &bases, &overlap, value, key)? {
                 Ok(solution) => solutions.push(solution),
-                Err(reason) => { rejected.get_or_insert(reason); }
+                Err(reason) => {
+                    rejected.get_or_insert(reason);
+                }
             }
         }
         Ok(Some(if solutions.is_empty() {
@@ -2169,7 +2192,9 @@ impl Deriver<'_, '_> {
                 let name = function.rsplit('.').next().unwrap_or(&function).to_owned();
                 format!("{}.{name}", self.render_within(receiver, budget)?)
             }
-            Term::Project { parent, role } => format!("{}.{role}", self.render_within(parent, budget)?),
+            Term::Project { parent, role } => {
+                format!("{}.{role}", self.render_within(parent, budget)?)
+            }
             Term::Tuple(roles) => {
                 let mut parts = Vec::new();
                 for (name, role) in roles {
@@ -2187,7 +2212,11 @@ impl Deriver<'_, '_> {
                 if *absent { "is" } else { "is_not" }
             ),
             Term::Member { value, set } => {
-                format!("{}:is({})", self.render_within(value, budget)?, (self.names)(set)?)
+                format!(
+                    "{}:is({})",
+                    self.render_within(value, budget)?,
+                    (self.names)(set)?
+                )
             }
             Term::Annotated { value, .. } | Term::Restricted { body: value, .. } => {
                 self.render_within(value, budget)?
@@ -2208,7 +2237,10 @@ impl Deriver<'_, '_> {
                     ));
                 }
                 if !matches!(**default, Term::Literal(Datum::Null, _)) {
-                    parts.push(format!("default = {}", self.render_within(default, budget)?));
+                    parts.push(format!(
+                        "default = {}",
+                        self.render_within(default, budget)?
+                    ));
                 }
                 format!("case{{{}}}", parts.join(", "))
             }

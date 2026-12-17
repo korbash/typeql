@@ -43,22 +43,14 @@ fn child(file: &Path) {
 }
 
 fn sale_with_live_buyer() -> (super::Case, super::Run) {
-    // Checking a live buyer also checks incoming references on USER_HISTORY.
-    // Both initial snapshots are ready and DEAL_HISTORY sorts first.
     let source = model().replace(r#""buyer", identity.User"#, r#""buyer", shop.User"#);
     assert_ne!(source, model());
     let c = raw(&source);
-    let users = c.run("USER_HISTORY", &[]);
-    assert!(users
-        .plan
-        .check_reads
-        .iter()
-        .any(|(address, _)| address.table == "DEAL_HISTORY"));
+    c.run("USER_HISTORY", &[]);
     publish(
         &c,
         "DEALS",
         1,
-        "snapshot",
         false,
         &[Live(17, 10, 1, 7, Some(100), "paid")],
     );
@@ -67,22 +59,12 @@ fn sale_with_live_buyer() -> (super::Case, super::Run) {
 }
 
 #[test]
-fn deleting_a_current_buyer_rechecks_incoming_references_before_commit() {
-    let (c, _) = sale_with_live_buyer();
-    let before = super::rows(&c.dwh, "PRAGMA data_version");
-    publish(&c, "USERS", 2, "delta", false, &[Deleted(7, 2)]);
-    let error = c.reject("USER_HISTORY", None);
-    assert!(error.to_ascii_uppercase().contains("BUYER"), "{error}");
-    assert_eq!(super::rows(&c.dwh, "PRAGMA data_version"), before);
-}
-
-#[test]
-fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current() {
+fn scheduler_preserves_derived_deadlines_and_leaves_history_to_the_publisher() {
     // A child process isolates adapter environment and loses all daemon memory.
     if let Some(path) = std::env::var_os("TYPEQL_TEST_SCHEDULER_CONFIG") {
         return child(Path::new(&path));
     }
-    let (mut c, original) = sale_with_live_buyer();
+    let (mut c, _original) = sale_with_live_buyer();
     for target in ["DEALS", "BUYER_TOTALS"] {
         c.run(target, &[]);
     }
@@ -123,6 +105,13 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
     let journal = Journal::open(&config).unwrap();
     journal.pin_main(&build).unwrap();
     let db = journal.path().unwrap();
+    // Seed this private generation with the verified cut before opening it.
+    journal
+        .transaction(|tx| {
+            typeql_lsp::server::register_generation(tx, &c.dwh, &pinned_generation(tx)?)
+        })
+        .unwrap();
+    fs::copy(c.dwh.path().unwrap(), &db).unwrap();
     c.dwh = Connection::open(db).unwrap();
     let run = |target: Option<&str>, failure: Option<&str>| {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
@@ -131,7 +120,6 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
             .env("TYPEQL_TEST_SCHEDULER_CONFIG", dir.join("server.json"))
             .env_remove("TYPEQL_TEST_REFRESH_TARGET")
             .env("TYPEQL_REFRESH_RAW", dir.join("raw.db"))
-            .env("TYPEQL_REFRESH_MAX_BATCHES", "1")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_REFRESH_BATCHES")
@@ -150,11 +138,7 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
         serde_json::from_slice(&fs::read(dir.join("server.result")).unwrap()).unwrap()
     };
     let bootstrap = run(None, None);
-    let sources = bootstrap.as_array().unwrap();
-    assert_eq!(sources.len(), 2);
-    assert_eq!(sources[0]["target"], "dwh.USER_HISTORY");
-    assert_eq!(sources[1]["target"], "dwh.DEAL_HISTORY");
-    assert!(sources.iter().all(|t| t["queued_batches"] == 0));
+    assert_eq!(bootstrap, serde_json::json!([]));
     assert!(journal.active().unwrap().is_none());
     journal.switch(None, &build, |_| Ok(())).unwrap();
     let first = run(None, None);
@@ -172,7 +156,7 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
         totals["deadline"].as_u64().unwrap(),
         totals["completed_at"].as_u64().unwrap() + 3600
     );
-    assert!(status(&first, "dwh.DEALS")["completed_at"].is_null());
+    assert!(status(&first, "dwh.DEALS")["completed_at"].is_number());
     run(Some("dwh.DEALS"), None);
     Cut::read(&c.raw, 1).unwrap().check_current(&c);
 
@@ -195,18 +179,17 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
     assert!(!report["slice_id"].as_str().unwrap().is_empty());
 
     // No HTTP notification. Publish a delete and two delayed revisions.
-    publish(&c, "DEALS", 2, "delta", false, &[Deleted(17, 20)]);
+    publish(&c, "DEALS", 2, false, &[Deleted(17, 20)]);
     for (batch, revision) in [(3, 15), (4, 18)] {
         publish(
             &c,
             "DEALS",
             batch,
-            "delta",
             false,
             &[Live(17, revision, 2, 7, Some(0), "paid")],
         );
     }
-    run(None, Some("after_commit_offline"));
+    run(None, None);
     let count = || {
         c.dwh
             .query_row("SELECT count(*) FROM DEAL_HISTORY", [], |row| {
@@ -214,14 +197,18 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
             })
             .unwrap()
     };
-    assert_eq!(count(), 2);
+    assert_eq!(count(), 1);
     let resumed = run(None, None);
-    assert_eq!(status(&resumed, "dwh.DEAL_HISTORY")["queued_batches"], 0);
+    assert!(resumed
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|task| !task["target"].as_str().unwrap().ends_with("_HISTORY")));
     assert_eq!(
         status(&resumed, "dwh.BUYER_TOTALS")["deadline"],
         totals["deadline"]
     );
-    assert_eq!(count(), 4);
+    assert_eq!(count(), 1);
     let plan = |target: &str| {
         c.dwh
             .query_row(
@@ -233,9 +220,7 @@ fn lost_wakeup_offline_commit_and_prefixes_recover_without_rolling_back_current(
     };
     let history = plan("DEAL_HISTORY");
     run(Some("dwh.DEALS"), None);
-    let full = Cut::read(&c.raw, 4).unwrap();
-    full.check_current(&c);
-    full.check_history(&c, super::generation(&original, 1));
+    Cut::read(&c.raw, 1).unwrap().check_current(&c);
     assert_eq!(history, plan("DEAL_HISTORY"));
     // A disconnected refresh cannot change the prior deadline.
     run(Some("dwh.BUYER_TOTALS"), Some("before_commit"));

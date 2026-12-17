@@ -3,7 +3,7 @@ use super::*;
 // The documented patch has one insertion, one removal and two updates
 // among the three surviving keys. The candidate sets overlap.
 fn buyers() -> (RefreshPlan, RefreshReceipt) {
-    let (mut plan, mut receipt) = followup(&[(BatchKind::Delta, 0, 0)]);
+    let (mut plan, mut receipt) = followup(&[(0, 0)]);
     plan.action = Action::Incremental;
     plan.mode = Mode::Incremental;
     plan.definition.input = None;

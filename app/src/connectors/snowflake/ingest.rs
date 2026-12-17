@@ -3,9 +3,6 @@
 use super::*;
 use std::collections::BTreeMap;
 
-mod draft;
-pub(super) use draft::check_draft;
-
 pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position) -> Result<()> {
     let d = &plan.definition;
     let contract = d.history.as_ref().ok_or("expected a history definition")?;
@@ -18,22 +15,12 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         return Err("expected one history source".into());
     };
     let target = table(&d.address);
-    let rows = format!("(SELECT COUNT(*) FROM {target})");
+
     let before = discovery
         .previous
         .as_ref()
         .map_or(0, |prev| prev.counters.rows_after);
-    p.require(format!("{rows} = {before}"));
-    // A generation boundary preserves earlier pairs and their first delivery.
-    // The operator has prepared any new physical columns on the closed target.
-    if plan.action == Action::Reset
-        && !discovery
-            .previous
-            .as_ref()
-            .is_some_and(|prev| d.preserves_history(&prev.definition))
-    {
-        return Err("cannot carry forward incompatible history".into());
-    }
+    let rows = before.to_string();
     if !plan.migration.copies.is_empty() {
         let copies = plan
             .migration
@@ -56,6 +43,10 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {target}",
         quote(&Stage::Old.name())
     ));
+    p.ddl(format!(
+        "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {target}",
+        quote(&Stage::Before(&d.address).name())
+    ));
     let registry = discovery
         .history
         .as_ref()
@@ -66,6 +57,10 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     {
         return Err("refresh: verification cannot change Snowflake history".into());
     }
+    p.ddl(format!(
+        "CREATE TEMPORARY TABLE {} LIKE {target}",
+        quote(&Stage::Changed(&d.address).name())
+    ));
     for batch in &registry.batches {
         prepare(p, d, contract, &registry.formats, batch, generation)?;
         record(p, d, batch, generation);
@@ -75,7 +70,7 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         match job.role {
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
-                append(p, d, Some(publication), id, &job.sql, &columns)?;
+                append(p, d, publication, id, &job.sql, &columns)?;
             }
             _ => return Err("unexpected job in a history plan".into()),
         }
@@ -85,14 +80,21 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         p.counts("0".into(), "0".into(), "0".into(), "0".into(), rows);
         return Ok(());
     }
-    let inserted = format!(
-        "(SELECT COUNT(*) FROM {} WHERE GENERATION = {} AND VERSION = {})",
-        journal(d),
-        lit(&publication.generation),
-        publication.version
+    let inserted = input
+        .batches
+        .iter()
+        .try_fold(0u64, |sum, b| sum.checked_add(b.rows))
+        .ok_or("batch row overflow")?;
+    let after = before
+        .checked_add(inserted)
+        .ok_or("history size overflow")?;
+    p.counts(
+        inserted.to_string(),
+        "0".into(),
+        "0".into(),
+        inserted.to_string(),
+        after.to_string(),
     );
-    p.require(format!("{rows} = {before} + {inserted}"));
-    p.counts(inserted.clone(), "0".into(), "0".into(), inserted, rows);
     Ok(())
 }
 
@@ -150,10 +152,6 @@ fn prepare(
 fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &str) {
     let id = batch.batch_id;
     let manifest = batches(d);
-    let kind = match batch.kind {
-        BatchKind::Snapshot => "snapshot",
-        BatchKind::Delta => "delta",
-    };
     // A numeric count of nanoseconds avoids both float conversion and
     // dependence on the session's timestamp input format.
     let at = u128::from(batch.published_at) * 1_000_000_000 + u128::from(batch.published_at_nanos);
@@ -162,8 +160,8 @@ fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &st
         "(SELECT COUNT(*) = 0 FROM {manifest} WHERE GENERATION = {generation} AND BATCH_ID = {id})"
     ));
     p.dml(format!(
-        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, KIND) \
-        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, '{kind}'",
+        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING) \
+        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}",
         batch.breaking
     ));
 }
@@ -231,7 +229,7 @@ fn projection(
 fn append(
     p: &mut Program,
     d: &Definition,
-    publication: Option<&Position>,
+    publication: &Position,
     id: u64,
     sql: &str,
     columns: &str,
@@ -265,23 +263,22 @@ fn append(
     ));
     p.job("SQLROWCOUNT");
     p.require(format!(
+        "(SELECT COUNT(*) FROM {patch}) = (SELECT COUNT(*) FROM {})",
+        quote(&Stage::Delivery(id).name())
+    ));
+    p.require(format!(
         "(SELECT COUNT(*) = 0 FROM {patch} WHERE NOT COALESCE(VALID, FALSE))"
     ));
     let source = format!("(SELECT {} FROM {patch})", fields.join(", "));
-    if let Some(publication) = publication {
-        p.dml(derived::insert_log(d, publication, &source));
-        p.dml(format!(
-            "INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, :tq_written_at FROM {source}",
-            table(&d.address)
-        ));
-    } else {
-        // Loader checks read only this draft's newly discovered pairs.
-        // The patch table has no persistent counterpart until refresh.
-        p.ddl(format!(
-            "CREATE TEMPORARY VIEW {} AS SELECT {columns} FROM {source}",
-            quote(&Stage::Changed(&d.address).name())
-        ));
-    }
+    p.dml(derived::insert_log(d, publication, &source));
+    p.dml(format!(
+        "INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, :tq_written_at FROM {source}",
+        table(&d.address)
+    ));
+    let changed = quote(&Stage::Changed(&d.address).name());
+
+    p.dml(format!("DELETE FROM {changed}"));
+    p.dml(format!("INSERT INTO {changed} ({columns},UPDATED_AT) SELECT {columns},:tq_written_at FROM {source}"));
     Ok(())
 }
 
@@ -297,7 +294,7 @@ mod tests {
             append(
                 &mut p,
                 &plan.definition,
-                Some(&receipt.publication),
+                &receipt.publication,
                 id,
                 "SELECT 1",
                 "ID",
@@ -381,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn deleted_keeps_key_revision_and_first_delivery() {
+    fn deleted_keeps_key_revision_and_delivering_batch() {
         let (slots, h, mut schema) = fixture();
         schema.version = 0;
         schema.columns.retain(|name, _| name == "id");

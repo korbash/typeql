@@ -11,8 +11,6 @@ pub(super) fn run(
     let d = &plan.definition;
     if let Some(contract) = &d.history {
         states::prepare(db, d, contract, bound)?;
-    } else {
-        history::prepare(db, plan, bound, settings)?;
     }
     execute_jobs(db, plan, bound, settings)
 }
@@ -27,7 +25,7 @@ pub(super) fn execute_jobs(
     let old = bound
         .previous
         .as_ref()
-        .filter(|_| plan.action != Action::Reset && d.fact.is_none() && d.history.is_none())
+        .filter(|_| plan.action != Action::Reset && d.history.is_none())
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
     for job in &plan.jobs {
@@ -47,7 +45,7 @@ pub(super) fn execute_jobs(
                 if let Some(id) = batch.filter(|_| d.history.is_some()) {
                     states::check_patch(db, d, id)?;
                 }
-                stage(db, d, old, batch.is_some())?;
+                stage(db, d, old, *batch)?;
                 rows
             }
         };
@@ -57,25 +55,6 @@ pub(super) fn execute_jobs(
             rows,
             duration_us: Some(start.elapsed().as_micros().try_into()?),
         });
-    }
-    if d.input.is_some() && d.history.is_none() {
-        // After composing A -> B -> A the key disappears, even when A is
-        // absent or has NULL-valued slots. Every intermediate check already ran.
-        let changed = d
-            .slots
-            .iter()
-            .map(|slot| {
-                let (old, new, mask, _) = names(&slot.name);
-                let differs = storage::different(slot, &old, &new);
-                format!("{mask}=(was_present<>is_present OR {differs})")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        db.execute(&format!("UPDATE temp._tq_delta SET {changed}"), [])?;
-        db.execute(
-            &format!("DELETE FROM temp._tq_delta WHERE NOT ({})", logical(d)),
-            [],
-        )?;
     }
     Ok(results)
 }
@@ -149,7 +128,7 @@ pub(super) fn check_row(
                 .or_else(|| column.strip_prefix("key_"))
         }
         columns.sort_by_key(|(_, column)| match *column {
-            "violation" | "batch" | "seq" | "_batch_id" | "_seq" => 0,
+            "violation" | "batch" | "_batch_id" => 0,
             c if physical(c).is_some_and(|s| {
                 reason
                     .strip_suffix(s)
@@ -189,10 +168,16 @@ pub(super) fn check_row(
                     _ => None,
                 }
             };
-            let version =
-                field(&h.version).and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
+            let version = field(if reason == "repeated history pair" {
+                "version"
+            } else {
+                &h.version
+            })
+            .and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
             let violation = publish::Violation {
-                error: if reason.is_empty() {
+                error: if reason == "repeated history pair" {
+                    diagnostic.clone()
+                } else if reason.is_empty() {
                     "integrity check failed".into()
                 } else {
                     reason.chars().take(256).collect()
@@ -232,18 +217,15 @@ fn logical(d: &Definition) -> String {
     terms.join(" OR ")
 }
 
-fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Result<()> {
+fn stage(db: &Connection, d: &Definition, old: &Definition, batch: Option<u64>) -> Result<()> {
     let mut columns = vec!["was_present".to_owned(), "is_present".to_owned()];
     let mut select = vec!["s.was_present".to_owned(), "s.is_present".to_owned()];
-    let mut update = vec!["is_present=excluded.is_present".to_owned()];
     let mut mismatch = vec![
         "s.was_present IS NOT (o._tq_present IS NOT NULL)".to_owned(),
         "s.is_present IS NOT 1 AND s.is_present IS NOT 0".into(),
         "s.is_present=0 AND s.was_present=0".into(),
     ];
     let mut written = vec![];
-    // A snapshot certifies the current frontier. It may add previously
-    // unknown states but cannot replace or remove accepted revisions.
     if d.history.is_some() {
         mismatch.push("s.was_present OR NOT s.is_present".into());
     }
@@ -256,7 +238,6 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
             format!("s.{after}"),
             format!("s.{mask}"),
         ]);
-        update.push(format!("{after}=excluded.{after}"));
         written.push(format!("s.{write}"));
         if old.slots.iter().any(|s| s.name == *name) {
             let left = format!("s.{before}");
@@ -311,53 +292,30 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         return Err("refresh: patch does not match previous state or presence mask".into());
     }
 
-    let conflict = if ingest && d.history.is_none() {
-        let key = keys(
-            d,
-            |k| {
-                let (before, after, _, _) = names(k);
-                format!("CASE WHEN was_present THEN {before} ELSE {after} END")
-            },
-            ", ",
-        );
-        let group = if d.key.is_empty() {
-            String::new()
-        } else {
-            format!(" GROUP BY {key}")
-        };
-        let duplicate: bool = db.query_row(
-            &format!("SELECT EXISTS(SELECT count(*) FROM temp._tq_stage{group} HAVING count(*)>1)"),
-            [],
-            |r| r.get(0),
-        )?;
-        if duplicate {
-            return Err("refresh: duplicated normalized key".into());
-        }
-        // Keep the FIRST before and the LAST after. Masks are recomputed
-        // after the last batch, independently of physical write timestamps.
-        format!(" ON CONFLICT DO UPDATE SET {}", update.join(", "))
-    } else {
-        String::new()
-    };
     db.execute(
         &format!(
-            "INSERT INTO temp._tq_delta ({}) SELECT {} FROM temp._tq_stage s WHERE true{conflict}",
+            "INSERT INTO temp._tq_delta ({}) SELECT {} FROM temp._tq_stage s",
             columns.join(", "),
             select.join(", ")
         ),
         [],
     )?;
-    db.execute("DROP TABLE temp._tq_stage", [])?;
-    if ingest {
-        let join = key_match(d, "t", "p");
-        let fields = slots(d, |s| format!("t.{}", quote(s)));
-        let after = slots(d, |s| format!("p.{}", names(s).1));
-        db.execute_batch(&format!(
-            "DROP VIEW temp.{baseline};
-             CREATE TEMP VIEW {baseline} AS
-                 SELECT {fields} FROM {} t WHERE NOT EXISTS (SELECT 1 FROM temp._tq_delta p WHERE {join})
-                 UNION ALL SELECT {after} FROM temp._tq_delta p WHERE p.is_present;",table(&d.address)))?;
+
+    if let Some(id) = batch {
+        let fields = slots(d, quote);
+        let values = slots(d, |name| quote(&format!("new_{name}")));
+        let timestamp: u64 = now()?.as_micros().try_into()?;
+        db.execute(
+            &format!(
+                "INSERT INTO {} ({fields},updated_at) SELECT {values},? FROM temp._tq_stage",
+                table(&d.address)
+            ),
+            [timestamp],
+        )?;
+        let changed = quote(&Stage::Changed(&d.address).name());
+        db.execute_batch(&format!("DROP VIEW IF EXISTS temp.{changed}; CREATE TEMP VIEW {changed} AS SELECT {fields} FROM temp.{};",quote(&Stage::Delivery(id).name())))?;
     }
+    db.execute("DROP TABLE temp._tq_stage", [])?;
     Ok(())
 }
 
@@ -400,11 +358,10 @@ pub(super) fn publish(
         ),
         [version],
     )?;
-    if c.deleted + c.written > 0 {
+    if d.history.is_none() && c.deleted + c.written > 0 {
         db.execute(
             &format!(
-                "DELETE FROM {current} AS t
-            WHERE EXISTS (SELECT 1 FROM temp._tq_delta p WHERE p.was_present AND {join})"
+                "DELETE FROM {current} WHERE rowid IN (SELECT t.rowid FROM temp._tq_delta p CROSS JOIN {current} t WHERE p.was_present AND {join})"
             ),
             [],
         )?;
@@ -412,6 +369,10 @@ pub(super) fn publish(
         db.execute(&format!(
             "INSERT INTO {current} ({fields},updated_at) SELECT {after},? FROM temp._tq_delta WHERE is_present"),[timestamp])?;
     }
-    c.rows_after = db.query_row(&format!("SELECT count(*) FROM {current}"), [], |r| r.get(0))?;
+    c.rows_after = c
+        .rows_before
+        .checked_add(c.inserted)
+        .and_then(|n| n.checked_sub(c.deleted))
+        .ok_or("refresh: row count overflow")?;
     Ok(())
 }

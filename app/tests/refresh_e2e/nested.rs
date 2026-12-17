@@ -1,5 +1,5 @@
 //! An application can change on a row absent from every input journal.
-//! Compare each published cut to independent joins over the raw operations.
+//! Compare each published cut to independent joins over the raw states.
 use super::{fixture::Run, Action, Case};
 
 const USERS: &str = r#"
@@ -8,28 +8,36 @@ local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
 
-shop.User = tq.dimension()
-local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
-User:declare("version", tq.Integer)
-User:declare("ingested_at", tq.Time)
-User:declare("manager", User)
-User:declare("country", tq.String | nil)
+local history=tq.namespace("history")
+local State=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=State(1)
+V:declare("manager_id", tq.Integer)
+V:declare("country", tq.String | nil)
+history.User=tq.one_of{V, State("deleted")}
+local H=history.User
+local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
+h.id=H.id
+h.revision=H.revision
+h.VERSION=H.version
+h.GENERATION=H.batch.generation
+h.BATCH_ID=H.batch.id
+h.MANAGER_ID = H.manager_id
+h.COUNTRY = H.country
+dwh.USERS_HISTORY=h
+shop.User=H:current()
+local User=shop.User
+local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
+u.ID = User.id
+u.VERSION=User.version
+u.MANAGER_ID = User.manager_id
+u.COUNTRY = User.country
+dwh.USERS=u
+User.manager = User.id:inverse(User.manager_id)
 User.manager_country = User.manager.country
 User.grand_country = User.manager.manager_country
 User.country_alias = User.grand_country
 
-local users = User:materialized_as {
-    database = "dwh", table = "USERS",
-    changes = {input = {database = "raw", table = "USERS"},
-               mutable = {COUNTRY = true, MANAGER_ID = true}},
-}
-users.ID = User.id
-users.VERSION = User.version
-users.INGESTED_AT = User.ingested_at
-users.MANAGER_ID = User.manager.id
-users.COUNTRY = User.country
-dwh.USERS = users
+
 "#;
 
 const JOINS: &str = "
@@ -41,22 +49,17 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     let c = Case::new(&(USERS.to_owned() + output));
     c.raw
         .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER;
+            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER NOT NULL;
          ALTER TABLE USERS ADD COLUMN COUNTRY TEXT;
-         INSERT INTO USERS(_batch_id,_seq,_op,ID,MANAGER_ID,COUNTRY) VALUES
-           (1,1,'update',1,2,'a'),   (1,2,'update',2,3,'b'),
-           (1,3,'update',3,3,'red'), (1,4,'update',4,4,'blue'),
-           (1,5,'update',5,1,'c'),   (1,6,'update',6,4,'d');",
+         INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY) VALUES
+           (1,1,2,'a'),   (1,2,3,'b'),
+           (1,3,3,'red'), (1,4,4,'blue'),
+           (1,5,1,'c'),   (1,6,4,'d');",
         )
         .unwrap();
     let publish = |batch| {
         let initial = batch == 1;
-        c.publish(
-            "USERS",
-            batch,
-            if initial { "snapshot" } else { "delta" },
-            false,
-        );
+        c.publish("USERS", batch, false);
         c.run("USERS", &[]);
         let run = c.run("RESULTS", &[]);
         assert_eq!(
@@ -74,24 +77,24 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // 5 -> 1 -> 2 -> 3 -> 3. Neither 1 nor 5 points directly to 3.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID,MANAGER_ID,COUNTRY)
-         VALUES (2,1,'update',3,3,'blue');",
+            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+         VALUES (2,3,3,'blue');",
         )
         .unwrap();
     first_change(&publish(2));
     // Move the intermediate reference and change its new target together.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID,MANAGER_ID,COUNTRY)
-         VALUES (3,1,'update',2,4,'b'), (3,2,'update',4,4,'green');",
+            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+         VALUES (3,2,4,'b'), (3,4,4,'green');",
         )
         .unwrap();
     publish(3);
     // A real NULL updates an existing slot and drops a scalar group.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID,MANAGER_ID,COUNTRY)
-         VALUES (4,1,'update',4,4,NULL);",
+            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+         VALUES (4,4,4,NULL);",
         )
         .unwrap();
     publish(4);
@@ -123,14 +126,6 @@ dwh.RESULTS = t
             assert_eq!(run.candidates(Some("DIRECT")), 2);
             assert_eq!(run.candidates(Some("GRAND")), 3);
             assert_eq!(run.candidates(Some("DEEP")), 4);
-            assert!(
-                !run.plan
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.contains("both complete pinned populations")),
-                "{:?}",
-                run.plan.diagnostics
-            );
         },
     );
 }

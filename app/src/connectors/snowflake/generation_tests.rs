@@ -52,6 +52,9 @@ fn session(closed: bool, saved: bool, blocks: Rc<RefCell<Vec<String>>>) -> Db {
             if sql.starts_with("SELECT COUNT(*) FROM ") {
                 return Ok(vec![row(&["0"])]);
             }
+            if sql.starts_with("SELECT (SELECT DIGEST FROM") {
+                return Ok(vec![row(&[&"a".repeat(64)])]);
+            }
             if sql.starts_with("SELECT IFF(") {
                 return Ok(vec![row(&["1"])]);
             }

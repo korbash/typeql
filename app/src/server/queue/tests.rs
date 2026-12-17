@@ -154,6 +154,31 @@ async fn lost_insert_ack_preserves_an_immediate_refusal_of_that_attempt() {
     assert_eq!(queue.poll(&all(), &refused[0].id, 0).await, refusal);
 }
 
+#[tokio::test]
+async fn stale_queue_records_cannot_be_replayed() {
+    let (_fixture, queue, fake) = setup();
+    let id = id(&post(&queue, &fake, "raw.A", 1, 0).await);
+    let mut row = queue.0.store.lookup(&id).unwrap().pop().unwrap();
+    let mut op: Value = serde_json::from_str(&row.3).unwrap();
+    op["version"] = json!(2);
+    row.3 = op.to_string();
+    assert!(queue
+        .0
+        .decode(row.clone())
+        .err()
+        .unwrap()
+        .contains("unsupported history publication version"));
+    op.as_object_mut().unwrap().remove("version");
+    op["request"]["kind"] = json!("delta");
+    row.3 = op.to_string();
+    assert!(queue
+        .0
+        .decode(row)
+        .err()
+        .unwrap()
+        .contains("invalid history v4"));
+}
+
 fn receipt(source: &str, batch: u64, rows: u64) -> Value {
     json!({"status": "published", "source": source, "batch_id": batch, "rows": rows})
 }
@@ -165,8 +190,7 @@ fn all() -> Vec<String> {
 fn body(source: &str, batch: u64, rows: u64) -> Vec<u8> {
     let parts = [json!({"version": 0, "schema_version": 1, "expected_rows": rows})];
     let request = json!({
-        "source": source, "generation": "initial", "batch_id": batch, "kind": "delta",
-        "parts": parts
+        "source": source, "generation": "initial", "batch_id": batch, "parts": parts
     });
     request.to_string().into_bytes()
 }
@@ -618,7 +642,7 @@ async fn a_wrong_repeat_does_not_hide_the_original_synchronous_receipt() {
 struct Cloud {
     publisher: Fake,
     attempts: Mutex<Vec<(String, String, bool)>>,
-    pending_reference: AtomicBool,
+    writer_conflict: AtomicBool,
 }
 impl BatchPublisher for Cloud {
     fn publish(&self, sources: &[String], body: &[u8]) -> (u16, Value) {
@@ -643,7 +667,7 @@ impl BatchPublisher for Cloud {
         token: &str,
         recovering: bool,
     ) -> Result<(u16, Value), crate::server::batches::DeferredDraft> {
-        if self.pending_reference.load(SeqCst) {
+        if self.writer_conflict.load(SeqCst) {
             lock(&self.attempts).push((id.into(), token.into(), recovering));
             return Err(crate::server::batches::DeferredDraft(()));
         }
@@ -772,7 +796,7 @@ async fn rolled_back_reference_waits_for_peer_progress_without_revoking_the_writ
     let fixture = Fixture::new();
     let queue = cloud(&fixture);
     let publisher = Arc::new(Cloud::default());
-    publisher.pending_reference.store(true, SeqCst);
+    publisher.writer_conflict.store(true, SeqCst);
     let op = id(&queue
         .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
         .await);
@@ -793,7 +817,7 @@ async fn rolled_back_reference_waits_for_peer_progress_without_revoking_the_writ
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(lock(&publisher.attempts).len(), 1);
-    publisher.pending_reference.store(false, SeqCst);
+    publisher.writer_conflict.store(false, SeqCst);
     assert_eq!(
         queue.poll(&all(), &op, 20).await,
         (200, receipt("raw.A", 1, 5))
@@ -863,14 +887,14 @@ async fn stale_or_unconfirmed_deferral_cannot_skip_a_recovery_barrier() {
             replace,
         });
         let publisher = Arc::new(Cloud::default());
-        publisher.pending_reference.store(true, SeqCst);
+        publisher.writer_conflict.store(true, SeqCst);
         let op = id(&queue
             .submit(publisher.clone(), &all(), &body("raw.A", 1, 5))
             .await);
         let (q, p) = (queue.clone(), publisher.clone());
         let worker = tokio::spawn(async move { q.run(p).await });
         until(|| interrupted.load(SeqCst)).await;
-        publisher.pending_reference.store(false, SeqCst);
+        publisher.writer_conflict.store(false, SeqCst);
         assert_eq!(
             queue.poll(&all(), &op, 20).await,
             (200, receipt("raw.A", 1, 5))

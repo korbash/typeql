@@ -13,19 +13,19 @@ local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.User = tq.dimension()
-local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
-User:declare("version", tq.Integer)
-User:declare("ingested_at", tq.Time)
-local users = User:materialized_as {
-    database = "dwh", table = "USERS",
-    changes = {input = {database = "raw", table = "USERS"}, allow_delete = true},
-}
-users.ID = User.id
-users.VERSION = User.version
-users.INGESTED_AT = User.ingested_at
-dwh.USERS = users
+local history=tq.namespace("history")
+local State=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=State(1)
+history.User=tq.one_of{V, State("deleted")}
+local H=history.User
+local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
+h.id=H.id
+h.revision=H.revision
+h.VERSION=H.version
+h.GENERATION=H.batch.generation
+h.BATCH_ID=H.batch.id
+dwh.USERS_HISTORY=h
+
 "#;
 
 fn head(case: &Case) -> Value {
@@ -35,7 +35,7 @@ fn head(case: &Case) -> Value {
         .dwh
         .query_row(
             "SELECT r.plan, r.receipt FROM _tq_heads h JOIN _tq_runs r USING(plan_id)
-         WHERE h.address='USERS'",
+         WHERE h.address='USERS_HISTORY'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -58,8 +58,8 @@ fn interval(before: &Value, entries: &[&Value]) -> Value {
     json!({
         "scope": after["scope"],
         "from": before["plan_id"], "to": after["plan_id"],
-        "inputs": {"dwh.USERS":{
-            "previous":{"database":"prior", "table":"USERS"},
+        "inputs": {"dwh.USERS_HISTORY":{
+            "previous":{"database":"prior", "table":"USERS_HISTORY"},
             "single_writer":true, "independent":true,
             "comparison":{"previous":"sqlite-integer-utc-v1", "current":"sqlite-integer-utc-v1", "exact":true},
             "publications":{
@@ -100,26 +100,19 @@ fn check_count(report: &Value, rows: u64) {
     );
     let observations = acceptance["observations"].as_array().unwrap();
     assert!(
-        observations.iter().any(|o| o["key"]["table"] == "USERS"
-            && o["origin"] == "exact_metadata"
-            && o["value"] == rows
-            && o["rejection"].is_null()),
+        observations
+            .iter()
+            .any(|o| o["key"]["table"] == "USERS_HISTORY"
+                && o["origin"] == "exact_metadata"
+                && o["value"] == rows
+                && o["rejection"].is_null()),
         "{report}"
     );
 }
 
 #[test]
 fn the_batch_wire_accepts_version_and_conditional_row_checks() {
-    let model = MODEL
-        .replace(
-            "local users =",
-            r#"User:declare("level", tq.Integer, {when = User.version:gte(2)})
-local users ="#,
-        )
-        .replace(
-            "dwh.USERS = users",
-            "users.LEVEL = User.level\ndwh.USERS = users",
-        );
+    let model=MODEL.replace("history.User=", "V:declare(\"score\",tq.Integer)\nV:declare(\"level\",tq.Integer,{when=V.score:gte(2)})\nhistory.User=").replace("dwh.USERS_HISTORY=", "h.SCORE=H.score\nh.LEVEL=H.level\ndwh.USERS_HISTORY=");
     let case = Case::new(&model);
     let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
     let slice = json!({"receipt": {"plan_id": "facts"}});
@@ -140,8 +133,8 @@ fn history_replays_sqlite_verify_and_ingest_once_for_report_and_cost() {
     let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
     fs::write(
         dir.join("id.lua"),
-        r#"local shop = tq.use("shop")
-return shop.User"#,
+        r#"local history = tq.use("history")
+return history.User"#,
     )
     .unwrap();
     let adapter = Path::new(env!("CARGO_BIN_EXE_typeql-lsp"))
@@ -169,7 +162,10 @@ return shop.User"#,
         )
     };
 
-    case.users(1..=4);
+    case.raw
+        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(1,1),(1,2),(1,3),(1,4)")
+        .unwrap();
+    case.publish("USERS", 1, false);
     let initial = head(&case);
     let full = success(cli(
         dir,
@@ -179,7 +175,7 @@ return shop.User"#,
     assert_eq!(full["jobs"], json!({}), "{full}");
     let prior = dir.join("prior.db");
     snapshot(&case, &prior);
-    assert_eq!(case.run("USERS", &[]).plan.action, Action::Verify);
+    assert_eq!(case.run("USERS_HISTORY", &[]).plan.action, Action::Verify);
     let verified = head(&case);
     assert_eq!(
         verified["receipt"]["publication"],
@@ -201,19 +197,17 @@ return shop.User"#,
     // this actual predecessor must still break the receipt chain.
     let verified_copy = dir.join("verified.db");
     snapshot(&case, &verified_copy);
-    assert_eq!(case.run("USERS", &[]).plan.action, Action::Verify);
+    assert_eq!(case.run("USERS_HISTORY", &[]).plan.action, Action::Verify);
     let repeated = head(&case);
+    case.delete("USERS", 2, 3);
+    case.delete("USERS", 2, 4);
     case.raw
-        .execute_batch(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID) VALUES
-         (2,1,'delete',3), (2,2,'delete',4), (2,3,'update',5);",
-        )
+        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(2,5)")
         .unwrap();
-    case.publish("USERS", 2, "delta", false);
-    let applied = case.run("USERS", &[]);
+    case.draft("USERS", 2, false);
+    let applied = case.run("USERS_HISTORY", &[]);
     assert_eq!(applied.plan.action, Action::Ingest);
-    assert_eq!(applied.receipt.counters.deleted, 2);
-    case.compare("USERS", "ID", 1, "SELECT ID FROM live_users");
+    assert_eq!(applied.receipt.counters.inserted, 3);
     let current = head(&case);
     write(
         "request.json",
@@ -251,12 +245,12 @@ return shop.User"#,
     fs::remove_file(&prior).unwrap();
     fs::rename(verified_copy, prior).unwrap();
     let result = success(run(&current));
-    check_count(&result, 3);
+    check_count(&result, 7);
     let transitions = result["transitions"].as_array().unwrap();
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0]["batch_id"], 2);
     assert_eq!(transitions[0]["operations"], 3);
-    assert_eq!(transitions[0]["checked"], "all_steps");
+    assert_eq!(transitions[0]["checked"], "states");
     let full = success(cli(
         dir,
         &current,
@@ -279,12 +273,14 @@ return shop.User"#,
             .as_array()
             .unwrap()
             .iter()
-            .any(|op| op["kind"] == "read" && op["table"] == "dwh.USERS" && op["left"] == 3),
+            .any(|op| op["kind"] == "read"
+                && op["table"] == "dwh.USERS_HISTORY"
+                && op["left"] == 7),
         "{sql}"
     );
 
     let mut broken = read("history.json");
-    broken["steps"][1]["interval"]["inputs"]["dwh.USERS"]["publications"]["entries"]
+    broken["steps"][1]["interval"]["inputs"]["dwh.USERS_HISTORY"]["publications"]["entries"]
         .as_array_mut()
         .unwrap()
         .remove(0);

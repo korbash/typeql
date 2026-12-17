@@ -138,7 +138,6 @@ mod tests {
             completed_at: None,
             deadline: None,
             overdue_seconds: None,
-            queued_batches: None,
             error: Some("cannot discover".into()),
         };
         record(

@@ -1,5 +1,3 @@
-//! A snapshot can certify the maxima at a boundary. It cannot replace the
-//! archive or supply an earlier revision, branch, or first delivery.
 use super::{Action, Decision, Definition};
 use typeql_protocol::refresh::{HistoryContract, Interval};
 
@@ -21,7 +19,7 @@ pub(super) fn compare(
         {
             "no verified bijection preserving history family, typed key roles and revision order"
         } else {
-            "retained branches, their equations and first batch references must survive migration"
+            "retained branches, their equations and batch references must survive migration"
         };
         migration.incompatible.push(reason.into());
     }
@@ -35,7 +33,7 @@ pub(super) fn compare(
         .filter(|s| migration.added.contains(&s.name))
     {
         let name = &slot.name;
-        match new.copy_source(old, slot) {
+        match new.history_copy_source(old, slot) {
             Ok(Some(source)) => {
                 migration.copies.insert(name.clone(), source.name.clone());
                 plan.diagnostics.push(format!(
@@ -66,8 +64,8 @@ pub(super) fn ingest(
     input: &Interval,
     reset: bool,
     moved: bool,
-    initial_snapshot: bool,
 ) {
+    let initial = input.from.is_none() && input.batches.first().is_some_and(|b| b.batch_id == 1);
     if !plan.migration.incompatible.is_empty() {
         plan.select(
             Action::MigrationRequired,
@@ -79,23 +77,20 @@ pub(super) fn ingest(
             "missing history evidence, restore the verified archive or replay all deliveries",
         );
     } else if moved {
-        if reset && initial_snapshot {
+        if reset && initial {
             plan.select(
                 Action::Reset,
-                "validate the new snapshot against all prior maxima, retaining every revision, Deleted key, first batch and accepted format",
+                "carry the verified archive into the new generation before applying its first delta",
             );
         } else {
             plan.select(
                 Action::MigrationRequired,
-                "changing history input requires --reset and a complete initial snapshot at a verified boundary",
+                "changing history input requires --reset and an initial delta at a verified boundary",
             );
         }
     } else if old.is_none() {
-        if !initial_snapshot {
-            plan.select(
-                Action::Unavailable,
-                "waiting for a complete initial history snapshot",
-            );
+        if !initial {
+            plan.select(Action::Unavailable, "waiting for an initial history delta");
         }
     } else if input
         .from

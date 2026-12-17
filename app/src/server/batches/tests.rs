@@ -47,7 +47,6 @@ fn http_publication() {
             .env("TYPEQL_REFRESH_RAW", path.join("raw.sqlite"))
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
-            .env("TYPEQL_REFRESH_MAX_BATCHES", "1")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
@@ -108,8 +107,7 @@ fn http_publication() {
     let journal = server::start(&config).unwrap();
     let db = Connection::open(root.join("raw.sqlite")).unwrap();
     db.execute_batch(r#"
-        CREATE TABLE BATCHES(source,batch_id,version,schema_version,kind,breaking,
-                             published_at,parts,rows,content_hash,PRIMARY KEY(source,batch_id,version));
+        CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
         CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns);
         CREATE TABLE GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
         CREATE TABLE LIVE(NAME TEXT NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
@@ -194,14 +192,14 @@ fn http_publication() {
     let deleted = json!({"version":0,"schema_version":10,"expected_rows":0});
     let live = json!({"version":1,"schema_version":11,"expected_rows":1});
     let mut request = json!({"source":"raw.USERS","generation":"initial","batch_id":1,
-        "kind":"snapshot","parts":[deleted,live]});
+        "parts":[deleted,live]});
     let mut wrong = request.clone();
     wrong["source"] = json!("raw.DEALS");
     send(&wrong, 403);
     wrong["sql"] = json!("invalid");
     send(&wrong, 400);
     wrong = request.clone();
-    wrong["parts"] = json!([live]);
+    wrong["parts"] = json!([deleted]);
     send(&wrong, 422);
     // Drop the reply immediately after commit. Concurrent retries return
     // exactly the same timestamp and hashes without a second publication.
@@ -221,13 +219,13 @@ fn http_publication() {
         a
     });
     assert_eq!(saved["rows"], 1);
-    assert_eq!(saved["parts"][0]["rows"], 0);
-    assert_eq!(
-        saved["parts"][0]["content_hash"],
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    );
+    assert!(saved.get("parts").is_none());
+    assert_eq!(saved["content_hash"].as_str().unwrap().len(), 64);
     let first = request.clone();
-    request["kind"] = json!("delta");
+    assert!(saved.get("kind").is_none());
+    let mut obsolete = first.clone();
+    obsolete["kind"] = json!("delta");
+    send(&obsolete, 400);
     request["batch_id"] = json!(2);
     request["parts"] = json!([live]);
     send(&request, 409);
@@ -299,6 +297,16 @@ fn http_publication() {
     assert_eq!(poll(&second, 0, 200), published);
     assert_eq!(conflict["violations"][0]["id"], 10);
     assert_eq!(conflict["violations"][0]["revision"], 9);
+    let error = conflict["violations"][0]["error"].as_str().unwrap();
+    for witness in [
+        "raw.USERS",
+        "old_batch=2",
+        "old_version=1",
+        "new_batch=3",
+        "new_version=1",
+    ] {
+        assert!(error.contains(witness), "{error}");
+    }
     db.execute_batch(
         "UPDATE LIVE SET NAME='old',revision=2 WHERE _batch_id=3;
       INSERT INTO GONE VALUES(3,10,10);",
@@ -315,11 +323,9 @@ fn http_publication() {
         db.query_row("SELECT COUNT(*) FROM BATCHES", [], |row| row
             .get::<_, usize>(0))
             .unwrap(),
-        5
+        3
     );
-    // The target is still empty. A live row conflicts with the earlier
-    // unprocessed tombstone, and identical replay in a later delta does
-    // not change the first batch of the original observation.
+    // Equal and conflicting repeats against accepted history both fail.
     db.execute_batch("INSERT INTO LIVE VALUES('resurrection',4,10,10)")
         .unwrap();
     request["breaking"] = json!(false);
@@ -328,31 +334,28 @@ fn http_publication() {
     send(&request, 422);
     db.execute_batch("UPDATE LIVE SET NAME='Bob',revision=9 WHERE _batch_id=4")
         .unwrap();
+    let repeat = send(&request, 422);
+    assert_eq!(repeat["violations"][0]["revision"], 9);
+    db.execute_batch("UPDATE LIVE SET revision=11 WHERE _batch_id=4")
+        .unwrap();
     send(&request, 200);
     assert_eq!(
-        db.query_row(
-            "SELECT batch_id FROM _tq_pairs WHERE id=10 AND revision=9",
-            [],
-            |row| row.get::<_, u64>(0)
-        )
-        .unwrap(),
+        Connection::open(journal.path().unwrap())
+            .unwrap()
+            .query_row(
+                "SELECT batch_id FROM USER_HISTORY WHERE id=10 AND revision=9",
+                [],
+                |row| row.get::<_, u64>(0)
+            )
+            .unwrap(),
         2
     );
 
-    request["kind"] = json!("snapshot");
     request["batch_id"] = json!(5);
-    request["parts"] = json!([deleted, live]);
-    db.execute_batch("INSERT INTO LIVE VALUES('Bob',5,9,10)")
+    request["parts"] = json!([{"version":0,"schema_version":10,"expected_rows":2}]);
+    db.execute_batch("INSERT INTO GONE VALUES(5,10,12),(5,10,12)")
         .unwrap();
-    send(&request, 422); // behind the latest Deleted
-    db.execute_batch("DELETE FROM LIVE WHERE _batch_id=5")
-        .unwrap();
-    request["parts"][1]["expected_rows"] = json!(0);
-    send(&request, 422); // missing a known key
-    db.execute_batch("INSERT INTO GONE VALUES(5,10,10),(5,10,10)")
-        .unwrap();
-    request["parts"][0]["expected_rows"] = json!(2);
-    send(&request, 422); // snapshot keys must be unique
+    send(&request, 422);
     db.execute_batch("DELETE FROM GONE WHERE rowid=(SELECT max(rowid) FROM GONE)")
         .unwrap();
     request["parts"][0]["expected_rows"] = json!(1);

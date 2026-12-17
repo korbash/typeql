@@ -60,7 +60,6 @@ fn generation(run: &Run, batch: i64) -> &str {
 }
 
 struct Batch {
-    kind: &'static str,
     breaking: bool,
     events: Vec<Event>,
 }
@@ -85,11 +84,10 @@ fn deliveries(c: &Case) -> Vec<Batch> {
         let amount = (next(4) != 0).then(|| next(20) - 10);
         start.push(Live(id, 1, 1 + next(2), 7, amount, "paid"));
     }
-    let mut correction = start.clone();
+    let mut correction = start[..3].to_vec();
     correction[0] = Live(17, 25, 1, 9, Some(0), "paid");
     correction[1] = Deleted(18, 30);
     correction[2] = Live(19, 12, 2, 13, Some(0), "pending");
-    correction.push(Deleted(85, 1));
     let mut empty: Vec<_> = (17..=85).map(|id| Deleted(id, 100)).collect();
     let mut late = vec![
         Live(17, 18, 2, 7, Some(95), "paid"),
@@ -103,41 +101,31 @@ fn deliveries(c: &Case) -> Vec<Batch> {
             items.swap(i, next(i as u64 + 1) as usize);
         }
     }
-    let snapshot = |events, breaking| Batch {
-        kind: "snapshot",
-        breaking,
-        events,
-    };
     let delta = |events| Batch {
-        kind: "delta",
         breaking: false,
         events,
     };
     vec![
-        snapshot(start, false),
+        delta(start),
         delta(vec![Live(17, 12, 1, 7, None, "paid")]),
         delta(vec![Live(17, 13, 1, 7, Some(100), "paid")]),
-        delta(vec![Deleted(17, 20), Deleted(17, 20)]),
-        delta(late),
         delta(vec![Deleted(17, 20)]),
+        delta(late),
         delta(vec![]),
-        snapshot(correction, true),
-        snapshot(empty, false),
+        delta(vec![]),
+        Batch {
+            events: correction,
+            breaking: true,
+        },
+        delta(empty),
     ]
 }
 
 #[test]
-fn raw_oracle_chooses_maximum_before_filter_and_keeps_first_batch() {
+fn raw_oracle_chooses_maximum_before_filter_and_keeps_delivering_batch() {
     let c = raw(&model());
     for (i, batch) in deliveries(&c).into_iter().enumerate() {
-        publish(
-            &c,
-            "DEALS",
-            i as i64 + 1,
-            batch.kind,
-            batch.breaking,
-            &batch.events,
-        );
+        publish(&c, "DEALS", i as i64 + 1, batch.breaking, &batch.events);
     }
     let cut = Cut::read(&c.raw, 7).unwrap();
     assert_eq!(cut.known[0], [Integer(17), Integer(6)]);
@@ -163,7 +151,6 @@ fn raw_oracle_chooses_maximum_before_filter_and_keeps_first_batch() {
         &c,
         "DEALS",
         10,
-        "delta",
         true,
         &[Live(17, 12, 1, 7, Some(0), "paid")],
     );
@@ -178,7 +165,7 @@ fn all_three_sets_and_paid_buyers_match_each_cut_and_accumulated_batches() {
         let mut previous = Cut::default();
         for (i, batch) in deliveries(&c).into_iter().enumerate() {
             let id = i as i64 + 1;
-            publish(&c, "DEALS", id, batch.kind, batch.breaking, &batch.events);
+            publish(&c, "DEALS", id, batch.breaking, &batch.events);
             if accumulated && !matches!(id, 1 | 3 | 7 | 9) {
                 continue;
             }
@@ -209,18 +196,69 @@ fn all_three_sets_and_paid_buyers_match_each_cut_and_accumulated_batches() {
 }
 
 #[test]
+fn the_next_delivery_can_reference_a_just_accepted_key() {
+    let c = setup();
+    publish(&c, "DEALS", 1, false, &[Live(17, 1, 1, 7, None, "paid")]);
+    c.run("DEAL_HISTORY", &[]);
+    c.raw
+        .execute("INSERT INTO USERS_V1 VALUES(2, 14, 1, 'Buyer 14')", [])
+        .unwrap();
+    producer::manifest(&c.raw, "USERS", 2, false, &[1]);
+    let preview = c.preview("USER_HISTORY");
+    assert_eq!(
+        preview.request.discovery.unwrap().intervals[0].to.version,
+        2
+    );
+    assert!(rows(&c.dwh, "SELECT id FROM USER_HISTORY WHERE id=14").is_empty());
+    assert!(rows(
+        &c.raw,
+        "SELECT batch_id FROM BATCHES WHERE source='raw.USERS' AND batch_id=2"
+    )
+    .is_empty());
+    c.run("USER_HISTORY", &[]);
+    publish(&c, "DEALS", 2, false, &[Live(17, 2, 1, 14, None, "paid")]);
+    assert_eq!(c.run("DEAL_HISTORY", &[]).position("DEALS"), 2);
+}
+
+#[test]
+fn first_delta_can_be_a_single_empty_part_or_only_tombstones() {
+    for events in [
+        vec![],
+        vec![Deleted(17, 15)],
+        vec![
+            Live(17, 10, 1, 7, None, "paid"),
+            Live(17, 11, 1, 7, None, "paid"),
+        ],
+    ] {
+        let c = setup();
+        publish(&c, "DEALS", 1, false, &events);
+        let saved = c.run("DEAL_HISTORY", &[]);
+        let n = events.len() as u64;
+        assert_eq!(saved.receipt.counters.inserted, n);
+        assert_eq!(saved.receipt.counters.rows_after, n);
+        Cut::read(&c.raw, 1)
+            .unwrap()
+            .check_history(&c, generation(&saved, 1));
+        assert_eq!(
+            c.run("DEAL_HISTORY", &[]).receipt.publication,
+            saved.receipt.publication
+        );
+    }
+}
+
+#[test]
 fn delivery_order_and_lost_acknowledgement_preserve_history() {
     let older = Live(17, 10, 1, 7, Some(42), "paid");
     let newer = Deleted(17, 20);
     for order in [[older, newer], [newer, older]] {
         let c = setup();
-        publish(&c, "DEALS", 1, "snapshot", false, &[]);
+        publish(&c, "DEALS", 1, false, &[]);
         c.run("DEAL_HISTORY", &[]);
         c.run("DEALS", &[]);
         c.run("BUYER_TOTALS", &[]);
         for (i, event) in order.into_iter().enumerate() {
             let batch = i as i64 + 2;
-            publish(&c, "DEALS", batch, "delta", false, &[event]);
+            publish(&c, "DEALS", batch, false, &[event]);
             let version = || rows(&c.dwh, "PRAGMA data_version");
             let before = version();
             recovery::interrupted(&c, "DEAL_HISTORY", &[], "before_commit");
@@ -245,44 +283,45 @@ fn delivery_order_and_lost_acknowledgement_preserve_history() {
 }
 
 #[test]
-fn conflicts_and_incomplete_snapshots_leave_the_previous_cut_intact() {
+fn repeated_pairs_leave_the_previous_cut_intact() {
     let initial = Live(17, 10, 1, 7, Some(100), "paid");
     let different = Live(17, 12, 1, 7, None, "paid");
     let same_again = Live(17, 13, 1, 7, Some(100), "paid");
-    for (kind, bad) in [
-        ("delta", vec![Live(17, 12, 1, 7, Some(0), "paid")]),
-        ("delta", vec![Live(17, 12, 2, 7, None, "paid")]),
-        ("delta", vec![Deleted(17, 12)]),
-        (
-            "delta",
-            vec![Deleted(17, 15), Live(17, 15, 2, 7, None, "paid")],
-        ),
-        ("snapshot", vec![same_again, same_again, Deleted(18, 5)]),
-        ("snapshot", vec![initial, Deleted(18, 5)]),
-        ("snapshot", vec![same_again]),
+    for bad in [
+        vec![Live(17, 12, 1, 7, Some(0), "paid")],
+        vec![Live(17, 12, 2, 7, None, "paid")],
+        vec![Deleted(17, 12)],
+        vec![Deleted(17, 15), Live(17, 15, 2, 7, None, "paid")],
+        vec![same_again, same_again, Deleted(18, 5)],
+        vec![initial],
+        vec![same_again],
+        vec![Deleted(17, 16), Deleted(17, 16)],
+        vec![
+            Live(17, 16, 1, 7, None, "paid"),
+            Live(17, 16, 2, 7, None, "paid"),
+        ],
     ] {
         let c = setup();
-        publish(
-            &c,
-            "DEALS",
-            1,
-            "snapshot",
-            false,
-            &[initial, Deleted(18, 5)],
-        );
-        publish(&c, "DEALS", 2, "delta", false, &[different, same_again]);
+        publish(&c, "DEALS", 1, false, &[initial, Deleted(18, 5)]);
+        publish(&c, "DEALS", 2, false, &[different, same_again]);
         let run = c.run("DEAL_HISTORY", &[]);
         let expected = Cut::read(&c.raw, 2).unwrap();
         expected.check_history(&c, generation(&run, 2));
-        publish(&c, "DEALS", 3, kind, true, &bad);
+        publish(&c, "DEALS", 3, true, &bad);
         assert!(Cut::read(&c.raw, 3).is_err());
         let version = rows(&c.dwh, "PRAGMA data_version");
         let diagnostic = c.reject("DEAL_HISTORY", None);
-        if kind == "delta" {
-            assert!(
-                diagnostic.contains("17") && diagnostic.contains("DEALS"),
-                "{diagnostic}"
-            );
+        for witness in [
+            "repeated history pair",
+            "raw.DEALS",
+            "new_id=17",
+            "new_revision=",
+            "old_batch=",
+            "old_version=",
+            "new_batch=3",
+            "new_version=",
+        ] {
+            assert!(diagnostic.contains(witness), "{diagnostic}");
         }
         assert_eq!(version, rows(&c.dwh, "PRAGMA data_version"));
         expected.check_history(&c, generation(&run, 2));
@@ -296,7 +335,6 @@ fn successive_definition_changes_preserve_all_source_observations() {
         &c,
         "DEALS",
         1,
-        "snapshot",
         false,
         &[
             Live(17, 1, 1, 7, Some(12), "paid"),
@@ -307,7 +345,6 @@ fn successive_definition_changes_preserve_all_source_observations() {
         &c,
         "DEALS",
         2,
-        "delta",
         false,
         &[Live(17, 2, 2, 7, Some(8), "paid"), Deleted(19, 1)],
     );
@@ -355,40 +392,15 @@ dwh.KNOWN_USERS = keys
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
     assert_eq!(read(), [vec![Integer(7), Integer(7)]]);
-    publish(&c, "USERS", 2, "delta", false, &[Deleted(7, 2)]);
+    publish(&c, "USERS", 2, false, &[Deleted(7, 2)]);
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
     assert_eq!(read(), [vec![Integer(7), Null]]);
     c.raw
         .execute("INSERT INTO USERS_V1 VALUES(3,7,3,'Back')", [])
         .unwrap();
-    producer::manifest(&c.raw, "USERS", 3, "delta", false, &[1]);
+    producer::manifest(&c.raw, "USERS", 3, false, &[1]);
     c.run("USER_HISTORY", &[]);
     c.run("KNOWN_USERS", &[]);
     assert_eq!(read(), [vec![Integer(7), Integer(7)]]);
-}
-
-#[test]
-fn unknown_reference_in_a_superseded_revision_still_blocks_the_batch() {
-    let c = setup();
-    publish(&c, "DEALS", 1, "snapshot", false, &[Deleted(17, 20)]);
-    let run = c.run("DEAL_HISTORY", &[]);
-    publish(
-        &c,
-        "DEALS",
-        2,
-        "delta",
-        true,
-        &[
-            Live(17, 10, 1, 99, Some(0), "paid"),
-            Live(18, 1, 2, 7, None, "paid"),
-        ],
-    );
-    let version = rows(&c.dwh, "PRAGMA data_version");
-    let error = c.reject("DEAL_HISTORY", None);
-    assert!(error.to_ascii_uppercase().contains("BUYER"), "{error}");
-    assert_eq!(version, rows(&c.dwh, "PRAGMA data_version"));
-    Cut::read(&c.raw, 1)
-        .unwrap()
-        .check_history(&c, generation(&run, 1));
 }

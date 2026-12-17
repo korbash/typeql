@@ -8,29 +8,36 @@ local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.User = tq.dimension()
-local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
-User:declare("version", tq.Integer)
-User:declare("ingested_at", tq.Time)
-User:declare("mentor", User)
-User:declare("sponsor", User)
-User:declare("score", tq.Integer | nil)
+local history=tq.namespace("history")
+local State=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=State(1)
+V:declare("mentor_id", tq.Integer)
+V:declare("sponsor_id", tq.Integer)
+V:declare("score", tq.Integer | nil)
+history.User=tq.one_of{V, State("deleted")}
+local H=history.User
+local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
+h.id=H.id
+h.revision=H.revision
+h.VERSION=H.version
+h.GENERATION=H.batch.generation
+h.BATCH_ID=H.batch.id
+h.MENTOR_ID = H.mentor_id
+h.SPONSOR_ID = H.sponsor_id
+h.SCORE = H.score
+dwh.USERS_HISTORY=h
+shop.User=H:current()
+local User=shop.User
+local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
+u.ID = User.id
+u.VERSION=User.version
+u.MENTOR_ID = User.mentor_id
+u.SPONSOR_ID = User.sponsor_id
+u.SCORE = User.score
+dwh.USERS=u
+User.mentor = User.id:inverse(User.mentor_id)
+User.sponsor = User.id:inverse(User.sponsor_id)
 
-local users = User:materialized_as {
-    database = "dwh", table = "USERS",
-    changes = {
-        input = {database = "raw", table = "USERS"},
-        mutable = {MENTOR_ID = true, SPONSOR_ID = true, SCORE = true},
-    },
-}
-users.ID = User.id
-users.VERSION = User.version
-users.INGESTED_AT = User.ingested_at
-users.MENTOR_ID = User.mentor.id
-users.SPONSOR_ID = User.sponsor.id
-users.SCORE = User.score
-dwh.USERS = users
 
 User.mentor_score = User.mentor.score
 User.choice = User.mentor.mentor_score:coalesce(User.sponsor.mentor_score)
@@ -45,13 +52,13 @@ dwh.SCORES = scores
 "#;
 
 const ORACLE: &str = "
-    WITH choices AS (
+    WITH current AS MATERIALIZED (SELECT * FROM live_users), choices AS MATERIALIZED (
         SELECT u.ID, u.SPONSOR_ID, m.SCORE, COALESCE(mm.SCORE, sm.SCORE) AS choice
-        FROM live_users u
-        JOIN live_users m ON m.ID = u.MENTOR_ID
-        JOIN live_users s ON s.ID = u.SPONSOR_ID
-        JOIN live_users mm ON mm.ID = m.MENTOR_ID
-        JOIN live_users sm ON sm.ID = s.MENTOR_ID
+        FROM current u
+        JOIN current m ON m.ID = u.MENTOR_ID
+        JOIN current s ON s.ID = u.SPONSOR_ID
+        JOIN current mm ON mm.ID = m.MENTOR_ID
+        JOIN current sm ON sm.ID = s.MENTOR_ID
     )
     SELECT u.ID, u.SCORE, u.choice, s.choice
     FROM choices u JOIN choices s ON s.ID = u.SPONSOR_ID";
@@ -61,8 +68,8 @@ fn replay(seed: u64, delayed: bool) {
     let c = Case::new(MODEL);
     c.raw
         .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MENTOR_ID INTEGER;
-             ALTER TABLE USERS ADD COLUMN SPONSOR_ID INTEGER;
+            "ALTER TABLE USERS ADD COLUMN MENTOR_ID INTEGER NOT NULL;
+             ALTER TABLE USERS ADD COLUMN SPONSOR_ID INTEGER NOT NULL;
              ALTER TABLE USERS ADD COLUMN SCORE INTEGER;",
         )
         .unwrap();
@@ -75,31 +82,26 @@ fn replay(seed: u64, delayed: bool) {
         let context = format!("seed={seed} step={step} delayed={delayed}");
         c.trace(&context);
         eprintln!("{context}");
-        let snapshot = matches!(step, 1 | 4);
+        let all_users = matches!(step, 1 | 4);
+        // Each live row gets the next revision of this ID in the fixture.
         let tx = c.raw.unchecked_transaction().unwrap();
-        let mut seq = 0;
         for id in 1..=USERS {
-            if !snapshot && draw(5) != 0 {
+            if !all_users && draw(5) != 0 {
                 continue;
             }
-            seq += 1;
+
             let mentor = 1 + draw(USERS);
             let sponsor = 1 + draw(USERS);
             let score = [None, Some(-2), Some(0), Some(3)][draw(4) as usize];
             tx.execute(
-                "INSERT INTO USERS(_batch_id,_seq,_op,ID,MENTOR_ID,SPONSOR_ID,SCORE)
-                 VALUES(?,?,'update',?,?,?,?)",
-                params![step, seq, id, mentor, sponsor, score],
+                "INSERT INTO USERS(_batch_id,ID,MENTOR_ID,SPONSOR_ID,SCORE)
+                 VALUES(?,?,?,?,?)",
+                params![step, id, mentor, sponsor, score],
             )
             .unwrap();
         }
         tx.commit().unwrap();
-        c.publish(
-            "USERS",
-            step,
-            if snapshot { "snapshot" } else { "delta" },
-            false,
-        );
+        c.publish("USERS", step, false);
         c.run("USERS", &[]);
         c.compare(
             "USERS",

@@ -2,6 +2,8 @@ use super::*;
 use std::collections::BTreeMap;
 
 mod delivery;
+mod facts;
+mod schemas;
 
 fn schema(version: u64, name: &str) -> HistorySchema {
     let mut schema = HistorySchema {
@@ -45,10 +47,9 @@ fn part(version: u64, schema_version: u64, rows: u64) -> HistoryPart {
     }
 }
 
-fn batch(batch_id: u64, kind: BatchKind, parts: Vec<HistoryPart>) -> HistoryBatch {
+fn batch(batch_id: u64, parts: Vec<HistoryPart>) -> HistoryBatch {
     HistoryBatch {
         batch_id,
-        kind,
         parts,
         breaking: batch_id == 1,
         published_at: 42,
@@ -75,7 +76,9 @@ fn refresh(plan: &mut RefreshPlan) {
         .unwrap()
         .summaries(&raw.to.address)
         .unwrap();
-    raw.to.version = raw.batches.last().unwrap().batch_id;
+    if let Some(batch) = raw.batches.last() {
+        raw.to.version = batch.batch_id;
+    }
     raw.breaking = raw.batches.iter().any(|b| b.breaking);
     plan.schema_changes = plan
         .definition
@@ -84,7 +87,7 @@ fn refresh(plan: &mut RefreshPlan) {
     plan.seal();
 }
 
-fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
+pub(super) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
         identity: "family".into(),
@@ -134,7 +137,6 @@ fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
         ]),
         batches: vec![batch(
             1,
-            BatchKind::Snapshot,
             vec![part(0, 40, 0), part(1, 10, rows), part(2, 20, 0)],
         )],
         ..Default::default()
@@ -178,14 +180,6 @@ fn state_wire_is_explicit_and_sealed_independently_of_legacy_deliveries() {
         |p| p.request.discovery.as_mut().unwrap().version = VERSION,
         |p| p.definition.history = None,
         |p| p.request.discovery.as_mut().unwrap().history = None,
-        |p| {
-            p.request.discovery.as_mut().unwrap().schemas = Some(SchemaRegistry {
-                direct: true,
-                previous: None,
-                formats: Default::default(),
-                confirmations: Default::default(),
-            })
-        },
         |p| p.definition.history.as_mut().unwrap().key.clear(),
         |p| {
             p.definition
@@ -215,47 +209,17 @@ fn state_wire_is_explicit_and_sealed_independently_of_legacy_deliveries() {
 }
 
 #[test]
-fn legacy_v2_history_is_recoverable_by_exact_id_but_cannot_be_executed() {
+fn previous_history_protocol_is_rejected() {
     let (mut plan, mut receipt) = history(1);
-    let def = &mut plan.definition;
-    let h = def.history.as_mut().unwrap();
-    h.key = vec!["ID".into()];
-    h.revision = "REV".into();
-    def.key = vec!["ID".into(), "REV".into()];
-    def.slots[0].name = "ID".into();
-    def.slots[1].name = "REV".into();
-    let discovery = plan.request.discovery.as_mut().unwrap();
-    let input = &mut discovery.intervals[0];
-    let formats = discovery.history.as_mut().unwrap();
-    for schema in formats.formats.values_mut() {
-        for (role, legacy) in [("id", "ID"), ("revision", "REV")] {
-            let col = schema.layout.remove(role).unwrap();
-            schema.layout.insert(legacy.into(), col);
-        }
-        schema.columns.remove("id");
-        schema.columns.insert("ID".into(), "ID".into());
-    }
-    input.batches = formats.summaries(&input.to.address).unwrap();
-    plan.seal();
-    receipt.definition = plan.definition.clone();
-    receipt.plan_id = plan.plan_id.clone();
-    receipt.history = plan.history_evidence().unwrap();
-    let lookup = RecoveryRequest {
-        version: HISTORY_VERSION,
-        plan_id: plan.plan_id.clone(),
-        target: plan.request.target.clone(),
-        scope: receipt.scope.clone(),
-        dialect: plan.request.dialect.clone(),
-    };
-    lookup.accept(&plan, &receipt).unwrap();
-    assert!(plan.validate().is_err());
+    receipt.version = 2;
     assert!(plan.accept(&receipt).is_err());
-    receipt.history.as_mut().unwrap().digest = fingerprint(&"tampered");
-    assert!(lookup.accept(&plan, &receipt).is_err());
+    plan.version = 2;
+    plan.seal();
+    assert!(plan.validate().is_err());
 }
 
 #[test]
-fn snapshot_requires_exact_branch_set_and_immutable_data_even_with_equal_counts() {
+fn manifest_requires_unique_branches_and_immutable_data_even_with_equal_counts() {
     let (mut plan, mut receipt) = history(2);
     let raw = plan.request.discovery.as_ref().unwrap().intervals[0]
         .to
@@ -283,7 +247,6 @@ fn snapshot_requires_exact_branch_set_and_immutable_data_even_with_equal_counts(
             r.batches[0].parts[1].rows = u64::MAX;
             r.batches[0].parts[2] = part(2, 20, 1);
         },
-        |r| r.batches[0].kind = BatchKind::Delta,
         |r| r.formats.get_mut(&40).unwrap().address = address("PART1"),
         |r| r.formats.get_mut(&40).unwrap().address = address("deals"),
         |r| r.formats.get_mut(&40).unwrap().address = address("DEALS__typeql_batches"),
@@ -457,12 +420,7 @@ fn history_definition_cannot_rename_a_key_even_with_consistent_slots() {
         } else {
             h.revision = renamed;
         }
-        assert!(d
-            .history
-            .as_ref()
-            .unwrap()
-            .validate(&d, Validation::Current)
-            .is_err());
+        assert!(d.history.as_ref().unwrap().validate(&d).is_err());
     }
 }
 
@@ -483,7 +441,7 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
         .iter()
         .map(|(b, n)| {
             inserted += n;
-            (b.kind, b.parts.iter().map(|p| p.rows).sum(), *n)
+            (b.parts.iter().map(|p| p.rows).sum(), *n)
         })
         .collect::<Vec<_>>();
     let (mut plan, mut receipt) = followup(&counts);
@@ -502,7 +460,6 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
         previous,
         batches: parts.into_iter().map(|(b, _)| b).collect(),
         confirmations: Default::default(),
-        delivery_predecessors: None,
     });
     refresh(&mut plan);
     receipt.plan_id = plan.plan_id.clone();
@@ -513,13 +470,13 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
 
 #[test]
 fn branch_formats_are_independent_and_every_transition_including_reversion_must_be_confirmed() {
-    let mut empty = batch(4, BatchKind::Delta, vec![part(2, 20, 0)]);
+    let mut empty = batch(4, vec![part(2, 20, 0)]);
     empty.breaking = true;
     let (mut plan, _) = continued(vec![
-        (batch(2, BatchKind::Delta, vec![part(2, 20, 1)]), 1),
-        (batch(3, BatchKind::Delta, vec![part(1, 11, 0)]), 0),
-        (batch(4, BatchKind::Delta, vec![part(2, 20, 0)]), 0),
-        (batch(5, BatchKind::Delta, vec![part(1, 10, 0)]), 0),
+        (batch(2, vec![part(2, 20, 1)]), 1),
+        (batch(3, vec![part(1, 11, 0)]), 0),
+        (batch(4, vec![part(2, 20, 0)]), 0),
+        (batch(5, vec![part(1, 10, 0)]), 0),
     ]);
     assert_eq!(plan.schema_changes.len(), 2);
     assert_eq!(plan.schema_changes[0].from.version, 2);
@@ -567,19 +524,15 @@ fn branch_formats_are_independent_and_every_transition_including_reversion_must_
 }
 
 #[test]
-fn snapshot_after_a_delta_retains_nonmaximal_observations_and_first_batch_evidence() {
+fn receipts_require_one_insert_per_delivered_row() {
     let (mut plan, r) = continued(vec![
-        (batch(2, BatchKind::Delta, vec![part(1, 10, 3)]), 2),
+        (batch(2, vec![part(1, 10, 3)]), 3),
         (
-            batch(
-                3,
-                BatchKind::Snapshot,
-                vec![part(0, 40, 1), part(1, 10, 0), part(2, 20, 0)],
-            ),
-            0,
+            batch(3, vec![part(0, 40, 1), part(1, 10, 0), part(2, 20, 0)]),
+            1,
         ),
     ]);
-    assert_eq!(r.counters.rows_after, 3);
+    assert_eq!(r.counters.rows_after, 5);
     let changes: &[fn(&mut RefreshReceipt)] = &[
         |r| r.results[1].rows -= 1,
         |r| r.results[3].rows += 1,
@@ -614,7 +567,7 @@ fn snapshot_after_a_delta_retains_nonmaximal_observations_and_first_batch_eviden
 }
 
 #[test]
-fn reset_retains_rows_and_requires_comparable_history() {
+fn reset_preserves_rows_and_requires_comparable_history() {
     let (mut p, mut r) = history(1);
     let prior = r.clone();
     p.request.reset = true;
@@ -630,55 +583,23 @@ fn reset_retains_rows_and_requires_comparable_history() {
     r.completed_at = 58;
     r.predecessor = Some(prior.publication);
     r.publication.generation = "generation-b".into();
-    r.counters.rows_before = 1;
-    r.counters.rows_after = 2;
+
     r.definition = p.definition.clone();
     refresh(&mut p);
     r.plan_id = p.plan_id.clone();
     r.history = p.history_evidence().unwrap();
-    p.accept(&r).unwrap();
-    r.counters.rows_before = 0;
-    r.counters.rows_after = 1;
     assert!(p.accept(&r).is_err());
+    r.counters.rows_before = 1;
+    r.counters.rows_after = 2;
+    p.accept(&r).unwrap();
     p.definition.history.as_mut().unwrap().identity.push('!');
     p.seal();
     assert!(p.validate().is_err());
 }
 
 #[test]
-fn snapshots_never_reduce_key_count_or_cover_more_keys_than_history_can_explain() {
-    fn snapshot(id: u64, rows: u64) -> HistoryBatch {
-        batch(
-            id,
-            BatchKind::Snapshot,
-            vec![part(0, 40, 0), part(1, 10, rows), part(2, 20, 0)],
-        )
-    }
-    let (mut p, mut r) = continued(vec![(snapshot(2, 10), 9), (snapshot(3, 10), 0)]);
-    let replace_snapshot = |p: &mut RefreshPlan, r: &mut RefreshReceipt, count| {
-        registry(p).batches[1] = snapshot(3, count);
-        refresh(p);
-        r.counters.operations = 10 + count;
-        r.plan_id = p.plan_id.clone();
-        r.history = p.history_evidence().unwrap();
-    };
-    for count in [0, 9, 11, 100] {
-        replace_snapshot(&mut p, &mut r, count);
-        assert!(p.accept(&r).is_err());
-    }
-    replace_snapshot(&mut p, &mut r, 10);
-    p.accept(&r).unwrap();
-    // A check may report no new pairs only for a complete repeat.
-    r.results[1].rows = 0;
-    r.counters.inserted = 0;
-    r.counters.written = 0;
-    r.counters.rows_after = 1;
-    assert!(p.accept(&r).is_err());
-}
-
-#[test]
 fn history_branch_migration_preserves_every_old_projection_and_checks_new_predicates() {
-    let (mut p, _) = continued(vec![(batch(2, BatchKind::Delta, vec![part(2, 20, 0)]), 0)]);
+    let (mut p, _) = continued(vec![(batch(2, vec![part(2, 20, 0)]), 0)]);
     let previous = p.definition.clone();
     let h = p.definition.history.as_mut().unwrap();
     h.branch_formulas
@@ -710,7 +631,10 @@ fn history_branch_migration_preserves_every_old_projection_and_checks_new_predic
     };
     p.definition.slots.push(slot.clone());
     assert!(p.definition.preserves_history(&previous));
-    assert_eq!(p.definition.copy_source(&previous, &slot).unwrap(), None);
+    assert_eq!(
+        p.definition.history_copy_source(&previous, &slot).unwrap(),
+        None
+    );
     p.seal();
     assert!(p.validate().is_err());
     p.migration.added.push("NEW".into());
@@ -721,7 +645,7 @@ fn history_branch_migration_preserves_every_old_projection_and_checks_new_predic
     key.name = "ID_COPY".into();
     p.definition.slots.push(key.clone());
     assert_eq!(
-        p.definition.copy_source(&previous, &key).unwrap(),
+        p.definition.history_copy_source(&previous, &key).unwrap(),
         Some(&previous.slots[0])
     );
     p.migration.added.push(key.name.clone());
@@ -731,4 +655,42 @@ fn history_branch_migration_preserves_every_old_projection_and_checks_new_predic
     p.migration.copies.insert(key.name, "id".into());
     p.seal();
     p.validate().unwrap();
+}
+
+#[test]
+fn batch_hash_orders_nonempty_table_digests_by_schema_number() {
+    let mut batch = HistoryBatch {
+        batch_id: 1,
+        breaking: false,
+        published_at: 1,
+        published_at_nanos: 0,
+        parts: vec![HistoryPart {
+            version: 0,
+            schema_version: 7,
+            rows: 0,
+            content_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+        }],
+    };
+    assert_eq!(
+        batch.content_hash(),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    batch.parts.extend([
+        HistoryPart {
+            version: 1,
+            schema_version: 3,
+            rows: 1,
+            content_hash: "a".repeat(64),
+        },
+        HistoryPart {
+            version: 2,
+            schema_version: 2,
+            rows: 1,
+            content_hash: "b".repeat(64),
+        },
+    ]);
+    assert_eq!(
+        batch.content_hash(),
+        "85bd847f072a1a7c2d0a0497416c0d823b478aeb77dccddadbb37bd0f51c47a2"
+    );
 }

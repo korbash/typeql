@@ -1,10 +1,9 @@
 //! A static proposal plus one raw manifest is enough to compile publication
-//! checks, even far ahead of the last materialized position.
+//! checks, even at a high batch number.
 use super::{accepted, refresh, Project};
 use serde_json::json;
 use typeql_protocol::refresh::{
-    fingerprint, AccessScope, BatchKind, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile,
-    Stage,
+    fingerprint, AccessScope, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile, Stage,
 };
 
 fn request(dialect: SchemaProfile) -> RefreshRequest {
@@ -39,7 +38,7 @@ fn registry(dialect: SchemaProfile) -> HistoryRegistry {
             },
             "columns":{"id":"id","NAME":"NAME"}
         }},
-        "batches":[{"batch_id":50000,"kind":"delta","breaking":true,
+        "batches":[{"batch_id":50000,"breaking":true,
             "published_at":1,"published_at_nanos":0,
             "parts":[{"version":1,"schema_version":11,"rows":1,"content_hash":"a".repeat(64)}]}]
     }))
@@ -131,15 +130,9 @@ fn one_manifest_compiles_with_bound_reverse_probes_in_both_dialects() {
             .position(|j| matches!(j.role, JobRole::Patch { .. }))
             .unwrap();
         let external = &preview.check_reads[0].0;
-        let pending = &jobs[patch + 1];
-        assert_eq!(
-            pending.id,
-            format!(
-                "batch_50000_pending_reference_{}_0",
-                external.stage_suffix()
-            )
-        );
-        assert!(pending.sql.contains(&Stage::Before(external).name()));
+        assert!(jobs[patch + 1..]
+            .iter()
+            .all(|job| matches!(job.role, JobRole::Check)));
         let check = jobs
             .iter()
             .find(|j| j.id.starts_with("batch_50000_reference_"))
@@ -170,7 +163,7 @@ fn one_manifest_compiles_with_bound_reverse_probes_in_both_dialects() {
 }
 
 #[test]
-fn wrong_generation_incomplete_snapshot_extra_manifest_and_changed_model_are_rejected() {
+fn wrong_generation_extra_manifest_and_changed_model_are_rejected() {
     let dialect = SchemaProfile::Sqlite;
     let mut project = Project::new();
     let source = source();
@@ -184,9 +177,6 @@ fn wrong_generation_incomplete_snapshot_extra_manifest_and_changed_model_are_rej
         p.model().history_delivery_jobs(&preview, g, r)
     };
     assert!(jobs(&mut project, "other", &registry).is_err());
-    registry.batches[0].kind = BatchKind::Snapshot;
-    assert!(jobs(&mut project, &generation, &registry).is_err());
-    registry.batches[0].kind = BatchKind::Delta;
     registry.batches.push(registry.batches[0].clone());
     assert!(jobs(&mut project, &generation, &registry).is_err());
     registry.batches.pop();

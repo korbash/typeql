@@ -129,10 +129,10 @@ fn before_fields(d: &Definition, old: &Definition) -> Result<Vec<(String, String
         .iter()
         .filter(|s| !old.slots.iter().any(|o| s.name == o.name))
     {
-        let source = if d.fact.is_some() {
-            d.copy_source(old, added).ok().flatten()
+        let source = if d.history.is_some() {
+            d.history_copy_source(old, added).ok().flatten()
         } else {
-            old.slots.iter().find(|o| d.same_fact_value(o, added))
+            old.slots.iter().find(|o| o.formula == added.formula)
         };
         if let Some(source) = source {
             fields.push((added.name.clone(), source.name.clone()));
@@ -383,7 +383,14 @@ fn merge_sql(d: &Definition) -> String {
     )
 }
 
-fn publish(p: &mut Program, d: &Definition, old: &Definition, publication: &Position, full: bool) {
+fn publish(
+    p: &mut Program,
+    d: &Definition,
+    old: &Definition,
+    publication: &Position,
+    full: bool,
+    before: u64,
+) {
     p.require(unique(PATCH, &list(&d.key, |k| key(k))));
     p.require(format!("NOT EXISTS ({})", invalid_patch(d, old, full)));
     let changed = d
@@ -406,7 +413,11 @@ fn publish(p: &mut Program, d: &Definition, old: &Definition, publication: &Posi
         rows(&format!("WAS_PRESENT AND IS_PRESENT AND ({changed})")),
         rows("WAS_PRESENT AND NOT IS_PRESENT"),
         rows("IS_PRESENT"),
-        count(&table(&d.address)),
+        format!(
+            "{before}+{}-{}",
+            rows("NOT WAS_PRESENT AND IS_PRESENT"),
+            rows("WAS_PRESENT AND NOT IS_PRESENT")
+        ),
     );
 }
 
@@ -430,19 +441,17 @@ pub(super) fn build(
         .filter(|_| plan.action != Action::Reset)
         .map_or(d, |r| &r.definition);
     let fields = list(&old.slots, |s| quote(&s.name));
-    temporary(p, &baseline, &layout(old)?);
+    let before = bound
+        .previous
+        .as_ref()
+        .filter(|_| plan.action != Action::Reset)
+        .map_or(0, |r| r.counters.rows_after);
     if plan.action == Action::Reset {
-        // A reset starts with no rows. The old generation's journal is kept.
         p.dml(format!("DELETE FROM {current}"));
-    } else {
-        p.dml(format!(
-            "INSERT INTO {baseline} ({fields}, UPDATED_AT)
-            SELECT {fields}, UPDATED_AT FROM {current}"
-        ));
-        p.require(unique(&baseline, &list(&old.key, |k| quote(k))));
-        let expected = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
-        p.require(format!("{} = {expected}", count(&baseline)));
     }
+    p.ddl(format!(
+        "CREATE TEMPORARY VIEW {baseline} AS SELECT {fields},UPDATED_AT FROM {current}"
+    ));
     if plan.action == Action::Incremental {
         for interval in &bound.intervals {
             prior_input(db, p, interval)?;
@@ -477,6 +486,7 @@ pub(super) fn build(
             old,
             publication,
             matches!(plan.action, Action::Full | Action::Initial | Action::Reset),
+            before,
         );
     } else if plan.action == Action::Verify {
         p.counts(
@@ -484,7 +494,7 @@ pub(super) fn build(
             "0".into(),
             "0".into(),
             "0".into(),
-            count(&current),
+            before.to_string(),
         );
     } else {
         return Err("missing Snowflake derived patch".into());
@@ -617,8 +627,8 @@ mod tests {
         assert_eq!(
             scalar(
                 &db,
-                "SELECT count(DISTINCT key_A) FROM T_CHANGES WHERE
-            NOT WAS_PRESENT AND IS_PRESENT AND changed_V AND VERSION=7"
+                "SELECT count(*) FROM (SELECT key_A FROM T_CHANGES WHERE
+            NOT WAS_PRESENT AND IS_PRESENT AND changed_V AND VERSION=7 GROUP BY key_A)"
             ),
             2
         );

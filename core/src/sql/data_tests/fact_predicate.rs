@@ -14,11 +14,7 @@ use crate::{
         identity::BuiltinKind,
         Type,
     },
-    sql::{
-        planner::row_scalars,
-        relation::{Call, Unary},
-        PhysicalType,
-    },
+    sql::{planner::row_scalars, relation::Unary},
     storage::{
         bindings::{equations::Equation, fact},
         CellId, LocalCells, Store,
@@ -34,7 +30,6 @@ pub(crate) use history::HistoryCheck;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FactCheckKind {
-    Version,
     When,
 }
 
@@ -61,7 +56,6 @@ struct Prepared {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Rule {
-    Version(Option<Vec<i64>>),
     When {
         condition: CellId,
         observed: CellId,
@@ -128,18 +122,6 @@ fn checks_on(
     source: RowSource,
 ) -> Result<Vec<FactCheck>> {
     let mut result = Vec::new();
-    if let Some(contract) = fact::contract(store, relation.representation)? {
-        result.push(FactCheck {
-            kind: FactCheckKind::Version,
-            column: contract.version.clone(),
-            source: vec![contract.version],
-            inputs: Vec::new(),
-            required: true,
-            reason: None,
-            rule: Rule::Version(contract.versions),
-            rows: None,
-        });
-    }
 
     let domain = store
         .cell_dimension_domain(&relation.representation.domain.cell(store)?)?
@@ -329,26 +311,6 @@ fn condition(
     )))
 }
 
-fn invalid_version(value: Sql, versions: Option<&[i64]>) -> Sql {
-    let mut problems = vec![
-        value.clone().is_null(false),
-        Sql::binary(Operator::Less, &value, Sql::int(1), true),
-    ];
-    // Data tests widen promised integers to the raw numeric carrier.
-    if value.physical() != PhysicalType::Int {
-        problems.push(Sql::unary(
-            Unary::Not,
-            Sql::call(Call::IsInteger, [value.clone()]),
-            true,
-        ));
-    }
-    if let Some(allowed) = versions {
-        let member = Sql::in_list(value, allowed.iter().copied().map(Sql::int), true);
-        problems.push(Sql::unary(Unary::Not, member, true));
-    }
-    Sql::predicates(false, true, problems)
-}
-
 fn invalid_when(condition: Sql, observed: Sql, belongs: Option<Sql>, required: bool) -> Sql {
     let absent = observed.clone().is_null(false);
     let outside = observed.is_null(true);
@@ -407,9 +369,6 @@ fn lower(
     checks
         .iter()
         .map(|check| match &check.rule {
-            Rule::Version(versions) => {
-                Ok(invalid_version(column(&check.column)?, versions.as_deref()))
-            }
             Rule::When {
                 condition,
                 observed,
@@ -428,96 +387,6 @@ fn lower(
             )),
         })
         .collect()
-}
-
-/// A writable publication has one incoming row per fact. Rule 7 may
-/// recover a filter from that row. Test it before any selection, including
-/// the case where the publication also stores a copy of the predicate.
-fn incoming_filters(
-    store: &Store,
-    relation: &TestRelation<'_>,
-    column: &impl Fn(&str) -> Result<Sql>,
-) -> Result<Vec<(Sql, String)>> {
-    if relation.conditions.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut cells = cells_for(store)?;
-    let (mut rows, untrusted) = rows_with_carriers(&mut cells, relation, RowSource::Incoming)?;
-    let fields = fact::observed_fields(
-        relation.conditions.iter().map(|&id| (relation.binding, id)),
-        &mut store.fetch(),
-    )?
-    .into_keys()
-    .collect();
-    let filters = rows.with_deriver(
-        relation.equations.iter(),
-        &relation.conditions,
-        |deriver, rows, mut values| {
-            let mut tests = deriver.filter_tests(&relation.conditions, rows, &values)?;
-            if values.exclude_filter_results(&relation.conditions, deriver.fetch)? {
-                tests.extend(deriver.filter_tests(&relation.conditions, rows, &values)?);
-            }
-            if values.retain_filter_fields(&fields) {
-                tests.extend(deriver.filter_tests(&relation.conditions, rows, &values)?);
-            }
-            Ok(tests)
-        },
-    )?;
-    // Where rule 7 yields no implementation, the table itself enumerates
-    // the subset. Other, independently recoverable filters still apply.
-    if filters.is_empty() {
-        return Ok(Vec::new());
-    }
-    let predicates = row_scalars(
-        store,
-        &rows.cells.local,
-        rows.read,
-        &untrusted,
-        filters,
-        column,
-    )?;
-    Ok(predicates
-        .into_iter()
-        .map(|(id, predicate)| {
-            let inputs = super::equations::inputs(&rows, &[id])
-                .into_iter()
-                .collect::<Vec<_>>();
-            let message = if inputs.is_empty() {
-                "row outside declared filter".to_owned()
-            } else {
-                format!("row outside declared filter on {}", inputs.join(", "))
-            };
-            // Both NULL and false are outside the stored population.
-            (
-                Sql::case([(predicate, Sql::bool(false))], Sql::bool(true)),
-                message,
-            )
-        })
-        .collect())
-}
-
-/// Build all counterexamples on one raw row before snapshot/delta folding.
-/// No evidence for a required fact check blocks the incoming batch.
-pub(in crate::sql) fn violations(
-    store: &Store,
-    relation: &TestRelation<'_>,
-    column: impl Fn(&str) -> Result<Sql>,
-) -> Result<Vec<(Sql, String)>> {
-    let checks = checks_on(store, relation, RowSource::Incoming)?;
-    let problems = lower(store, &checks, &column)?;
-    let mut violations = problems
-        .into_iter()
-        .zip(&checks)
-        .map(|(problem, check)| {
-            let message = match check.kind {
-                FactCheckKind::Version => "invalid version for",
-                FactCheckKind::When => "condition violated for",
-            };
-            (problem, format!("{message} {}", check.column))
-        })
-        .collect::<Vec<_>>();
-    violations.extend(incoming_filters(store, relation, &column)?);
-    Ok(violations)
 }
 
 #[cfg(test)]

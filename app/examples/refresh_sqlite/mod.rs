@@ -2,7 +2,6 @@
 //! diagnostics cross the process boundary. All data operations stay in SQLite.
 //! Build with cargo build --manifest-path app/Cargo.toml --example refresh_sqlite.
 mod discovery;
-mod history;
 #[path = "../support/history_hash.rs"]
 mod history_hash;
 mod jobs;
@@ -23,10 +22,6 @@ use std::{env, io};
 use typeql_protocol::refresh::*;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-// Keep discovery and the next receipt bounded independently of stream age.
-// The planner separately budgets the generated program for the chosen cut.
-const MAX_BATCHES: u64 = 256;
 
 pub fn run_stdio() -> Result<()> {
     let output = (|| -> Result<_> {
@@ -73,7 +68,6 @@ pub(crate) struct Settings {
     pub(crate) raw: Option<PathBuf>,
     pub(crate) approvals: Option<PathBuf>,
     pub(crate) registry: Address,
-    pub(crate) max_batches: u64,
     pub(crate) paused_at: Option<Position>,
     pub(crate) scope: AccessScope,
     pub(crate) fail: Option<String>,
@@ -104,18 +98,7 @@ impl Settings {
         let (database, table) = registry
             .split_once('.')
             .ok_or("refresh: expected registry database.table")?;
-        let max_batches = match env::var("TYPEQL_REFRESH_MAX_BATCHES") {
-            Err(env::VarError::NotPresent) => MAX_BATCHES,
-            value => value
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .filter(|n| (1..=MAX_BATCHES).contains(n))
-                .ok_or_else(|| {
-                    format!("refresh: TYPEQL_REFRESH_MAX_BATCHES must be 1..={MAX_BATCHES}")
-                })?,
-        };
         Ok(Self {
-            max_batches,
             paused_at: env::var("TYPEQL_REFRESH_PAUSED_AT")
                 .ok()
                 .and_then(|value| serde_json::from_str(&value).ok()),
@@ -204,9 +187,18 @@ impl Settings {
         }
         let d = &plan.definition;
         storage::validate(d)?;
-        let mut db = connection()?;
-        // All writes, including the receipt and journal, go to ONE durable
-        // file. The in-memory main database only hosts the connection.
+        let writing_source = execute
+            && plan
+                .request
+                .discovery
+                .as_ref()
+                .and_then(|b| b.history.as_ref())
+                .is_some_and(|h| !h.batches.is_empty());
+        let mut db = if writing_source {
+            self.coordinator()?
+        } else {
+            connection()?
+        };
         let control = env::var_os("TYPEQL_SERVER_JOURNAL").map(PathBuf::from);
         let destination = if execute && control.is_some() {
             sqlite_uri(&self.path, "rw")?
@@ -249,13 +241,23 @@ impl Settings {
             }
             db.execute(
                 "ATTACH DATABASE ? AS ?",
-                params![read_only(raw)?, input.database],
+                params![
+                    sqlite_uri(raw, if writing_source { "rw" } else { "ro" })?,
+                    input.database
+                ],
+            )?;
+        }
+        if writing_source {
+            self.check_atomic(&db, d)?;
+            db.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER,
+                false,
             )?;
         }
         if !execute {
             let tx = db.transaction()?;
             let discovered = match pins::discover(&tx, &plan, self, now()?.as_secs()) {
-                Ok((discovered, _)) => discovered,
+                Ok(discovered) => discovered,
                 Err(error) => {
                     // This signal is valid only on the read-only proposal.
                     // Refusing a recheck inside Execute aborts the transaction.
@@ -292,9 +294,8 @@ impl Settings {
             return Ok(AdapterResponse::Published(saved));
         }
         let bound = plan.request.discovery.as_ref().unwrap();
-        let (current, first_schema) = pins::discover(&tx, &plan, self, bound.now)?;
-        if current.schemas != bound.schemas
-            || current.history != bound.history
+        let current = pins::discover(&tx, &plan, self, bound.now)?;
+        if current.history != bound.history
             || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
         {
             return Err("stale: input schemas or approvals changed, replan".into());
@@ -305,20 +306,48 @@ impl Settings {
         {
             return Err("stale: inputs or predecessor changed, replan".into());
         }
-        self.fail_at("before_prepare")?;
-        let receipt = self.apply(&tx, &plan, bound, start)?;
-        if control.is_some() {
-            publication::lookups::prepare(&tx, self, d)?;
+        let receipt = self.accept_in_transaction(&tx, &plan, start)?;
+        if writing_source {
+            let input = &bound.intervals[0];
+            let removed = tx.execute(
+                &format!(
+                    "DELETE FROM {}._TQ_DRAFTS WHERE source=? AND batch_id>? AND batch_id<=?",
+                    quote(&self.registry.database)
+                ),
+                params![
+                    input.to.address.scan(),
+                    input.from.as_ref().map_or(0, |p| p.version),
+                    input.to.version
+                ],
+            )?;
+            if removed != input.batches.len() {
+                return Err("registry: changed draft requests".into());
+            }
         }
-        plan.accept(&receipt)?;
-        storage::save(&tx, &plan, &receipt, first_schema.as_ref())?;
-        self.fail_at("before_commit")?;
-        schema_approvals::recheck(self, bound)?;
-        plan.check_freshness(now()?.as_secs())?;
         tx.commit()?;
         Ok(AdapterResponse::Published(receipt))
     }
-
+    fn accept_in_transaction(
+        &self,
+        tx: &Connection,
+        plan: &RefreshPlan,
+        start: Instant,
+    ) -> Result<RefreshReceipt> {
+        let bound = plan
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("missing acceptance cut")?;
+        self.fail_at("before_prepare")?;
+        let receipt = self.apply(tx, plan, bound, start)?;
+        plan.accept(&receipt)?;
+        self.record_batches(tx, bound)?;
+        storage::save(tx, plan, &receipt)?;
+        self.fail_at("before_commit")?;
+        schema_approvals::recheck(self, bound)?;
+        plan.check_freshness(now()?.as_secs())?;
+        Ok(receipt)
+    }
     fn apply(
         &self,
         db: &Connection,
@@ -419,8 +448,11 @@ impl Settings {
 }
 
 fn connection() -> Result<Connection> {
+    configure(Connection::open_in_memory()?)
+}
+
+fn configure(db: Connection) -> Result<Connection> {
     use rusqlite::config::DbConfig;
-    let db = Connection::open_in_memory()?;
     // Never reinterpret a missing double-quoted identifier as a value.
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;

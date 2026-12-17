@@ -16,8 +16,7 @@ pub struct Input {
     pub contract: String,
     /// Sealed static Snowflake refresh proposal for this input.
     pub plan_id: String,
-    /// Target name for a direct, sealed lookup. Legacy bindings omit it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Target name for a direct, sealed lookup.
     pub target: String,
     pub bootstrap: bool,
 }

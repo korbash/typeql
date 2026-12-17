@@ -552,8 +552,8 @@ mod tests {
 
     #[test]
     fn physical_upper_bound_and_reuse_depend_on_coverage() -> Result<()> {
-        use crate::statistics::{PlanningOptions, StatisticsSnapshot};
         use crate::statistics::QueryStatistics;
+        use crate::statistics::{PlanningOptions, StatisticsSnapshot};
         use std::sync::Arc;
 
         let store = Store::memory()?;
@@ -571,15 +571,26 @@ mod tests {
                     .uncovered
                     .insert(paid.to_string());
             }
-            PlanningOptions { snapshot, budget_ms: 100 }
+            PlanningOptions {
+                snapshot,
+                budget_ms: 100,
+            }
         };
         let gap = reader(false);
         let complete = reader(true);
         let partial = QueryStatistics::new(&gap);
         let whole = QueryStatistics::new(&complete);
-        assert_eq!(Bounds::new(&store, Some(&partial)).physical(&key, paid).upper, None);
+        assert_eq!(
+            Bounds::new(&store, Some(&partial))
+                .physical(&key, paid)
+                .upper,
+            None
+        );
         assert_eq!(gap.get(&key), Some(1));
-        assert_eq!(Bounds::new(&store, Some(&whole)).physical(&key, paid).upper, Some(1));
+        assert_eq!(
+            Bounds::new(&store, Some(&whole)).physical(&key, paid).upper,
+            Some(1)
+        );
         let inputs = partial.take_inputs();
         assert!(!inputs.valid(Some(&complete))?);
         assert!(inputs.valid(Some(&gap))?);

@@ -4,7 +4,7 @@
 use super::{address, Fill, Result};
 use crate::{
     model::{Column, PhysicalType},
-    refresh::{Changes, RefreshMode},
+    refresh::RefreshMode,
     scalar::Conversion,
     semantic_plan::{
         domains::Domain,
@@ -23,8 +23,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Address, Definition, FactContract, FactDeclaration, FixedFactRole, Job, KeyLiteral, KeyProof,
-    Mode, ReadEquation, RefreshSemantics, SchemaProfile, SingleRow, Slot,
+    Address, Definition, Job, KeyProof, Mode, ReadEquation, RefreshSemantics, SchemaProfile,
+    SingleRow, Slot,
 };
 
 pub(super) struct Table {
@@ -209,25 +209,7 @@ impl Tables {
         dialect: &str,
         scope: refresh_integrity::HistoryScope<'_>,
     ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
-        refresh_integrity::source_integrity(
-            store,
-            &source.representation,
-            dialect,
-            scope,
-            |name, demand| {
-                let alias = self.target(name)?;
-                let Some(writer) = self.physical_writer(&alias.address) else {
-                    return Ok(alias.address.clone());
-                };
-                if !matches!(writer.representation.fill, Fill::Changes(_)) {
-                    return Err(CoreError::UnavailableReference(format!(
-                        "refresh: {name} has no unique current source for integrity checks"
-                    )));
-                }
-                alias.checked_read_columns(store, writer, demand, dialect)?;
-                Ok(writer.address.clone())
-            },
-        )
+        refresh_integrity::source_integrity(store, &source.representation, dialect, scope)
     }
 
     pub(super) fn source_definition(
@@ -288,178 +270,6 @@ fn managed_read(
         formula: slot.formula.clone(),
         columns: vec![slot.name.clone()],
     })
-}
-
-/// Recover the exact key equation for a new direct copy. The key formula
-/// includes its physical role. Keep both original fingerprints on receipts
-/// and check the writer's population so an ordinary alias cannot stand in.
-pub(in crate::refresh) fn copied_key_read(
-    d: &Definition,
-    reads: &[ReadEquation],
-    alias: &ReadEquation,
-) -> Option<ReadEquation> {
-    let [name] = alias.columns.as_slice() else {
-        return None;
-    };
-    d.fact.as_ref()?;
-    let slot = d.slots.iter().find(|s| s.name == *name)?;
-    let key = d
-        .slots
-        .iter()
-        .find(|s| d.key.contains(&s.name) && d.same_fact_value(s, slot))?;
-    let membership = digest(&("membership", &d.target)).ok()?;
-    let population = &reads
-        .iter()
-        .find(|eq| eq.address == d.address && eq.columns.is_empty() && eq.formula == membership)?
-        .fingerprint;
-    if managed_read(&d.address, population, slot, alias.used).ok()? != *alias {
-        return None;
-    }
-    managed_read(&d.address, population, key, true).ok()
-}
-
-/// Compare transition rules on the previously accepted layout. A rule for
-/// a new property never governed an event on the old layout. Do include
-/// every old column, including those which used to be immutable.
-pub(super) fn transitions(changes: &Changes, previous: Option<&Definition>) -> Result<String> {
-    let Some(previous) = previous.filter(|d| d.fact.is_some()) else {
-        return digest(&(changes.allow_delete, &changes.mutable));
-    };
-    let mut rules = BTreeMap::new();
-    for slot in &previous.slots {
-        if let Some(rule) = changes.mutable.get(&slot.name) {
-            rules.insert(&slot.name, rule);
-        }
-    }
-    digest(&(changes.allow_delete, rules))
-}
-
-struct HistoryKey {
-    identity: String,
-    columns: Vec<String>,
-    fixed: Option<FixedFactRole>,
-}
-
-/// A trusted physical key only identifies a row within its generation.
-/// First ingestion belongs to the fact recovered by the stable equations.
-/// Invoke the publication proof without an explicit key, ordering competing
-/// proofs by their logical expressions before breaking ties between copies.
-fn history_key(
-    store: &Store,
-    rep: &Representation,
-    changes: &Changes,
-    root: CellId,
-    expressions: &[(String, CellId, PhysicalType)],
-) -> Result<HistoryKey> {
-    let domain = rep.domain.cell(store)?;
-    let mut fetch = store.fetch();
-    let members = expressions
-        .iter()
-        .map(|(name, metric, _)| (name.clone(), *metric))
-        .collect::<Vec<_>>();
-    let mut stable = fact::identity_columns(changes, &domain, &members, &mut fetch)?;
-    let mut logical = BTreeMap::new();
-    for (_, metric) in &stable {
-        let token = match subject::term(metric, &mut fetch)?.direct_slot() {
-            Some(slot) => slot,
-            None => (values::stored_key(*metric, &mut fetch)?, None),
-        };
-        logical.insert(*metric, token);
-    }
-    stable.sort_by(|(a, x), (b, y)| logical[x].cmp(&logical[y]).then_with(|| a.cmp(b)));
-    let key = bindings::infer_row_key(
-        Some(&rep.name),
-        &domain,
-        &store.require_result(&domain)?,
-        &stable,
-        None,
-        &mut fetch,
-    )?;
-    key.validate_managed()?;
-    let mut parts = Vec::new();
-    for part in &key.parts {
-        let token = &logical[&part.metric];
-        let dtype = history_type(store, &key, &part.dtype, token)?;
-        parts.push((token.clone(), part.role.clone(), dtype.identity()));
-    }
-    // A selected tuple projection and the exact same projection supplied
-    // by a filter have one identity. Keep its actual value in the row key
-    // so the archive can include several populations of the same root.
-    let fixed = if let Some(fixed) = &key.fixed {
-        let [role] = fixed.as_slice() else {
-            return Err("legacy fact keys support only one fixed component".into());
-        };
-        let token = (role.metric, Some(role.role.clone()));
-        let dtype = history_type(store, &key, &role.dtype, &token)?;
-        parts.insert(role.index, (token, Vec::new(), dtype.identity()));
-        Some(fixed_role(role, &dtype)?)
-    } else {
-        None
-    };
-    Ok(HistoryKey {
-        identity: digest(&("fact", root, parts))?,
-        columns: key.parts.into_iter().map(|p| p.column).collect(),
-        fixed,
-    })
-}
-
-fn fixed_role(role: &row_key::FixedRole, dtype: &Type) -> Result<FixedFactRole> {
-    use crate::datum::Datum;
-    use PhysicalType::*;
-
-    let ty = PhysicalType::logical(dtype)?;
-    let nullable = !dtype.disjoint(&Type::builtin(BuiltinKind::Null))?;
-    // Literal construction already canonicalizes integral numbers. Do
-    // not round an out-of-range integer through a floating-point cast.
-    let value = match (&role.value, ty) {
-        (Datum::Null, _) if nullable => KeyLiteral::Null,
-        (Datum::Boolean(v), Bool) => KeyLiteral::Bool(*v),
-        (Datum::String(v), Text) => KeyLiteral::Text(v.clone()),
-        (Datum::Integer(v), Int | Decimal | Double) => KeyLiteral::Integer(*v),
-        (Datum::Number(v), Decimal | Double) if v.is_finite() && v.fract() != 0. => {
-            KeyLiteral::Number(v.to_string())
-        }
-        _ => return Err(format!("cannot encode fixed fact key role {} exactly", role.role).into()),
-    };
-    Ok(FixedFactRole {
-        index: role.index,
-        ty: ty.slot_type().into(),
-        nullable,
-        value,
-    })
-}
-
-/// A filter can narrow an ID or a tuple role to a literal. The archived
-/// value still belongs to the declared carrier of the selected injection.
-/// Only inspect a leaf named by the actual key proof: a normalized term
-/// alone may stand for a synthetic projection with no stored cell.
-fn history_type(
-    store: &Store,
-    key: &row_key::RowKey,
-    actual: &Type,
-    (metric, role): &(CellId, Option<String>),
-) -> Result<Type> {
-    if key.premises.contains(metric) {
-        let declaration = store.require_cell(metric)?;
-        if let (Operation::SourceField { .. }, StaticType::Metric(dtype)) =
-            (&declaration.formula.operation, &declaration.result.r#type)
-        {
-            let declared = match role {
-                None => dtype.result.clone(),
-                Some(role) => {
-                    dtype
-                        .result
-                        .role_projection(role, &Type::builtin(BuiltinKind::Null))?
-                        .ok_or("missing declared fact key role")?
-                        .dtype
-                }
-            };
-            if actual.subtype(&declared)? {
-                return Ok(declared);
-            }
-        }
-    }
-    Ok(actual.clone())
 }
 
 /// A filter removes facts without changing their declared ID. Prove this
@@ -533,79 +343,6 @@ fn direct_key_proof(
             dtype.result.identity(),
         ))?,
         formula: slot.formula.clone(),
-    }))
-}
-
-fn fact_contract(
-    store: &Store,
-    rep: &Representation,
-    expressions: &[(String, CellId, PhysicalType)],
-) -> Result<Option<FactContract>> {
-    let Fill::Changes(changes) = &rep.fill else {
-        return Ok(None);
-    };
-    let Some(fact) = fact::contract(store, rep)? else {
-        return Ok(None);
-    };
-    let history = history_key(store, rep, changes, fact.root, expressions)?;
-    let mut fetch = store.fetch();
-    let mut properties = BTreeMap::new();
-    let mut declarations = BTreeMap::new();
-    for (name, metric, _) in expressions {
-        let Some(binding) = fact::property_binding(*metric, &mut fetch)? else {
-            continue;
-        };
-        let source = store.require_cell(&binding.field)?;
-        let Operation::SourceField { key, .. } = &source.formula.operation else {
-            return Err("missing direct property declaration".into());
-        };
-        // A relation can survive a widening of its result type. Only the
-        // same exact target key lets us compare two observations directly.
-        let reference = binding.reference();
-        declarations.insert(
-            name.clone(),
-            FactDeclaration {
-                identity: digest(key)?,
-                reference: reference
-                    .map(|projection| digest(&projection))
-                    .transpose()?,
-            },
-        );
-        // A reference without a condition still needs an exact equation
-        // for ordinary migration and backfill.
-        if reference.is_some() && source.formula.source_when().is_none() {
-            continue;
-        }
-        // The slot formula retains the entire condition. Match the same
-        // declaration across changes to its condition, and permit changing
-        // the accepted versions only after validating the new state.
-        let declared = source
-            .formula
-            .source_declared_type()
-            .ok_or("missing property type")?;
-        let fingerprint = match reference {
-            Some((key, domain)) => digest(&(
-                "reference",
-                &source.formula.operation,
-                declared,
-                key,
-                domain,
-            ))?,
-            None => digest(&(
-                &source.formula.operation,
-                (name != &fact.version).then_some(declared),
-            ))?,
-        };
-        properties.insert(name.clone(), fingerprint);
-    }
-    Ok(Some(FactContract {
-        identity: history.identity,
-        key: history.columns,
-        fixed: history.fixed,
-        version: fact.version,
-        ingested_at: fact.ingested_at,
-        properties,
-        declarations,
     }))
 }
 
@@ -861,10 +598,11 @@ impl Table {
                 Some(changes.input.clone()),
                 changes.on_schema_change,
                 None,
-                match &history {
-                    Some(history) => digest(history)?,
-                    None => transitions(changes, None)?,
-                },
+                digest(
+                    history
+                        .as_ref()
+                        .ok_or("changes requires a complete history")?,
+                )?,
             ),
             Fill::Refresh(refresh) => (
                 match refresh.mode {
@@ -964,11 +702,6 @@ impl Table {
         if !equations.is_empty() {
             return Err(format!("{} contains a non-column equation", rep.name).into());
         }
-        let fact = if history.is_none() {
-            fact_contract(store, rep, &expressions)?
-        } else {
-            None
-        };
         let key_proof = if mode != Mode::Ingest && single_row.is_none() {
             direct_key_proof(store, root, &row_key, &slots)?
         } else {
@@ -976,14 +709,7 @@ impl Table {
         };
         let definition = Definition {
             target: rep.name.clone(),
-            // All derived results may have missed changes through nested
-            // references or numeric observations, including catalog-only
-            // computations with no table reads to fingerprint.
-            // Versioned sources start with V2 even before their first
-            // Number column. Adding one cannot create legacy observations.
-            refresh_semantics: (mode != Mode::Ingest || fact.is_some() || history.is_some())
-                .then_some(RefreshSemantics::V2),
-            fact,
+            refresh_semantics: Some(RefreshSemantics::V2),
             history,
             address: self.address.clone(),
             catalogs: BTreeMap::new(),
@@ -1007,73 +733,4 @@ impl Table {
             expressions,
         })
     }
-}
-
-// Golden digest for the bbefef3e refresh_v1 format. Distinct published
-// inputs exercise the order of row, slots and the inverse conditions as
-// well as the nested default omitted by Fill::read_contract.
-#[test]
-fn existing_refresh_input_fingerprint_survives_the_storage_format_change() -> Result<()> {
-    use crate::{
-        refresh::{Mutation, SchemaPolicy},
-        semantic_plan::identity::NominalDeclKey,
-        storage::{
-            bindings::{BindingCell, Storage},
-            CellFormula, CellName, NameMetadata,
-        },
-    };
-
-    let store = Store::memory()?;
-    let bind = |slot: &str| -> Result<BindingCell> {
-        let key = BindingCell::named("shop.Items", slot);
-        let cell = store.cell_put(&CellFormula {
-            operation: Operation::Dimension {
-                declaration: NominalDeclKey {
-                    namespace: "shop".into(),
-                    name: slot.into(),
-                },
-            },
-            inputs: vec![],
-        })?;
-        store.cell_put_name(
-            &key.0,
-            &CellName {
-                cell,
-                source: None,
-                metadata: NameMetadata::fixture("shop", None, None),
-            },
-        )?;
-        Ok(key)
-    };
-    let rep = Representation {
-        domain: bind("Item")?,
-        selection: bind("selection")?,
-        row: Some(bind("row")?),
-        slots: Some(bind("slots")?),
-        row_inverse: vec![bind("left")?, bind("right")?],
-        storage: Storage::Table {
-            database: "db".into(),
-            table: "items".into(),
-            key: Some(vec!["id".into()]),
-        },
-        optional: false,
-        max_lag: Some(15),
-        fill: Fill::Changes(Changes {
-            input: Address {
-                database: "db".into(),
-                table: "delta".into(),
-            },
-            on_schema_change: SchemaPolicy::Stop,
-            allow_delete: false,
-            mutable: BTreeMap::from([("amount".into(), Mutation::Any)]),
-        }),
-        name: "shop.Items".into(),
-        scope: Default::default(),
-        unused: vec![],
-    };
-    assert_eq!(
-        input_fingerprint(&store, &rep)?,
-        "5b0200dc9cdb14fd712188e60f171294af2d8e54299f5749903456f3cc30519e"
-    );
-    Ok(())
 }

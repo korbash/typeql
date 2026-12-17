@@ -168,11 +168,7 @@ pub(super) fn writer(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result
     }
     if matches!(formula.inputs.get(2), Some(CellInput::Name(_))) {
         if formula.inputs.get(3) != Some(&CellInput::Cell(candidate)) {
-            let (domain, _) = input(formula, 1, fetch)?;
-            if crate::history::domain(domain, fetch)?.is_some() {
-                return Err("changes requires a single writer for each history family, use refresh to store another copy".into());
-            }
-            return Err("changes requires a single source of ingested_at for each fact root, use refresh to store another copy".into());
+            return Err("changes requires a single writer for each history family, use refresh to store another copy".into());
         }
         return Ok(checked);
     }
@@ -202,7 +198,6 @@ pub(super) fn representation(
         unused,
         optional,
         fill,
-        legacy_option,
         ..
     } = &formula.operation
     else {
@@ -408,13 +403,8 @@ pub(super) fn representation(
         &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
             Ok(fetch.read(cell)?.0)
         })?;
-    let history_key = crate::storage::bindings::history::validate(
-        domain_cell,
-        members,
-        fill,
-        legacy_option.as_deref(),
-        fetch,
-    )?;
+    let history_key =
+        crate::storage::bindings::history::validate(domain_cell, members, fill, fetch)?;
     // Every table representation has a row key (semantics §5.4).
     let row_key = crate::storage::bindings::infer_row_key(
         table.as_deref(),
@@ -436,17 +426,6 @@ pub(super) fn representation(
     if let Some(expected) = history_key {
         crate::storage::bindings::history::validate_key(&expected, &row_key)?;
     } else if !fill.unmanaged() {
-        if let crate::refresh::Fill::Changes(changes) = fill {
-            if let Some(part) = row_key
-                .parts
-                .iter()
-                .find(|part| changes.mutable.contains_key(&part.column))
-            {
-                return Err(
-                    format!("changes.mutable cannot include key column {}", part.column).into(),
-                );
-            }
-        }
         // An explicit key promises unique rows. Recovering a fact
         // also needs an identity derived from the actual equations.
         if key.is_some() {
@@ -460,23 +439,11 @@ pub(super) fn representation(
                     );
                 }
             }
-            let stable;
-            let identity = if let crate::refresh::Fill::Changes(changes) = fill {
-                stable = crate::storage::bindings::fact::identity_columns(
-                    changes,
-                    &domain_cell,
-                    members,
-                    fetch,
-                )?;
-                &stable
-            } else {
-                members
-            };
             crate::storage::bindings::infer_row_key(
                 table.as_deref(),
                 &domain_cell,
                 &domain,
-                identity,
+                members,
                 None,
                 fetch,
             )
@@ -487,29 +454,6 @@ pub(super) fn representation(
                     format!("managed table requires recoverable fact identity: {error}").into()
                 }
             })?;
-        }
-        if let crate::refresh::Fill::Changes(changes) = fill {
-            let string = evidence.builtins().require("String")?;
-            for (column, rule) in &changes.mutable {
-                let dtype = types
-                    .get(column)
-                    .ok_or_else(|| format!("unknown changes.mutable column {column}"))?;
-                if matches!(rule, crate::refresh::Mutation::Graph(_))
-                    && !(dtype.subtype(string)? && string.subtype(dtype)?)
-                {
-                    return Err(format!(
-                        "changes.mutable.{column} graph requires non-null tq.String"
-                    )
-                    .into());
-                }
-            }
-            crate::storage::bindings::fact::validate(
-                changes,
-                &domain_cell,
-                members,
-                &row_key,
-                fetch,
-            )?;
         }
     }
     Completed::new(

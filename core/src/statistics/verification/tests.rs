@@ -39,23 +39,40 @@ fn publication() -> Publication {
     };
     let source = position("raw", 8);
     let definition = wire::Definition {
-        history: None,
+        history: Some(wire::HistoryContract {
+            identity: "deals".into(),
+            key: vec!["id".into()],
+            revision: "revision".into(),
+            version: "V".into(),
+            batch_id: "B".into(),
+            generation: "GEN".into(),
+            branches: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+            branch_formulas: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+        }),
         target: INPUT.into(),
         refresh_semantics: None,
-        fact: None,
         address: position("fixture", 1).address,
-        key: vec!["ID".into()],
+        key: vec!["id".into(), "revision".into()],
         fixed_key_role: None,
         key_proof: None,
         on_schema_change: Default::default(),
         single_row: None,
         domain: "deal".into(),
-        slots: vec![wire::Slot {
-            name: "ID".into(),
-            ty: "integer".into(),
-            nullable: false,
-            formula: "id".into(),
-        }],
+        slots: [
+            ("id", "int", false),
+            ("revision", "int", false),
+            ("V", "int", true),
+            ("GEN", "text", false),
+            ("B", "int", false),
+        ]
+        .into_iter()
+        .map(|(name, ty, nullable)| wire::Slot {
+            name: name.into(),
+            ty: ty.into(),
+            nullable,
+            formula: name.into(),
+        })
+        .collect(),
         contract: "rules".into(),
         catalogs: Default::default(),
         input: Some(source.address.clone()),
@@ -63,11 +80,35 @@ fn publication() -> Publication {
         every: None,
         max_lag: None,
     };
+    let schema = wire::HistorySchema {
+        version: 1,
+        address: Address {
+            database: "raw".into(),
+            table: "part".into(),
+        },
+        columns: BTreeMap::from([("id".into(), "id".into())]),
+        layout: ["_batch_id", "id", "revision"]
+            .map(|column| {
+                (
+                    column.into(),
+                    wire::SchemaColumn {
+                        ty: "INTEGER".into(),
+                        nullable: false,
+                    },
+                )
+            })
+            .into(),
+    };
+    let latest = BTreeMap::from([(1, schema.reference(&source.address, 1))]);
     let previous = RefreshReceipt {
-        history: None,
+        history: Some(wire::HistoryEvidence {
+            version: wire::HISTORY_VERSION,
+            latest: latest.clone(),
+            digest: "a".repeat(64),
+        }),
         read_equations: vec![],
         order_independent: false,
-        version: wire::VERSION,
+        version: wire::HISTORY_VERSION,
         plan_id: "initial".into(),
         scope: scope.clone(),
         definition: definition.clone(),
@@ -87,22 +128,23 @@ fn publication() -> Publication {
         results: vec![],
     };
     let mut jobs = vec![];
-    let mut batches = vec![];
-    for (batch_id, kind, breaking, rows) in [
-        (6, wire::BatchKind::Delta, false, 7),
-        (7, wire::BatchKind::Snapshot, false, 4),
-        (8, wire::BatchKind::Delta, true, 1),
-    ] {
-        batches.push(wire::Batch {
+    let mut registry = wire::HistoryRegistry {
+        previous: latest,
+        formats: BTreeMap::from([(1, schema)]),
+        ..Default::default()
+    };
+    for (batch_id, breaking, rows) in [(6, false, 7), (7, false, 4), (8, true, 1)] {
+        registry.batches.push(wire::HistoryBatch {
             batch_id,
-            kind,
             breaking,
-            rows,
             published_at: 11,
             published_at_nanos: 0,
-            schema_version: None,
-            format: None,
-            fingerprint: format!("batch-{batch_id}"),
+            parts: vec![wire::HistoryPart {
+                version: 1,
+                schema_version: 1,
+                rows,
+                content_hash: format!("{batch_id:064x}"),
+            }],
         });
         for role in [
             wire::JobRole::Check,
@@ -117,11 +159,10 @@ fn publication() -> Publication {
             });
         }
     }
+    let batches = registry.summaries(&source.address).unwrap();
     let discovery = wire::Discovery {
-        history: None,
-        version: wire::VERSION,
-        schemas: None,
-        available_through: None,
+        history: Some(registry),
+        version: wire::HISTORY_VERSION,
         plan_id: "static".into(),
         pin: "cut".into(),
         now: 20,
@@ -147,7 +188,7 @@ fn publication() -> Publication {
         }],
     };
     let mut plan = RefreshPlan {
-        version: wire::VERSION,
+        version: wire::HISTORY_VERSION,
         schema_changes: vec![],
         plan_id: String::new(),
         request: wire::RefreshRequest {
@@ -178,10 +219,10 @@ fn publication() -> Publication {
     };
     plan.seal();
     let receipt = RefreshReceipt {
-        history: None,
+        history: plan.history_evidence().unwrap(),
         read_equations: vec![],
         order_independent: false,
-        version: wire::VERSION,
+        version: wire::HISTORY_VERSION,
         plan_id: plan.plan_id.clone(),
         scope,
         definition,
@@ -193,12 +234,12 @@ fn publication() -> Publication {
         completed_at: 25,
         counters: wire::Counters {
             operations: 12,
-            inserted: 1,
-            deleted: 2,
-            updated: 1,
-            written: 2,
+            inserted: 12,
+            written: 12,
             rows_before: 5,
-            rows_after: 4,
+            rows_after: 17,
+            deleted: 0,
+            updated: 0,
             duration_ms: 3,
         },
         results: plan
@@ -207,7 +248,8 @@ fn publication() -> Publication {
             .map(|job| wire::JobResult {
                 id: job.id.clone(),
                 rows: match job.role {
-                    wire::JobRole::Patch { batch: Some(6) } => 2,
+                    wire::JobRole::Patch { batch: Some(6) } => 7,
+                    wire::JobRole::Patch { batch: Some(7) } => 4,
                     wire::JobRole::Patch { .. } => 1,
                     _ => 0,
                 },
@@ -261,10 +303,11 @@ fn verification(previous: RefreshReceipt) -> Publication {
     input.from = Some(input.to.clone());
     input.breaking = false;
     input.batches.clear();
+    d.history.as_mut().unwrap().batches.clear();
     plan.seal();
     let rows = previous.counters.rows_after;
     let receipt = RefreshReceipt {
-        history: None,
+        history: plan.history_evidence().unwrap(),
         plan_id: plan.plan_id.clone(),
         predecessor: Some(previous.publication.clone()),
         completed_at: previous.completed_at + 1,
@@ -285,6 +328,7 @@ fn ingest_after(previous: RefreshReceipt) -> Publication {
     entry.plan.request.discovery.as_mut().unwrap().previous = Some(previous);
     entry.plan.seal();
     entry.receipt.plan_id = entry.plan.plan_id.clone();
+    entry.receipt.history = entry.plan.history_evidence().unwrap();
     entry.plan.accept(&entry.receipt).unwrap();
     entry
 }
@@ -343,7 +387,7 @@ fn next_interval_must_continue_the_exact_receipt_even_at_the_same_version() -> R
     let mut rollback = first.receipt.clone();
     rollback.positions[0].version -= 1;
     let mut foreign = first.receipt;
-    foreign.ancestors.push(position("other", 2));
+    foreign.history.as_mut().unwrap().digest = "f".repeat(64);
     for substituted in [
         ingest_after(initial),
         verification(rollback),
@@ -355,7 +399,7 @@ fn next_interval_must_continue_the_exact_receipt_even_at_the_same_version() -> R
 }
 
 #[test]
-fn retry_and_operations_cannot_inflate_physical_or_create_logical_counts() -> Result<()> {
+fn retry_and_deliveries_cannot_inflate_physical_or_create_logical_counts() -> Result<()> {
     let mut counters = verified(vec![publication(), publication()], true)?;
     assert_eq!(
         counters
@@ -363,11 +407,7 @@ fn retry_and_operations_cannot_inflate_physical_or_create_logical_counts() -> Re
             .iter()
             .map(|t| t.checked)
             .collect::<Vec<_>>(),
-        [
-            TransitionCheck::AllSteps,
-            TransitionCheck::Reachability,
-            TransitionCheck::Breaking
-        ]
+        [TransitionCheck::States; 3]
     );
     let baseline = baseline();
     let mut current = baseline.manifest.clone();
@@ -416,7 +456,7 @@ fn retry_and_operations_cannot_inflate_physical_or_create_logical_counts() -> Re
             database: "fixture".into(),
             table: "deals".into()
         }),
-        Some(4)
+        Some(17)
     );
 
     let mut no_counter = verified(vec![publication()], false)?;

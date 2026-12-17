@@ -158,7 +158,7 @@ pub(crate) fn deliveries(
     store: &Store,
     table: &TestRelation<'_>,
     contract: &HistoryContract,
-    input: &HistoryInput,
+    inputs: &[&HistoryInput],
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
         let mut actual = physical_rows(table, &contract.key)?;
@@ -172,72 +172,86 @@ pub(crate) fn deliveries(
                     .get(name)
                     .is_some_and(|id| Some(id) == fingerprints.get(canonical))
         };
-        let batch = field(table, &contract.batch_id)?;
         let mut ctes = vec![];
         let mut parts = vec![];
         let mut counts = vec![];
-        for delivery in &input.registry.batches {
-            for part in &delivery.parts {
-                crate::interrupt::check()?;
-                let format = &input.registry.formats[&part.schema_version];
-                let table_name = scan(&format.address.database, &format.address.table);
-                let mut projection = Vec::new();
-                let batch_id = Sql::column("h", "_batch_id", PhysicalType::Int, true);
-                for (name, ty) in &all {
-                    let value = if role(name, &contract.version) {
-                        if part.version == 0 {
-                            crate::sql::typed_null(*ty)
+        for input in inputs {
+            for delivery in &input.registry.batches {
+                for part in &delivery.parts {
+                    crate::interrupt::check()?;
+                    let format = &input.registry.formats[&part.schema_version];
+                    let table_name = scan(&format.address.database, &format.address.table);
+                    let mut projection = Vec::new();
+                    let batch_id = Sql::column("h", "_batch_id", PhysicalType::Int, true);
+                    for (name, ty) in &all {
+                        let value = if role(name, &contract.version) {
+                            if part.version == 0 {
+                                crate::sql::typed_null(*ty)
+                            } else {
+                                Sql::int(part.version)
+                            }
+                        } else if role(name, &contract.batch_id) {
+                            batch_id.clone()
+                        } else if role(name, &contract.generation) {
+                            Sql::text(&input.source.generation)
+                        } else if role(name, &contract.revision) {
+                            Sql::column("h", &contract.revision, *ty, true)
+                        } else if let Some(key) = contract.key.iter().find(|key| role(name, key)) {
+                            let raw = format
+                                .columns
+                                .get(key)
+                                .ok_or("missing history key mapping")?;
+                            Sql::column("h", raw, *ty, true)
+                        } else if let Some(raw) = format.columns.get(name) {
+                            Sql::column("h", raw, *ty, true)
                         } else {
-                            Sql::int(part.version)
-                        }
-                    } else if role(name, &contract.batch_id) {
-                        batch_id.clone()
-                    } else if role(name, &contract.generation) {
-                        Sql::text(&input.source.generation)
-                    } else if role(name, &contract.revision) {
-                        Sql::column("h", &contract.revision, *ty, true)
-                    } else if let Some(key) = contract.key.iter().find(|key| role(name, key)) {
-                        let raw = format
-                            .columns
-                            .get(key)
-                            .ok_or("missing history key mapping")?;
-                        Sql::column("h", raw, *ty, true)
-                    } else if let Some(raw) = format.columns.get(name) {
-                        Sql::column("h", raw, *ty, true)
-                    } else {
-                        crate::sql::typed_null(*ty)
-                    };
-                    projection.push(value.aliased(name));
+                            crate::sql::typed_null(*ty)
+                        };
+                        projection.push(value.aliased(name));
+                    }
+                    let mut rows = select(&RelationRef::Table(table_name), projection);
+                    rows.clauses.push(Clause::Where(vec![Sql::binary(
+                        Operator::Equal,
+                        batch_id,
+                        Sql::int(delivery.batch_id),
+                        false,
+                    )]));
+                    let source = stage(&mut ctes, rows.query());
+                    parts.push(select(&source, project(&all, "h")).query());
+                    counts.push(
+                        select(
+                            &source,
+                            vec![
+                                Sql::int(delivery.batch_id).aliased("delivery"),
+                                Sql::int(part.version).aliased("branch"),
+                                Sql::int(part.rows).aliased("required"),
+                                Sql::call(Call::Count, [Sql::int(1)])
+                                    .group_aggregate()
+                                    .aliased("observed"),
+                            ],
+                        )
+                        .query(),
+                    );
                 }
-                let mut rows = select(&RelationRef::Table(table_name), projection);
-                rows.clauses.push(Clause::Where(vec![Sql::binary(
-                    Operator::Equal,
-                    batch_id,
-                    Sql::int(delivery.batch_id),
-                    false,
-                )]));
-                let source = stage(&mut ctes, rows.query());
-                parts.push(select(&source, project(&all, "h")).query());
-                counts.push(
-                    select(
-                        &source,
-                        vec![
-                            Sql::int(delivery.batch_id).aliased("delivery"),
-                            Sql::int(part.version).aliased("branch"),
-                            Sql::int(part.rows).aliased("required"),
-                            Sql::call(Call::Count, [Sql::int(1)])
-                                .group_aggregate()
-                                .aliased("observed"),
-                        ],
-                    )
-                    .query(),
-                );
             }
         }
         if parts.is_empty() {
-            return Err(CoreError::UnavailableReference(
-                "нет закреплённых частей поставок".into(),
-            ));
+            // No raw table contributed any rows. Compare the managed population with the empty relation.
+            let mut empty = Select::new(
+                all.iter()
+                    .map(|(name, ty)| crate::sql::typed_null(*ty).aliased(name))
+                    .collect(),
+            );
+            empty.clauses.push(Clause::Where(vec![Sql::bool(false)]));
+            parts.push(empty.query());
+            counts.push(
+                Select::new(
+                    ["delivery", "branch", "required", "observed"]
+                        .map(|n| Sql::int(0).aliased(n))
+                        .to_vec(),
+                )
+                .query(),
+            );
         }
         let count = stage(&mut ctes, Query::union(counts, true));
         let names =
@@ -254,18 +268,22 @@ pub(crate) fn deliveries(
             bad.query(),
             CheckKind::HistoryPart,
             Unit::Groups,
-            "Число физических строк каждой части совпадает с реестром до удаления повторов".into(),
+            "Число физических строк каждой части совпадает с реестром".into(),
         )?];
         let mut registry = vec![];
         let mismatch = catalog_mismatches(
             &mut registry,
             identity(table.representation)?,
-            &input.source.generation,
-            &input.registry.batches,
+            inputs.iter().flat_map(|i| {
+                i.registry
+                    .batches
+                    .iter()
+                    .map(move |b| (i.source.generation.as_str(), b))
+            }),
         )?;
         checks.push(claim(
             &registry, mismatch, CheckKind::HistoryPart, Unit::Groups,
-            "Закреплённый реестр охватывает весь каталог поставок с точным временем, поколением, видом и признаком breaking".into(),
+            "Закреплённый реестр охватывает весь каталог поставок с точным временем, поколением и признаком breaking".into(),
         )?);
         let raw = Rows {
             source: stage(&mut ctes, Query::union(parts, true)),
@@ -273,45 +291,14 @@ pub(crate) fn deliveries(
             value: None,
         };
         checks.extend(row_checks(store, table, contract, &ctes, &raw, true)?);
-        let revision = field(table, &contract.revision)?;
-        let keys = fields(table, &contract.key)?;
-        for delivery in &input.registry.batches {
-            if delivery.kind != typeql_protocol::refresh::BatchKind::Snapshot {
-                continue;
-            }
-            crate::interrupt::check()?;
-            let mut prefix = ctes.clone();
-            let bad = snapshot_mismatches(
-                &mut prefix,
-                &raw.source,
-                &keys,
-                &revision,
-                &batch,
-                delivery.batch_id,
-            );
-            checks.push(claim(
-                &prefix,bad,CheckKind::HistoryPart,Unit::Keys,
-                format!("Снимок {} содержит ровно одно состояние с максимальной ревизией для каждого известного ID, включая Deleted",delivery.batch_id),
-            )?);
-        }
-        let payload = all
-            .iter()
-            .filter(|f| !role(&f.0, &batch.0))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut expected = Rows {
-            source: normalize(&mut ctes, &raw.source, &payload, &batch),
-            keys: raw.keys,
-            value: None,
-        };
+        let mut expected = raw;
         let conflicts = repeated(&mut ctes, &expected);
         checks.push(claim(
             &ctes,
             conflicts,
             CheckKind::HistoryConflict,
             Unit::Keys,
-            "Во всех поставках пара ID и ревизии определяет одну ветвь и одинаковые значения"
-                .into(),
+            "Во всех поставках пара ID и ревизии встречается ровно один раз".into(),
         )?);
         let full = scope::Previous::default();
         checks.push(compare(
@@ -323,11 +310,7 @@ pub(crate) fn deliveries(
             &full,
         )?);
         for value in all.iter().filter(|f| !actual.keys.contains(f)) {
-            expected.value = Some(if role(&value.0, &batch.0) {
-                batch.clone()
-            } else {
-                value.clone()
-            });
+            expected.value = Some(value.clone());
             actual.value = Some(value.clone());
             let kind = if role(&value.0, &contract.batch_id) || role(&value.0, &contract.generation)
             {
@@ -340,10 +323,7 @@ pub(crate) fn deliveries(
                 &actual,
                 &expected,
                 kind,
-                format!(
-                    "{} совпадает со значением при первом принятии состояния",
-                    value.0
-                ),
+                format!("{} совпадает со значением в поставке состояния", value.0),
                 &full,
             )?);
         }

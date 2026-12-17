@@ -3,7 +3,6 @@
 //! Rust. The second compares every count again before archiving and committing.
 use std::fmt::Write;
 
-pub(super) const PENDING_REFERENCE: &str = "stale: pending_reference";
 pub(super) const ROLLED_BACK: &str = "stale: Snowflake writer advanced revision";
 
 pub(super) fn lit(s: &str) -> String {
@@ -144,13 +143,7 @@ END IF;",
 
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
-    fn begin(
-        &self,
-        rev: u64,
-        n: usize,
-        lock: &'static str,
-        scratch: Option<&Self>,
-    ) -> Result<String, &'static str> {
+    fn begin(&self, rev: u64, n: usize, lock: &'static str) -> Result<String, &'static str> {
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -160,16 +153,11 @@ tq_written_at TIMESTAMP_TZ(9);
 tq_ms NUMBER;
 ",
         );
-        let n = n.max(scratch.map_or(0, |program| program.jobs));
         for i in 0..n {
             writeln!(sql, "tq_rows{i} NUMBER;").unwrap();
         }
         sql.push_str("BEGIN\n");
-        for ddl in self
-            .ddl
-            .iter()
-            .chain(scratch.into_iter().flat_map(|program| &program.ddl))
-        {
+        for ddl in &self.ddl {
             if ![
                 "CREATE TEMPORARY TABLE ",
                 "CREATE TEMPORARY VIEW ",
@@ -181,14 +169,6 @@ tq_ms NUMBER;
                 return Err("refresh: unsupported staging DDL");
             }
             writeln!(sql, "{ddl};").unwrap();
-        }
-        // A draft validates only session-local stages. Discard these
-        // changes before starting the actual writer transaction. The
-        // same global revision must still be current at its first DML.
-        if let Some(program) = scratch {
-            sql.push_str("BEGIN TRANSACTION;\n");
-            sql.push_str(&program.body);
-            sql.push_str("ROLLBACK;\n");
         }
         writeln!(
             sql,
@@ -211,36 +191,20 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         ));
     }
 
-    /// State changes and batch publication share the refresh writer's CAS.
-    /// Neither operation may mint a refresh receipt or an entry in _TQ_RUNS.
+    /// Administrative changes share the refresh writer's CAS.
+    /// They may not mint a refresh receipt or an entry in _TQ_RUNS.
     pub(super) fn server_transaction(&self, rev: u64) -> Result<String, &'static str> {
-        self.commit(rev, "_TQ_LOCK", None)
-    }
-
-    /// Validate one delivery before acquiring the shared writer lock.
-    /// Both transactions execute in one session and one scripting block.
-    /// A reported check failure also needs an independent REV check.
-    pub(super) fn publish_transaction(
-        &self,
-        rev: u64,
-        scratch: &Self,
-    ) -> Result<String, &'static str> {
-        self.commit(rev, "_TQ_LOCK", Some(scratch))
+        self.commit(rev, "_TQ_LOCK")
     }
 
     /// Enqueueing the next request must not wait on a draft validation,
     /// invalidate it, or confer any right to write the publication tables.
     pub(super) fn queue_transaction(&self, rev: u64) -> Result<String, &'static str> {
-        self.commit(rev, "_TQ_PUBLISH_LOCK", None)
+        self.commit(rev, "_TQ_PUBLISH_LOCK")
     }
 
-    fn commit(
-        &self,
-        rev: u64,
-        lock: &'static str,
-        scratch: Option<&Self>,
-    ) -> Result<String, &'static str> {
-        let mut sql = self.begin(rev, self.jobs, lock, scratch)?;
+    fn commit(&self, rev: u64, lock: &'static str) -> Result<String, &'static str> {
+        let mut sql = self.begin(rev, self.jobs, lock)?;
         sql.push_str(&self.body);
         sql.push_str("COMMIT;\nRETURN 'committed';\n");
         Ok(Self::finish(sql))
@@ -273,7 +237,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
             .as_ref()
             .ok_or("refresh: missing write counters")?;
         let n = jobs + totals.len();
-        let mut sql = self.begin(rev, n, "_TQ_LOCK", None)?;
+        let mut sql = self.begin(rev, n, "_TQ_LOCK")?;
         // A refresh can append several deliveries in separate statements.
         // All rows written by this one publication have the same timestamp.
         sql.push_str("tq_written_at := CURRENT_TIMESTAMP();\n");

@@ -5,7 +5,7 @@ use rusqlite::{
     types::Value::{self, Integer, Null, Real, Text},
     Connection,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 type Row = Vec<Value>;
 
@@ -25,23 +25,19 @@ impl Cut {
         let mut last = BTreeMap::new();
         let mut counts = BTreeMap::new();
         for batch in 1..=through {
-            let query = format!(
-                "SELECT version,kind FROM BATCHES WHERE source='raw.DEALS' AND batch_id={batch}"
-            );
-            let manifest = rows(raw, &query);
-            let snapshot = manifest[0][1] == Text("snapshot".into());
-            let mut seen = BTreeSet::new();
+            let query = "SELECT version,input_table FROM SCHEMAS WHERE source='raw.DEALS'";
+            let manifest = rows(raw, query);
             for entry in manifest {
                 let Integer(version) = entry[0] else {
                     panic!("invalid part")
                 };
-                let (table, fields) = if version == 0 {
-                    ("DEALS_DELETED".to_owned(), "NULL,NULL,NULL,NULL".to_owned())
+                let rusqlite::types::Value::Text(table) = &entry[1] else {
+                    panic!("missing table")
+                };
+                let fields = if version == 0 {
+                    "NULL,NULL,NULL,NULL".into()
                 } else {
-                    (
-                        format!("DEALS_V{version}"),
-                        format!("{version},BUYER_ID,AMOUNT,STATUS"),
-                    )
+                    format!("{version},BUYER_ID,AMOUNT,STATUS")
                 };
                 for mut row in rows(
                     raw,
@@ -51,23 +47,14 @@ impl Cut {
                         panic!("invalid key")
                     };
                     let payload = row.split_off(2);
-                    if snapshot && (!seen.insert(id) || last.get(&id).is_some_and(|&r| r > rev)) {
-                        return Err(format!("invalid snapshot for {id} at {batch}"));
-                    }
-                    if let Some((first, previous)) = states.get(&(id, rev)) {
-                        if *previous != payload {
-                            return Err(format!("conflict {id}@{rev} batches {first} and {batch}"));
-                        }
-                        continue;
+                    if let Some((first, _)) = states.get(&(id, rev)) {
+                        return Err(format!("repeat {id}@{rev} batches {first} and {batch}"));
                     }
                     states.insert((id, rev), (batch, payload));
                     *counts.entry(id).or_insert(0) += 1;
                     let latest = last.entry(id).or_insert(rev);
                     *latest = (*latest).max(rev);
                 }
-            }
-            if snapshot && seen.len() != last.len() {
-                return Err(format!("omitted known key at {batch}"));
             }
         }
         let mut result = Self::default();

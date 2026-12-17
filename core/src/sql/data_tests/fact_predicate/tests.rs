@@ -1,4 +1,5 @@
 use super::*;
+use crate::sql::PhysicalType;
 use crate::{
     sql::{
         planner::refresh_reads::{project, RefreshReads},
@@ -70,52 +71,12 @@ fn nullable_predicate_and_zero_observation_are_independent() -> Result<()> {
     })
 }
 
-#[test]
-fn version_checks_are_positive_and_honor_closed_sets() -> Result<()> {
-    relation::with_interning(|| {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, v);
-             INSERT INTO raw VALUES (1,NULL), (2,-1), (3,0), (4,1), (5,2), (6,3), (7,4);",
-        )
-        .unwrap();
-        for versions in [Some(&[1, 3][..]), None] {
-            let v = Sql::column("d", "v", PhysicalType::Int, true);
-            let extra = Some(i64::from(versions.is_some()));
-            assert_eq!(
-                evaluate(&db, "raw", invalid_version(v, versions))?,
-                [
-                    (1, Some(1)),
-                    (2, Some(1)),
-                    (3, Some(1)),
-                    (4, Some(0)),
-                    (5, extra),
-                    (6, Some(0)),
-                    (7, extra),
-                ]
-            );
-        }
-        db.execute_batch("DELETE FROM raw; INSERT INTO raw VALUES (1,1.5), (2,2.0), (3,NULL);")
-            .unwrap();
-        let raw = Sql::column("d", "v", PhysicalType::Decimal, true);
-        assert_eq!(
-            evaluate(&db, "raw", invalid_version(raw, None))?,
-            [(1, Some(1)), (2, Some(0)), (3, Some(1))]
-        );
-        Ok(())
-    })
-}
-
+#[derive(Clone, Copy)]
 enum Binding {
+    Computed,
     Direct,
     OnlyCopy,
-    Integer,
-    Computed,
-    Both,
 }
-
-/// The checked property is either directly bound or recovered by rule 5.
-/// The direct table also contains an untrustworthy copy of the condition.
 fn model(
     binding: Binding,
     inspect: impl FnOnce(&Store, &str, &Representation, CellId) -> Result<()>,
@@ -127,11 +88,7 @@ fn model(
     let number = json!({"$typeql_builtin":"Number"});
     let integer = json!({"$typeql_refinement":number,"predicate":"integer"});
     let computed = matches!(binding, Binding::Computed);
-    let result = if matches!(binding, Binding::Integer) {
-        &integer
-    } else {
-        &number
-    };
+    let result = &number;
     let mut builtins = [
         "Number",
         "String",
@@ -155,10 +112,7 @@ fn model(
     if matches!(binding, Binding::OnlyCopy) {
         columns.retain(|column| column["name"] != "RAW_VERSION");
     }
-    if matches!(binding, Binding::Both) {
-        columns.push(json!({"name":"MIXED","value":{"reference":"@typeql:mixed"}}));
-    }
-    if computed || matches!(binding, Binding::Both) {
+    if computed {
         columns.push(json!({"name":"ENCODED","value":{"reference":"@typeql:encoded"}}));
     }
     if !computed {
@@ -422,59 +376,6 @@ fn recovered_value_is_guarded_without_filtering_outside_facts() -> Result<()> {
 }
 
 #[test]
-fn integer_keeps_its_physical_carrier_only_for_ingestion() -> Result<()> {
-    model(Binding::Integer, |store, binding, table, _| {
-        let read = |name: &str, numeric| {
-            let carrier = match name {
-                "RAW_VERSION" | "OBSERVED" => numeric,
-                "RAW_STATUS" => PhysicalType::Text,
-                _ => panic!("unexpected field {name}"),
-            };
-            Ok(Sql::column("d", name, carrier, true))
-        };
-        let problems = violations(store, &TestRelation::new(store, binding, table)?, |name| {
-            read(name, PhysicalType::Int)
-        })?;
-        let [(problem, _)] = problems.as_slice() else {
-            panic!("expected one conditional integer")
-        };
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, RAW_VERSION, RAW_STATUS, OBSERVED);
-             INSERT INTO raw VALUES (1,1,'paid',0), (2,2,'open',0), (3,2,'paid',NULL),
-             (4,3,'draft',NULL);",
-        )
-        .unwrap();
-        assert_eq!(
-            evaluate(&db, "raw", problem.clone())?,
-            [(1, Some(1)), (2, Some(0)), (3, Some(1)), (4, Some(0))]
-        );
-
-        // An independent data test has no prior evidence of integrality.
-        let checks = checks(store, &TestRelation::new(store, binding, table)?)?;
-        let bad = checks[0].violation(store, |name| read(name, PhysicalType::Decimal))?;
-        db.execute_batch("INSERT INTO raw VALUES (5,2,'paid',0.25), (6,3,'open',1.0);")
-            .unwrap();
-        assert_eq!(
-            evaluate(&db, "raw", bad.clone())?,
-            [
-                (1, Some(1)),
-                (2, Some(0)),
-                (3, Some(1)),
-                (4, Some(0)),
-                (5, Some(1)),
-                (6, Some(0))
-            ]
-        );
-        let mut select = Select::new(vec![bad.aliased("bad")]);
-        select.from = Some(From::aliased(RelationRef::Table("raw".into()), "d"));
-        let sql = relation::print_for(&[], &select.query(), Dialect::Snowflake)?;
-        assert!(sql.contains("FLOOR"), "{sql}");
-        Ok(())
-    })
-}
-
-#[test]
 fn shared_predicate_rewrite_work_is_linear_and_scoped_to_its_inputs() -> Result<()> {
     use crate::interrupt::{cancel_after, WorkCounters, WorkKind};
     use crate::storage::{
@@ -573,210 +474,6 @@ fn stored_condition_cannot_replace_a_missing_argument() -> Result<()> {
         assert_eq!(check.source, ["OBSERVED"]);
         assert!(check.reason.is_some());
         assert_eq!(check.rule, Rule::Unavailable);
-        Ok(())
-    })
-}
-
-#[test]
-fn incoming_checks_each_reversible_slot_before_later_updates_replace_it() -> Result<()> {
-    model(Binding::Both, |store, binding, table, _| {
-        let problems = violations(store, &TestRelation::new(store, binding, table)?, |name| {
-            let carrier = match name {
-                "RAW_VERSION" => PhysicalType::Int,
-                "RAW_STATUS" => PhysicalType::Text,
-                "OBSERVED" | "ENCODED" => PhysicalType::Decimal,
-                _ => panic!("unexpected field {name}"),
-            };
-            Ok(Sql::column("d", name, carrier, true))
-        })?;
-        // MIXED = discount + version cannot recover discount from that
-        // slot alone. It does not generate a third applicability check.
-        assert_eq!(problems.len(), 2);
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, seq, RAW_VERSION, RAW_STATUS, OBSERVED, ENCODED);
-             INSERT INTO raw VALUES
-             (1,1,1,'paid',NULL,6), (1,2,1,'paid',NULL,NULL),
-             (2,1,2,'open',0,NULL), (2,2,2,'open',0,1),
-             (3,1,1,'paid',0,NULL), (4,1,2,'open',NULL,1);",
-        )
-        .unwrap();
-        let failures = |name: &str| {
-            let (problem, _) = problems
-                .iter()
-                .find(|(_, message)| message == &format!("condition violated for {name}"))
-                .unwrap();
-            let mut select = Select::new(vec![
-                Sql::column("d", "ID", PhysicalType::Int, false).aliased("id"),
-                Sql::column("d", "seq", PhysicalType::Int, false).aliased("seq"),
-            ]);
-            select.from = Some(From::aliased(RelationRef::Table("raw".into()), "d"));
-            select
-                .clauses
-                .push(relation::Clause::Where(vec![problem.clone()]));
-            let query = select.query();
-            relation::print_for(&[], &query, Dialect::Snowflake)?;
-            Ok::<_, CoreError>(output(
-                &db,
-                &relation::print_for(&[], &query, Dialect::Sqlite)?,
-            ))
-        };
-        assert_eq!(failures("ENCODED")?, [(1, Some(1)), (2, Some(1))]);
-        assert_eq!(failures("OBSERVED")?, [(3, Some(1)), (4, Some(1))]);
-        Ok(())
-    })
-}
-
-#[test]
-fn incoming_filters_check_both_a_stored_condition_and_its_raw_operands() -> Result<()> {
-    model(Binding::Direct, |store, binding, table, _| {
-        let mut relation = TestRelation::new(store, binding, table)?;
-        let predicate = relation
-            .equations
-            .iter()
-            .find(|eq| eq.label == "COPY")
-            .unwrap()
-            .target;
-        relation.conditions = vec![predicate];
-        let filters = incoming_filters(store, &relation, &|name| {
-            let carrier = match name {
-                "RAW_VERSION" => PhysicalType::Int,
-                "RAW_STATUS" => PhysicalType::Text,
-                "COPY" => PhysicalType::Bool,
-                _ => panic!("unexpected field {name}"),
-            };
-            Ok(Sql::column("d", name, carrier, true))
-        })?;
-        let problems = Sql::predicates(false, true, filters.into_iter().map(|(bad, _)| bad));
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, RAW_VERSION, RAW_STATUS, COPY);
-             INSERT INTO raw VALUES (1,1,'paid',1), (2,2,'paid',0), (3,2,'open',1),
-             (4,NULL,'open',1), (5,2,'paid',NULL);",
-        )
-        .unwrap();
-        assert_eq!(
-            evaluate(&db, "raw", problems)?,
-            [
-                (1, Some(1)),
-                (2, Some(1)),
-                (3, Some(0)),
-                (4, Some(1)),
-                (5, Some(1))
-            ]
-        );
-        Ok(())
-    })
-}
-
-#[test]
-fn an_unrepresented_filter_does_not_hide_recoverable_filters() -> Result<()> {
-    model(Binding::OnlyCopy, |store, binding, table, _| {
-        let mut relation = TestRelation::new(store, binding, table)?;
-        let predicate = relation
-            .equations
-            .iter()
-            .find(|eq| eq.label == "COPY")
-            .unwrap()
-            .target;
-        // The individual conditions are version >= 2 (no local evidence)
-        // and status in {'paid','open'} (a direct scalar column).
-        relation.conditions =
-            crate::semantic_plan::subject::cells(&store.require_cell(&predicate)?.formula);
-        let filters = incoming_filters(store, &relation, &|name| {
-            assert_eq!(name, "RAW_STATUS");
-            Ok(Sql::column("d", name, PhysicalType::Text, true))
-        })?;
-        assert_eq!(filters.len(), 1);
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE raw(ID, RAW_STATUS);
-             INSERT INTO raw VALUES (1,'paid'), (2,'draft');",
-        )
-        .unwrap();
-        assert_eq!(
-            evaluate(&db, "raw", filters[0].0.clone())?,
-            [(1, Some(0)), (2, Some(1))]
-        );
-        Ok(())
-    })
-}
-
-#[test]
-fn incomplete_filter_recovers_shared_conjuncts_once_but_never_splits_or() -> Result<()> {
-    use crate::interrupt::{cancel_after, WorkCounters, WorkKind};
-    use crate::storage::{
-        cell_operation::{Argument, Datum, Method, Operation},
-        CellFormula, CellInput,
-    };
-
-    model(Binding::OnlyCopy, |store, binding, table, _| {
-        let relation = TestRelation::new(store, binding, table)?;
-        let mut cells = cells_for(store)?;
-        let (mut rows, _) = rows_with_carriers(&mut cells, &relation, RowSource::Incoming)?;
-        let predicate = relation
-            .equations
-            .iter()
-            .find(|eq| eq.label == "COPY")
-            .unwrap()
-            .target;
-        let vertex = store.require_cell(&predicate)?;
-        let operands = crate::semantic_plan::subject::cells(&vertex.formula);
-        let disjunction = rows.cells.put(CellFormula {
-            operation: Operation::Call {
-                method: Method::Or,
-                arguments: vec![Argument::Input(1)],
-            },
-            inputs: vertex.formula.inputs.clone(),
-        })?;
-        let impossible = rows.cells.put(CellFormula {
-            operation: Operation::Call {
-                method: Method::And,
-                arguments: vec![Argument::Scalar(Datum::Boolean(false))],
-            },
-            inputs: vec![CellInput::Cell(operands[0])],
-        })?;
-
-        const DEPTH: u64 = 20;
-        let mut nested = predicate;
-        for _ in 0..DEPTH {
-            nested = rows.cells.put(CellFormula {
-                operation: Operation::Call {
-                    method: Method::And,
-                    arguments: vec![Argument::Input(1)],
-                },
-                inputs: vec![CellInput::Cell(nested); 2],
-            })?;
-        }
-
-        // Exclude the COPY slot. Only the second operand (status) is
-        // observable. A missing version cannot disprove the disjunction.
-        let recover = |rows: &mut TestRows<'_, '_>, roots: &[CellId]| {
-            let inputs = relation
-                .equations
-                .iter()
-                .filter(|eq| eq.label == "RAW_STATUS");
-            rows.with_deriver(inputs, roots, |deriver, rows, values| {
-                deriver.filter_tests(roots, rows, &values)
-            })
-        };
-        let expected = recover(&mut rows, &operands)?;
-        assert_eq!(expected.len(), 1);
-        assert!(recover(&mut rows, &[disjunction])?.is_empty());
-        let never = rows.literal(&Datum::Boolean(false))?;
-        assert_eq!(
-            recover(&mut rows, &[impossible])?,
-            std::collections::BTreeSet::from([never])
-        );
-
-        let counters = WorkCounters::default();
-        let _scope = counters.enter();
-        assert_eq!(
-            cancel_after(20_000, || recover(&mut rows, &[nested]))?,
-            expected
-        );
-        let pairs = counters.count(WorkKind::RecoveryPairs);
-        assert!(pairs > 0 && pairs <= 64 * DEPTH, "{pairs} term comparisons");
         Ok(())
     })
 }

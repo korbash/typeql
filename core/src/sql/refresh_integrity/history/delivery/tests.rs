@@ -1,5 +1,5 @@
 use super::*;
-use crate::semantic_plan::identity::NominalDeclKey;
+use crate::semantic_plan::identity::{BuiltinKind, NominalDeclKey};
 use rusqlite::Connection;
 
 fn archive(name: &str, staged: bool) -> Archive {
@@ -191,94 +191,6 @@ fn references(outgoing: bool, incoming: bool, kind: Kind) -> String {
         let bad = unresolved(source, refs.state, refs.probe, kind);
         relation::print_for(&ctes, &bad, Dialect::Sqlite).unwrap()
     })
-}
-
-#[test]
-fn current_references_wait_only_on_intersecting_foreign_keys_in_either_order() {
-    let db = database();
-    db.execute_batch(
-        "CREATE TEMP TABLE _tq_before_main_OTHER(ID,R,V,LINK);
-         CREATE INDEX temp.ext_id ON _tq_before_main_OTHER(ID);
-         CREATE INDEX temp.ext_link ON _tq_before_main_OTHER(LINK);
-         INSERT INTO _tq_before_main_OTHER VALUES (7,2,NULL,NULL),(7,3,1,NULL),(8,1,1,9);
-         INSERT INTO _tq_delivery_50000(ID,R,V,LINK) VALUES (10,1,1,77);
-         INSERT INTO _tq_changed_main_H(ID,R,V) VALUES (99,1,NULL);",
-    )
-    .unwrap();
-    let pending = |outgoing, kind| {
-        relation::with_interning(|| {
-            let staged = archive("H", true);
-            let other = archive("OTHER", false);
-            let (archive, target) = if outgoing {
-                (&staged, &other)
-            } else {
-                (&other, &staged)
-            };
-            References {
-                archive,
-                target,
-                target_key: &target.slots[..1],
-                probe: &archive.slots[3..4],
-                state: &archive.slots[..2],
-                kind,
-            }
-            .pending(Dialect::Sqlite, &staged.address, 50000, 0)
-            .unwrap()
-        })
-    };
-    assert!(pending(true, Kind::Identity).is_none());
-    let outgoing = pending(true, Kind::Current).unwrap();
-    let inbound = pending(false, Kind::Current).unwrap();
-    for (job, index) in [(&outgoing, "ext_id"), (&inbound, "ext_link")] {
-        assert_eq!(job.id, "pending_reference_main_OTHER_0");
-        assert_eq!(violations(&db, &job.sql), 0);
-        indexed(&db, &job.sql, index);
-    }
-    // Do not ignore a deletion merely because the same ID was revived.
-    db.execute_batch("UPDATE _tq_delivery_50000 SET LINK=7;")
-        .unwrap();
-    assert_eq!(violations(&db, &outgoing.sql), 1);
-    assert_eq!(violations(&db, &inbound.sql), 0);
-    db.execute_batch("UPDATE _tq_changed_main_H SET ID=9;")
-        .unwrap();
-    assert_eq!(violations(&db, &inbound.sql), 1);
-    db.execute_batch("DELETE FROM _tq_before_main_OTHER")
-        .unwrap();
-    assert_eq!(violations(&db, &outgoing.sql), 0);
-    assert_eq!(violations(&db, &inbound.sql), 0);
-}
-
-#[test]
-fn pending_probes_compare_every_role_of_the_same_id() {
-    let db = database();
-    db.execute_batch(
-        "CREATE TEMP TABLE _tq_before_main_OTHER(ID,A);
-         CREATE INDEX temp.ext_tuple ON _tq_before_main_OTHER(ID,A);
-         INSERT INTO _tq_before_main_OTHER VALUES (7,2),(8,1);
-         INSERT INTO _tq_delivery_50000(LINK,B) VALUES (7,1),(8,NULL);",
-    )
-    .unwrap();
-    let query = relation::with_interning(|| {
-        let staged = archive("H", true);
-        let other = archive("OTHER", false);
-        References {
-            archive: &staged,
-            target: &other,
-            target_key: &[other.slots[0].clone(), other.slots[5].clone()],
-            probe: &[staged.slots[3].clone(), staged.slots[6].clone()],
-            state: &staged.slots[..2],
-            kind: Kind::Current,
-        }
-        .pending(Dialect::Sqlite, &staged.address, 50000, 0)
-        .unwrap()
-        .unwrap()
-        .sql
-    });
-    assert_eq!(violations(&db, &query), 0);
-    indexed(&db, &query, "ext_tuple");
-    db.execute_batch("INSERT INTO _tq_before_main_OTHER VALUES (7,1)")
-        .unwrap();
-    assert_eq!(violations(&db, &query), 1);
 }
 
 #[test]

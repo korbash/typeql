@@ -60,6 +60,7 @@ pub fn run(backend: Backend, nonce: &str) -> Result<()> {
                 "_TQ_RUNS".into(),
                 "_TQ_APPROVALS".into(),
                 "BATCHES".into(),
+                "_TQ_DRAFTS".into(),
                 "SCHEMAS".into(),
             ],
         };
@@ -231,12 +232,7 @@ impl Suite {
         let id = original["plan"]["plan_id"]
             .as_str()
             .ok_or("missing plan ID")?;
-        let expected = if original["plan"]["request"]["discovery"]["available_through"].is_number()
-        {
-            3
-        } else {
-            0
-        };
+        let expected = 0;
         let saved = self.unchanged(self.refresh(target, &["--recover", id])?, expected)?;
         require(
             saved["receipt"] == original["receipt"] && saved["plan"] == original["plan"],
@@ -248,7 +244,6 @@ impl Suite {
 #[derive(Debug)]
 enum Rejection {
     Registry,
-    ChangedManifest,
     Lag,
     Stop,
     ChangedInput,
@@ -287,12 +282,6 @@ impl Rejection {
                 !writing
                     && (stderr.contains("registry: ")
                         || stderr.contains("refresh: invalid Snowflake refresh metadata"))
-            }
-            Self::ChangedManifest => {
-                unpublished
-                    && stderr.lines().any(|line| {
-                        line.ends_with("registry: replay fingerprint mismatch at batch 11")
-                    })
             }
             Self::ChangedInput => {
                 writing
@@ -453,9 +442,6 @@ mod tests {
     }
     #[test]
     fn rejected_launch_does_not_prove_a_rejected_publication() {
-        assert!(Rejection::ChangedManifest
-            .matches(b"", "registry: replay fingerprint mismatch at batch 11"));
-        assert!(!Rejection::ChangedManifest.matches(b"", "registry: content hash mismatch"));
         assert!(!Rejection::Lag.matches(b"", "no SDK"));
         assert!(!Rejection::ChangedInput.matches(b"", "stale: Snowflake input"));
         let attempted = format!("refresh plan_id={}\nstale: Snowflake input", "a".repeat(64));

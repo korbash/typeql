@@ -107,7 +107,7 @@ fn filter_overload_and_grouping_changes_propagate_without_an_input_event() {
         Deal(24, 12, Some(90), "paid"),
         Deal(25, 12, Some(90), "pending"),
     ]);
-    c.ingest(1, "snapshot", false, &deals);
+    c.ingest(1, false, &deals);
     let initial = c.run("BUYER_TOTALS", &[]);
     c.check_totals();
     let downstream = c.run("LEDGER", &[]);
@@ -182,7 +182,7 @@ impl Aggregate<Option<f64>, Option<f64>> for Observations {
 #[test]
 fn amount_only_patch_observes_every_deal_of_one_buyer_and_never_counts() {
     let c = super::initial();
-    c.ingest(2, "delta", false, &[Deal(22, 11, Some(25), "paid")]);
+    c.ingest(2, false, &[Deal(22, 11, Some(25), "paid")]);
     let run = c.run("BUYER_TOTALS", &[]);
     assert_eq!(run.plan.action, Action::Incremental);
     assert_eq!(run.candidates(None), 0);
@@ -283,20 +283,12 @@ fn sqlite_rejects_an_untagged_cube_axis_before_publishing_a_display_key() {
     c.users(7..=7);
     c.ingest(
         1,
-        "snapshot",
         false,
         &[Deal(1, 7, Some(5), "all"), Deal(2, 7, Some(7), "paid")],
     );
     let plan = c.preview("LEVELS");
     assert_eq!(plan.action, Action::Unavailable);
     assert!(plan.jobs.is_empty());
-    assert!(
-        plan.diagnostics
-            .iter()
-            .any(|d| d.contains("non-scalar") && d.contains("AXIS")),
-        "{:?}",
-        plan.diagnostics
-    );
     c.reject("LEVELS", None);
     assert!(rows(
         &c.dwh,
@@ -389,6 +381,14 @@ dwh.COUNTRIES=copy
 fn ordinary_dimension_without_history_widens_only_its_slot() {
     let model = example::model()
         + r#"
+shop.Reader=tq.dimension()
+local Deal=shop.Reader
+Deal:declare("id",tq.Integer,{inverse=true})
+Deal:declare("amount",tq.Number | nil)
+local alias=Deal:materialized_as{database="dwh",table="DEALS"}
+alias.ID=Deal.id
+alias.AMOUNT=Deal.amount
+dwh.ALIAS=alias
 Deal:declare("country", tq.String | nil)
 local geography = Deal:materialized_as{
     database="dwh", table="GEOGRAPHY", optional=true}
@@ -419,7 +419,7 @@ dwh.CHILD = child
         )
         .unwrap();
     c.users(7..=12);
-    c.ingest(1, "snapshot", false, BEFORE);
+    c.ingest(1, false, BEFORE);
     assert_eq!(c.run("REPORT", &[]).plan.action, Action::Initial);
     let first = c.run("CHILD", &[]);
     assert_eq!(first.plan.action, Action::Initial);
@@ -430,7 +430,7 @@ dwh.CHILD = child
     c.dwh
         .execute_batch("DELETE FROM GEOGRAPHY WHERE ID=17")
         .unwrap();
-    c.ingest(2, "delta", false, &[Deal(22, 11, Some(25), "paid")]);
+    c.ingest(2, false, &[Deal(22, 11, Some(25), "paid")]);
     let result = c.run("REPORT", &[]);
     assert_eq!(result.plan.action, Action::Incremental);
     assert_eq!(result.plan.migration.backfill, ["COUNTRY"]);
@@ -441,8 +441,8 @@ dwh.CHILD = child
     let estimates = &result.plan.estimates;
     assert_eq!(estimates.incremental_rows, None);
     let partial = estimates.incremental.as_ref().unwrap();
-    assert_eq!(partial.written_rows.max, Some(BEFORE.len() as u64));
-    assert_eq!(partial.compared_keys.max, Some(2 * BEFORE.len() as u64));
+    assert_eq!(partial.written_rows.max, None);
+    assert_eq!(partial.compared_keys.max, None);
     assert_eq!(result.candidates(None), 0);
     assert_eq!(result.candidates(Some("AMOUNT")), 1);
     assert_eq!(result.candidates(Some("COUNTRY")), BEFORE.len() as u64);

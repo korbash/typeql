@@ -31,7 +31,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use typeql_protocol::refresh::{
-    fingerprint, Address, Discovery, RefreshPlan, RefreshReceipt, ReleaseRequest,
+    fingerprint, Discovery, RefreshPlan, RefreshReceipt, ReleaseRequest,
 };
 
 pub const MODE: &str = "TYPEQL_SERVER_SNOWFLAKE";
@@ -103,25 +103,12 @@ struct Fenced<'a, B> {
     generation: &'a str,
     layout: &'a Layout,
     predecessor: Option<&'a str>,
-    bootstrap: Option<BTreeMap<String, u64>>,
-    deliveries_only: bool,
+    bootstrap: bool,
 }
 
 impl<B: Store> Writer for Fenced<'_, B> {
     fn bootstrap(&self) -> bool {
-        self.bootstrap.is_some()
-    }
-
-    fn deliveries_only(&self) -> bool {
-        self.deliveries_only
-    }
-
-    fn published(&self, source: &Address) -> Result<bool> {
-        Ok(self
-            .bootstrap
-            .as_ref()
-            .and_then(|b| b.get(&source.scan()))
-            .is_some_and(|&n| n > 0))
+        self.bootstrap
     }
 
     fn discover(&self, plan: &RefreshPlan) -> Result<Option<Discovery>> {
@@ -277,8 +264,7 @@ impl<B: Bridge> Server<B> {
             generation: &initial.generation,
             layout,
             predecessor: None,
-            bootstrap: None,
-            deliveries_only: false,
+            bootstrap: false,
         };
         let tasks = self
             .bridge
@@ -367,12 +353,12 @@ impl<B: Bridge> Server<B> {
     }
 
     pub fn tick(&self, explicit: Option<&str>) -> Result<Vec<Task>> {
-        self.pass(explicit, false)
+        self.pass(explicit)
     }
 
-    fn pass(&self, explicit: Option<&str>, deliveries_only: bool) -> Result<Vec<Task>> {
+    fn pass(&self, explicit: Option<&str>) -> Result<Vec<Task>> {
         let _guard = self.lock()?;
-        let (revision, prior) = self.reconcile()?;
+        let (_, prior) = self.reconcile()?;
         let build = prior.current().ok_or("server: no pinned build")?;
         let active = prior.active.as_ref();
         if explicit.is_some() && active.is_none() {
@@ -384,27 +370,20 @@ impl<B: Bridge> Server<B> {
             return Err("unknown refresh target in this release".into());
         }
         let layout = api::layout(&self.config, prior.writer(&prior.generation)?)?;
-        let bootstrap = if active.is_none() {
-            Some(self.bridge.upper_bounds(revision)?)
-        } else {
-            None
-        };
+        let bootstrap = active.is_none();
         let writer = Fenced {
             server: self,
             build,
             generation: &prior.generation,
             layout,
             bootstrap,
-            deliveries_only,
             predecessor: active.map(|a| a.manifest.release.as_str()),
         };
         let tasks = self
             .bridge
             .refresh(&model, build, &request, &writer, false, explicit)?;
         self.record_tasks(&prior, &tasks)?;
-        if deliveries_only {
-            return Ok(tasks);
-        }
+
         if let (Some(active), None, Some(interval)) =
             (active, explicit, self.config.data_tests_every)
         {
@@ -491,23 +470,18 @@ impl<B: Store> Server<B> {
 /// The daemon loop: the tick of `--once` on a blocking thread, because the
 /// shared writer state is reached through its own runtime.
 pub(crate) async fn run(service: Arc<Service>) {
-    let mut timer = None;
     loop {
         let server = service.clone();
-        let deliveries_only = timer.is_some();
         let result = tokio::task::spawn_blocking(move || {
-            let tasks = server.pass(None, deliveries_only);
-            if !deliveries_only
-                && server.config.pull_requests.is_some()
-                && server.deploy(&["--deploy-once"]).is_err()
-            {
+            let tasks = server.pass(None);
+            if server.config.pull_requests.is_some() && server.deploy(&["--deploy-once"]).is_err() {
                 eprintln!("typeql-server: Snowflake deployment queue unavailable");
             }
             tasks
         })
         .await;
         let tasks = result.as_ref().ok().and_then(|r| r.as_deref().ok());
-        timer = scheduler::rest(&service.config, tasks, timer).await;
+        scheduler::rest(&service.config, tasks).await;
     }
 }
 

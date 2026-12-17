@@ -284,10 +284,8 @@ pub(super) fn transfer(
         else {
             return Err("server: cannot verify transferred supplier".into());
         };
-        // Discovery re-hashes the accepted raw prefix and compares it to
-        // original manifests. Any unconsumed suffix must be drained first.
+        // The release audit checks the retained archive. Refuse a source that advanced since that audit.
         if cut.previous.as_ref() != Some(head)
-            || cut.available_through.is_some()
             || !cut.intervals.iter().map(|i| &i.to).eq(&head.positions)
         {
             return Err("server: drain the previous supplier before adoption".into());

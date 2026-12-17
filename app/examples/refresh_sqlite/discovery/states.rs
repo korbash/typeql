@@ -1,8 +1,4 @@
-//! Consumer-side discovery for multipart state deliveries. Only metadata
-//! for (after, through] and the last format of each branch go on the wire.
-//! Recheck the accepted prefix against its own immutable manifests and raw
-//! bytes. Future parts, including parts not published yet, remain invisible.
-use super::super::states::encoded_formats;
+//! Reconstruct batches by number, independently of the physical table names.
 use super::*;
 use history_hash::Part;
 
@@ -41,10 +37,8 @@ fn register(db: &Connection) -> Result<()> {
 
 pub(crate) struct Prefix {
     pub registry: HistoryRegistry,
-    pub accepted: Vec<HistoryBatch>,
     pub published_at: u64,
     pub published_at_nanos: u32,
-    pub available_through: Option<u64>,
     pub observed: BTreeMap<u64, BTreeMap<u64, String>>,
 }
 
@@ -75,12 +69,8 @@ pub(crate) fn load(
         != [
             "source",
             "batch_id",
-            "version",
-            "schema_version",
-            "kind",
             "breaking",
             "published_at",
-            "parts",
             "rows",
             "content_hash",
         ]
@@ -98,16 +88,18 @@ pub(crate) fn load(
             .map(String::from)
             .into()
     {
-        return Err("registry: invalid state BATCHES or SCHEMAS layout".into());
+        return Err(
+            "registry: expected history v4 BATCHES (source, batch_id, breaking, published_at, rows, content_hash) and SCHEMAS layouts".into(),
+        );
     }
     if selected.is_empty() {
-        return Err("registry: no published initial snapshot".into());
+        return Err("registry: no published initial batch".into());
     }
     let mut statement = db.prepare(&format!(
         "SELECT s.source,s.schema_version,s.version,s.input_table,s.layout,s.columns,
                 EXISTS (SELECT 1 FROM {t} other
                         WHERE other.input_table=s.input_table COLLATE NOCASE
-                          AND (other.source IS NOT s.source OR other.version IS NOT s.version))
+                          AND (other.source IS NOT s.source OR other.schema_version IS NOT s.schema_version))
          FROM {t} s
          WHERE s.source=?1 COLLATE NOCASE
            AND s.schema_version IN (SELECT value FROM json_each(?2))",
@@ -153,13 +145,6 @@ pub(crate) fn load(
         return Err(format!("registry: missing SCHEMAS format {id}").into());
     }
     Ok(formats)
-}
-
-pub(crate) fn predecessors(latest: &BTreeMap<u64, HistoryBatch>) -> Vec<HistoryBatch> {
-    let mut list = latest.values().cloned().collect::<Vec<_>>();
-    list.sort_unstable_by_key(|batch| batch.batch_id);
-    list.dedup_by_key(|batch| batch.batch_id);
-    list
 }
 
 pub(crate) fn row_digest(format: &HistorySchema) -> String {
@@ -209,66 +194,38 @@ fn scans(formats: &BTreeMap<u64, HistorySchema>) -> String {
     )
 }
 
-fn part(
-    row: &rusqlite::Row<'_>,
-    batch_id: u64,
+// The registry describes a whole batch. Resolve the physical sources
+// independently from SCHEMAS, including rows omitted from a producer request.
+fn contents(
+    db: &Connection,
     formats: &BTreeMap<u64, HistorySchema>,
-) -> Result<(HistoryBatch, Vec<u64>)> {
-    let version = row
-        .get::<_, u64>(2)
-        .map_err(|_| "registry: invalid version")?;
-    let schema_version = row
-        .get::<_, u64>(3)
-        .map_err(|_| "registry: invalid schema_version")?;
-    if formats
-        .get(&schema_version)
-        .is_none_or(|s| s.version != version)
-    {
-        return Err(format!(
-            "registry: batch {batch_id} version {version} does not match schema {schema_version}"
-        )
-        .into());
-    }
-    let kind = match row.get_ref(4)?.as_str()? {
-        "snapshot" => BatchKind::Snapshot,
-        "delta" if batch_id > 1 => BatchKind::Delta,
-        "delta" => return Err("registry: first batch must be a snapshot".into()),
-        _ => return Err(format!("registry: invalid batch kind at {batch_id}").into()),
-    };
-    let breaking = match row.get::<_, i64>(5) {
-        Ok(0) => false,
-        Ok(1) => true,
-        _ => return Err(format!("registry: invalid breaking flag at batch {batch_id}").into()),
-    };
-    let (published_at, published_at_nanos) = timestamp(row.get_ref(6)?, true)?;
-    let declared: Vec<u64> = serde_json::from_str(row.get_ref(7)?.as_str()?)
-        .map_err(|_| "registry: expected JSON array of branch versions in parts")?;
-    let rows = row.get::<_, u64>(8).map_err(|_| "registry: invalid rows")?;
-    let content_hash = row
-        .get::<_, String>(9)
-        .map_err(|_| "registry: invalid content_hash")?;
-    if rows != row.get::<_, u64>(10)?
-        || content_hash != row.get_ref(11)?.as_str()?
-        || row.get::<_, bool>(12)?
-    {
-        return Err(format!("registry: rows, _batch_id or content_hash mismatch at batch {batch_id} version {version}").into());
-    }
-    Ok((
-        HistoryBatch {
-            batch_id,
-            kind,
-            breaking,
-            published_at,
-            published_at_nanos,
-            parts: vec![HistoryPart {
-                version,
-                schema_version,
+    id: u64,
+) -> Result<Vec<HistoryPart>> {
+    let mut parts = Vec::new();
+    for (&number, format) in formats {
+        let sql=format!("SELECT count(*),_tq_state_digest(h ORDER BY h),coalesce(max(invalid),0) FROM (SELECT {} AS h,typeof(r._batch_id) != 'integer' AS invalid FROM {} r WHERE r._batch_id=?)",row_digest(format),table(&format.address));
+        let (rows, content_hash, invalid): (u64, String, bool) =
+            db.query_row(&sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        if invalid {
+            return Err(format!("registry: invalid _batch_id at batch {id}").into());
+        }
+        if rows > 0 {
+            parts.push(HistoryPart {
+                version: format.version,
+                schema_version: number,
                 rows,
                 content_hash,
-            }],
-        },
-        declared,
-    ))
+            });
+        }
+    }
+    parts.sort_unstable_by_key(|p| p.version);
+    Ok(parts)
+}
+
+pub(crate) enum Input<'a> {
+    Published,
+    Standalone,
+    Http(&'a Draft),
 }
 
 pub(crate) fn discover(
@@ -276,163 +233,121 @@ pub(crate) fn discover(
     registry: &Address,
     d: &Definition,
     window: Window,
+    previous: BTreeMap<u64, SchemaRef>,
+    mode: Input<'_>,
 ) -> Result<Prefix> {
     let input = d.input.as_ref().ok_or("registry: missing state input")?;
     let source = input.scan();
     let selected = selected_versions(db, registry, &source, window.through)?;
     let mut formats = load(db, registry, &source, selected)?;
     register(db)?;
-    let mut statement = db.prepare(&format!(
-        "WITH published AS (
-            SELECT * FROM {} WHERE source=?1 COLLATE NOCASE AND batch_id<=?2
-         ), numbers AS (
-            SELECT DISTINCT batch_id FROM published
-         ), observed AS (
-            SELECT batch_id,version,count(*) AS physical_rows,
-                   _tq_state_digest(h ORDER BY h) AS digest, max(invalid) AS invalid
-              FROM ({}) GROUP BY batch_id,version
-         )
-         SELECT p.source,p.batch_id,p.version,p.schema_version,p.kind,p.breaking,
-                p.published_at,p.parts,p.rows,p.content_hash,ifnull(o.physical_rows,0),
-                ifnull(o.digest,?3),ifnull(o.invalid,0),
-                (SELECT min(batch_id) FROM observed WHERE version IS NULL)
-         FROM published p LEFT JOIN observed o USING(batch_id,version)
-         ORDER BY p.batch_id,p.version",
-        table(registry),
-        scans(&formats)
-    ))?;
-    let empty = Part::default().digest();
-    let mut rows = statement.query(params![source, window.through, empty])?;
-    let mut saved = if window.after == 0 {
-        None
-    } else {
-        Some(db.prepare(&format!(
-            "SELECT MANIFEST,FORMATS FROM {} WHERE GENERATION=? AND BATCH_ID=?",
-            table(&d.address.batches())
-        ))?)
-    };
-    let generation = fingerprint(input);
-    let mut previous = BTreeMap::new();
-    let mut latest = BTreeMap::new();
-    let mut pending = Vec::new();
-    let mut used = BTreeSet::new();
-    let mut observed = 0;
-    let mut digests = BTreeMap::new();
-    let mut time = (0, 0);
-    let mut next = rows.next()?;
-    while let Some(row) = next {
-        if let Some(id) = row.get::<_, Option<u64>>(13)? {
-            return Err(format!("registry: undeclared state part at batch {id}").into());
-        }
-        let id = row
-            .get::<_, u64>(1)
-            .map_err(|_| "registry: invalid batch_id")?;
-        if row.get_ref(0)?.as_str()? != source || id != observed + 1 {
-            return Err(format!(
-                "registry: gap, duplicate or source alias at batch {}",
-                observed + 1
-            )
-            .into());
-        }
-        let (mut batch, declared) = part(row, id, &formats)?;
-        let mut hashes = BTreeMap::from([(batch.parts[0].version, row.get::<_, String>(11)?)]);
-        next = rows.next()?;
-        while let Some(row) = next.filter(|r| r.get::<_, u64>(1).ok() == Some(id)) {
-            let (mut other, versions) = part(row, id, &formats)?;
-            if row.get_ref(0)?.as_str()? != source
-                || other.kind != batch.kind
-                || other.breaking != batch.breaking
-                || other.published_at != batch.published_at
-                || other.published_at_nanos != batch.published_at_nanos
-                || versions != declared
-            {
-                return Err(format!("registry: inconsistent parts at batch {id}").into());
-            }
-            hashes.insert(other.parts[0].version, row.get::<_, String>(11)?);
-            batch.parts.append(&mut other.parts);
-            next = rows.next()?;
-        }
-        if declared.windows(2).any(|p| p[0] >= p[1])
-            || !batch.parts.iter().map(|p| p.version).eq(declared)
-        {
+    let mut headers = table(registry);
+    if matches!(mode, Input::Standalone) {
+        let last: u64 = db.query_row(
+            &format!("SELECT coalesce(max(batch_id),0) FROM {headers} WHERE source=?"),
+            [&source],
+            |r| r.get(0),
+        )?;
+        if last != window.after {
             return Err(
-                format!("registry: missing, repeated or unexpected parts at batch {id}").into(),
+                "registry: BATCHES must match the history head, stage requests in _TQ_DRAFTS"
+                    .into(),
             );
         }
-        observed = id;
-        time = (batch.published_at, batch.published_at_nanos);
-        if id <= window.after {
-            let (manifest, layouts): (String, String) = saved
-                .as_mut()
-                .ok_or("refresh: missing accepted manifests")?
-                .query_row(params![generation, id], |r| Ok((r.get(0)?, r.get(1)?)))
-                .optional()?
-                .ok_or("refresh: missing accepted manifest")?;
-            if serde_json::to_string(&batch)? != manifest
-                || encoded_formats(&batch, &formats)? != layouts
+        if storage::exists(db, &registry.database, "_TQ_DRAFTS")? {
+            headers = format!("{}._TQ_DRAFTS", quote(&registry.database));
+        }
+    }
+    let mut statement = db.prepare(&format!(
+        "SELECT source,batch_id,breaking,published_at,rows,content_hash FROM {headers} WHERE source=?1 AND batch_id<=?2 AND batch_id>?3 ORDER BY batch_id"))?;
+    let mut rows = statement.query(params![source, window.through, window.after])?;
+    let mut deliveries = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut observed = window.after;
+    let mut digests = BTreeMap::new();
+    let mut time = (0, 0);
+    if let Input::Http(draft) = mode {
+        if draft.batch.batch_id != observed + 1 {
+            return Err("stale: wrong predecessor".into());
+        }
+        deliveries.push(draft.batch.clone());
+        time = (draft.batch.published_at, draft.batch.published_at_nanos);
+        observed += 1;
+    } else {
+        while let Some(row) = rows.next()? {
+            let id = row
+                .get::<_, u64>(1)
+                .map_err(|_| "registry: invalid batch_id")?;
+            if row.get_ref(0)?.as_str()? != source || id != observed + 1 {
+                return Err(format!(
+                    "registry: gap, duplicate or source alias at batch {}",
+                    observed + 1
+                )
+                .into());
+            }
+            let breaking = match row.get::<_, i64>(2)? {
+                0 => false,
+                1 => true,
+                _ => return Err(format!("registry: invalid breaking flag at batch {id}").into()),
+            };
+            let (published_at, published_at_nanos) = timestamp(row.get_ref(3)?, true)?;
+            let batch = HistoryBatch {
+                batch_id: id,
+                breaking,
+                published_at,
+                published_at_nanos,
+                parts: contents(db, &formats, id)?,
+            };
+            if row.get::<_, u64>(4)? != batch.parts.iter().map(|p| p.rows).sum::<u64>()
+                || row.get::<_, String>(5)? != batch.content_hash()
             {
-                return Err(
-                    format!("registry: accepted manifest or format changed at batch {id}").into(),
-                );
+                return Err(format!(
+                    "registry: rows, _batch_id or content_hash mismatch at batch {id}"
+                )
+                .into());
             }
-            for p in &batch.parts {
-                latest.insert(p.version, batch.clone());
-                previous.insert(
-                    p.version,
-                    formats[&p.schema_version].reference(input, p.schema_version),
-                );
-            }
-        } else {
-            used.extend(batch.parts.iter().map(|p| p.schema_version));
+            let hashes = batch
+                .parts
+                .iter()
+                .map(|p| (p.version, p.content_hash.clone()))
+                .collect();
+            observed = id;
+            time = (batch.published_at, batch.published_at_nanos);
             digests.insert(id, hashes);
-            pending.push(batch);
+            deliveries.push(batch);
         }
     }
-    if observed < window.after || observed == 0 {
-        return Err("registry: missing accepted batch or initial snapshot".into());
+    if observed == 0 {
+        return Err("registry: missing initial batch".into());
     }
-    // A nonempty bound interval pins its own endpoint. Only discovery of a
-    // new cut observes the tail, without reading any of its as-yet unused data.
-    let mut last = observed;
-    if !window.recheck {
-        let mut tail = db.prepare(&format!(
-            "SELECT DISTINCT source,batch_id FROM {} WHERE source=?1 COLLATE NOCASE
-             AND (batch_id>?2 OR typeof(batch_id)<>'integer') ORDER BY batch_id",
-            table(registry)
-        ))?;
-        let mut numbers = tail.query(params![source, observed])?;
-        while let Some(row) = numbers.next()? {
-            if row.get_ref(0)?.as_str()? != source || row.get::<_, u64>(1).ok() != Some(last + 1) {
-                return Err(format!("registry: gap or invalid batch_id after batch {last}").into());
-            }
-            last += 1;
-        }
+    if deliveries.is_empty() {
+        let last = db.query_row(
+            &format!(
+                "SELECT published_at FROM {} WHERE source=? AND batch_id=?",
+                table(registry)
+            ),
+            params![source, observed],
+            |r| r.get::<_, rusqlite::types::Value>(0),
+        )?;
+        time = timestamp((&last).into(), true)?;
     }
+    used.extend(
+        deliveries
+            .iter()
+            .flat_map(|b| b.parts.iter().map(|p| p.schema_version)),
+    );
     used.extend(previous.values().map(|s| s.schema_version));
     formats.retain(|version, _| used.contains(version));
-    let accepted = predecessors(&latest);
-    let managed = storage::exists(db, &registry.database, "_tq_published")?
-        && db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {}._tq_published WHERE source=?)",
-                quote(&registry.database)
-            ),
-            [&source],
-            |row| row.get::<_, bool>(0),
-        )?;
     Ok(Prefix {
-        accepted: accepted.clone(),
         observed: digests,
         registry: HistoryRegistry {
             formats,
             previous,
-            delivery_predecessors: managed.then_some(accepted),
-            batches: pending,
+            batches: deliveries,
             confirmations: BTreeSet::new(),
         },
         published_at: time.0,
         published_at_nanos: time.1,
-        available_through: (last > observed).then_some(last),
     })
 }
 
@@ -460,7 +375,7 @@ pub(crate) fn observe(
     // Include old and not-yet-used tables of this supplier. An unlisted
     // branch or an extra physical representation is never a second draft.
     let mut other = db.prepare(&format!(
-        "SELECT DISTINCT input_table FROM {}.SCHEMAS WHERE source=? COLLATE NOCASE",
+        "SELECT input_table FROM {}.SCHEMAS WHERE source=? COLLATE NOCASE",
         quote(&registry.database)
     ))?;
     for name in other.query_map([source], |r| r.get::<_, String>(0))? {
@@ -524,7 +439,6 @@ pub(crate) fn observe(
     Ok(Draft {
         batch: HistoryBatch {
             batch_id: request.batch_id,
-            kind: request.kind,
             breaking: request.breaking,
             published_at: time.as_secs(),
             published_at_nanos: time.subsec_nanos(),

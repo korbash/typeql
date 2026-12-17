@@ -111,20 +111,14 @@ pub(super) fn schemas(db: &Db) -> Address {
 pub(super) fn check_registries(db: &Db) -> Result<Address> {
     let schemas = schemas(db);
     let number = "NUMBER(38,0)";
-    let common = [
-        ("SOURCE", "VARCHAR"),
-        ("SCHEMA_VERSION", number),
-        ("VERSION", number),
-    ];
+    let common = [("SOURCE", "VARCHAR")];
     for (address, fields) in [
         (
             &db.registry,
             [
                 ("BATCH_ID", number),
-                ("KIND", "VARCHAR"),
                 ("BREAKING", "BOOLEAN"),
                 ("PUBLISHED_AT", "TIMESTAMP_TZ"),
-                ("PARTS", "VARCHAR"),
                 ("ROWS", number),
                 ("CONTENT_HASH", "VARCHAR"),
             ]
@@ -133,6 +127,8 @@ pub(super) fn check_registries(db: &Db) -> Result<Address> {
         (
             &schemas,
             [
+                ("SCHEMA_VERSION", number),
+                ("VERSION", number),
                 ("INPUT_TABLE", "VARCHAR"),
                 ("LAYOUT", "VARCHAR"),
                 ("COLUMNS", "VARCHAR"),
@@ -147,7 +143,7 @@ pub(super) fn check_registries(db: &Db) -> Result<Address> {
                 .chain(fields)
                 .all(|(name, ty)| layout.get(*name).is_some_and(|c| c.ty == *ty))
         {
-            return Err(format!("invalid {} registry layout", address.table).into());
+            return Err(format!("invalid history v4 {} registry layout", address.table).into());
         }
     }
     Ok(schemas)
@@ -176,9 +172,6 @@ pub(super) fn load_selected(
     input: &Address,
     selected: &BTreeSet<u64>,
 ) -> Result<BTreeMap<u64, HistorySchema>> {
-    if selected.is_empty() {
-        return Err("registry: missing selected format".into());
-    }
     let mut layouts = BTreeMap::new();
     let mut formats = BTreeMap::new();
     // Only fetch selected formats. A later delivery may rely on a new
@@ -199,17 +192,13 @@ pub(super) fn load_selected(
          FROM registered s LEFT JOIN registered other
            ON other.INPUT_TABLE=s.INPUT_TABLE
           AND IFF(CONTAINS(other.ns,'.'),other.ns,{} || '.' || other.ns)={}
-          AND (other.SOURCE IS DISTINCT FROM s.SOURCE OR other.VERSION IS DISTINCT FROM s.VERSION)
-         WHERE s.SOURCE={} AND s.SCHEMA_VERSION IN ({})",
+          AND (other.SOURCE IS DISTINCT FROM s.SOURCE OR other.SCHEMA_VERSION IS DISTINCT FROM s.SCHEMA_VERSION)
+         WHERE s.SOURCE={} {}",
         table(schemas),
         lit(&db.database),
         lit(physical),
         lit(source),
-        selected
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
+if selected.is_empty(){String::new()}else{format!(" AND s.SCHEMA_VERSION IN ({})",selected.iter().map(u64::to_string).collect::<Vec<_>>().join(","))}
     );
     for row in db.query(&request)? {
         let schema_version = required(&row, 0)?.parse::<u64>()?;
@@ -219,7 +208,7 @@ pub(super) fn load_selected(
             || name.contains(['.', '\0'])
             || required(&row, 5)? != "0"
             || formats.contains_key(&schema_version)
-            || !selected.contains(&schema_version)
+            || !selected.is_empty() && !selected.contains(&schema_version)
         {
             return Err(format!("ambiguous SCHEMAS entry {schema_version} for {source}").into());
         }
@@ -254,7 +243,7 @@ pub(super) fn load_selected(
         schema.validate_state_columns()?;
         formats.insert(schema_version, schema);
     }
-    if formats.len() != selected.len() {
+    if formats.is_empty() || !selected.is_empty() && formats.len() != selected.len() {
         return Err(format!("missing SCHEMAS format for {source}").into());
     }
     Ok(formats)

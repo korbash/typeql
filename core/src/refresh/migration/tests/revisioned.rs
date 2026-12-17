@@ -31,7 +31,7 @@ fn history() -> Definition {
     d
 }
 
-fn switch(old: &Definition, new: &Definition, kind: BatchKind) -> Decision {
+fn switch(old: &Definition, new: &Definition) -> Decision {
     let mut state = applied(old);
     let mut new = new.clone();
     new.input = Some(address("RESTARTED"));
@@ -39,19 +39,15 @@ fn switch(old: &Definition, new: &Definition, kind: BatchKind) -> Decision {
     input.to = position("RESTARTED", 1);
     input.to.generation = "two".into();
     input.from = None;
-    input.batches.push(batch(1, kind));
+    input.batches.push(batch(1));
     decide(&new, Some(&state), false, true, &[]).unwrap()
 }
 
 #[test]
-fn reset_requires_the_complete_history_identity_and_an_initial_snapshot() {
+fn reset_requires_the_complete_history_identity_and_an_initial_delta() {
     let old = history();
-    let reset = |new| switch(&old, new, BatchKind::Snapshot).action;
+    let reset = |new| switch(&old, new).action;
     assert_eq!(reset(&old), Action::Reset);
-    assert_eq!(
-        switch(&old, &old, BatchKind::Delta).action,
-        Action::MigrationRequired
-    );
 
     let mut changed = old.clone();
     changed.history.as_mut().unwrap().identity = "independent family".into();
@@ -70,23 +66,6 @@ fn reset_requires_the_complete_history_identity_and_an_initial_snapshot() {
     let mut changed = old.clone();
     changed.history.as_mut().unwrap().branches.remove(&1);
     assert_eq!(reset(&changed), Action::MigrationRequired);
-}
-
-#[test]
-fn legacy_snapshots_cannot_supply_revisions_or_a_verified_boundary() {
-    for old in [facts(), source()] {
-        let migration = switch(&old, &history(), BatchKind::Snapshot);
-        assert_eq!(migration.action, Action::MigrationRequired);
-        assert!(migration.diagnostics.iter().any(|d| d.contains("boundary")));
-        assert_eq!(
-            switch(&history(), &old, BatchKind::Snapshot).action,
-            Action::MigrationRequired
-        );
-    }
-    let old = history();
-    let mut missing = next_delivery(&old, BatchKind::Snapshot);
-    missing.intervals[0].history = false;
-    assert_eq!(plan(&old, &missing).action, Action::Unavailable);
 }
 
 #[test]

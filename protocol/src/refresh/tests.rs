@@ -1,10 +1,8 @@
 use super::*;
 
 mod candidates;
-mod facts;
 mod history;
 mod profiles;
-mod schemas;
 
 fn address(name: &str) -> Address {
     Address {
@@ -31,7 +29,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         history: None,
         target: "dwh.Deals".into(),
         refresh_semantics: None,
-        fact: None,
         address: address("Deals"),
         key: vec!["ID".into()],
         fixed_key_role: None,
@@ -86,8 +83,6 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     let discovery = Discovery {
         history: None,
         version: VERSION,
-        schemas: None,
-        available_through: None,
         plan_id: plan.plan_id.clone(),
         scope: scope.clone(),
         capabilities: Capabilities {
@@ -111,18 +106,14 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
             lag: None,
             batches: vec![Batch {
                 batch_id: 1,
-                kind: BatchKind::Snapshot,
                 breaking: true,
                 rows: 1,
                 published_at: 42,
                 published_at_nanos: 0,
-                schema_version: None,
-                format: None,
                 fingerprint: "payload".into(),
             }],
         }],
     };
-    plan.accept_discovery(&discovery).unwrap();
     plan.request.discovery = Some(discovery);
     plan.jobs = vec![
         Job {
@@ -171,196 +162,10 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
             },
         ],
     };
-    plan.accept(&receipt).unwrap();
     (plan, receipt)
 }
 
-#[test]
-fn legacy_plan_ids_survive_and_discovery_refusals_are_scoped() {
-    let (mut plan, receipt) = ingest();
-    let archived = serde_json::to_string(&plan).unwrap();
-    assert!(!archived.contains("read_strategy") && !archived.contains("input_issue"));
-    assert!(!archived.contains("order_independent"));
-    for field in [
-        "fact",
-        "schema_version",
-        "format",
-        "published_at_nanos",
-        "copies",
-        "key_proof",
-        "on_schema_change",
-        "schemas",
-        "schema_changes",
-    ] {
-        assert!(!archived.contains(&format!("\"{field}\"")));
-    }
-    let restored: RefreshPlan = serde_json::from_str(&archived).unwrap();
-    restored.accept(&receipt).unwrap();
-
-    plan.request.discovery = None;
-    plan.jobs.clear();
-    plan.diagnostics
-        .push("refresh: using managed intermediates".into());
-    plan.read_strategy = ReadStrategy::Managed;
-    plan.seal();
-    assert!(plan.validate().is_err()); // ingestion cannot choose intermediates
-    plan.definition.input = None;
-    plan.definition.mode = Mode::Full;
-    plan.mode = Mode::Full;
-    plan.action = Action::Full;
-    plan.check_reads.clear();
-    plan.diagnostics.clear();
-    plan.seal();
-    let scope = receipt.scope;
-    let issue = InputIssue::InconsistentLineage;
-    plan.accept_unavailable(&plan.plan_id, &scope, issue)
-        .unwrap();
-    assert!(plan.accept_unavailable("another", &scope, issue).is_err());
-    let mut other = scope.clone();
-    other.role.push('x');
-    assert!(plan
-        .accept_unavailable(&plan.plan_id, &other, issue)
-        .is_err());
-    assert!(plan
-        .accept_unavailable(&plan.plan_id, &scope, InputIssue::StaleEquations)
-        .is_err());
-    plan.input_issue = Some(InputIssue::StaleDefinition);
-    plan.seal();
-    assert!(plan.validate().is_err());
-    plan.input_issue = None;
-    plan.read_strategy = ReadStrategy::BaseOnly;
-    plan.diagnostics
-        .push("refresh: using managed intermediates".into());
-    plan.seal();
-    assert!(plan
-        .accept_unavailable(&plan.plan_id, &scope, issue)
-        .is_err());
-}
-
-#[test]
-fn continuation_reports_the_unapplied_tail_without_advancing_positions() {
-    let (mut plan, mut receipt) = ingest();
-    assert_eq!(plan.continuation(), None);
-    let old_wire = serde_json::to_value(&plan).unwrap();
-    assert!(old_wire["request"]["discovery"]
-        .get("available_through")
-        .is_none());
-    serde_json::from_value::<RefreshPlan>(old_wire)
-        .unwrap()
-        .accept(&receipt)
-        .unwrap();
-    plan.request.discovery.as_mut().unwrap().available_through = Some(3);
-    plan.seal();
-    assert_eq!(plan.continuation(), Some((1, 3)));
-    assert!(plan.accept(&receipt).is_err());
-    receipt.plan_id = plan.plan_id.clone();
-    plan.accept(&receipt).unwrap();
-    receipt.positions[0].version = 3;
-    assert!(plan.accept(&receipt).is_err());
-    plan.definition.every = Some(60);
-    plan.seal();
-    assert!(plan.validate().is_err());
-    plan.definition.every = None;
-    plan.request.discovery.as_mut().unwrap().available_through = Some(1);
-    plan.seal();
-    assert!(plan.validate().is_err());
-}
-
-#[test]
-fn rejects_stale_pins_gaps_unverified_patches_and_unscoped_requests() {
-    let (plan, receipt) = ingest();
-    let mut p = plan.clone();
-    p.request.discovery.as_mut().unwrap().pin = "another-cut".into();
-    assert!(p.validate().is_err());
-    p.seal();
-    assert!(p.accept(&receipt).is_err());
-    let mutations: &[fn(&mut RefreshPlan)] = &[
-        |p| p.request.scope = None,
-        |p| {
-            p.request.discovery.as_mut().unwrap().intervals[0]
-                .to
-                .version = 2
-        },
-        |p| p.request.discovery.as_mut().unwrap().intervals[0].batches[0].kind = BatchKind::Delta,
-        |p| {
-            p.request.discovery.as_mut().unwrap().intervals[0].batches[0]
-                .fingerprint
-                .clear()
-        },
-        |p| {
-            p.request
-                .discovery
-                .as_mut()
-                .unwrap()
-                .capabilities
-                .transactions = false
-        },
-        |p| {
-            p.request
-                .discovery
-                .as_mut()
-                .unwrap()
-                .capabilities
-                .pinned_reads = false
-        },
-        |p| p.jobs.swap(0, 1),
-        |p| p.jobs[1].role = JobRole::Patch { batch: Some(2) },
-        |p| p.jobs[1].id = "validate".into(),
-    ];
-    for change in mutations {
-        let mut bad = plan.clone();
-        change(&mut bad);
-        bad.seal();
-        assert!(bad.validate().is_err());
-    }
-}
-
-#[test]
-fn binds_each_result_to_the_exact_interval_job_and_definition() {
-    let (plan, receipt) = ingest();
-    let mutations: &[fn(&mut RefreshReceipt)] = &[
-        |r| r.version += 1,
-        |r| r.scope.policy = "other".into(),
-        |r| r.definition.slots[0].formula = "changed".into(),
-        |r| r.publication.version += 1,
-        |r| r.predecessor = Some(r.publication.clone()),
-        |r| r.positions[0].generation = "foreign".into(),
-        |r| r.ancestors.push(position("other", 7)),
-        |r| r.breaking = false,
-        |r| r.completed_at = 54,
-        |r| r.results[0].rows = 1,
-        |r| r.results[1].rows = 0,
-        |r| r.results[1].id = "validate".into(),
-        |r| r.results.clear(),
-        |r| r.counters.operations = 0,
-        |r| r.counters.rows_after = 2,
-        |r| r.counters.deleted = u64::MAX,
-        |r| r.counters.inserted = u64::MAX,
-        |r| r.counters.written = 0,
-    ];
-    for change in mutations {
-        let mut bad = receipt.clone();
-        change(&mut bad);
-        assert!(plan.accept(&bad).is_err());
-    }
-}
-
-#[test]
-fn first_snapshot_neither_loses_nor_invents_rows() {
-    let (plan, receipt) = ingest();
-    for rows in [0, 2] {
-        let mut bad = receipt.clone();
-        bad.counters.inserted = rows;
-        bad.counters.written = rows;
-        bad.counters.rows_after = rows;
-        bad.results[1].rows = rows;
-        assert!(plan.accept(&bad).is_err());
-    }
-}
-
-// Continue the initial one-row publication. The default result is a net
-// no-op, independently of how many intermediate states are reported.
-fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) {
+fn followup(batches: &[(u64, u64)]) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let d = plan.request.discovery.as_mut().unwrap();
     d.now = 57;
@@ -380,18 +185,15 @@ fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) 
     };
     plan.jobs.clear();
     receipt.results.clear();
-    for &(kind, rows, patch) in batches {
+    for &(rows, patch) in batches {
         input.to.version += 1;
         let batch_id = input.to.version;
         input.batches.push(Batch {
             batch_id,
-            kind,
             rows,
             breaking: false,
             published_at: 56,
             published_at_nanos: 0,
-            schema_version: None,
-            format: None,
             fingerprint: format!("batch-{batch_id}"),
         });
         receipt.counters.operations += rows;
@@ -424,88 +226,13 @@ fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) 
 }
 
 #[test]
-fn executable_source_upgrade_requires_a_trustworthy_baseline() {
-    let (mut plan, _) = followup(&[(BatchKind::Delta, 1, 0)]);
-    let old = serde_json::to_string(&plan).unwrap();
-    assert!(!old.contains("refresh_semantics"));
-    serde_json::from_str::<RefreshPlan>(&old)
-        .unwrap()
-        .validate()
-        .unwrap();
-
-    plan.definition.slots[0].ty = "decimal".into();
-    let state = plan.request.discovery.as_mut().unwrap();
-    state.previous.as_mut().unwrap().definition = plan.definition.clone();
-    plan.definition.refresh_semantics = Some(RefreshSemantics::V2);
-    plan.seal();
-    plan.validate().unwrap();
-
-    // The same upgrade after accepting a delta is unsafe, even with
-    // matching plan and receipt IDs and a contiguous next delivery.
-    let state = plan.request.discovery.as_mut().unwrap();
-    state.previous.as_mut().unwrap().positions[0].version = 2;
-    let input = &mut state.intervals[0];
-    input.from.as_mut().unwrap().version = 2;
-    input.to.version = 3;
-    input.batches[0].batch_id = 3;
-    plan.jobs[1].role = JobRole::Patch { batch: Some(3) };
-    plan.seal();
-    assert!(plan.validate().is_err());
-    plan.request.discovery.as_mut().unwrap().intervals[0].batches[0].kind = BatchKind::Snapshot;
-    plan.seal();
-    plan.validate().unwrap();
-}
-
-#[test]
-fn single_batch_requires_exact_changes_and_cannot_inflate_writes() {
-    let (plan, mut r) = followup(&[(BatchKind::Delta, 0, 0)]);
-    plan.accept(&r).unwrap();
-    r.counters.written = 1;
-    assert!(plan.accept(&r).is_err());
-    r.counters.inserted = 1;
-    r.counters.rows_after = 2;
-    r.results[1].rows = 1;
-    assert!(plan.accept(&r).is_err());
-
-    let (plan, mut r) = followup(&[(BatchKind::Delta, 2, 1)]);
-    assert!(plan.accept(&r).is_err());
-    r.counters.updated = 1;
-    r.counters.written = 1;
-    plan.accept(&r).unwrap();
-
-    let (plan, mut r) = followup(&[(BatchKind::Snapshot, 2, 1)]);
-    r.counters.updated = 1;
-    r.counters.written = 1;
-    assert!(plan.accept(&r).is_err());
-    r.counters.updated = 0;
-    r.counters.inserted = 1;
-    r.counters.rows_after = 2;
-    plan.accept(&r).unwrap();
-}
-
-#[test]
-fn each_patch_bounds_the_next_table_even_when_changes_cancel() {
-    use BatchKind::{Delta, Snapshot};
-    let (plan, r) = followup(&[(Delta, 1, 1), (Snapshot, 1, 1)]);
-    plan.accept(&r).unwrap();
-    for batches in [
-        [(Delta, 0, 1), (Snapshot, 1, 1)],
-        [(Snapshot, 1, 3), (Delta, 3, 3)],
-        [(Snapshot, 0, 1), (Delta, 0, 0)],
-        [(Delta, 1, 1), (Snapshot, 4, 1)],
-    ] {
-        let (plan, r) = followup(&batches);
-        assert!(plan.accept(&r).is_err(), "{batches:?}");
-    }
-    let (plan, r) = followup(&[(Delta, 1, 1), (Snapshot, 2, 4), (Delta, 3, 3)]);
-    plan.accept(&r).unwrap();
-}
-
-#[test]
 fn unchanged_rows_may_be_written_for_full_refresh_or_new_slots() {
-    let (mut plan, mut r) = followup(&[(BatchKind::Delta, 0, 0)]);
+    let (mut plan, mut r) = followup(&[(0, 0)]);
     plan.action = Action::Incremental;
     plan.definition.input = None;
+    plan.definition.history = None;
+    plan.version = VERSION;
+    plan.request.discovery.as_mut().unwrap().version = VERSION;
     plan.mode = Mode::Incremental;
     plan.definition.mode = Mode::Incremental;
     let d = plan.request.discovery.as_mut().unwrap();
@@ -559,40 +286,6 @@ fn unchanged_rows_may_be_written_for_full_refresh_or_new_slots() {
     plan.seal();
     r.plan_id = plan.plan_id.clone();
     plan.accept(&r).unwrap();
-}
-
-#[test]
-fn verification_may_advance_only_completion_time() {
-    let (mut plan, mut receipt) = ingest();
-    plan.action = Action::Verify;
-    plan.jobs.clear();
-    let d = plan.request.discovery.as_mut().unwrap();
-    d.previous = Some(receipt.clone());
-    d.now = 57;
-    let input = &mut d.intervals[0];
-    input.from = Some(input.to.clone());
-    input.batches.clear();
-    input.breaking = false;
-    plan.seal();
-    receipt.plan_id = plan.plan_id.clone();
-    receipt.completed_at = 58;
-    receipt.predecessor = Some(receipt.publication.clone());
-    receipt.breaking = false;
-    receipt.results.clear();
-    receipt.counters = Counters {
-        rows_before: 1,
-        rows_after: 1,
-        ..Counters::default()
-    };
-    plan.accept(&receipt).unwrap();
-    receipt.publication.version += 1;
-    assert!(plan.accept(&receipt).is_err());
-    plan.request.discovery.as_mut().unwrap().available_through = Some(2);
-    plan.seal();
-    assert!(
-        plan.validate().is_err(),
-        "an empty interval cannot be a prefix"
-    );
 }
 
 #[test]
@@ -717,34 +410,7 @@ fn unknown_fields_and_wrong_wire_versions_do_not_roundtrip() {
 }
 
 #[test]
-fn reset_requires_an_explicit_new_source_and_a_fresh_publication_generation() {
-    let (mut plan, mut receipt) = ingest();
-    plan.request.reset = true;
-    plan.action = Action::Reset;
-    let d = plan.request.discovery.as_mut().unwrap();
-    d.previous = Some(receipt.clone());
-    d.now = 57;
-    plan.reads[0] = address("raw_v2");
-    plan.definition.input = Some(address("raw_v2"));
-    d.intervals[0].to.address = address("raw_v2");
-    receipt.positions[0].address = address("raw_v2");
-    receipt.definition = plan.definition.clone();
-    receipt.completed_at = 58;
-    receipt.predecessor = Some(receipt.publication.clone());
-    plan.seal();
-    receipt.plan_id = plan.plan_id.clone();
-    assert!(plan.accept(&receipt).is_err());
-    receipt.publication.generation = "generation-b".into();
-    plan.accept(&receipt).unwrap();
-    receipt.results[1].rows = 2;
-    assert!(plan.accept(&receipt).is_err());
-    plan.request.reset = false;
-    plan.seal();
-    assert!(plan.validate().is_err());
-}
-
-#[test]
-fn an_empty_snapshot_is_explicit_and_registry_numbers_never_wrap() {
+fn an_empty_batch_is_explicit_and_registry_numbers_never_wrap() {
     let (p, _) = ingest();
     let mut batch = p
         .request
@@ -942,7 +608,7 @@ fn preview_does_not_require_comparing_discarded_keys() {
 
 #[test]
 fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
-    let (_, old) = ingest();
+    let (_, old) = history::history(1);
     let mut current = old.clone();
     current.publication.version = 3;
     current.positions[0].version = 3;
@@ -950,6 +616,11 @@ fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
         let mut r = input.clone();
         r.definition.mode = Mode::Full;
         r.definition.single_row = Some(SingleRow::Required);
+        r.definition.history = None;
+        r.history = None;
+        r.version = VERSION;
+        r.definition.key.clear();
+        r.counters.operations = 0;
         r.definition.input = None;
         r.definition.target = format!("dwh.{name}");
         r.definition.address = address(name);
@@ -1073,116 +744,6 @@ fn transitive_evidence_must_cover_the_exact_reachable_cut() {
         bad.seal();
         assert!(bad.validate().is_err());
     }
-}
-
-#[test]
-fn empty_key_requires_proof_and_limits_every_staged_state() {
-    use BatchKind::{Delta, Snapshot};
-    let (mut plan, _) = ingest();
-    plan.definition.key.clear();
-    plan.definition.single_row = None;
-    plan.seal();
-    assert!(plan.validate().is_err());
-
-    let singleton = |rule: SingleRow, keyed: bool, batches: &[(BatchKind, u64, u64)]| {
-        let (mut plan, mut receipt) = followup(batches);
-        if !keyed {
-            plan.definition.key.clear();
-        }
-        plan.definition.single_row = Some(rule);
-        receipt.definition = plan.definition.clone();
-        let d = plan.request.discovery.as_mut().unwrap();
-        d.previous.as_mut().unwrap().definition = plan.definition.clone();
-        plan.jobs.push(Job {
-            id: "final".into(),
-            role: JobRole::Check,
-            sql: "SELECT 1 WHERE FALSE".into(),
-        });
-        receipt.results.push(JobResult {
-            id: "final".into(),
-            rows: 0,
-            duration_us: None,
-        });
-        plan.seal();
-        receipt.plan_id = plan.plan_id.clone();
-        (plan, receipt)
-    };
-    let (plan, mut r) = singleton(SingleRow::Required, false, &[(Delta, 1, 1), (Delta, 1, 1)]);
-    plan.accept(&r).unwrap();
-    r.counters.deleted = 1;
-    r.counters.inserted = 1;
-    r.counters.written = 1;
-    assert!(plan.accept(&r).is_err());
-    for batches in [
-        [(Delta, 2, 2), (Delta, 2, 2)],
-        [(Snapshot, 0, 1), (Snapshot, 1, 1)],
-        [(Snapshot, 2, 1), (Snapshot, 1, 1)],
-    ] {
-        let (plan, receipt) = singleton(SingleRow::Required, false, &batches);
-        assert!(plan.accept(&receipt).is_err(), "{batches:?}");
-    }
-    let (plan, receipt) = singleton(
-        SingleRow::Optional,
-        false,
-        &[(Snapshot, 0, 1), (Snapshot, 1, 1)],
-    );
-    plan.accept(&receipt).unwrap();
-
-    let (plan, mut receipt) = singleton(SingleRow::Required, true, &[(Snapshot, 1, 2)]);
-    receipt.counters.deleted = 1;
-    receipt.counters.inserted = 1;
-    receipt.counters.written = 1;
-    plan.accept(&receipt).unwrap();
-    for invalid in [0, 2] {
-        let (plan, receipt) = singleton(
-            SingleRow::Required,
-            true,
-            &[(Snapshot, invalid, 1), (Snapshot, 1, 1)],
-        );
-        assert!(plan.accept(&receipt).is_err());
-    }
-}
-
-#[test]
-fn singleton_volume_counts_logical_keys_per_publication() {
-    let (mut plan, _) = followup(&[(BatchKind::Delta, 2, 1)]);
-    plan.definition.input = None;
-    plan.definition.mode = Mode::Incremental;
-    plan.definition.key.clear();
-    plan.action = Action::Incremental;
-    // Derived publications made before the empty-key proof was transmitted
-    // are still readable. Their physical size is bounded by the empty key.
-    let old = serde_json::to_value(&plan.definition).unwrap();
-    assert!(old.get("single_row").is_none());
-    let previous: Definition = serde_json::from_value(old).unwrap();
-    assert!(previous.valid_size(0));
-    assert!(!previous.valid_size(2));
-    plan.definition.single_row = Some(SingleRow::Required);
-    let discovery = plan.request.discovery.as_mut().unwrap();
-    let input = &mut discovery.intervals[0];
-    input.definition = Some(plan.definition.clone());
-    let mut volume = InputVolume {
-        scope: discovery.scope.clone(),
-        publication: input.to.clone(),
-        from: input.from.clone(),
-        rows: 1,
-        journal_rows: Some(1),
-    };
-    assert!(volume.matches(input, &discovery.scope));
-    volume.rows = 0;
-    assert!(!volume.matches(input, &discovery.scope));
-    volume.rows = 1;
-    volume.journal_rows = Some(2);
-    assert!(!volume.matches(input, &discovery.scope));
-    let full = Estimates::for_plan(&plan).full.unwrap();
-    assert_eq!(
-        full.compared_keys,
-        RowRange {
-            min: 1,
-            max: Some(1)
-        }
-    );
-    assert_eq!(full.written_rows, full.compared_keys);
 }
 
 #[test]

@@ -188,13 +188,9 @@ impl SchemaProfile {
         }
     }
 
-    pub(super) fn lossless(self, declared: &str, direct: bool, target: &str) -> bool {
+    pub(super) fn lossless(self, declared: &str, target: &str) -> bool {
         match self {
-            // A direct mapping still needs a statically typed Snowflake
-            // column. No implicit numeric or timestamp conversion is proven.
             Self::Snowflake => Self::snowflake_type(target) == Some(declared),
-            // Legacy direct layouts rely on row-level storage class checks.
-            Self::Sqlite if direct => true,
             // SQLite retains native INTEGER and REAL values for Number.
             // Boolean membership and other refinements are checked per row.
             Self::Sqlite => match sqlite(declared) {

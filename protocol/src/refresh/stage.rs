@@ -5,7 +5,7 @@ use std::fmt::Write;
 #[derive(Clone, Copy, Debug)]
 pub enum Stage<'a> {
     Old,
-    /// Normalized operations for a single fact delivery, including ingested_at.
+    /// States from all tables of one history delivery.
     Delivery(u64),
     Candidates(Option<&'a str>),
     Before(&'a Address),

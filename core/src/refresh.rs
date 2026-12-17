@@ -1,7 +1,7 @@
 //! Published physical contracts for managed tables. No positions or other
 //! execution state belong to the semantic model.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 pub use typeql_protocol::refresh::{Address, HistoryContract, SchemaPolicy};
 
 pub mod migration;
@@ -73,20 +73,7 @@ pub struct Changes {
     /// rules have the same meaning under either policy.
     #[serde(default, skip_serializing_if = "SchemaPolicy::is_compatible")]
     pub on_schema_change: SchemaPolicy,
-    pub allow_delete: bool,
-    /// Exact physical column names. A missing column is immutable.
-    pub mutable: BTreeMap<String, Mutation>,
 }
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mutation {
-    Any,
-    Graph(TransitionGraph),
-}
-
-/// Direct edges, including entries for all sinks. Equality is implicit.
-pub type TransitionGraph = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

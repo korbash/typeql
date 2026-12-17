@@ -7,7 +7,6 @@ use super::{
 use typeql_protocol::refresh::Action;
 
 struct Batch {
-    kind: &'static str,
     breaking: bool,
     rows: Vec<Deal>,
 }
@@ -34,7 +33,6 @@ fn history(c: &Case) -> Vec<Batch> {
         data.push(Deal(id, buyer, amount, "paid"));
     }
     let mut batches = vec![Batch {
-        kind: "snapshot",
         breaking: false,
         rows: data.clone(),
     }];
@@ -42,15 +40,13 @@ fn history(c: &Case) -> Vec<Batch> {
     for amount in [None, Some(12)] {
         data[0].2 = amount;
         batches.push(Batch {
-            kind: "delta",
             breaking: false,
             rows: vec![data[0]],
         });
     }
-    // A snapshot can skip an intermediate paid status.
+
     data[1].3 = "refunded";
     batches.push(Batch {
-        kind: "snapshot",
         breaking: false,
         rows: data.clone(),
     });
@@ -59,7 +55,6 @@ fn history(c: &Case) -> Vec<Batch> {
     data[1].2 = Some(5);
     data[2].2 = Some(95);
     batches.push(Batch {
-        kind: "snapshot",
         breaking: true,
         rows: data.clone(),
     });
@@ -74,12 +69,10 @@ fn history(c: &Case) -> Vec<Batch> {
     }
     changes.push(Deal(101, 9, None, "paid"));
     batches.push(Batch {
-        kind: "delta",
         breaking: false,
         rows: changes,
     });
     batches.push(Batch {
-        kind: "snapshot",
         breaking: true,
         rows: vec![],
     });
@@ -111,7 +104,7 @@ fn check_stats(c: &Case) {
         "ID,TOTAL,N,DIFFERENT,MEAN,LOW,HIGH",
         1,
         "SELECT u.ID, SUM(d.AMOUNT), NULLIF(COUNT(d.AMOUNT),0),
-                NULLIF(COUNT(DISTINCT d.AMOUNT),0), AVG(d.AMOUNT), MIN(d.AMOUNT), MAX(d.AMOUNT)
+                NULLIF((SELECT COUNT(*) FROM (SELECT x.AMOUNT FROM live_deals x WHERE x.BUYER_ID=u.ID AND x.STATUS='paid' AND x.AMOUNT IS NOT NULL GROUP BY x.AMOUNT)),0), AVG(d.AMOUNT), MIN(d.AMOUNT), MAX(d.AMOUNT)
          FROM live_users u LEFT JOIN live_deals d ON d.BUYER_ID=u.ID AND d.STATUS='paid'
          GROUP BY u.ID",
     );
@@ -123,7 +116,12 @@ fn eager_image_slow_user_measures_and_empty_unit() {
     c.users(7..=13); // 13 has no observations throughout.
     for (i, batch) in history(&c).into_iter().enumerate() {
         let id = i as u64 + 1;
-        let deals = c.ingest(id, batch.kind, batch.breaking, &batch.rows);
+        if id == 7 {
+            for key in 1..=101 {
+                c.delete("DEALS", id, key);
+            }
+        }
+        let deals = c.ingest(id, batch.breaking, &batch.rows);
         let totals = c.run("BUYER_TOTALS", &[]);
         c.check_totals();
         if totals.plan.action == Action::Incremental {
@@ -160,18 +158,23 @@ fn accumulated_batches_and_lost_acknowledgement() {
     c.users(7..=13);
     for (i, batch) in history(&c).into_iter().enumerate() {
         let id = i as u64 + 1;
+        if id == 7 {
+            for key in 1..=101 {
+                c.delete("DEALS", id, key);
+            }
+        }
         c.stage(id, &batch.rows);
-        c.publish("DEALS", id, batch.kind, batch.breaking);
+        c.publish("DEALS", id, batch.breaking);
         if !matches!(id, 1 | 6 | 7) {
             continue;
         }
         if id == 6 {
             let recovered = super::recovery::after_commit(&c, "DEALS", &[]);
-            assert_eq!(recovered.position("DEALS"), id);
+            assert_eq!(recovered.position("DEALS_HISTORY"), id);
             c.check_deals();
         }
         let source = c.run("DEALS", &[]);
-        assert_eq!(source.position("DEALS"), id);
+        assert_eq!(source.position("DEALS_HISTORY"), id);
         c.check_deals();
         let totals = c.run("BUYER_TOTALS", &[]);
         assert_eq!(totals.position("DEALS"), source.receipt.publication.version);
@@ -195,6 +198,7 @@ fn accumulated_batches_and_lost_acknowledgement() {
 }
 
 const TRACKED: &str = r#"
+local Paid=Deal:filter(Deal.status:eq("paid"))
 local tracked = tq.one_of{Paid, Deal:filter(Deal.amount:gt(90))}
 local lines = tracked:materialized_as{
     database="dwh", table="LINES", refresh={mode="incremental"}}
@@ -240,16 +244,25 @@ fn check_tracked(c: &Case) {
 fn reference_changes_and_union_preserve_complete_window_partitions() {
     let model = example::model()
         .replace(
-            "local users =",
-            "User:declare('country',tq.String | nil)\nlocal users =",
+            "history.User =",
+            "UserV1:declare('country',tq.String | nil)\nhistory.User =",
         )
         .replace(
-            "changes = {input =",
-            "changes = {mutable = {COUNTRY=true}, input =",
+            "dwh.USERS_HISTORY =",
+            "users.COUNTRY = U.country\ndwh.USERS_HISTORY =",
+        )
+        .replace("dwh.USERS =", "users.COUNTRY = User.country\ndwh.USERS =")
+        .replace(
+            "V:declare(\"buyer\", shop.User)",
+            "V:declare(\"buyer_id\", tq.Integer)",
         )
         .replace(
-            "users.ID = User.id",
-            "users.ID = User.id\nusers.COUNTRY = User.country",
+            "states.BUYER_ID = H.buyer.id",
+            "states.BUYER_ID = H.buyer_id",
+        )
+        .replace(
+            "current.BUYER_ID = Deal.buyer.id",
+            "current.BUYER_ID = Deal.buyer_id\nDeal.buyer=User.id:inverse(Deal.buyer_id)",
         )
         + TRACKED;
     let c = Case::new(&model);
@@ -259,30 +272,35 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
     c.users(7..=13);
     for (i, batch) in history(&c).into_iter().enumerate() {
         let id = i as u64 + 1;
+        if id == 7 {
+            for key in 1..=101 {
+                c.delete("DEALS", id, key);
+            }
+        }
         if id == 5 {
             // Move a reference and update its new target on the same interval.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,_seq,_op,ID,COUNTRY)
-                            VALUES(3,1,'update',8,'')",
+                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                            VALUES(3,8,'')",
                     [],
                 )
                 .unwrap();
-            c.publish("USERS", 3, "delta", false);
+            c.publish("USERS", 3, false);
             c.run("USERS", &[]);
         }
-        c.ingest(id, batch.kind, batch.breaking, &batch.rows);
+        c.ingest(id, batch.breaking, &batch.rows);
         check_tracked(&c);
         if id == 1 {
             // No deal event, yet all referring facts need the new country.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,_seq,_op,ID,COUNTRY)
-                            VALUES(2,1,'update',7,'all')",
+                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                            VALUES(2,7,'all')",
                     [],
                 )
                 .unwrap();
-            c.publish("USERS", 2, "delta", false);
+            c.publish("USERS", 2, false);
             c.run("USERS", &[]);
             check_tracked(&c);
         }
@@ -296,7 +314,6 @@ fn refresh_requires_a_proven_order_even_when_recomputing_whole_partitions() {
     c.users(7..=7);
     c.ingest(
         1,
-        "snapshot",
         false,
         &[Deal(2, 7, Some(40), "paid"), Deal(1, 7, Some(10), "paid")],
     );

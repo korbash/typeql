@@ -29,13 +29,7 @@ is limited to the standalone SDK, migration and local tests. The Snowflake
 profile is for tests only until [acceptance S6](docs/typeql-server-plan.md#s6-установка-и-сквозная-приёмка).
 
 Follow the [SQLite history walkthrough](docs/materialization-refresh-history.md)
-to ingest a snapshot and deltas, inspect a deletion, check late and repeated
-states against the raw data, and recover a receipt. The
-[operations walkthrough](docs/materialization-refresh-guide.md) uses the
-earlier protocol. See the [migration steps](docs/fact-contracts.md#миграция)
-before switching an existing database to revisions.
-For existing SDK installations, see the [upgrade procedure](docs/materialization-refresh-guide.md#переход-с-предыдущего-sdk)
-and [release check](docs/materialization-refresh-guide.md#проверка-и-открытие-релиза).
+to ingest deltas, inspect a deletion, check late and repeated states against the raw data, and recover a receipt.
 See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).

@@ -108,7 +108,6 @@ impl Bridge for Memory {
             completed_at: Some(head.completed_at),
             deadline: None,
             overdue_seconds: None,
-            queued_batches: None,
             error: None,
         }])
     }
@@ -266,7 +265,7 @@ fn idle_tick_reads_one_cut_and_readiness_does_not_wait_for_a_refresh() {
         db.recovery_offline = true;
     });
     drop(_busy);
-    assert!(service.pass(None, true).is_err());
+    assert!(service.pass(None).is_err());
     assert_eq!(service.probe().unwrap()["status"], "ready");
     f.db.change(|db| {
         assert!(db.status.as_ref().unwrap().fence.is_some());

@@ -54,9 +54,7 @@ awk '$0 == "```lua history" { users=1; next }
 sqlite3 -batch -bail "$raw/raw.db" <<'SQL'
 CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, version INTEGER,
     input_table TEXT, layout TEXT, columns TEXT, PRIMARY KEY(source,schema_version));
-CREATE TABLE BATCHES(source TEXT, batch_id INTEGER, version INTEGER,
-    schema_version INTEGER, kind TEXT, breaking INTEGER, published_at TEXT,
-    parts TEXT, rows INTEGER, content_hash TEXT, PRIMARY KEY(source,batch_id,version));
+CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
 CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL, NAME TEXT NOT NULL);
 WITH formats(version, t) AS (VALUES (0, 'USERS_DELETED'), (1, 'USERS_V1'))
@@ -68,7 +66,7 @@ FROM formats, pragma_table_info(t) GROUP BY version, t;
 INSERT INTO USERS_V1 VALUES(1,91,1,'Ada');
 SQL
 cat >"$work/batch.json" <<'JSON'
-{"source":"raw.USERS","generation":"initial","batch_id":1,"kind":"snapshot","parts":[
+{"source":"raw.USERS","generation":"initial","batch_id":1,"parts":[
   {"version":0,"schema_version":10,"expected_rows":0},
   {"version":1,"schema_version":11,"expected_rows":1}]}
 JSON
@@ -199,9 +197,9 @@ publish=/api/v1/batches/publish
     die "unknown token did not yield HTTP 403"
 for attempt in 1 2; do
     code=$(request POST "$publish" -H "@$work/auth" -H 'Content-Type: application/json' --data-binary "@$work/batch.json")
-    [[ $code == 200 ]] || die "snapshot publication returned HTTP $code"
-    jq -e '.status == "published" and .rows == 1 and (.parts | length) == 2' "$work/body" >/dev/null ||
-        die "expected one published user in a two-part snapshot"
+    [[ $code == 200 ]] || die "batch publication returned HTTP $code"
+    jq -e '.status == "published" and .rows == 1 and (.content_hash | length) == 64 and (has("parts")|not)' "$work/body" >/dev/null ||
+        die "expected one published user in a two-part batch"
     if ((attempt == 1)); then
         cp "$work/body" "$work/receipt"
     else
@@ -237,5 +235,5 @@ jq -e --arg build "$build" '.active.build_id == $build and .pinned == null and .
 generation=("$state"/tq_release_*.sqlite)
 [[ ${#generation[@]} == 1 && -f ${generation[0]} ]] || die "expected one generation"
 [[ $(sqlite3 -readonly -batch -noheader "${generation[0]}" 'SELECT id,revision,NAME FROM USER_HISTORY') == '91|1|Ada' ]] ||
-    die "USER_HISTORY differs from the original snapshot"
+    die "USER_HISTORY differs from the original batch"
 echo "typeql-server smoke passed: initialized once, published, replayed, refreshed, verified and opened"

@@ -1,5 +1,5 @@
-//! Immutable manifests are separate from v1 operation formats. Raw rows stay
-//! in the database. A batch summary binds every part to its original schema.
+//! Raw rows stay in the database. A batch summary binds each physical
+//! input to its original schema during acceptance and independent audits.
 use super::{acceptance::require, *};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,12 +50,10 @@ pub struct HistoryPart {
 #[serde(deny_unknown_fields)]
 pub struct HistoryBatch {
     pub batch_id: u64,
-    pub kind: BatchKind,
     pub breaking: bool,
     pub published_at: u64,
     pub published_at_nanos: u32,
-    /// The executor checks each physical BATCHES record against this exact
-    /// sorted manifest and verifies row counts and content on the same pin.
+    /// Physical observations reconstructed from SCHEMAS and the batch rows.
     pub parts: Vec<HistoryPart>,
 }
 
@@ -66,11 +64,6 @@ pub struct HistoryRegistry {
     pub formats: BTreeMap<u64, HistorySchema>,
     pub batches: Vec<HistoryBatch>,
     pub confirmations: BTreeSet<String>,
-    /// Server only. Last authenticated manifest for each previously seen
-    /// branch, ordered by batch number and shared by all its parts. An empty
-    /// list starts a generation. Omission preserves standalone plans and IDs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_predecessors: Option<Vec<HistoryBatch>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -115,10 +108,20 @@ fn digest(value: &str) -> bool {
 }
 
 impl HistoryBatch {
+    pub fn content_hash(&self) -> String {
+        let mut parts: Vec<_> = self.parts.iter().filter(|part| part.rows > 0).collect();
+        parts.sort_unstable_by_key(|part| part.schema_version);
+        let mut digest = Sha256::new();
+        for part in parts {
+            digest.update(part.content_hash.as_bytes());
+        }
+        format!("{:x}", digest.finalize())
+    }
+
     pub(super) fn manifest_rows(&self) -> Result<u64, String> {
         require(
-            !self.parts.is_empty() && self.parts.windows(2).all(|p| p[0].version < p[1].version),
-            "history batch requires a sorted, nonempty manifest with unique versions",
+            self.parts.windows(2).all(|p| p[0].version < p[1].version),
+            "history batch requires a sorted manifest with unique versions",
         )?;
         static EMPTY: std::sync::LazyLock<String> =
             std::sync::LazyLock::new(|| format!("{:x}", Sha256::digest([])));
@@ -138,22 +141,6 @@ impl HistoryBatch {
 }
 
 impl HistoryRegistry {
-    /// Project an already verified, ordered prefix onto the last use of
-    /// each branch. Keep each original multipart manifest exactly once.
-    pub fn delivery_predecessors(batches: &[HistoryBatch]) -> Vec<HistoryBatch> {
-        let mut versions = BTreeSet::new();
-        let mut latest = Vec::new();
-        for batch in batches.iter().rev() {
-            let count = versions.len();
-            versions.extend(batch.parts.iter().map(|p| p.version));
-            if versions.len() > count {
-                latest.push(batch.clone());
-            }
-        }
-        latest.reverse();
-        latest
-    }
-
     pub fn summaries(&self, source: &Address) -> Result<Vec<Batch>, String> {
         let formats = self
             .formats
@@ -178,13 +165,10 @@ impl HistoryRegistry {
                 }
                 Ok(Batch {
                     batch_id: batch.batch_id,
-                    kind: batch.kind,
                     breaking: batch.breaking,
                     published_at: batch.published_at,
                     published_at_nanos: batch.published_at_nanos,
                     rows,
-                    schema_version: None,
-                    format: None,
                     fingerprint: fingerprint(&(
                         "history batch",
                         HISTORY_VERSION,
@@ -264,8 +248,6 @@ impl RefreshReceipt {
                 require(
                     evidence.version == HISTORY_VERSION
                         && digest(&evidence.digest)
-                        && evidence.latest.len() >= 2
-                        && evidence.latest.contains_key(&0)
                         && evidence.latest.iter().all(|(branch, schema)| {
                             history.branches.contains_key(branch)
                                 && schema.schema_version > 0
@@ -275,7 +257,7 @@ impl RefreshReceipt {
                         && self.counters.deleted == 0
                         && self.counters.updated == 0
                         && self.counters.written == self.counters.inserted
-                        && self.counters.inserted <= self.counters.operations,
+                        && self.counters.inserted == self.counters.operations,
                     "invalid history evidence or non-append publication",
                 )
             }
@@ -318,13 +300,11 @@ impl Definition {
 }
 
 impl HistoryContract {
-    pub(super) fn validate(&self, d: &Definition, validation: Validation) -> Result<(), String> {
-        if validation == Validation::Current {
-            require(
-                self.key == ["id"] && self.revision == "revision",
-                "history requires exact id and revision columns",
-            )?;
-        }
+    pub(super) fn validate(&self, d: &Definition) -> Result<(), String> {
+        require(
+            self.key == ["id"] && self.revision == "revision",
+            "history requires exact id and revision columns",
+        )?;
         let slots = d
             .slots
             .iter()
@@ -343,7 +323,6 @@ impl HistoryContract {
         require(
             d.mode == Mode::Ingest
                 && d.every.is_none()
-                && d.fact.is_none()
                 && d.single_row.is_none()
                 && !self.identity.trim().is_empty()
                 && !d.contract.trim().is_empty()
@@ -407,7 +386,7 @@ impl HistoryContract {
 }
 
 impl Definition {
-    pub(super) fn history_copy_source<'a>(
+    pub fn history_copy_source<'a>(
         &self,
         old: &'a Self,
         slot: &Slot,
@@ -482,8 +461,6 @@ impl RefreshPlan {
         )
     }
 
-    /// The history journal only inserts previously unseen (key, revision)
-    /// pairs. Snapshots certify maxima and never replace the accumulated rows.
     pub(super) fn accept_history_results(
         &self,
         d: &Discovery,
@@ -492,10 +469,6 @@ impl RefreshPlan {
         let counts = &receipt.counters;
         let mut batches = d.intervals.iter().flat_map(|i| &i.batches);
         let mut total = 0u64;
-        // Exact key cardinality is unknown before the first snapshot. A
-        // new pair can add at most one key and Deleted preserves its key.
-        let mut min_keys = u64::from(counts.rows_before != 0);
-        let mut max_keys = counts.rows_before;
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
             require(job.id == result.id, "mismatched history job result")?;
             match job.role {
@@ -505,23 +478,9 @@ impl RefreshPlan {
                 JobRole::Patch { batch: Some(id) } => {
                     let batch = batches.next().ok_or("missing history batch")?;
                     require(
-                        batch.batch_id == id && result.rows <= batch.rows,
+                        batch.batch_id == id && result.rows == batch.rows,
                         "impossible number of new history pairs",
                     )?;
-                    max_keys = max_keys
-                        .checked_add(result.rows)
-                        .ok_or("history key count overflow")?;
-                    if batch.kind == BatchKind::Snapshot {
-                        require(
-                            (min_keys..=max_keys).contains(&batch.rows),
-                            "snapshot cannot cover the known keys with the reported inserts",
-                        )?;
-                        min_keys = batch.rows;
-                        max_keys = batch.rows;
-                    } else if batch.rows > 0 {
-                        require(max_keys > 0, "nonempty delta cannot leave history empty")?;
-                        min_keys = min_keys.max(1);
-                    }
                     total = total
                         .checked_add(result.rows)
                         .ok_or("history insert count overflow")?;

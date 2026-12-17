@@ -12,20 +12,13 @@
 | 3 | Deleted | 20 | — | 3 | Нет |
 | 4 | V2 | 18 | 0 | 4 | Нет |
 | 5 | V1 | 25 | — | 5 | V1 |
-| 6 | Deleted | 20 | — | 5 | V1 |
+| 6 | Deleted | 20 | — | 5 | V1, поставка отклонена |
+| 6 после исправления | Пустая часть | — | — | 5 | V1 |
 | 7 | V2 | 15 | 6 | 5 | V1, поставка отклонена |
-
-> **Расхождение с целевым контрактом.** Команды ниже выполняются на
-> действующем SDK. Он требует колонку `kind`, первый батч вида `snapshot`
-> и принимает равный повтор пары в батче 6. По [целевым правилам](acceptance-checks.md#исходные-положения)
-> колонки `kind` нет, батч 1 — обычная дельта, а батч 6 отклоняется
-> так же, как батч 7: любая повторная пара `(id, revision)` недопустима.
-> Пример будет переписан вместе с исполнителем.
 
 После каждой принятой поставки сравним три материализации с расчётом
 по исходным строкам. Для простоты у нас один источник, один ключ и целые
-числа. В конце восстановим первую квитанцию и проверим релиз. Для перехода
-с поставок операций отдельно прочитайте [порядок миграции](fact-contracts.md#миграция).
+числа. В конце восстановим первую квитанцию и проверим релиз.
 
 ## Подготовка
 
@@ -41,7 +34,7 @@ sdk=$PWD
 cargo build --locked --manifest-path app/Cargo.toml --example refresh_sqlite
 adapter="$sdk/app/target/debug/examples/refresh_sqlite"
 unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_REFRESH_FAIL TYPEQL_REFRESH_PAUSED_AT
-unset TYPEQL_REFRESH_SCHEMA_APPROVALS TYPEQL_REFRESH_MAX_BATCHES TYPEQL_REFRESH_DELIVERY
+unset TYPEQL_REFRESH_SCHEMA_APPROVALS TYPEQL_REFRESH_DELIVERY
 work=$(mktemp -d /tmp/tqh.XXXXXXXX)
 cd "$work"
 pwd
@@ -125,10 +118,10 @@ jq -e '.plan.request.discovery == null and .receipt == null' static.json
 ```
 
 Без исполнителя `--plan` работает с сохранённой моделью. Границы поставок
-пока неизвестны. В модели нет номера батча у текущей сделки. Первая
-поставка определяется отдельно для каждой пары `(id, revision)`.
+пока неизвестны. В модели нет номера батча у текущей сделки. Поставка
+определяется однозначно для каждой пары `(id, revision)`.
 
-## Форматы и первый снимок
+## Форматы и первый батч
 
 Входные таблицы отличаются набором обязательных колонок. Общие роли
 `_batch_id` и `revision` читаются по имени. В `columns` помещаем
@@ -144,9 +137,10 @@ CREATE TABLE SCHEMAS(
     source TEXT, schema_version INTEGER, version INTEGER, input_table TEXT,
     layout TEXT, columns TEXT, PRIMARY KEY(source, schema_version));
 CREATE TABLE BATCHES(
-    source TEXT, batch_id INTEGER, version INTEGER, schema_version INTEGER,
-    kind TEXT, breaking INTEGER, published_at INTEGER, parts TEXT,
-    rows INTEGER, content_hash TEXT, PRIMARY KEY(source, batch_id, version));
+    source TEXT, batch_id INTEGER, breaking INTEGER, published_at INTEGER,
+    rows INTEGER, content_hash TEXT, PRIMARY KEY(source, batch_id));
+CREATE TABLE _TQ_DRAFTS AS SELECT * FROM BATCHES WHERE 0;
+CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);
 CREATE TABLE DEALS_V1(
     _batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
     AMOUNT INTEGER NOT NULL);
@@ -177,7 +171,7 @@ SQL
 десятичную запись числа, затем префикс `INTEGER:` вместе с полученным
 отпечатком. Все отпечатки передаём шестнадцатеричным текстом без
 перевода строки. Три последних вызова `sha256_hex` дают отпечатки
-строки, блока и части. Для пустой части сразу берём SHA-256 пустой строки.
+строки, блока и части. Для батча с одной непустой таблицей ещё раз хэшируем её отпечаток. Для пустого батча сразу берём SHA-256 пустой строки.
 
 ```sh
 sha256_hex() {
@@ -199,13 +193,13 @@ part_hash() {
 empty=$(part_hash)
 first=$(part_hash 100 1 17 10)
 test "$first" = c0ebf890ac045574dd9ccb03ffebf26a785689e3020a70cd4e628664c9a17619
+first=$(printf %s "$first" | sha256_hex)
+test "$first" = f609d79631ac11a09902ca3b6dec7c935d378ba00706321ce6c35aa1ef3e0eb9
 sqlite3 -bail raw.db <<SQL
 BEGIN;
 INSERT INTO DEALS_V1 VALUES (1,17,10,100);
-INSERT INTO BATCHES VALUES
- ('raw.DEALS',1,0,40,'snapshot',0,1700000001,'[0,1,2]',0,'$empty'),
- ('raw.DEALS',1,1,11,'snapshot',0,1700000001,'[0,1,2]',1,'$first'),
- ('raw.DEALS',1,2,12,'snapshot',0,1700000001,'[0,1,2]',0,'$empty');
+INSERT INTO _TQ_DRAFTS VALUES
+ ('raw.DEALS',1,0,1700000001,1,'$first');
 COMMIT;
 SQL
 
@@ -213,16 +207,18 @@ refresh_local dwh.DEAL_HISTORY --plan > preview.json
 jq -e '.plan.request.discovery != null and .receipt == null' preview.json
 ```
 
-Снимок включает все ветви, даже пустые. В трёх строках реестра общий
-номер, момент публикации и список частей. Числа 11, 12 и 40 обозначают
+Здесь первая дельта содержит только строки V1. Автономный исполнитель
+получает заявку из `_TQ_DRAFTS`. После успешного запуска ей соответствует
+одна строка в `BATCHES`. Для согласованной записи в два файла SQLite
+используйте журналы отката и оставьте каталог базы доступным для записи.
+Числа 11, 12 и 40 обозначают
 физические форматы. Внешняя метка 0 обозначает удаление. В самой истории
 у удалённого состояния `version` равна `null`.
 
 ## Сверка на каждой границе
 
-Построим эталон из всех строк поставщика. В примере один ключ, все
-поставки до шестой согласованы и целиком записаны в реестр. Поэтому
-достаточно сгруппировать одинаковые состояния и взять первый номер поставки.
+Построим эталон из всех строк поставщика. Каждая строка даёт одно состояние.
+Сохраним все строки и номера их поставок без группировки.
 Найдём наибольшую ревизию с учётом удалений и только затем исключим
 `Deleted`. Сравним упорядоченные строки через `diff`, чтобы увидеть
 также пропуски и повторы. Техническое время записи в сравнение не входит.
@@ -235,11 +231,10 @@ WITH incoming(id, revision, version, amount, discount, batch) AS (
     UNION ALL SELECT id, revision, 2, AMOUNT, DISCOUNT, _batch_id FROM DEALS_V2
     UNION ALL SELECT id, revision, NULL, NULL, NULL, _batch_id FROM DEALS_DELETED
 )
-SELECT id, revision, version, amount, discount, min(batch) AS first_batch
-FROM incoming GROUP BY id, revision, version, amount, discount;
+SELECT id, revision, version, amount, discount, batch FROM incoming;
 
 SELECT 'history', * FROM states ORDER BY id, revision;
-SELECT DISTINCT 'identity', id FROM states ORDER BY id;
+SELECT 'identity', id FROM states GROUP BY id ORDER BY id;
 WITH latest AS (SELECT id, max(revision) AS revision FROM states GROUP BY id)
 SELECT 'shop', id, version, amount, discount
 FROM states JOIN latest USING (id, revision)
@@ -268,7 +263,7 @@ apply_and_compare 1
 ```
 
 Первая строка показывает ID, ревизию, версию, сумму, скидку и номер
-первого батча. Вторая подтверждает существование ключа. Третья содержит
+батча поставки. Вторая подтверждает существование ключа. Третья содержит
 текущую версию и её поля.
 
 ```text
@@ -295,12 +290,12 @@ deliver_delta() {
            digest=$(part_hash 100 "$4" "$batch" 17 "$revision") ;;
         *) return 1 ;;
     esac
+    digest=$(printf %s "$digest" | sha256_hex)
     sqlite3 -bail raw.db <<SQL
 BEGIN;
 INSERT INTO $row;
-INSERT INTO BATCHES
-SELECT source, $batch, version, schema_version, 'delta', 0,
-       1700000000 + $batch, '[$version]', 1, '$digest'
+INSERT INTO _TQ_DRAFTS
+SELECT source, $batch, 0, 1700000000 + $batch, 1, '$digest'
 FROM SCHEMAS WHERE source = 'raw.DEALS' AND version = $version;
 COMMIT;
 SQL
@@ -328,20 +323,35 @@ identity|17
 
 Вернём сделку в версии V1. Затем повторим удаление с прежней
 ревизией 20. Тот же ключ жив благодаря ревизии 25. Удаление по-прежнему
-связано с батчем 3. Сравнение пятого и шестого результатов должно
-дать пустую разность.
+связано с батчем 3. Батч 6 отклоняется даже при совпадении всех значений.
+В этом локальном примере исполнитель остановлен и больше никто не читает
+реестр. После подтверждённого отказа исправим непринятую поставку под тем же
+номером, оставив одну пустую часть.
 
 ```sh
 deliver_delta 5 1 25
 apply_and_compare 5
 deliver_delta 6 0 20
+if refresh_local dwh.DEAL_HISTORY > repeat.json 2> repeat.log; then
+    echo 'Ошибочно принят равный повтор' >&2
+    exit 1
+fi
+grep -i 'repeated history pair' repeat.log
+sqlite3 -bail -nullvalue NULL managed.db < actual.sql > after-repeat.txt
+diff -u actual-5.txt after-repeat.txt
+sqlite3 -bail raw.db <<SQL
+BEGIN;
+DELETE FROM DEALS_DELETED WHERE _batch_id=6;
+UPDATE _TQ_DRAFTS SET rows=0, content_hash='$empty' WHERE batch_id=6;
+COMMIT;
+SQL
 apply_and_compare 6
 diff -u actual-5.txt actual-6.txt
 ```
 
 ## Квитанция и релиз
 
-В шестой квитанции позиция входа продвинулась до 6 без добавления
+После исправления в шестой квитанции позиция входа продвинулась до 6 без добавления
 состояний. В `history.latest` сохранены номера форматов всех ветвей,
 включая `Deleted`. По идентификатору первой попытки восстановим её
 квитанцию после пяти следующих публикаций. Сверим релиз дважды.
@@ -373,7 +383,7 @@ if refresh_local dwh.DEAL_HISTORY > rejected.json 2> rejected.log; then
     echo 'Ошибочно принята противоречивая поставка' >&2
     exit 1
 fi
-grep -i 'revision conflict' rejected.log
+grep -i 'repeated history pair' rejected.log
 sqlite3 -bail -nullvalue NULL managed.db < actual.sql > after-error.txt
 diff -u actual-6.txt after-error.txt
 ```

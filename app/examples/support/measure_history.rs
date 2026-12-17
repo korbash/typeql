@@ -15,8 +15,7 @@ fn batch(db: &mut Connection, case: Case, batch: i64) -> Result<()> {
             user.execute(params![id, format!("buyer-{id}")])?;
         }
     }
-    let snapshot = batch == 1 || case == Case::Snapshot;
-    let rows = if snapshot { DEALS } else { case.changed() };
+    let rows = if batch == 1 { DEALS } else { case.changed() };
     {
         let mut deal = tx.prepare("INSERT INTO DEALS_V1 VALUES(?, ?, ?, ?, ?, 'paid')")?;
         for id in 1..=rows {
@@ -34,13 +33,9 @@ fn batch(db: &mut Connection, case: Case, batch: i64) -> Result<()> {
     // own transaction. The registry is the visibility boundary.
     tx.commit()?;
     if batch == 1 {
-        history::manifest(db, "USERS", 1, "snapshot", false, &[0, 1]);
+        history::manifest(db, "USERS", 1, false, &[1]);
     }
-    if snapshot {
-        history::manifest(db, "DEALS", batch, "snapshot", false, &[0, 1, 2]);
-    } else {
-        history::manifest(db, "DEALS", batch, "delta", false, &[1]);
-    }
+    history::manifest(db, "DEALS", batch, false, &[1]);
     Ok(())
 }
 
@@ -155,14 +150,7 @@ pub(super) fn measure(project: &Project, case: Case, run: usize) -> Result<()> {
         history_before,
         &received,
     )?;
-    assert_eq!(
-        source["counters"]["operations"],
-        if case == Case::Snapshot {
-            DEALS
-        } else {
-            case.changed()
-        }
-    );
+    assert_eq!(source["counters"]["operations"], case.changed());
     assert_eq!(source["journal_rows"], case.changed());
     assert_eq!(source["counters"]["inserted"], case.changed());
     assert_eq!(source["counters"]["rows_after"], DEALS + case.changed());
@@ -213,10 +201,10 @@ pub(super) fn measure(project: &Project, case: Case, run: usize) -> Result<()> {
 }
 
 #[test]
-fn deliveries_keep_first_batches_and_only_changed_revisions() -> Result<()> {
+fn deliveries_contain_only_new_revisions() -> Result<()> {
     let model = super::refresh::model_from("```lua history\n");
     assert!(model.contains("dwh.DEAL_HISTORY") && model.contains("dwh.BUYER_TOTALS"));
-    for case in super::CASES {
+    for case in super::DELTAS {
         let mut db = Connection::open_in_memory()?;
         history::schema(&db);
         batch(&mut db, case, 1)?;
@@ -228,21 +216,14 @@ fn deliveries_keep_first_batches_and_only_changed_revisions() -> Result<()> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         assert!(hashed);
-        assert_eq!(
-            (parts, rows),
-            if case == Case::Snapshot {
-                (3, DEALS)
-            } else {
-                (1, case.changed())
-            }
-        );
+        assert_eq!((parts, rows), (1, case.changed()));
         // V1 is the only non-empty branch here. Use the actual raw rows to
         // cross-check the Rust oracle, without running the SDK or its adapter.
         db.execute_batch(
             "CREATE TEMP TABLE DEAL_HISTORY AS
                SELECT id, revision, 1 AS VERSION, 'test' AS GENERATION,
-                      min(_batch_id) AS BATCH_ID, BUYER_ID, AMOUNT, STATUS
-                 FROM DEALS_V1 GROUP BY id, revision, BUYER_ID, AMOUNT, STATUS;
+                      _batch_id AS BATCH_ID, BUYER_ID, AMOUNT, STATUS
+                 FROM DEALS_V1;
              CREATE TEMP TABLE DEALS AS
                SELECT h.* FROM DEAL_HISTORY h
                  JOIN (SELECT id, max(revision) AS revision FROM DEAL_HISTORY GROUP BY id)

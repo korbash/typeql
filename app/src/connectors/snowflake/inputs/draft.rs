@@ -1,13 +1,5 @@
-//! Metadata for checking one delivery. Unlike refresh this takes no new
-//! position and consumes no batches. All observations are fenced by REV.
+//! Bind a delivery to its managed head and the current writer fence.
 use super::*;
-
-/// Managed positions taken on the current REV. A reference can require
-/// checking for a collision with a published but not yet applied change.
-pub(in super::super) struct Draft {
-    pub(in super::super) accepted: u64,
-    pub(in super::super) peers: BTreeMap<Address, u64>,
-}
 
 fn position(receipt: &RefreshReceipt) -> Result<u64> {
     let [position] = receipt.positions.as_slice() else {
@@ -39,21 +31,15 @@ pub(in super::super) fn accepted_head(db: &Db, d: &Definition) -> Result<Option<
     Ok(head.map(|run| run.receipt))
 }
 
-pub(in super::super) fn draft(db: &Db, plan: &RefreshPlan) -> Result<Draft> {
+pub(in super::super) fn draft(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceipt>> {
     let d = &plan.definition;
     let input = d.input.as_ref().ok_or("missing history input")?;
     if !plan.reads.contains(input) {
         return Err("server: missing checked Snowflake input".into());
     }
     let head = accepted_head(db, d)?;
-    let accepted = head
-        .as_ref()
-        .map_or(0, |receipt| receipt.positions[0].version);
     state::verify_layout(db, d, head.as_ref().map(|r| &r.definition))?;
 
-    // Reference checks use the same managed cuts as refresh. The pending
-    // tail of another input cannot supply a missing fact.
-    let mut peers = BTreeMap::new();
     for address in plan.reads.iter().filter(|a| *a != input) {
         if !plan.check_reads.iter().any(|(check, _)| check == address) {
             return Err("refresh: unexpected draft dependency".into());
@@ -72,15 +58,9 @@ pub(in super::super) fn draft(db: &Db, plan: &RefreshPlan) -> Result<Draft> {
                     return Err("refresh: stale Snowflake integrity input".into());
                 }
                 state::verify_layout(db, &r.definition, Some(&r.definition))?;
-                if def.history.is_some() {
-                    peers.insert(address.clone(), position(r)?);
-                }
             }
             (Some(def), None) => {
                 state::verify_layout(db, def, None)?;
-                if def.history.is_some() {
-                    peers.insert(address.clone(), 0);
-                }
             }
             (None, None) => {
                 if !state::exists(db, address)?
@@ -92,7 +72,7 @@ pub(in super::super) fn draft(db: &Db, plan: &RefreshPlan) -> Result<Draft> {
             (None, Some(_)) => return Err("refresh: ordinary check hides managed input".into()),
         }
     }
-    Ok(Draft { accepted, peers })
+    Ok(head)
 }
 
 #[cfg(test)]

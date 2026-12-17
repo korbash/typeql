@@ -13,8 +13,7 @@ const SECOND: &str = "VALUES
  (2,17,2,7,100,'paid'),(2,19,2,8,50,'refunded'),(2,20,2,9,70,'paid'),
  (2,21,2,10,9,'cancelled'),(2,22,2,11,30,'paid'),(2,23,2,11,30,'paid')";
 
-// The reference reads supplier rows only. Identical repeats retain the
-// earliest delivery. A tombstone participates in MAX before the live filter.
+// The reference reads supplier rows only. A tombstone participates in MAX before the live filter.
 const REFERENCE: &str = r#"
 WITH raw_states AS (
  SELECT "_batch_id" b,"id","revision",1 v,BUYER_ID,AMOUNT,STATUS,NULL::DECFLOAT DISCOUNT FROM IN_DEALS_11
@@ -22,8 +21,8 @@ WITH raw_states AS (
  UNION ALL SELECT "_batch_id","id","revision",2,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM IN_DEALS_12
  UNION ALL SELECT "_batch_id","id","revision",NULL,NULL,NULL,NULL,NULL FROM IN_DEALS_10
 ), states AS (
- SELECT MIN(b) BATCH_ID, "id", "revision", v VERSION, BUYER_ID, AMOUNT, STATUS, DISCOUNT
- FROM raw_states WHERE b <= @cut GROUP BY ALL
+ SELECT b BATCH_ID, "id", "revision", v VERSION, BUYER_ID, AMOUNT, STATUS, DISCOUNT
+ FROM raw_states WHERE b <= @cut
 ), latest AS (SELECT "id", MAX("revision") "revision" FROM states GROUP BY "id"),
 live AS (
  SELECT "id" ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM states JOIN latest USING("id","revision")
@@ -48,7 +47,7 @@ fn comparison(cut: u64, table: &str, fields: &str, reference: &str) -> String {
 impl Suite {
     pub(super) fn execute(&mut self, tail: bool) -> Result<()> {
         self.prepare()?;
-        eprintln!("R9 START snapshot");
+        eprintln!("R9 START initial_batch");
         self.batch(
             "IN_USERS",
             1,
@@ -104,7 +103,7 @@ impl Suite {
 
     fn full_prefix(&self) -> Result<Value> {
         self.batch("IN_DEALS", 1, &[(10, ""), (11, FIRST), (12, "")])?;
-        self.reject_corrupt_snapshot()?;
+        self.reject_corrupt_initial_batch()?;
         // A supplier guarantee belongs to the accepted history. The
         // freshness limit is enforced by a derived consumer of that cut.
         let mut ingest = self.refresh(HISTORY, &[])?;
@@ -138,9 +137,9 @@ impl Suite {
             "published_nanoseconds",
             r#"(SELECT DATE_PART(epoch_nanosecond,PUBLISHED_AT)
             FROM "DEAL_HISTORY__typeql_batches" WHERE BATCH_ID=1)
-            =(SELECT DISTINCT DATE_PART(epoch_nanosecond,PUBLISHED_AT)
+            =(SELECT DATE_PART(epoch_nanosecond,PUBLISHED_AT)
               FROM BATCHES WHERE SOURCE LIKE '%.IN_DEALS' AND BATCH_ID=1)
-            AND (SELECT DISTINCT DATE_PART(nanosecond,PUBLISHED_AT)
+            AND (SELECT DATE_PART(nanosecond,PUBLISHED_AT)
               FROM BATCHES WHERE SOURCE LIKE '%.IN_DEALS' AND BATCH_ID=1)=123456789"#,
         )?;
         self.materialize(1)?;
@@ -153,39 +152,32 @@ impl Suite {
         Ok(initial)
     }
 
-    fn reject_corrupt_snapshot(&self) -> Result<()> {
-        eprintln!("R9 START rejected_snapshot");
+    fn reject_corrupt_initial_batch(&self) -> Result<()> {
+        eprintln!("R9 START rejected_initial_batch");
         let source = format!("SOURCE='{}.IN_DEALS'", self.schema);
         self.sql(&format!(
-            "CREATE TABLE PART AS SELECT * FROM BATCHES WHERE {source} AND VERSION=2"
+            "CREATE TABLE PART AS SELECT * FROM _TQ_DRAFTS WHERE {source}"
         ))?;
-        self.publish(&format!("DELETE FROM BATCHES WHERE {source} AND VERSION=2"))?;
+        self.publish(&format!("DELETE FROM _TQ_DRAFTS WHERE {source}"))?;
         self.rejected(self.refresh(HISTORY, &[])?, Rejection::Registry)?;
-        self.publish("INSERT INTO BATCHES SELECT * FROM PART")?;
-        for (invalid, valid) in [
-            ("SCHEMA_VERSION=12", "SCHEMA_VERSION=11"),
-            (
-                "CONTENT_HASH=REPEAT('0',64)",
-                "CONTENT_HASH=(SELECT DIGEST FROM SAVED_DIGEST)",
-            ),
-        ] {
+        self.publish("INSERT INTO _TQ_DRAFTS SELECT * FROM PART")?;
+        for (invalid, valid) in [(
+            "CONTENT_HASH=REPEAT('0',64)",
+            "CONTENT_HASH=(SELECT DIGEST FROM SAVED_DIGEST)",
+        )] {
             if invalid.starts_with("CONTENT_HASH") {
-                self.sql(&format!("CREATE TABLE SAVED_DIGEST AS SELECT CONTENT_HASH DIGEST FROM BATCHES WHERE {source} AND VERSION=1"))?;
+                self.sql(&format!("CREATE TABLE SAVED_DIGEST AS SELECT CONTENT_HASH DIGEST FROM _TQ_DRAFTS WHERE {source}"))?;
             }
-            self.publish(&format!(
-                "UPDATE BATCHES SET {invalid} WHERE {source} AND VERSION=1"
-            ))?;
+            self.publish(&format!("UPDATE _TQ_DRAFTS SET {invalid} WHERE {source}"))?;
             self.rejected(self.refresh(HISTORY, &[])?, Rejection::Registry)?;
-            self.publish(&format!(
-                "UPDATE BATCHES SET {valid} WHERE {source} AND VERSION=1"
-            ))?;
+            self.publish(&format!("UPDATE _TQ_DRAFTS SET {valid} WHERE {source}"))?;
         }
         let mut changed = self.refresh(HISTORY, &[])?;
         changed.env("TYPEQL_R9_MODE", "changed_check");
         self.rejected(changed, Rejection::ChangedInput)?;
         require(self.dir.join("mutated").exists(), "check_input")?;
         self.concurrent_input(HISTORY)?;
-        eprintln!("R9 PASS rejected_snapshot");
+        eprintln!("R9 PASS rejected_initial_batch");
         Ok(())
     }
 
@@ -198,13 +190,21 @@ impl Suite {
     }
 
     fn compare(&self, cut: u64) -> Result<()> {
+        self.compare_states(cut, "SELECT * FROM states")
+    }
+
+    fn compare_states(&self, cut: u64, history: &str) -> Result<()> {
         for (name, fields, reference) in [
             (
                 "DEAL_HISTORY",
                 r#""id","revision",VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT,BATCH_ID"#,
-                "SELECT * FROM states",
+                history,
             ),
-            ("DEAL_IDS", "ID", r#"SELECT DISTINCT "id" ID FROM states"#),
+            (
+                "DEAL_IDS",
+                "ID",
+                r#"SELECT "id" ID FROM states GROUP BY "id""#,
+            ),
             (
                 "DEALS",
                 "ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT",
@@ -227,20 +227,13 @@ impl Suite {
 
     fn delta(&self) -> Result<()> {
         eprintln!("R9 START schema_change");
-        // Parts arrive in reverse order. A third, empty delivery waits
-        // behind this cut. Neither STOP nor its preview may change state.
+        // Parts arrive in reverse order. Neither STOP nor its preview may change state.
         self.batch(
             "IN_DEALS",
             2,
             &[(12, "VALUES (2,24,1,12,NULL,'paid',0)"), (21, SECOND)],
         )?;
-        self.batch("IN_DEALS", 3, &[(10, "")])?;
-        let limited = |args: &[&str]| -> Result<Command> {
-            let mut command = self.refresh(HISTORY, args)?;
-            command.env("TYPEQL_REFRESH_MAX_BATCHES", "1");
-            Ok(command)
-        };
-        let preview = self.unchanged(limited(&["--plan"])?, 0)?;
+        let preview = self.unchanged(self.refresh(HISTORY, &["--plan"])?, 0)?;
         let change = &preview["plan"]["schema_changes"][0];
         require(change["decision"] == "stop", "expected_stop")?;
         let id = change["id"].as_str().ok_or("missing change")?;
@@ -249,7 +242,7 @@ impl Suite {
             "invalid_change",
         )?;
         self.publish("INSERT INTO _TQ_APPROVALS SELECT REPEAT('0',64)")?;
-        self.rejected(limited(&[])?, Rejection::Stop)?;
+        self.rejected(self.refresh(HISTORY, &[])?, Rejection::Stop)?;
         self.publish(&format!(
             "DELETE FROM _TQ_APPROVALS; INSERT INTO _TQ_APPROVALS VALUES('{id}')"
         ))?;
@@ -258,15 +251,14 @@ impl Suite {
         self.sql("ALTER TABLE _TQ_RUNS ADD COLUMN FAIL_COMMIT NUMBER")?;
         self.publish("UPDATE _TQ_RUNS SET FAIL_COMMIT=1")?;
         self.sql("ALTER TABLE _TQ_RUNS ALTER COLUMN FAIL_COMMIT SET NOT NULL")?;
-        self.rejected(limited(&[])?, Rejection::BeforeCommit)?;
+        self.rejected(self.refresh(HISTORY, &[])?, Rejection::BeforeCommit)?;
         self.sql("ALTER TABLE _TQ_RUNS DROP COLUMN FAIL_COMMIT")?;
-        let mut lost = limited(&[])?;
+        let mut lost = self.refresh(HISTORY, &[])?;
         lost.env("TYPEQL_R9_MODE", "lost");
-        let second = self.invoke(lost, 3)?;
+        let second = self.invoke(lost, 0)?;
         require(self.dir.join("lost").exists(), "lost_response")?;
         require(
-            second["plan"]["request"]["discovery"]["available_through"] == 3
-                && second["receipt"]["positions"][0]["version"] == 2
+            second["receipt"]["positions"][0]["version"] == 2
                 && second["plan"]["schema_changes"][0]["decision"] == "confirmed",
             "prefix",
         )?;
@@ -291,6 +283,7 @@ impl Suite {
             require(full["receipt"]["counters"][key] == 0, "full_delta")?;
         }
         self.compare(2)?;
+        self.batch("IN_DEALS", 3, &[(10, "")])?;
         let empty = self.apply(HISTORY, &[])?;
         require(
             empty["receipt"]["positions"][0]["version"] == 3
@@ -323,16 +316,23 @@ impl Suite {
             (6, vec![(10, "VALUES (6,17,20)")]),
             (7, vec![(12, "VALUES (7,17,18,7,100,'paid',0)")]),
             (8, vec![(21, "VALUES (8,17,25,7,100,'paid')")]),
-            (9, vec![(10, "VALUES (9,17,20)")]),
         ] {
             self.batch("IN_DEALS", n, &parts)?;
             self.apply(HISTORY, &[])?;
             self.materialize(n)?;
         }
+        self.batch("IN_DEALS", 9, &[(10, "VALUES (9,17,20)")])?;
+        self.rejected(self.refresh(HISTORY, &[])?, Rejection::RevisionConflict)?;
+        self.publish(
+            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=9; DELETE FROM IN_DEALS_10 WHERE \"_batch_id\"=9",
+        )?;
+        self.batch("IN_DEALS", 9, &[(10, "")])?;
+        self.apply(HISTORY, &[])?;
+        self.materialize(9)?;
         self.batch("IN_DEALS", 10, &[(12, "VALUES (10,17,15,7,100,'paid',6)")])?;
         self.rejected(self.refresh(HISTORY, &[])?, Rejection::RevisionConflict)?;
         self.publish(
-            "DELETE FROM BATCHES WHERE BATCH_ID=10; DELETE FROM IN_DEALS_12 WHERE \"_batch_id\"=10",
+            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=10; DELETE FROM IN_DEALS_12 WHERE \"_batch_id\"=10",
         )?;
         eprintln!("R9 PASS variants");
         Ok(())
@@ -673,27 +673,7 @@ dwh.AUDIT = audit
         eprintln!("R9 START reset");
         let model = fs::read_to_string(self.dir.join("model.lua"))?.replace("IN_DEALS", "REPLAY");
         fs::write(self.dir.join("model.lua"), model)?;
-        // The replacement supplier starts from an independent complete
-        // snapshot, including previously deleted keys. Never roll back
-        // the maximum revision or erase older accepted states.
-        let snapshot = |fields: &str, condition: &str| {
-            format!(
-                r#"{} SELECT 1,"id","revision"{fields} FROM states JOIN latest USING("id","revision") WHERE {condition}"#,
-                REFERENCE.replace("@cut", "12")
-            )
-        };
-        self.batch(
-            "REPLAY",
-            1,
-            &[
-                (10, &snapshot("", "VERSION IS NULL")),
-                (11, &snapshot(",BUYER_ID,AMOUNT,STATUS", "VERSION=1")),
-                (
-                    12,
-                    &snapshot(",BUYER_ID,AMOUNT,STATUS,DISCOUNT", "VERSION=2"),
-                ),
-            ],
-        )?;
+        self.batch("REPLAY", 1, &[(10, "")])?;
         let reset = self.apply(HISTORY, &["--reset"])?;
         require(
             reset["receipt"]["publication"]["generation"]
@@ -701,7 +681,7 @@ dwh.AUDIT = audit
             "generation",
         )?;
         self.recover(HISTORY, first)?;
-        self.compare(12)?;
+        self.compare_states(12, r#"SELECT "id","revision",VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT,BATCH_ID FROM states"#)?;
         eprintln!("R9 PASS reset");
         Ok(())
     }
@@ -784,7 +764,12 @@ mod tests {
         for name in ["BUYER_TOTALS", "DEALS", "DEAL_HISTORY", "DEAL_IDS"] {
             assert!(!REFERENCE.contains(&format!("FROM {name}")));
         }
-        let query = comparison(8, "DEALS", "ID", r#"SELECT DISTINCT "id" ID FROM states"#);
+        let query = comparison(
+            8,
+            "DEALS",
+            "ID",
+            r#"SELECT "id" ID FROM states GROUP BY "id""#,
+        );
         assert_eq!(query.matches(" MINUS ").count(), 2);
         assert!(query.contains("b <= 8"));
         assert_eq!(query.matches("COUNT(*) n").count(), 2);

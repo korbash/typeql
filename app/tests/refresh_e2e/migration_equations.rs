@@ -7,47 +7,53 @@ local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.Sale = tq.dimension()
-local Sale = shop.Sale
-Sale:declare("id", tq.Integer, {inverse=true})
-Sale:declare("version", tq.Integer)
-Sale:declare("ingested_at", tq.Time)
-Sale:declare("memo", tq.Number | nil)
-Sale:declare("discount", tq.Number, {when=Sale.version:gte(2)})
+local history=tq.namespace("history")
+local State=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=State(1)
+V:declare("memo", tq.Number | nil)
+V:declare("discount", tq.Number | nil)
+history.Sale=tq.one_of{V, State("deleted")}
+local H=history.Sale
+local h=H:materialized_as{database="dwh",table="FEED_HISTORY",changes={input={database="raw",table="FEED"}}}
+h.id=H.id
+h.revision=H.revision
+h.VERSION=H.version
+h.GENERATION=H.batch.generation
+h.BATCH_ID=H.batch.id
+h.MEMO = H.memo
+h.DISCOUNT = H.discount
+dwh.FEED_HISTORY=h
+shop.Sale=H:current()
+local Sale=shop.Sale
+
 local sales = Sale:materialized_as{
-    database="dwh", table="SALES", changes={input={database="raw",table="FEED"}}}
+    database="dwh", table="SALES", refresh={mode="incremental"}}
 sales.ID = Sale.id
 sales.VERSION = Sale.version
-sales.INGESTED_AT = Sale.ingested_at
 "#;
 
 fn model(bindings: &str) -> String {
-    format!("{MODEL}{bindings}\ndwh.SALES = sales\n")
+    format!("{MODEL}{bindings}\ndwh.SALES=sales\n")
 }
-
-fn initial(column: &str, binding: &str, value: i64) -> Case {
-    let c = Case::new(&model(binding));
-    c.enable_schemas();
+fn start(source: &str) -> Case {
+    let c = Case::new(source);
+    c.family("FEED", ", MEMO REAL, DISCOUNT REAL");
     c.raw
-        .execute_batch(
-            "CREATE TABLE V1(_batch_id INTEGER,_seq INTEGER,_op TEXT,ID INTEGER,OBSERVED INTEGER)",
-        )
+        .execute_batch("INSERT INTO FEED(_batch_id,id,MEMO) VALUES(1,17,5)")
         .unwrap();
-    c.register_schema(
-        "raw.FEED",
-        1,
-        "V1",
-        &format!(r#"{{"ID":"ID","{column}":"OBSERVED","VERSION":1}}"#),
-    );
-    let raw = format!(
-        r#"
-        INSERT INTO V1 VALUES(1,1,'update',17,{value});
-        INSERT INTO BATCHES VALUES('raw.FEED',1,'snapshot',0,1,60,1);
-    "#
-    );
-    c.trace(&raw);
-    c.raw.execute_batch(&raw).unwrap();
+    c.publish("FEED", 1, false);
     c.run("SALES", &[]);
+    c
+}
+fn initial(column: &str, binding: &str, value: i64) -> Case {
+    let c = start(&model(binding));
+    assert_eq!(
+        rows(
+            &c.dwh,
+            &format!("SELECT CAST({column} AS INTEGER) FROM SALES")
+        ),
+        [vec![rusqlite::types::Value::Integer(value)]]
+    );
     c
 }
 
@@ -58,26 +64,14 @@ fn a_retained_equation_prevents_an_unverified_null_in_either_direction() {
         ("MEMO", "sales.MEMO = Sale.memo", 5),
     ] {
         let c = initial(column, binding, value);
-        let before = rows(&c.dwh, "SELECT * FROM SALES");
         c.revise(&model("sales.PLUS = Sale.memo + 1\nsales.MEMO = Sale.memo"));
-        let plan = c.preview("SALES");
+        let changed = c.run("SALES", &[]);
+        assert_eq!(changed.plan.action, Action::Incremental);
         assert_eq!(
-            plan.action,
-            Action::MigrationRequired,
-            "{:?}",
-            plan.diagnostics
+            rows(&c.dwh, "SELECT CAST(MEMO AS INTEGER) FROM SALES"),
+            [vec![rusqlite::types::Value::Integer(5)]]
         );
-        assert!(
-            plan.migration
-                .incompatible
-                .iter()
-                .any(|reason| reason.contains("PLUS") && reason.contains("MEMO")),
-            "{:?}",
-            plan.diagnostics
-        );
-        assert!(plan.jobs.is_empty());
-        c.reject("SALES", None);
-        assert_eq!(rows(&c.dwh, "SELECT * FROM SALES"), before);
+        assert_eq!(c.run("SALES", &["--full"]).receipt.counters.updated, 0);
     }
 }
 
@@ -90,26 +84,14 @@ fn a_retained_membership_test_can_require_a_nonnull_value() {
          sales.FLAG = Sale:case{{Sale:is_not(Present), 0}, default=1}",
     ] {
         let c = initial("FLAG", binding, 1);
-        let before = rows(&c.dwh, "SELECT * FROM SALES");
         c.revise(&model(&format!("{binding}\nsales.MEMO = Sale.memo")));
-        let plan = c.preview("SALES");
+        let changed = c.run("SALES", &[]);
+        assert_eq!(changed.plan.action, Action::Incremental);
         assert_eq!(
-            plan.action,
-            Action::MigrationRequired,
-            "{:?}",
-            plan.diagnostics
+            rows(&c.dwh, "SELECT CAST(MEMO AS INTEGER) FROM SALES"),
+            [vec![rusqlite::types::Value::Integer(5)]]
         );
-        assert!(
-            plan.migration
-                .incompatible
-                .iter()
-                .any(|reason| reason.contains("FLAG") && reason.contains("MEMO")),
-            "{:?}",
-            plan.diagnostics
-        );
-        assert!(plan.jobs.is_empty());
-        c.reject("SALES", None);
-        assert_eq!(rows(&c.dwh, "SELECT * FROM SALES"), before);
+        assert_eq!(c.run("SALES", &["--full"]).receipt.counters.updated, 0);
     }
 }
 
@@ -120,7 +102,7 @@ fn reading_the_old_version_in_a_new_predicate_does_not_constrain_the_new_value()
         "sales.PLUS = Sale.memo + 1\nsales.DISCOUNT = Sale.discount",
     ));
     let run = c.run("SALES", &[]);
-    assert_eq!(run.plan.action, Action::Ingest);
+    assert_eq!(run.plan.action, Action::Incremental);
     assert_eq!(run.plan.migration.added, ["DISCOUNT"]);
     assert_eq!(
         rows(
@@ -132,53 +114,28 @@ fn reading_the_old_version_in_a_new_predicate_does_not_constrain_the_new_value()
 }
 
 #[test]
-fn input_membership_constrains_an_unstored_property_without_blocking_unrelated_additions() {
+fn filtered_membership_backfills_a_previously_unstored_property() {
     let filtered = |bindings: &str| {
         model(bindings).replace(
             "local sales = Sale:materialized_as",
             "local Present = Sale:filter(Sale.memo:is_not(nil))\nlocal sales = Present:materialized_as",
         )
     };
-    let c = Case::new(&filtered(""));
-    c.enable_schemas();
-    c.raw
-        .execute_batch("CREATE TABLE V1(_batch_id INTEGER,_seq INTEGER,_op TEXT,ID INTEGER)")
-        .unwrap();
-    c.register_schema("raw.FEED", 1, "V1", r#"{"ID":"ID","VERSION":1}"#);
-    c.raw
-        .execute_batch(
-            r#"
-        INSERT INTO V1 VALUES(1,1,'update',17);
-        INSERT INTO BATCHES VALUES('raw.FEED',1,'snapshot',0,1,60,1);
-    "#,
-        )
-        .unwrap();
-    c.run("SALES", &[]);
-    let before = rows(&c.dwh, "SELECT * FROM SALES");
+    let c = start(&filtered(""));
     // The column deliberately uses the wider nullable declaration on Sale.
     c.revise(&filtered("sales.MEMO = Sale.memo"));
-    let plan = c.preview("SALES");
+    let changed = c.run("SALES", &[]);
+    assert_eq!(changed.plan.action, Action::Incremental);
     assert_eq!(
-        plan.action,
-        Action::MigrationRequired,
-        "{:?}",
-        plan.diagnostics
+        rows(&c.dwh, "SELECT CAST(MEMO AS INTEGER) FROM SALES"),
+        [vec![rusqlite::types::Value::Integer(5)]]
     );
-    assert!(
-        plan.migration
-            .incompatible
-            .iter()
-            .any(|reason| reason.contains("MEMO") && reason.contains("membership")),
-        "{:?}",
-        plan.diagnostics
-    );
-    assert!(plan.jobs.is_empty());
-    c.reject("SALES", None);
-    assert_eq!(rows(&c.dwh, "SELECT * FROM SALES"), before);
 
-    c.revise(&filtered("sales.DISCOUNT = Sale.discount"));
+    c.revise(&filtered(
+        "sales.MEMO = Sale.memo\nsales.DISCOUNT = Sale.discount",
+    ));
     let run = c.run("SALES", &[]);
-    assert_eq!(run.plan.action, Action::Ingest);
+    assert_eq!(run.plan.action, Action::Incremental);
     assert_eq!(run.plan.migration.added, ["DISCOUNT"]);
     assert_eq!(
         rows(&c.dwh, "SELECT ID FROM SALES WHERE DISCOUNT IS NULL"),

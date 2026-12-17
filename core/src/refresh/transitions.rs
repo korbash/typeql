@@ -1,12 +1,8 @@
 //! What can change on an interval, assuming the *accepted* input contracts.
-//! No proof here is evidence for accepting an input batch. Only reachability
-//! itself is shared with ingestion (a snapshot can skip intermediate states).
-use super::{Fill, Mutation, TransitionGraph};
+use super::Fill;
 use crate::{
-    datum::Datum,
     formula::{Expression, ExpressionKind as Kind},
     semantic_plan::{
-        domains::Domain,
         evaluation::when_fields,
         source::{self, ResolvedSource},
         subject::{self, Term},
@@ -14,55 +10,15 @@ use crate::{
         Expr,
     },
     storage::{
-        bindings::{fact, infer_row_key, Representation, Storage},
+        bindings::{fact, Representation},
         CellId, CellOverlay, LocalCells, ReadCells, Store,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::SchemaProfile;
 
-mod finite;
-use finite::{Known, States};
-#[cfg(test)]
-mod tests;
-
 type Result<T> = std::result::Result<T, crate::CoreError>;
 type Reasons = BTreeSet<Reason>;
-
-/// Reflexive transitive closure of a validated graph, including sinks and cycles.
-pub fn reachable(graph: &TransitionGraph) -> Result<TransitionGraph> {
-    let mut budget = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
-    closure(graph, &mut budget)
-}
-
-// Bound both the retained strings and the work of traversing dense graphs.
-// Ingestion must never accept a partially expanded graph.
-fn closure(graph: &TransitionGraph, budget: &mut usize) -> Result<TransitionGraph> {
-    let mut paths = TransitionGraph::new();
-    for start in graph.keys() {
-        let mut seen = BTreeSet::from([start]);
-        let mut pending = vec![start];
-        while let Some(node) = pending.pop() {
-            crate::interrupt::check()?;
-            let edges = graph
-                .get(node)
-                .ok_or("undeclared transition graph target")?;
-            let cost = std::mem::size_of::<String>() + start.len() + node.len() + edges.len();
-            *budget = budget.checked_sub(cost).ok_or_else(|| {
-                crate::CoreError::Limit(
-                    "transition closure exceeds the refresh planning budget".into(),
-                )
-            })?;
-            for next in edges {
-                if seen.insert(next) {
-                    pending.push(next);
-                }
-            }
-        }
-        paths.insert(start.clone(), seen.into_iter().cloned().collect());
-    }
-    Ok(paths)
-}
 
 /// Membership changes belong to the requested domain. `changed` applies
 /// only to the same fact present at both ends, including null transitions.
@@ -81,12 +37,6 @@ pub enum Reason {
     History {
         table: String,
     },
-    Contract {
-        table: String,
-        version: CellId,
-        breaking: bool,
-        allow_delete: bool,
-    },
     Column {
         table: String,
         column: String,
@@ -102,27 +52,6 @@ impl std::fmt::Display for Reason {
             Self::History { table } => write!(
                 out,
                 "{table} adds immutable (ID, revision) states, including late arrivals and Deleted"
-            ),
-            Self::Contract {
-                table,
-                breaking: true,
-                ..
-            } => write!(
-                out,
-                "{table} has a breaking batch, only key identity is stable"
-            ),
-            Self::Contract {
-                table,
-                allow_delete,
-                ..
-            } => write!(
-                out,
-                "{table} {}",
-                if *allow_delete {
-                    "allows deletion and reappearance"
-                } else {
-                    "forbids deletion"
-                }
             ),
             Self::Column {
                 table,
@@ -143,11 +72,8 @@ struct Input {
 }
 
 struct Column {
-    term: Term,
-    sole_key: bool,
     reason: Reason,
-    changed: bool,
-    states: Option<States>,
+    term: Term,
 }
 
 #[derive(Clone, Default)]
@@ -155,15 +81,12 @@ struct Membership {
     added: bool,
     removed: bool,
     reasons: Reasons,
-    // At either endpoint these facts must have passed every ancestor filter.
-    allowed: BTreeMap<usize, BTreeSet<String>>,
 }
 
 #[derive(Clone, Default)]
 struct Scalar {
     changed: bool,
     reasons: Reasons,
-    known: Option<Known>,
 }
 
 impl Scalar {
@@ -171,7 +94,6 @@ impl Scalar {
         Self {
             changed: true,
             reasons: BTreeSet::from([Reason::Unknown(reason)]),
-            known: None,
         }
     }
 }
@@ -187,18 +109,10 @@ pub(crate) struct Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    #[cfg(test)]
-    pub(crate) fn new<'r>(
-        store: &'a Store,
-        inputs: impl IntoIterator<Item = (&'r Representation, bool)>,
-    ) -> Result<Self> {
-        Self::for_profile(store, inputs, SchemaProfile::Sqlite)
-    }
-
     pub(crate) fn for_profile<'r>(
         store: &'a Store,
         inputs: impl IntoIterator<Item = (&'r Representation, bool)>,
-        profile: SchemaProfile,
+        _profile: SchemaProfile,
     ) -> Result<Self> {
         static EMPTY: LocalCells = LocalCells::new();
         let mut analysis = Self {
@@ -210,135 +124,32 @@ impl<'a> Analysis<'a> {
             domains: BTreeMap::new(),
             values: BTreeMap::new(),
         };
-        let mut next = 0;
-        let mut budget = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
-        let address = |input: &super::Address| profile.key(input);
-        let inputs = inputs.into_iter().collect::<Vec<_>>();
-        let invalid = inputs
-            .iter()
-            .filter_map(|(rep, breaking)| match &rep.fill {
-                Fill::Changes(contract) if *breaking => Some(address(&contract.input)),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
-        for &(rep, _) in &inputs {
-            let fill = rep.fill.read_contract();
-            let Fill::Changes(contract) = fill.as_ref() else {
+        for (rep, _) in inputs {
+            if !matches!(rep.fill, Fill::Changes(_)) {
                 continue;
-            };
-            let breaking = invalid.contains(&address(&contract.input));
-            let Storage::Table { table, key, .. } = &rep.storage else {
-                continue;
-            };
+            }
             let domain = rep.domain.cell(store)?;
             let equations = rep.equations(store)?;
             // This journal grows by accepted pairs. Neither the order of
             // deliveries nor a breaking marker constrains the transition
             // between *different* revisions of the same primary fact.
-            if crate::history::domain(domain, &mut analysis.cells)?
-                .is_some_and(|d| matches!(d.kind, crate::history::Kind::History))
-            {
-                analysis.inputs.push(Input {
-                    domain: source::for_cell(&domain, &mut analysis.cells)?,
-                    reason: Reason::History {
-                        table: rep.name.clone(),
-                    },
-                    removal: false,
-                    columns: equations
-                        .into_iter()
-                        .map(|slot| Column {
-                            reason: Reason::Column {
-                                table: rep.name.clone(),
-                                column: slot.display_name().into(),
-                                rule: "is fixed on a common (ID, revision)",
-                            },
-                            term: slot.term,
-                            sole_key: false,
-                            changed: false,
-                            states: None,
-                        })
-                        .collect(),
-                });
-                continue;
-            }
-            let members = equations
-                .iter()
-                .map(|slot| (slot.display_name().to_owned(), slot.target))
-                .collect::<Vec<_>>();
-            let row = infer_row_key(
-                Some(table),
-                &domain,
-                &store.require_result(&domain)?,
-                &members,
-                key.as_deref(),
-                &mut analysis.cells,
-            )?;
-            let version = CellId::digest(&crate::canonical::key(&(
-                &rep.storage,
-                domain,
-                &members,
-                contract,
-            ))?);
-            let reason = Reason::Contract {
-                table: rep.name.clone(),
-                version,
-                breaking,
-                allow_delete: contract.allow_delete,
-            };
-            let removal = breaking || contract.allow_delete;
-            let mut columns = Vec::new();
-            for slot in equations {
-                let name = slot.display_name();
-                let key = row.parts.iter().any(|part| part.column == name);
-                // Even when the endpoints are both present, a delete and
-                // reinsertion may separate two unrelated non-key values.
-                let (changed, states, rule) = if key
-                    && crate::model::PhysicalType::logical(&slot.result)?.has_numeric_classes()
-                {
-                    // The key still identifies one fact, but a formula such
-                    // as id:to_string() can observe the numeric class.
-                    (
-                        true,
-                        None,
-                        "is a stable key with observable numeric classes",
-                    )
-                } else if key {
-                    (false, None, "is a stable key")
-                } else if removal {
-                    (true, None, "may be replaced")
-                } else {
-                    match contract.mutable.get(name) {
-                        None => (false, None, "is immutable"),
-                        Some(Mutation::Any) => (true, None, "is mutable"),
-                        Some(Mutation::Graph(graph)) => {
-                            let states = States::new(next, closure(graph, &mut budget)?);
-                            next += 1;
-                            (
-                                states.can_change(),
-                                Some(states),
-                                "follows its transition graph",
-                            )
-                        }
-                    }
-                };
-                let reason = Reason::Column {
-                    table: rep.name.clone(),
-                    column: name.into(),
-                    rule,
-                };
-                columns.push(Column {
-                    term: slot.term,
-                    sole_key: key && row.is_scalar(),
-                    changed,
-                    states,
-                    reason,
-                });
-            }
             analysis.inputs.push(Input {
                 domain: source::for_cell(&domain, &mut analysis.cells)?,
-                reason,
-                removal,
-                columns,
+                reason: Reason::History {
+                    table: rep.name.clone(),
+                },
+                removal: false,
+                columns: equations
+                    .into_iter()
+                    .map(|slot| Column {
+                        reason: Reason::Column {
+                            table: rep.name.clone(),
+                            column: slot.display_name().into(),
+                            rule: "is fixed on a common (ID, revision)",
+                        },
+                        term: slot.term,
+                    })
+                    .collect(),
             });
         }
         Ok(analysis)
@@ -407,14 +218,15 @@ impl<'a> Analysis<'a> {
             } else if let Some((parent, predicate)) = domain.filter() {
                 let mut entry = self.membership(parent)?;
                 let test = self.expression(predicate, parent)?;
-                entry.filter(test);
+                entry.added |= test.changed;
+                entry.removed |= test.changed;
+                entry.reasons.extend(test.reasons);
                 entry
             } else if let Some((parent, key)) = domain.observed_key() {
                 let mut entry = self.membership(parent)?;
                 let output = self.expression(key, parent)?;
                 entry.added |= output.changed;
                 entry.removed |= output.changed;
-                entry.allowed.clear();
                 entry.reasons.extend(output.reasons);
                 entry.reasons.insert(Reason::Rule(
                     "group membership follows observations and key changes",
@@ -464,7 +276,7 @@ impl<'a> Analysis<'a> {
             return Ok(value.clone());
         }
         let cell = self.cells.cell(&id)?;
-        let mut result = match &cell.result.value {
+        let result = match &cell.result.value {
             Value::Set { .. } => {
                 let source = source::for_cell(&id, &mut self.cells)?;
                 if domain.filters_from(&source)? {
@@ -482,7 +294,6 @@ impl<'a> Analysis<'a> {
                     let mut scalar = self.value(id, &declared)?;
                     let population = self.membership(&declared)?;
                     scalar.changed |= population.added || population.removed;
-                    scalar.known = None;
                     scalar.reasons.extend(population.reasons);
                     scalar.reasons.insert(Reason::Rule(
                         "applicability outside the declaration may change",
@@ -535,11 +346,6 @@ impl<'a> Analysis<'a> {
             }
             _ => Scalar::unknown("the cell has no scalar plan"),
         };
-        if let Some(Known::Graph(states, values)) = &result.known {
-            let membership = self.membership(domain)?;
-            result.changed = states.differs(values, membership.allowed.get(&states.id));
-            result.reasons.extend(membership.reasons);
-        }
         self.values.insert(key, result.clone());
         Ok(result)
     }
@@ -571,7 +377,6 @@ impl<'a> Analysis<'a> {
         let Some(condition) = self.cells.cell(&field)?.formula.source_when() else {
             return Ok(());
         };
-        value.known = None;
         value.reasons.insert(Reason::Rule(
             "applicability depends on the condition arguments",
         ));
@@ -592,57 +397,9 @@ impl<'a> Analysis<'a> {
             for column in &input.columns {
                 if column.term == term {
                     return Ok(Some(Scalar {
-                        changed: column.changed,
+                        changed: false,
                         reasons: BTreeSet::from([input.reason.clone(), column.reason.clone()]),
-                        known: column.states.as_ref().map(States::identity),
                     }));
-                }
-                // A fixed encoded key identifies a fixed reference only if
-                // the selected key covers the entire receiver type and
-                // identifies the same fact throughout this generation.
-                let Term::Apply {
-                    receiver, selected, ..
-                } = &column.term
-                else {
-                    continue;
-                };
-                if column.changed || **receiver != term {
-                    continue;
-                }
-                let Some(facts) =
-                    crate::recoverability::reference_type(&self.cells.cell(&id)?.result.r#type)?
-                else {
-                    continue;
-                };
-                let Some(declaration) = Domain::metric_cell(selected, &mut self.cells)? else {
-                    continue;
-                };
-                if !declaration.covers(&Domain::typed(facts))? {
-                    continue;
-                }
-                let target = source::for_cell(selected, &mut self.cells)?;
-                let key = subject::term(selected, &mut self.cells)?;
-                for other in &self.inputs {
-                    if other.domain.id() != target.id() {
-                        continue;
-                    }
-                    if let Some(encoded) =
-                        other.columns.iter().find(|c| c.sole_key && c.term == key)
-                    {
-                        if self.cells.store.invertibility(selected)?.is_some() {
-                            return Ok(Some(Scalar {
-                                changed: false,
-                                reasons: BTreeSet::from([
-                                    input.reason.clone(),
-                                    column.reason.clone(),
-                                    other.reason.clone(),
-                                    encoded.reason.clone(),
-                                    Reason::Rule("a stable reference key fixes the related fact"),
-                                ]),
-                                known: None,
-                            }));
-                        }
-                    }
                 }
             }
         }
@@ -665,7 +422,6 @@ impl<'a> Analysis<'a> {
                 let applicability = self.membership(&related)?;
                 value.changed |= applicability.removed || applicability.added;
                 value.reasons.extend(applicability.reasons);
-                value.known = None;
                 value.reasons.extend(target.reasons);
                 value.reasons.insert(Reason::Rule(
                     "both the reference and the related metric matter",
@@ -746,12 +502,10 @@ impl<'a> Analysis<'a> {
                 Ok(())
             },
         )?;
-        let mut known = Vec::with_capacity(children.len());
         for child in children {
             let input = self.expression(child, &evaluation)?;
             result.changed |= input.changed;
             result.reasons.extend(input.reasons);
-            known.push(input.known);
         }
         for population in plans.into_iter().chain(populations) {
             if stage.is_some_and(|s| std::ptr::eq(s, population)) {
@@ -769,14 +523,9 @@ impl<'a> Analysis<'a> {
                 ));
             }
         }
-        if stage.is_none()
-            && node.meta.plan.is_none()
-            && node.meta.source_type.is_none()
-            && node.meta.dimension_filter.is_none()
-            && node.meta.named_fields.is_none()
-        {
-            result.known = Known::evaluate(node, &known);
-        }
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests;

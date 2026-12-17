@@ -253,7 +253,6 @@ impl Shared {
         };
         let status = match reply.0 {
             200 => {
-                WAKE.notify_one();
                 Status::Published
             }
             409 | 422 => Status::Failed,

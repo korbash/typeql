@@ -139,7 +139,7 @@ fn live_snowflake_guarded_snapshot() {
     }
     let batch = HistoryBatch {
         batch_id: 1,
-        kind: BatchKind::Snapshot,
+
         breaking: false,
         published_at: 0,
         published_at_nanos: 0,
@@ -200,11 +200,11 @@ fn live_snowflake_guarded_snapshot() {
     let db = state::open(&scope).unwrap();
     let manifest = db
         .query(
-            "SELECT COUNT(*),COUNT(DISTINCT PUBLISHED_AT) FROM SOURCE.BATCHES
+            "SELECT COUNT(*),COUNT(PUBLISHED_AT) FROM SOURCE.BATCHES
              WHERE SOURCE='SOURCE.USERS' AND BATCH_ID=1",
         )
         .unwrap();
-    assert_eq!(manifest, [row(&["2", "1"])]);
+    assert_eq!(manifest, [row(&["1", "1"])]);
     assert_eq!(
         db.query("SELECT COUNT(*) FROM _TQ_BATCH_LOG WHERE SOURCE='SOURCE.USERS' AND BATCH_ID=1")
             .unwrap(),

@@ -133,83 +133,6 @@ pub(in super::super) fn prior_input(db: &Db, position: &Position) -> Result<Defi
     Ok(exact(db, position)?.receipt.definition)
 }
 
-type Delivery = (HistoryBatch, BTreeMap<u64, HistorySchema>);
-
-/// During adoption, an already accepted manifest may predate the server log.
-/// Select just the writing runs containing the requested deliveries. JSON
-/// paths restrict the lookup; the original sealed plan and its receipt are
-/// still validated by Run::decode, including the complete history evidence.
-pub(in super::super) fn archived_delivery(
-    db: &Db,
-    d: &Definition,
-    ids: &BTreeSet<u64>,
-) -> Result<BTreeMap<u64, Delivery>> {
-    let mut found = BTreeMap::new();
-    if ids.is_empty() {
-        return Ok(found);
-    }
-    let input = d.input.as_ref().ok_or("missing adoption input")?;
-    let history = d.history.as_ref().ok_or("missing adoption history")?;
-    let generation = fingerprint(input);
-    let intervals = ids.iter().map(|id| format!(
-        "{id} BETWEEN GET_PATH(PARSE_JSON(PLAN),'request.discovery.history.batches[0].batch_id')::NUMBER \
-         AND GET_PATH(PARSE_JSON(RECEIPT),'positions[0].version')::NUMBER"
-    )).collect::<Vec<_>>().join(" OR ");
-    let predicate = format!(
-        "WRITTEN AND ADDRESS={} AND TARGET={} \
-         AND GET_PATH(PARSE_JSON(RECEIPT),'positions[0].generation')::VARCHAR={} \
-         AND ({intervals})",
-        lit(&key(db, &d.address)),
-        lit(&d.target),
-        lit(&generation),
-    );
-    for run in runs(db, &predicate, None)? {
-        let prior = &run.receipt.definition;
-        if run.plan.action == Action::Verify
-            || prior.target != d.target
-            || prior.address != d.address
-            || prior.input != d.input
-            || prior
-                .history
-                .as_ref()
-                .is_none_or(|h| h.identity != history.identity)
-            || !matches!(run.receipt.positions.as_slice(), [p] if p.address==*input && p.generation==generation)
-        {
-            return Err("registry: unrelated adoption archive".into());
-        }
-        let registry = run
-            .bound()
-            .history
-            .as_ref()
-            .ok_or("missing adoption registry")?;
-        for batch in registry
-            .batches
-            .iter()
-            .filter(|b| ids.contains(&b.batch_id))
-        {
-            let mut selected = BTreeMap::new();
-            for part in &batch.parts {
-                let schema = registry
-                    .formats
-                    .get(&part.schema_version)
-                    .filter(|s| s.version == part.version)
-                    .ok_or("missing archived delivery format")?;
-                selected.insert(part.schema_version, schema.clone());
-            }
-            if found
-                .insert(batch.batch_id, (batch.clone(), selected))
-                .is_some()
-            {
-                return Err("registry: duplicate adoption archive".into());
-            }
-        }
-    }
-    if found.len() != ids.len() {
-        return Err("registry: incomplete adoption evidence".into());
-    }
-    Ok(found)
-}
-
 /// A guarded loader never reconstructs the chain. The append-only log and
 /// managed tables advance together under the same writer revision.
 pub(super) fn head(db: &Db, address: &Address, target: Option<&str>) -> Result<Option<Run>> {
@@ -248,6 +171,36 @@ pub(super) struct Archive {
 }
 
 impl Archive {
+    pub fn recent(
+        db: &Db,
+        address: &Address,
+        target: Option<&str>,
+        from: Option<&Position>,
+    ) -> Result<Option<Self>> {
+        let Some(last) = head(db, address, target)? else {
+            return Ok(None);
+        };
+        let head = Rc::new(last);
+        let to = &head.receipt.publication;
+        let mut writes = Vec::new();
+        if let Some(from) = from.filter(|p| p.generation == to.generation) {
+            for version in from.version.saturating_add(1)..to.version {
+                writes.push(Rc::new(exact(
+                    db,
+                    &Position {
+                        version,
+                        ..to.clone()
+                    },
+                )?));
+            }
+        }
+        if head.plan.action == Action::Verify {
+            writes.push(Rc::new(exact(db, to)?));
+        } else {
+            writes.push(head.clone());
+        }
+        Ok(Some(Self { head, writes }))
+    }
     pub fn read(db: &Db, address: &Address, target: Option<&str>) -> Result<Option<Self>> {
         let mut predicate = format!("ADDRESS = {}", lit(&key(db, address)));
         if let Some(name) = target {
@@ -313,7 +266,16 @@ impl Archive {
             if run.plan.definition.input.as_ref() != Some(input) {
                 continue;
             }
-            for b in run.bound().intervals.iter().flat_map(|i| &i.batches) {
+            // Empty physical parts leave no rows for an independent scan.
+            let mut observed = run
+                .bound()
+                .history
+                .clone()
+                .ok_or("missing history evidence")?;
+            for batch in &mut observed.batches {
+                batch.parts.retain(|p| p.rows > 0);
+            }
+            for b in &observed.summaries(input)? {
                 if batches
                     .insert(b.batch_id, b.clone())
                     .is_some_and(|old| old != *b)

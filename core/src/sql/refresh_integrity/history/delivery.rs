@@ -107,55 +107,6 @@ impl References<'_> {
         }
     }
 
-    /// A current reference can be invalidated before either history catches
-    /// up. An overlap is a temporary readiness failure. The external tail
-    /// cannot establish membership, nor may we fold it to its final state.
-    pub(super) fn pending(
-        &self,
-        sql: Dialect,
-        staged: &Address,
-        batch: u64,
-        index: usize,
-    ) -> Result<Option<Job>> {
-        if self.kind != Kind::Current || self.target.address == self.archive.address {
-            return Ok(None);
-        }
-        let (address, input, local_key, external_key) = if self.archive.address == *staged {
-            (
-                &self.target.address,
-                Stage::Delivery(batch),
-                self.probe,
-                self.target_key,
-            )
-        } else {
-            (
-                &self.archive.address,
-                Stage::Changed(staged),
-                self.target_key,
-                self.probe,
-            )
-        };
-        let touched = group_keys(
-            RelationRef::Table(sql.stage(input)),
-            local_key,
-            count().aliased("n"),
-            None,
-        );
-        let mut overlap = Select::new(vec![Sql::int(1).aliased("pending")]);
-        overlap.from = Some(From::aliased(
-            RelationRef::Table(sql.stage(Stage::Before(address))),
-            "tail",
-        ));
-        overlap.joins.push(JoinClause::Equal {
-            target: From::aliased(RelationRef::Cte("touched".into()), "w"),
-            keys: keys("tail", external_key),
-            inner: true,
-        });
-        overlap.clauses.push(Clause::Limit(1));
-        let id = format!("pending_reference_{}_{index}", address.stage_suffix());
-        check(id, &vec![("touched".into(), touched)], overlap.query(), sql).map(Some)
-    }
-
     pub(super) fn restrict(
         &self,
         ctes: &mut crosschecks::Ctes,
@@ -166,7 +117,6 @@ impl References<'_> {
         let mut probes = Vec::new();
         let columns = [self.state, self.probe].concat();
         if self.archive.address == *staged {
-            // Validate even an exact repeat and a late, losing revision.
             let raw = RelationRef::Table(sql.stage(Stage::Delivery(id)));
             probes.push(project(raw, &columns).query());
         }

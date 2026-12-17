@@ -202,7 +202,7 @@ impl Graph {
                     return Err(format!("managed column {name} cannot be tq.unused").into());
                 }
                 if name == "updated_at" || (matches!(fill, Fill::Changes(_))
-                    && matches!(name, "_batch_id" | "_seq" | "_op" | "_updated_at")) {
+                    && matches!(name, "_batch_id" | "_updated_at")) {
                     return Err(format!("reserved managed column {name}").into());
                 }
             }
@@ -324,10 +324,6 @@ impl Graph {
                 optional,
                 max_lag,
                 fill: fill.clone(),
-                legacy_option: table
-                    .storage
-                    .as_ref()
-                    .and_then(declaration_syntax::legacy_changes_option),
             },
             inputs,
         })?;

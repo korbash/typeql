@@ -38,25 +38,7 @@ fn stage(ctes: &mut Ctes, query: Query) -> RelationRef {
     RelationRef::Cte(name)
 }
 
-/// A supplier is allowed to deliver identical copies. Group on *all*
-/// payload columns, including the nullable version. A distinct payload
-/// remains a separate row and therefore a conflict on the full key.
-fn normalize(ctes: &mut Ctes, raw: &RelationRef, fields: &[Field], batch: &Field) -> RelationRef {
-    let mut columns = project(fields, "h");
-    columns.push(
-        Sql::call(Call::Min, [column("h", batch)])
-            .group_aggregate()
-            .aliased(&batch.0),
-    );
-    let mut rows = select(raw, columns);
-    rows.clauses.push(Clause::Group(
-        fields.iter().map(|f| column("h", f)).collect(),
-    ));
-    stage(ctes, rows.query())
-}
-
-/// A raw conflict and a duplicate in accepted storage are independent
-/// claims. The latter is a violation even when both copies agree.
+/// Count raw and stored pairs independently, including identical copies.
 fn repeated(ctes: &mut Ctes, rows: &Rows) -> Query {
     let mut fields = project(&rows.keys, "h");
     let name = free_name(
@@ -133,92 +115,14 @@ fn image(
     stage(ctes, latest.query())
 }
 
-/// Check each snapshot on the raw bag. The prefix includes every delta
-/// and tombstone before the snapshot, never a later delivery.
-fn snapshot_mismatches(
-    ctes: &mut Ctes,
-    raw: &RelationRef,
-    keys: &[Field],
-    revision: &Field,
-    batch: &Field,
-    boundary: u64,
-) -> Query {
-    let labels: Vec<Field> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (format!("id_{i}"), f.1))
-        .collect();
-    let mut fields: Vec<_> = keys
-        .iter()
-        .zip(&labels)
-        .map(|(key, label)| column("h", key).aliased(&label.0))
-        .collect();
-    let present = Sql::binary(
-        Operator::Equal,
-        column("h", batch),
-        Sql::int(boundary),
-        false,
-    );
-    let at_snapshot = Sql::case(
-        [(present.clone(), column("h", revision))],
-        crate::sql::typed_null(revision.1),
-    );
-    let occurrence = Sql::case([(present, Sql::int(1))], Sql::int(0));
-    fields.extend([
-        Sql::call(Call::Sum, [occurrence])
-            .group_aggregate()
-            .aliased("copies"),
-        Sql::call(Call::Max, [at_snapshot])
-            .group_aggregate()
-            .aliased("observed"),
-        Sql::call(Call::Max, [column("h", revision)])
-            .group_aggregate()
-            .aliased("latest"),
-    ]);
-    let mut grouped = select(raw, fields);
-    grouped.clauses.push(Clause::Where(vec![Sql::binary(
-        Operator::LessEqual,
-        column("h", batch),
-        Sql::int(boundary),
-        false,
-    )]));
-    grouped
-        .clauses
-        .push(Clause::Group(keys.iter().map(|f| column("h", f)).collect()));
-    let totals = stage(ctes, grouped.query());
-    let copies = Sql::column("h", "copies", PhysicalType::Int, false);
-    let observed = Sql::column("h", "observed", revision.1, true);
-    let latest = Sql::column("h", "latest", revision.1, true);
-    let mut fields = project(&labels, "h");
-    fields.extend([
-        copies.clone().aliased("copies"),
-        observed.clone().aliased("observed"),
-        latest.clone().aliased("latest"),
-    ]);
-    let mut bad = select(&totals, fields);
-    let equal = Sql::compare(relation::Binary::NullSafe, observed, latest, true);
-    bad.clauses.push(Clause::Where(vec![Sql::predicates(
-        false,
-        true,
-        [
-            Sql::binary(Operator::NotEqual, copies, Sql::int(1), false),
-            Sql::unary(Unary::Not, equal, true),
-        ],
-    )]));
-    bad.query()
-}
-
-/// Compare complete catalog rows, not just the batches seen in H. Empty
-/// deliveries and repeats also advance the upper bound of a pinned slice.
-fn catalog_mismatches(
+/// Empty deliveries also advance the upper bound of a pinned slice.
+fn catalog_mismatches<'a>(
     ctes: &mut Ctes,
     owner: String,
-    generation: &str,
-    batches: &[typeql_protocol::refresh::HistoryBatch],
+    batches: impl Iterator<Item = (&'a str, &'a typeql_protocol::refresh::HistoryBatch)>,
 ) -> Result<Query> {
-    use typeql_protocol::refresh::BatchKind;
     let mut expected = Vec::new();
-    for batch in batches {
+    for (generation, batch) in batches {
         let stamp = i64::try_from(batch.published_at)
             .ok()
             .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, batch.published_at_nanos))
@@ -228,17 +132,12 @@ fn catalog_mismatches(
         let timestamp = crate::sql::scalar::timestamp_literal(
             &stamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, false),
         );
-        let kind = match batch.kind {
-            BatchKind::Snapshot => "snapshot",
-            BatchKind::Delta => "delta",
-        };
         expected.push(
             Select::new(vec![
                 Sql::text(generation).aliased("GENERATION"),
                 Sql::int(batch.batch_id).aliased("BATCH_ID"),
                 timestamp.aliased("PUBLISHED_AT"),
                 Sql::bool(batch.breaking).aliased("BREAKING"),
-                Sql::text(kind).aliased("KIND"),
             ])
             .query(),
         );
@@ -248,7 +147,6 @@ fn catalog_mismatches(
         ("BATCH_ID".into(), PhysicalType::Int),
         ("PUBLISHED_AT".into(), PhysicalType::Timestamp),
         ("BREAKING".into(), PhysicalType::Bool),
-        ("KIND".into(), PhysicalType::Text),
     ];
     let observed = Rows {
         source: RelationRef::Batches(owner),

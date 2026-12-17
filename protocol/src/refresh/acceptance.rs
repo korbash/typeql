@@ -17,26 +17,8 @@ impl Address {
     }
 }
 
-impl FixedFactRole {
-    fn valid(&self, stored: usize) -> bool {
-        if self.index > stored {
-            return false;
-        }
-        match (&self.value, self.ty.as_str()) {
-            (KeyLiteral::Null, "bool" | "int" | "decimal" | "double" | "text") => self.nullable,
-            (KeyLiteral::Bool(_), "bool")
-            | (KeyLiteral::Text(_), "text")
-            | (KeyLiteral::Integer(_), "int" | "decimal" | "double") => true,
-            (KeyLiteral::Number(s), "decimal" | "double") => s
-                .parse::<f64>()
-                .is_ok_and(|v| v.is_finite() && v.fract() != 0. && v.to_string() == *s),
-            _ => false,
-        }
-    }
-}
-
 impl Definition {
-    fn validate(&self, validation: Validation) -> Result<(), String> {
+    fn validate(&self) -> Result<(), String> {
         let names = self.slots.iter().map(|s| &s.name).collect::<BTreeSet<_>>();
         require(
             self.address.valid()
@@ -70,165 +52,13 @@ impl Definition {
             "invalid scalar key proof or mismatched key slot",
         )?;
         if let Some(history) = &self.history {
-            history.validate(self, validation)?;
+            history.validate(self)?;
         }
-        if let Some(fact) = &self.fact {
-            let required = |name: &String, ty: &str| {
-                !self.key.contains(name)
-                    && !fact.key.contains(name)
-                    && fact.properties.contains_key(name)
-                    && self
-                        .slots
-                        .iter()
-                        .any(|s| s.name == *name && s.ty == ty && !s.nullable)
-            };
-            require(
-                self.mode == Mode::Ingest
-                    && !self.key.is_empty()
-                    // A reduced tuple key contains projections, never the
-                    // directly bound scalar property of the same name.
-                    && (self.fixed_key_role.is_none()
-                        || self.key.iter().all(|k| !fact.properties.contains_key(k)))
-                    && (!self.is_scalar_key()
-                        || self
-                            .slots
-                            .iter()
-                            .any(|s| s.name == self.key[0] && !s.nullable))
-                    && !fact.key.is_empty()
-                    && fact.key.iter().collect::<BTreeSet<_>>().len() == fact.key.len()
-                    && fact.key.iter().all(|key| names.contains(key))
-                    && fact.fixed.as_ref().is_none_or(|r| r.valid(fact.key.len()))
-                    && !fact.identity.trim().is_empty()
-                    && required(&fact.version, "int")
-                    && required(&fact.ingested_at, "timestamp")
-                    && fact.properties.iter().all(|(column, property)| {
-                        names.contains(column) && !property.trim().is_empty()
-                    })
-                    && fact.declarations.iter().all(|(column, declaration)| {
-                        names.contains(column)
-                            && !declaration.identity.trim().is_empty()
-                            && match &declaration.reference {
-                                Some(key) => !key.trim().is_empty(),
-                                None => fact.properties.contains_key(column),
-                            }
-                    }),
-                "invalid fact identity, property, version or ingested_at binding",
-            )?;
-        }
+        require(
+            self.input.is_some() == self.history.is_some(),
+            "changes requires a complete history",
+        )?;
         Ok(())
-    }
-
-    /// A reset may rename physical columns. The identity proof and the
-    /// ordered representation of every archived component must still agree.
-    pub fn can_transfer_fact_history(&self, applied: &Self) -> bool {
-        let (Some(new), Some(old)) = (&self.fact, &applied.fact) else {
-            return false;
-        };
-        if new.identity != old.identity || new.key.is_empty() || old.key.is_empty() {
-            return false;
-        }
-        fn layout<'a>(d: &'a Definition, fact: &'a FactContract) -> Option<Vec<(&'a str, bool)>> {
-            if fact
-                .fixed
-                .as_ref()
-                .is_some_and(|r| !r.valid(fact.key.len()))
-            {
-                return None;
-            }
-            let slots = d
-                .slots
-                .iter()
-                .map(|s| (s.name.as_str(), (s.ty.as_str(), s.nullable)))
-                .collect::<BTreeMap<_, _>>();
-            fact.key_roles()
-                .map(|role| match role {
-                    FactKeyRole::Column(name) => slots.get(name).copied(),
-                    FactKeyRole::Constant(r) => Some((r.ty.as_str(), r.nullable)),
-                })
-                .collect()
-        }
-        layout(self, new).is_some_and(|current| layout(applied, old) == Some(current))
-    }
-
-    /// A physical key fingerprints its role. A logical key can read the
-    /// same declaration directly or via the filtered population. Only a
-    /// retained, unchanged equation can supply such a copy across versions.
-    pub fn same_fact_value(&self, x: &Slot, y: &Slot) -> bool {
-        x.ty == y.ty
-            && x.nullable == y.nullable
-            && (x.formula == y.formula
-                || self.fact.as_ref().is_some_and(|fact| {
-                    let key = |slot: &Slot| {
-                        self.key.contains(&slot.name) || fact.key.contains(&slot.name)
-                    };
-                    (key(x) || key(y))
-                        && fact
-                            .properties
-                            .get(&x.name)
-                            .is_some_and(|p| fact.properties.get(&y.name) == Some(p))
-                }))
-    }
-
-    /// Find a retained source for a new column. Prefer the corresponding
-    /// prior logical role when a new alias sorts before its original column.
-    /// The retained equation itself must be unchanged, including its predicate.
-    pub fn copy_source<'a>(&self, old: &'a Self, slot: &Slot) -> Result<Option<&'a Slot>, String> {
-        if self.history.is_some() {
-            return self.history_copy_source(old, slot);
-        }
-        let (Some(new), Some(previous)) = (&self.fact, &old.fact) else {
-            return Ok(None);
-        };
-        let property = new.properties.get(&slot.name);
-        let role = new
-            .key
-            .iter()
-            .position(|k| k == &slot.name)
-            .and_then(|i| previous.key.get(i));
-        let mut matched = false;
-        let source = old
-            .slots
-            .iter()
-            .filter(|s| {
-                let same_formula = s.formula == slot.formula;
-                let same_property =
-                    property.is_some_and(|p| previous.properties.get(&s.name) == Some(p));
-                if !same_formula && !same_property {
-                    return false;
-                }
-                matched = true;
-                self.same_fact_value(s, slot) && self.slots.contains(s)
-            })
-            .min_by_key(|s| (role != Some(&s.name), &s.name));
-        if matched && source.is_none() {
-            return Err(format!(
-                "{}: copying a changed property or carrier requires a separate migration",
-                slot.name
-            ));
-        }
-        Ok(source)
-    }
-
-    /// Within a generation a key slot may only move to an added exact copy.
-    /// The bound plan must also carry this choice in Migration::copies.
-    pub fn keeps_fact_key(&self, old: &Self) -> bool {
-        let (Some(new), Some(previous)) = (&self.fact, &old.fact) else {
-            return self.fact.is_none() && old.fact.is_none();
-        };
-        self.can_transfer_fact_history(old)
-            && new.fixed == previous.fixed
-            && new.key.iter().zip(&previous.key).all(|(name, prior)| {
-                if name == prior {
-                    return true;
-                }
-                if old.slots.iter().any(|s| &s.name == name) {
-                    return false;
-                }
-                let Some(added) = self.slots.iter().find(|s| &s.name == name) else {
-                    return false;
-                };
-                matches!(self.copy_source(old, added), Ok(Some(s)) if &s.name == prior)
-            })
     }
 
     pub fn valid_size(&self, rows: u64) -> bool {
@@ -257,7 +87,6 @@ impl Definition {
 fn validate_fact_owners<'a>(
     definitions: impl Iterator<Item = &'a Definition>,
 ) -> Result<(), String> {
-    let mut owners = BTreeMap::new();
     let mut identities = BTreeMap::new();
     let mut histories = BTreeMap::new();
     for d in definitions {
@@ -270,19 +99,6 @@ fn validate_fact_owners<'a>(
                         .insert(&d.address, &history.identity)
                         .is_none_or(|identity| identity == &history.identity),
                 "inconsistent ownership of state history",
-            )?;
-        }
-        if let Some(fact) = &d.fact {
-            require(
-                owners.insert(&fact.identity, d).is_none_or(|prior| {
-                    d.target == prior.target
-                        && d.address == prior.address
-                        && d.input == prior.input
-                        && d.can_transfer_fact_history(prior)
-                }) && identities
-                    .insert(&d.address, &fact.identity)
-                    .is_none_or(|prior| prior == &fact.identity),
-                "inconsistent ownership of fact ingested_at",
             )?;
         }
     }
@@ -315,17 +131,17 @@ fn validate_physical<'a>(
 
 impl RefreshPlan {
     pub fn validate(&self) -> Result<(), String> {
-        self.validate_for(Validation::Current)
-    }
-
-    fn validate_for(&self, validation: Validation) -> Result<(), String> {
         let mut copy = self.clone();
         copy.seal();
         require(
-            self.version == self.definition.protocol_version() && self.plan_id == copy.plan_id,
+            self.version == self.definition.protocol_version(),
+            "unsupported refresh protocol version (history requires v4)",
+        )?;
+        require(
+            self.plan_id == copy.plan_id,
             "stale or invalid refresh plan",
         )?;
-        self.definition.validate(validation)?;
+        self.definition.validate()?;
         if self.definition.history.is_some() {
             require(
                 self.mode == Mode::Ingest && (self.action.executable() || self.jobs.is_empty()),
@@ -423,7 +239,7 @@ impl RefreshPlan {
         )?;
         let mut expected = BTreeSet::new();
         for d in &self.check_definitions {
-            d.validate(validation)?;
+            d.validate()?;
             require(
                 checks.contains(&d.address) && expected.insert(&d.address),
                 "unexpected or repeated integrity definition",
@@ -447,7 +263,7 @@ impl RefreshPlan {
             "invalid or duplicate refresh job",
         )?;
         if let Some(discovery) = &req.discovery {
-            self.validate_pins(discovery, validation)?;
+            self.validate_pins(discovery)?;
             if self.action.executable() {
                 self.validate_execution(discovery)?;
             }
@@ -466,7 +282,7 @@ impl RefreshPlan {
             self.request.discovery.is_none() && self.plan_id == discovery.plan_id,
             "discovery does not match the static plan",
         )?;
-        self.validate_pins(discovery, Validation::Current)
+        self.validate_pins(discovery)
     }
 
     pub fn accept_unavailable(
@@ -490,7 +306,7 @@ impl RefreshPlan {
         )
     }
 
-    fn validate_pins(&self, discovery: &Discovery, validation: Validation) -> Result<(), String> {
+    fn validate_pins(&self, discovery: &Discovery) -> Result<(), String> {
         require(
             discovery.version == self.version
                 && self.request.scope.as_ref() == Some(&discovery.scope)
@@ -501,7 +317,7 @@ impl RefreshPlan {
         let target = &self.definition.address;
         let profile = SchemaProfile::try_from(self.request.dialect.as_str())?;
         if let Some(previous) = &discovery.previous {
-            previous.definition.validate(validation)?;
+            previous.definition.validate()?;
             previous.validate_history_evidence()?;
             require(
                 previous.scope == discovery.scope
@@ -517,7 +333,7 @@ impl RefreshPlan {
             previous.definition.validate_counts(&previous.counters)?;
             unique_positions(&previous.positions, target)?;
             unique_positions(&previous.ancestors, target)?;
-            if previous.definition.fact.is_some() || previous.definition.history.is_some() {
+            if previous.definition.history.is_some() {
                 require(
                     matches!(previous.positions.as_slice(), [raw]
                         if raw.version > 0 && Some(&raw.address) == previous.definition.input.as_ref())
@@ -585,7 +401,6 @@ impl RefreshPlan {
                     definition,
                     &interval.publications,
                     &mut proofs,
-                    validation,
                 )?;
             } else {
                 require(
@@ -607,7 +422,7 @@ impl RefreshPlan {
                     "unexpected raw batches on state input",
                 )?;
                 if let Some(definition) = &interval.definition {
-                    definition.validate(validation)?;
+                    definition.validate()?;
                     require(
                         definition.address == *address,
                         "input definition address mismatch",
@@ -615,21 +430,7 @@ impl RefreshPlan {
                 }
             }
         }
-        if let Some(last) = discovery.available_through {
-            require(
-                matches!(discovery.intervals.as_slice(), [raw]
-                    if self.definition.input.as_ref() == Some(&raw.to.address)
-                        && self.definition.every.is_none()
-                        && !raw.batches.is_empty()
-                        && raw.to.version < last),
-                "expected a nonempty raw prefix before the available boundary",
-            )?;
-        }
         require(reads.is_empty(), "missing refresh input position")?;
-        require(
-            self.definition.fact.is_none() || discovery.intervals.len() == 1,
-            "expected one registry for a fact source",
-        )?;
         validate_physical(
             profile,
             proofs.values().map(|p| &p.definition),
@@ -645,7 +446,7 @@ impl RefreshPlan {
                 .chain(&self.check_definitions)
                 .chain(proofs.values().map(|p| &p.definition)),
         )?;
-        self.validate_schema_changes(discovery, validation)
+        self.validate_schema_changes(discovery)
     }
 
     // The compiler proves which projections depend on each missing input.
@@ -695,14 +496,9 @@ impl RefreshPlan {
             && gaps.is_empty()
     }
 
-    // Both incremental targets and fact sources carry forward old columns.
-    // Only keyed incremental plans stage candidates for each non-key slot.
     fn candidate_roles(&self, discovery: &Discovery) -> Result<BTreeSet<Option<&str>>, String> {
         let mut roles = BTreeSet::new();
-        let source = self.action == Action::Ingest
-            && self.definition.fact.is_some()
-            && discovery.previous.is_some();
-        if self.action != Action::Incremental && !source {
+        if self.action != Action::Incremental {
             return Ok(roles);
         }
         let old = &discovery
@@ -712,20 +508,6 @@ impl RefreshPlan {
             .definition;
         let new = &self.definition;
         let migration = &self.migration;
-        if source && !migration.backfill.is_empty() {
-            require(
-                self.jobs.iter().any(|j| j.role == JobRole::Check),
-                "missing validation of migrated fact properties",
-            )?;
-        }
-        // A delta cannot establish the validity of retained values under
-        // changed predicates. A later snapshot does not cover that delta.
-        let starts_with_delta = source
-            && discovery.intervals.iter().any(|i| {
-                i.batches
-                    .first()
-                    .is_some_and(|b| b.kind == BatchKind::Delta)
-            });
         let mut prior = old
             .slots
             .iter()
@@ -743,35 +525,18 @@ impl RefreshPlan {
         )?;
         for slot in &new.slots {
             let name = &slot.name;
-            let key =
-                new.key.contains(name) || old.fact.as_ref().is_some_and(|f| f.key.contains(name));
+            let key = new.key.contains(name);
             let recompute = !key && backfill.remove(name);
             let valid = match prior.remove(name) {
                 Some(applied) => {
-                    require(
-                        !starts_with_delta || applied.formula == slot.formula,
-                        "changed fact properties require an empty queue or a leading snapshot",
-                    )?;
                     applied.ty == slot.ty
                         && applied.nullable == slot.nullable
-                        && (new.same_key_formula(old, slot, applied)
-                            || (recompute
-                                && old
-                                    .fact
-                                    .as_ref()
-                                    .is_none_or(|f| f.properties.contains_key(name))))
+                        && (new.same_key_formula(old, slot, applied) || recompute)
                 }
-                None => {
-                    let copy = new.copy_source(old, slot)?;
-                    require(
-                        migration.copies.get(name) == copy.map(|s| &s.name),
-                        "missing or inconsistent fact column copy",
-                    )?;
-                    added.remove(name) && recompute && (!source || slot.nullable || copy.is_some())
-                }
+                None => added.remove(name) && recompute,
             };
             require(valid, "inconsistent incremental slot migration")?;
-            if !source && !new.key.is_empty() && !key {
+            if !new.key.is_empty() && !key {
                 roles.insert(Some(name.as_str()));
             }
         }
@@ -779,7 +544,7 @@ impl RefreshPlan {
             prior.is_empty() && added.is_empty() && backfill.is_empty(),
             "inconsistent added, removed or backfilled slots",
         )?;
-        if !source && !new.key.is_empty() {
+        if !new.key.is_empty() {
             roles.insert(None);
         }
         Ok(roles)
@@ -807,25 +572,9 @@ impl RefreshPlan {
             self.migration.copies.is_empty()
                 || (history
                     && previous.is_some()
-                    && matches!(self.action, Action::Ingest | Action::Reset))
-                || (self.action == Action::Ingest
-                    && self.definition.fact.is_some()
-                    && previous.is_some()),
+                    && matches!(self.action, Action::Ingest | Action::Reset)),
             "only a fact source migration can copy retained columns",
         )?;
-        if self.action == Action::Reset {
-            if let (Some(current), Some(old)) =
-                (&self.definition.fact, previous.map(|p| &p.definition))
-            {
-                require(
-                    old.fact
-                        .as_ref()
-                        .is_none_or(|f| f.identity != current.identity)
-                        || self.definition.can_transfer_fact_history(old),
-                    "incompatible key layout for first arrival history",
-                )?;
-            }
-        }
         let changed = discovery
             .intervals
             .iter()
@@ -837,15 +586,7 @@ impl RefreshPlan {
                     && !self.request.reset
                     && previous.is_none_or(|r| {
                         self.definition.input == r.definition.input
-                            && (history || !changed
-                                || self.definition.contract == r.definition.contract
-                                // The planner checked the existing transitions
-                                // separately from rules for newly added slots.
-                                || (self.definition.fact.is_some()
-                                    && !self.migration.transitions
-                                    && !self.migration.added.is_empty()))
-                            && matches!(discovery.intervals.as_slice(), [input]
-                                if self.definition.accepts_source_baseline(&r.definition, input))
+                            && self.definition.preserves_history(&r.definition)
                     })
             }
             Action::Reset => previous.is_some_and(|r| {
@@ -917,18 +658,6 @@ impl RefreshPlan {
         }
         require(candidates.is_empty(), "missing refresh candidate job")?;
         if source {
-            if self.definition.single_row.is_some() {
-                for (i, job) in self.jobs.iter().enumerate() {
-                    if matches!(job.role, JobRole::Patch { .. }) {
-                        require(
-                            self.jobs
-                                .get(i + 1)
-                                .is_some_and(|j| matches!(j.role, JobRole::Check)),
-                            "missing single-row state check after source patch",
-                        )?;
-                    }
-                }
-            }
             let input = discovery
                 .intervals
                 .iter()
@@ -1029,15 +758,7 @@ impl RefreshPlan {
     }
 
     pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
-        self.accept_for(receipt, Validation::Current)
-    }
-
-    pub(super) fn accept_for(
-        &self,
-        receipt: &RefreshReceipt,
-        validation: Validation,
-    ) -> Result<(), String> {
-        self.validate_for(validation)?;
+        self.validate()?;
         let d = self
             .request
             .discovery
@@ -1126,13 +847,6 @@ impl RefreshPlan {
                 "physical writes do not match changes",
             )?;
         }
-        // Patches contain distinct changed keys, not operations. Between
-        // snapshots the executor reports no intermediate table size, so
-        // propagate its possible range through every individual patch.
-        let mut batches = d.intervals.iter().flat_map(|i| &i.batches);
-        let (mut minimum, mut maximum) = (before, before);
-        let mut source_patches = 0u64;
-        let mut largest_patch = 0u64;
         let mut uncovered = counts.updated;
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
             require(job.id == result.id, "mismatched refresh job result")?;
@@ -1145,46 +859,7 @@ impl RefreshPlan {
                     "inconsistent refresh patch count",
                 )?,
                 JobRole::Patch { batch: Some(_) } => {
-                    // validate_execution already matched each patch to the
-                    // registry in order, even across intervening check jobs.
-                    let batch = batches.next().ok_or("missing patch batch")?;
-                    let patched = result.rows;
-                    require(
-                        !self.definition.key.is_empty() || patched <= 1,
-                        "multiple changes for the single-row key",
-                    )?;
-                    // At most one insertion/deletion per changed key. When
-                    // patched > maximum, the excess keys must be insertions.
-                    minimum = minimum
-                        .saturating_sub(patched)
-                        .max(patched.saturating_sub(maximum));
-                    maximum = maximum.saturating_add(patched);
-                    match batch.kind {
-                        BatchKind::Delta => {
-                            require(patched <= batch.rows, "delta patch exceeds operations")?
-                        }
-                        BatchKind::Snapshot => {
-                            // Includes the upper bound patched <= old + new,
-                            // and forces patched == new on an empty base.
-                            require(
-                                (minimum..=maximum).contains(&batch.rows),
-                                "impossible snapshot patch count",
-                            )?;
-                            minimum = batch.rows;
-                            maximum = batch.rows;
-                        }
-                    }
-                    if let Some(rule) = self.definition.single_row {
-                        maximum = maximum.min(1);
-                        if rule == SingleRow::Required {
-                            minimum = minimum.max(1);
-                        }
-                        require(minimum <= maximum, "impossible single-row batch state")?;
-                    }
-                    largest_patch = largest_patch.max(patched);
-                    source_patches = source_patches
-                        .checked_add(patched)
-                        .ok_or("source patch count overflow")?;
+                    return Err("unexpected batch patch on derived target".into())
                 }
                 JobRole::Candidates { slot } => {
                     // The union can be smaller than the sum. Subtract
@@ -1200,21 +875,6 @@ impl RefreshPlan {
                 "slot candidates cannot cover the reported updates",
             )?;
         }
-        // Each cancellation in the largest patch requires at least one
-        // other patch to the same key. With one batch the net change must
-        // therefore equal its patch size exactly.
-        if self.definition.input.is_some() {
-            let least_changes = largest_patch.saturating_sub(source_patches - largest_patch);
-            require(
-                (minimum..=maximum).contains(&counts.rows_after)
-                    && counts
-                        .inserted
-                        .checked_add(counts.updated)
-                        .and_then(|n| n.checked_add(counts.deleted))
-                        .is_some_and(|n| (least_changes..=source_patches).contains(&n)),
-                "inconsistent source size or net change count",
-            )?;
-        }
         Ok(())
     }
 }
@@ -1228,7 +888,6 @@ fn validate_publications<'a>(
     definition: &Definition,
     publications: impl IntoIterator<Item = &'a AppliedInput>,
     shared: &mut BTreeMap<&'a Position, &'a AppliedInput>,
-    validation: Validation,
 ) -> Result<(), String> {
     let mut incoming = std::iter::once(to)
         .chain(ancestors)
@@ -1237,7 +896,7 @@ fn validate_publications<'a>(
     let mut nodes = BTreeMap::new();
     for applied in publications {
         let p = &applied.publication;
-        applied.definition.validate(validation)?;
+        applied.definition.validate()?;
         unique_positions(&applied.positions, &p.address)?;
         require(
             p.version > 0
@@ -1260,7 +919,7 @@ fn validate_publications<'a>(
                 .input
                 .as_ref()
                 .is_none_or(|raw| direct.len() == 1 && direct.contains(raw))
-                && ((applied.definition.fact.is_none() && applied.definition.history.is_none())
+                && ((applied.definition.history.is_none())
                     || applied.positions.iter().all(|p| p.version > 0))
                 && applied.read_equations.iter().all(|e| {
                     direct.contains(&e.address)
@@ -1357,33 +1016,16 @@ fn validate_registry(interval: &Interval) -> Result<(), String> {
 pub fn validate_batches(mut version: u64, batches: &[Batch]) -> Result<(), String> {
     require(
         version != 0 || !batches.is_empty(),
-        "initial snapshot is missing",
+        "initial batch is missing",
     )?;
-    let mut formats = BTreeMap::new();
     for batch in batches {
         require(
-            version.checked_add(1) == Some(batch.batch_id)
-                && (version > 0 || batch.kind == BatchKind::Snapshot)
-                && !batch.fingerprint.trim().is_empty(),
-            "refresh requires a contiguous registry starting with a snapshot",
+            version.checked_add(1) == Some(batch.batch_id) && !batch.fingerprint.trim().is_empty(),
+            "refresh requires contiguous batches",
         )?;
         require(
             batch.published_at_nanos < 1_000_000_000,
             "invalid fractional published_at",
-        )?;
-        require(
-            match (batch.schema_version, batch.format.as_deref()) {
-                (None, None) => true,
-                (Some(schema), Some(format)) => {
-                    schema > 0
-                        && !format.trim().is_empty()
-                        && formats
-                            .insert(schema, format)
-                            .is_none_or(|old| old == format)
-                }
-                _ => false,
-            },
-            "missing or inconsistent delivery format for schema_version",
         )?;
         version = batch.batch_id;
     }

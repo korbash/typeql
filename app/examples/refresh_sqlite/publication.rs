@@ -1,15 +1,10 @@
 //! One writer reservation covers the source, SCHEMAS, BATCHES and the
-//! destination snapshot used for checks. Only the supplier file changes.
+//! destination snapshot used for checks. Both files commit together.
 //! The caller holds the separate release journal reservation throughout.
 use super::*;
-pub(super) mod frontier;
-pub(super) mod lookups;
-pub(super) mod stage;
 use discovery::states::{observe, Draft};
-use frontier::Frontier;
 use publish::{PublishReply, PublishRequest, Violation};
 use rusqlite::Transaction;
-use typeql_core::refresh::{HistoryDelivery, HistoryProbe};
 
 fn instant(batch: &HistoryBatch) -> Result<String> {
     Ok(
@@ -17,19 +12,6 @@ fn instant(batch: &HistoryBatch) -> Result<String> {
             .ok_or("invalid batch time")?
             .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
     )
-}
-
-fn kind(batch: &HistoryBatch) -> &'static str {
-    match batch.kind {
-        BatchKind::Snapshot => "snapshot",
-        BatchKind::Delta => "delta",
-    }
-}
-
-fn versions(batch: &HistoryBatch) -> Result<String> {
-    Ok(serde_json::to_string(
-        &batch.parts.iter().map(|p| p.version).collect::<Vec<_>>(),
-    )?)
 }
 
 fn rejected(request: &PublishRequest, error: &str) -> PublishReply {
@@ -50,9 +32,7 @@ fn check_error(
     if text.starts_with("registry: ") || text.starts_with("check: ") {
         return Ok(rejected(request, "invalid delivery, content or format"));
     }
-    if text.starts_with("pending: ") {
-        return Ok(PublishReply::Unavailable);
-    }
+
     if text.starts_with("stale: ") {
         return Ok(PublishReply::Conflict);
     }
@@ -66,7 +46,7 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
     let schema = quote(&registry.database);
     let batches = quote(&registry.table);
     let mut names = tx.prepare(&format!(
-        "SELECT DISTINCT input_table FROM {schema}.SCHEMAS WHERE source=?"
+        "SELECT input_table FROM {schema}.SCHEMAS WHERE source=?"
     ))?;
     let protect = |table: &str, action: &str, condition: &str| -> Result<()> {
         let id = fingerprint(&(registry, table, action));
@@ -80,16 +60,10 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
     };
     tx.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS {schema}._tq_by_source
-        ON {batches}(source COLLATE NOCASE,batch_id,version)"
+        ON {batches}(source COLLATE NOCASE,batch_id)"
     ))?;
     for table in names.query_map([source], |r| r.get::<_, String>(0))? {
         let table = table?;
-        let index = fingerprint(&(registry, &table));
-        tx.execute_batch(&format!(
-            "CREATE INDEX IF NOT EXISTS {schema}._tq_source_{index}
-            ON {}(_batch_id,id COLLATE BINARY,revision COLLATE BINARY)",
-            quote(&table)
-        ))?;
         // Each physical table belongs to exactly one supplier. Scope the
         // barrier to its own published numbers, including omitted parts.
         let name = table.replace('\'', "''");
@@ -115,27 +89,44 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
             event,
             &format!("EXISTS(SELECT 1 FROM _tq_published WHERE source={alias}.source)"),
         )?;
-        for name in [
-            "_tq_published",
-            "_tq_frontier",
-            "_tq_pairs",
-            "_tq_latest",
-            "_tq_lookups",
-        ] {
-            protect(name, event, "1")?;
+        protect("_tq_published", event, "1")?;
+        if event == "INSERT" {
+            continue;
         }
-        let used = format!(
-            "EXISTS(SELECT 1 FROM {batches} WHERE source={alias}.source
-                    AND schema_version={alias}.schema_version)"
-        );
+        let used = format!("EXISTS(SELECT 1 FROM {batches} WHERE source={alias}.source)");
         protect("SCHEMAS", event, &used)?;
     }
     Ok(())
 }
 
 impl Settings {
+    pub(super) fn check_atomic(&self, db: &Connection, d: &Definition) -> Result<()> {
+        for database in [
+            "main",
+            self.registry.database.as_str(),
+            d.address.database.as_str(),
+        ] {
+            let mode: String = db.query_row(
+                &format!("PRAGMA {}.journal_mode", quote(database)),
+                [],
+                |r| r.get(0),
+            )?;
+            if !matches!(mode.as_str(), "delete" | "truncate" | "persist") {
+                return Err("refresh: atomic SQLite publication requires rollback journals in all databases".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn coordinator(&self) -> Result<Connection> {
+        configure(Connection::open(
+            self.path.with_extension("coordinator.sqlite"),
+        )?)
+    }
+
     fn open_raw(&self) -> Result<Connection> {
-        let db = connection()?;
+        // Multi-file atomic commit needs a disk-backed main database and rollback journals.
+        let db = self.coordinator()?;
         let raw = self.raw.as_deref().ok_or("missing source")?;
         let path = raw.canonicalize()?;
         if self.path.try_exists()? && self.path.canonicalize()? == path {
@@ -160,33 +151,7 @@ impl Settings {
     /// of the saved receipt. A truncated/deleted manifest cannot be replayed.
     fn matches(&self, db: &Connection, source: &str, batch: &HistoryBatch) -> Result<bool> {
         let at = instant(batch)?;
-        let list = versions(batch)?;
-        let mut query = db.prepare(&format!(
-            "SELECT source,batch_id,version,schema_version,kind,
-            breaking,published_at,parts,rows,content_hash FROM {}
-            WHERE source=? COLLATE NOCASE AND batch_id=? ORDER BY version",
-            table(&self.registry)
-        ))?;
-        let mut rows = query.query(params![source, batch.batch_id])?;
-        for p in &batch.parts {
-            let Some(row) = rows.next()? else {
-                return Ok(false);
-            };
-            if row.get_ref(0)?.as_str().ok() != Some(source)
-                || row.get::<_, u64>(1).ok() != Some(batch.batch_id)
-                || row.get::<_, u64>(2).ok() != Some(p.version)
-                || row.get::<_, u64>(3).ok() != Some(p.schema_version)
-                || row.get_ref(4)?.as_str().ok() != Some(kind(batch))
-                || row.get::<_, i64>(5).ok() != Some(i64::from(batch.breaking))
-                || row.get_ref(6)?.as_str().ok() != Some(at.as_str())
-                || row.get_ref(7)?.as_str().ok() != Some(list.as_str())
-                || row.get::<_, u64>(8).ok() != Some(p.rows)
-                || row.get_ref(9)?.as_str().ok() != Some(p.content_hash.as_str())
-            {
-                return Ok(false);
-            }
-        }
-        Ok(rows.next()?.is_none())
+        Ok(db.query_row(&format!("SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=? AND breaking=? AND published_at=? AND rows=? AND content_hash=?", table(&self.registry)),params![source,batch.batch_id,batch.breaking,at,batch.parts.iter().map(|p|p.rows).sum::<u64>(),batch.content_hash()],|r|r.get(0))?)
     }
 
     /// Resolve uncertain outcomes before consulting the *current* contract.
@@ -226,7 +191,6 @@ impl Settings {
             source: source.into(),
             generation: generation.into(),
             batch_id,
-            kind: batch.kind,
             breaking: batch.breaking,
             parts: batch
                 .parts
@@ -290,29 +254,53 @@ impl Settings {
         Ok((last.checked_add(1) != Some(id)).then_some(PublishReply::Conflict))
     }
 
-    fn has_receipt(
-        &self,
-        db: &Connection,
-        source: &str,
-        generation: &str,
-        batch: &HistoryBatch,
-        formats: &BTreeMap<u64, HistorySchema>,
-    ) -> Result<bool> {
-        Ok(db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {}._tq_published WHERE source=?
-                AND batch_id=? AND owner=? AND manifest=? AND formats=?)",
-                quote(&self.registry.database)
-            ),
-            params![
-                source,
-                batch.batch_id,
-                fingerprint(&(&self.scope, generation)),
-                serde_json::to_string(batch)?,
-                states::encoded_formats(batch, formats)?
-            ],
-            |row| row.get(0),
-        )?)
+    pub(super) fn record_batches(&self, tx: &Connection, bound: &Discovery) -> Result<()> {
+        let Some(history) = &bound.history else {
+            return Ok(());
+        };
+        let source = bound
+            .intervals
+            .first()
+            .ok_or("missing history input")?
+            .to
+            .address
+            .scan();
+        if history.batches.is_empty() {
+            return Ok(());
+        }
+        let registry = &self.registry;
+        let schema = quote(&registry.database);
+        let mut names = tx.prepare(&format!(
+            "SELECT input_table FROM {schema}.SCHEMAS WHERE source=?"
+        ))?;
+        for name in names.query_map([&source], |r| r.get::<_, String>(0))? {
+            let table = name?;
+            let index = fingerprint(&(registry, &table));
+            tx.execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS {schema}._tq_source_{index}
+            ON {}(_batch_id,id COLLATE BINARY,revision COLLATE BINARY)",
+                quote(&table)
+            ))?;
+        }
+        let sql=format!("INSERT INTO {} (source,batch_id,breaking,published_at,rows,content_hash) VALUES(?,?,?,?,?,?)",table(&self.registry));
+        for batch in &history.batches {
+            let count = batch.parts.iter().map(|p| p.rows).sum::<u64>();
+            if tx.execute(
+                &sql,
+                params![
+                    source,
+                    batch.batch_id,
+                    batch.breaking,
+                    instant(batch)?,
+                    count,
+                    batch.content_hash()
+                ],
+            )? != 1
+            {
+                return Err("registry: incomplete batch publication".into());
+            }
+        }
+        Ok(())
     }
 
     fn append(
@@ -325,32 +313,7 @@ impl Settings {
         let b = &draft.batch;
         let at = instant(b)?;
         let reply = request.published(b, at.clone())?;
-        let parts = versions(b)?;
         let schema = quote(&self.registry.database);
-        for p in &b.parts {
-            if tx.execute(
-                &format!(
-                    "INSERT INTO {} (source,batch_id,version,schema_version,kind,
-                breaking,published_at,parts,rows,content_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    table(&self.registry)
-                ),
-                params![
-                    request.source,
-                    b.batch_id,
-                    p.version,
-                    p.schema_version,
-                    kind(b),
-                    b.breaking,
-                    at,
-                    parts,
-                    p.rows,
-                    p.content_hash
-                ],
-            )? != 1
-            {
-                return Err("incomplete batch publication".into());
-            }
-        }
         tx.execute(
             &format!("INSERT INTO {schema}._tq_published VALUES(?,?,?,?,?,?)"),
             params![
@@ -374,7 +337,7 @@ impl Settings {
         contract: &str,
         candidate: &RefreshPlan,
         owner: (&str, &str),
-        bind: impl FnOnce(&str, &HistoryRegistry) -> std::result::Result<HistoryDelivery, String>,
+        bind: impl FnOnce(Discovery) -> std::result::Result<RefreshPlan, String>,
     ) -> Result<PublishReply> {
         let d = &candidate.definition;
         candidate.validate()?;
@@ -400,16 +363,7 @@ impl Settings {
         if let Some(done) = self.existing(&tx, request)? {
             return Ok(done);
         }
-        for database in [&self.registry.database, &d.address.database] {
-            let mode: String = tx.query_row(
-                &format!("PRAGMA {}.journal_mode", quote(database)),
-                [],
-                |r| r.get(0),
-            )?;
-            if !matches!(mode.as_str(), "delete" | "truncate" | "persist" | "wal") {
-                return Err("unsupported transaction mode".into());
-            }
-        }
+        self.check_atomic(&tx, d)?;
         // The destination may have disappeared or been substituted since the
         // last health probe. Attest the attached file under its write lock.
         tx.query_row(
@@ -421,9 +375,6 @@ impl Settings {
             params![owner.0, owner.1],
             |_| Ok(()),
         )?;
-        if request.batch_id == 1 && request.kind != BatchKind::Snapshot {
-            return Ok(rejected(request, "first batch must be a snapshot"));
-        }
         let time = now()?;
         let mut draft = match observe(&tx, &self.registry, request, time) {
             Ok(draft) => draft,
@@ -463,40 +414,16 @@ impl Settings {
             draft.batch.published_at = seconds;
             draft.batch.published_at_nanos = nanos;
         }
-        tx.execute_batch("SAVEPOINT handover")?;
-        let position = Position {
-            address: input.clone(),
-            generation: fingerprint(input),
-            version: request.batch_id,
-        };
-        let prepared = (|| -> Result<_> {
-            let accepted = stage::cursor(&tx, self, candidate)?;
-            let frontier = Frontier::load(&tx, self, request, d, accepted, owner.0)?;
-            frontier.check_tail(d, accepted)?;
-            let mut registry = frontier.registry(input, &draft)?;
-            let decide = |registry: &HistoryRegistry| {
-                d.delivery_changes(registry, &self.scope, &position, SchemaProfile::Sqlite)
-                    .map_err(|why| format!("registry: {why}"))
-            };
-            let mut changes = decide(&registry)?;
-            if changes.iter().any(|c| c.decision == SchemaDecision::Stop) {
-                let allowed = schema_approvals::read(self)?;
-                registry.confirmations = changes
-                    .iter()
-                    .filter(|c| c.decision == SchemaDecision::Stop && allowed.contains(&c.id))
-                    .map(|c| c.id.clone())
-                    .collect();
-                changes = decide(&registry)?;
-            }
-            Ok((frontier, registry, changes, accepted))
-        })();
-        let (frontier, registry, changes, accepted) = match prepared {
-            Ok(state) => state,
+        storage::initialize(&tx, d)?;
+        let state = match pins::discover_on(&tx, candidate, self, time.as_secs(), Some(&draft)) {
+            Ok(d) => d,
             Err(error) => return check_error(request, error),
         };
-
+        let changes = match d.schema_changes(&state, "sqlite") {
+            Ok(changes) => changes,
+            Err(why) => return Ok(rejected(request, &why)),
+        };
         if let Some(change) = changes.iter().find(|c| c.decision == SchemaDecision::Stop) {
-            tx.execute_batch("ROLLBACK TO handover; RELEASE handover")?;
             tx.execute(
                 &format!(
                     "INSERT INTO {schema}._tq_pending_schema VALUES(?,?,?) ON CONFLICT DO NOTHING"
@@ -521,61 +448,20 @@ impl Settings {
         {
             return Ok(rejected(request, &change.reason));
         }
-        tx.execute_batch("RELEASE handover")?;
-        let delivery = bind(&position.generation, &registry)?;
-        let mut lookups = BTreeMap::<Address, Vec<_>>::new();
-        for (address, fields) in delivery.lookups {
-            lookups.entry(address).or_default().push(fields);
-        }
-        if let Some(keys) = lookups.get(&d.address) {
-            stage::indexes(
-                &tx,
-                d,
-                frontier
-                    .tail(accepted)
-                    .map(|(_, format, _)| format)
-                    .chain(draft.formats.values()),
-                keys,
-            )?;
-        }
-        let pending = match stage::pending(
-            &tx,
-            self,
-            candidate,
-            &delivery.jobs,
-            request.batch_id,
-            owner.0,
-            &lookups,
-        ) {
-            Ok(pending) => pending,
-            Err(error) => return check_error(request, error),
-        };
-        tx.execute_batch("SAVEPOINT validate_draft")?;
-        if let Err(error) = stage::check(
-            &tx,
-            candidate,
-            &delivery.jobs,
-            &delivery.probes,
-            pending,
-            &frontier,
-            &registry,
-            &position.generation,
-            accepted,
-        ) {
-            return check_error(request, error);
-        }
-        tx.execute_batch("ROLLBACK TO validate_draft; RELEASE validate_draft")?;
-        if !registry.confirmations.is_empty()
-            && !registry
-                .confirmations
-                .is_subset(&schema_approvals::read(self)?)
+        let plan = bind(state.clone())?;
+        plan.validate()?;
+        if plan.definition != *d
+            || plan.request.discovery.as_ref() != Some(&state)
+            || plan.action != Action::Ingest
+            || plan.schema_changes != changes
         {
             return Ok(PublishReply::Conflict);
         }
-        lookups::record(&tx, self, owner.0, candidate, &lookups)?;
         freeze(&tx, &self.registry, &request.source)?;
+        if let Err(error) = self.accept_in_transaction(&tx, &plan, Instant::now()) {
+            return check_error(request, error);
+        }
         let reply = self.append(&tx, request, &draft, contract)?;
-        frontier.commit(&tx, self, request, &draft, owner.0)?;
         tx.execute(
             &format!("DELETE FROM {schema}._tq_pending_schema WHERE attempt=?"),
             [attempt],

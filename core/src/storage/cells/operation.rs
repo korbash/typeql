@@ -120,10 +120,6 @@ pub(crate) enum Operation {
         /// Checked along with the equations before claiming a writer name.
         #[serde(default, skip_serializing_if = "crate::refresh::Fill::unmanaged")]
         fill: crate::refresh::Fill,
-        /// Preserve explicit legacy syntax, even allow_delete=false or mutable={}.
-        /// A later name substitution can change the represented domain.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        legacy_option: Option<String>,
     },
     ImplementationColumn(String),
     /// The value of a slot (semantics §5.3) on the read: the expression of

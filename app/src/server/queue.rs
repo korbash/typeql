@@ -10,7 +10,7 @@
 //! the publisher. 503 and indeterminate outcomes are retried under the same
 //! key with backoff. Filesystem notifications or a slow reconciliation
 //! scan also recover interrupted submissions on otherwise idle replicas.
-use super::{BatchPublisher, Config, Result, WAKE};
+use super::{BatchPublisher, Config, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -166,6 +166,7 @@ struct Claim {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Operation {
+    version: u32,
     project: String,
     request: PublishRequest,
     status: Status,
@@ -261,9 +262,7 @@ async fn call<P: BatchPublisher>(
     let reply = tokio::task::spawn_blocking(move || publisher.publish(&sources, &body))
         .await
         .ok()?;
-    if reply.0 == 200 {
-        WAKE.notify_one();
-    }
+
     Some(reply)
 }
 
@@ -285,8 +284,19 @@ impl Shared {
         self.config.profile == SchemaProfile::Sqlite || self.config.snowflake_queue
     }
 
-    fn decode(&self, (id, key, state, body): Row) -> Option<Entry> {
-        let op: Operation = serde_json::from_str(&body).ok()?;
+    fn decode(&self, (id, key, state, body): Row) -> Result<Entry> {
+        let op: Operation = serde_json::from_str(&body).map_err(|e| {
+            format!(
+                "queue: invalid history v{} operation: {e}",
+                typeql_protocol::refresh::HISTORY_VERSION
+            )
+        })?;
+        if op.version != typeql_protocol::refresh::HISTORY_VERSION {
+            return Err(format!(
+                "queue: unsupported history publication version {}",
+                op.version
+            ));
+        }
         let consistent = match (op.status, &op.reply) {
             (Status::Queued | Status::Checking, None) => true,
             (Status::Published, Some((200, _))) => true,
@@ -308,6 +318,7 @@ impl Shared {
             && op.request.valid()
             && key == fingerprint(&op.request))
         .then_some(Entry { id, key, op })
+        .ok_or_else(|| "queue: invalid stored operation".into())
     }
 
     fn announce(&self, entry: &Entry) {
@@ -329,12 +340,7 @@ impl Shared {
     }
 
     fn entries(&self, rows: Vec<Row>) -> Result<Vec<Entry>> {
-        rows.into_iter()
-            .map(|r| {
-                self.decode(r)
-                    .ok_or_else(|| "queue: invalid stored operation".to_string())
-            })
-            .collect()
+        rows.into_iter().map(|r| self.decode(r)).collect()
     }
 
     fn lookup(&self, id: &str) -> Result<Vec<Entry>> {
@@ -409,6 +415,7 @@ impl Shared {
                 id: id.into(),
                 key: key.clone(),
                 op: Operation {
+                    version: typeql_protocol::refresh::HISTORY_VERSION,
                     project: self.config.project.clone(),
                     request: request.clone(),
                     status: Status::Queued,

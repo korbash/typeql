@@ -27,15 +27,13 @@ shop.Event=tq.dimension()
 local Event=shop.Event
 Event:declare("id",tq.Integer,{inverse=true})
 Event:declare("version",tq.Integer)
-Event:declare("ingested_at",tq.Time)
 Event:declare("buyer",tq.Integer)
 Event:declare("amount",tq.Number)
 local events=Event:materialized_as{
     database="dwh",table="EVENTS",max_lag=tq.minutes(20),
-    changes={input={database="raw",table="FEED"}}}
+    refresh={mode="full"}}
 events.ID=Event.id
 events.VERSION=Event.version
-events.INGESTED_AT=Event.ingested_at
 events.BUYER=Event.buyer
 events.AMOUNT=Event.amount
 dwh.EVENTS=events
@@ -397,7 +395,7 @@ async fn two_branches_execute_against_one_release_even_during_a_switch() {
 async fn only_execution_requires_a_release_and_an_explicit_external_input() {
     let source = EVENTS
         .replace("database=\"dwh\"", "database=\"raw\"")
-        .replace("changes={input={database=\"raw\",table=\"FEED\"}}", "");
+        .replace("refresh={mode=\"full\"}", "");
     let branch = Branch::new(&source);
     let directory = Directory::new();
     let (path, db) = journal(&directory.0);

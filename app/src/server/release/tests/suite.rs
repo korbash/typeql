@@ -428,13 +428,8 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
             .is_ok_and(|r| r.status().is_success())
     });
     let publish = |batch: u64| -> Result<Value> {
-        let (kind, deleted, live) = if batch == 1 {
-            ("snapshot", 0, 1)
-        } else {
-            ("delta", 1, 3)
-        };
-        let body = json!({"source":"raw.USERS","generation":"initial","batch_id":batch,"kind":kind,
-            "parts":[{"version":0,"schema_version":10,"expected_rows":deleted},
+        let (deleted, live) = if batch == 1 { (0, 1) } else { (1, 3) };
+        let body = json!({"source":"raw.USERS","generation":"initial","batch_id":batch,"parts":[{"version":0,"schema_version":10,"expected_rows":deleted},
                      {"version":1,"schema_version":11,"expected_rows":live}]});
         let response = client
             .post(format!("{url}/api/v1/batches/publish"))

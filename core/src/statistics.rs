@@ -30,6 +30,9 @@ fn snowflake(profile: &SchemaProfile) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryInput {
+    /// Active supplier for a transferred generation of this family.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<typeql_protocol::refresh::Address>,
     /// Physical registry profile fixed by the executor. The SQLite fixture
     /// translates the same summary SQL but validates its own table layouts.
     #[serde(default, skip_serializing_if = "snowflake")]

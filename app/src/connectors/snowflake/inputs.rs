@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod archive;
 mod draft;
-pub(super) use draft::{accepted_head, draft, Draft};
+pub(super) use draft::draft;
 mod state;
 use archive::Archive;
-pub(super) use archive::{archived_delivery, prior_input, replay};
+pub(super) use archive::{prior_input, replay};
 pub(super) use state::state_hash;
 
 fn key(db: &Db, a: &Address) -> String {
@@ -18,7 +18,11 @@ fn key(db: &Db, a: &Address) -> String {
 pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discovery> {
     let d = &plan.definition;
     let bound = plan.request.discovery.as_ref();
-    let archive = Archive::read(db, &d.address, Some(&d.target))?;
+    let mut archive = if plan.request.reset {
+        Archive::read(db, &d.address, Some(&d.target))?
+    } else {
+        Archive::recent(db, &d.address, Some(&d.target), None)?
+    };
     let previous = archive.as_ref().map(|a| a.head.receipt.clone());
     if bound.is_some_and(|p| p.previous != previous) {
         return Err("stale: Snowflake publication predecessor changed".into());
@@ -37,7 +41,14 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
             return Err("refresh: changing input requires an explicit reset".into());
         }
     }
-    state::verify(db, d, archive.as_ref())?;
+    if plan.request.reset || previous.as_ref().is_some_and(|r| r.definition != *d) {
+        if !plan.request.reset {
+            archive = Archive::read(db, &d.address, Some(&d.target))?;
+        }
+        state::verify(db, d, archive.as_ref())?;
+    } else {
+        state::verify_layout(db, d, previous.as_ref().map(|r| &r.definition))?;
+    }
     let mut discovery = Discovery {
         version: plan.version,
         plan_id: bound.map_or(&plan.plan_id, |p| &p.plan_id).clone(),
@@ -52,30 +63,31 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         now: time,
         previous,
         intervals: Vec::new(),
-        schemas: None,
         history: None,
-        available_through: None,
     };
     let mut missing = false;
     let mut checks = Vec::new();
     for a in &plan.reads {
         if d.input.as_ref() == Some(a) {
-            let accepted = archive
-                .as_ref()
-                .map(|ar| ar.batches(a))
-                .transpose()?
-                .unwrap_or_default();
             let prior = archive.as_ref().map(|ar| &ar.head.plan);
-            let (raw, history, through) = registry::discover(db, plan, prior, time, &accepted)?;
+            let (raw, history) = registry::discover(db, plan, prior, time)?;
             discovery.intervals.push(raw);
             discovery.history = Some(history);
-            discovery.available_through = through;
+
             continue;
         }
         let expected = plan.check_definitions.iter().find(|f| f.address == *a);
-        let source = Archive::read(db, a, expected.map(|f| f.target.as_str()))?;
+        let lower = discovery
+            .previous
+            .as_ref()
+            .and_then(|r| r.positions.iter().find(|p| &p.address == a));
+        let source = Archive::recent(db, a, expected.map(|f| f.target.as_str()), lower)?;
         if let Some(ar) = &source {
-            state::verify(db, &ar.head.receipt.definition, Some(ar))?;
+            state::verify_layout(
+                db,
+                &ar.head.receipt.definition,
+                Some(&ar.head.receipt.definition),
+            )?;
         }
         if plan.check_reads.iter().any(|(check, _)| check == a) {
             let hash = match (expected, source) {
@@ -160,7 +172,6 @@ pub(super) fn discover(db: &Db, plan: &RefreshPlan, time: u64) -> Result<Discove
         &discovery.previous,
         &discovery.intervals,
         &discovery.history,
-        discovery.available_through,
         checks,
         &plan.check_definitions,
         independent,
@@ -235,8 +246,7 @@ fn managed(db: &Db, archive: &Archive, from: Option<Position>, time: u64) -> Res
             breaking |= run.receipt.breaking;
         }
     }
-    let history = from.as_ref().is_none_or(|p| p.generation == to.generation)
-        && state::journal_count(db, &r.definition, lower, to)? == expected;
+    let history = from.as_ref().is_none_or(|p| p.generation == to.generation);
     let mut evidence = BTreeMap::new();
     archive.proofs(db, &mut evidence)?;
     let mut ancestors = r.positions.clone();
@@ -285,7 +295,7 @@ fn archive_fingerprint(archive: &Archive) -> String {
     )
 }
 
-pub(super) type Archives = BTreeMap<Address, BTreeMap<u64, Batch>>;
+pub(super) type Archives = BTreeMap<Address, BTreeMap<Address, (Position, BTreeMap<u64, Batch>)>>;
 
 /// Re-bind the cut to this database and schema. A valid release may lag,
 /// in which case there is no common cut for data-test SQL to observe.
@@ -305,21 +315,18 @@ pub(super) fn verification_archives(
         }
         contents.push(archive_fingerprint(&archive));
         if d.history.is_some() {
-            let source = d
-                .input
-                .as_ref()
-                .ok_or("data tests: missing history source")?;
-            if archive
-                .writes
-                .iter()
-                .any(|r| r.receipt.definition.input.as_ref() != Some(source))
-            {
-                return Err("data tests: missing evidence for a previous source generation".into());
+            let mut generations = BTreeMap::new();
+            for run in &archive.writes {
+                let [p] = run.receipt.positions.as_slice() else {
+                    return Err("data tests: missing history source".into());
+                };
+                generations.insert(p.address.clone(), p.clone());
             }
-            if accepted
-                .insert(d.address.clone(), archive.batches(source)?)
-                .is_some()
-            {
+            let mut evidence = BTreeMap::new();
+            for (a, p) in generations {
+                evidence.insert(a.clone(), (p, archive.batches(&a)?));
+            }
+            if accepted.insert(d.address.clone(), evidence).is_some() {
                 return Err("data tests: duplicate release target".into());
             }
         }

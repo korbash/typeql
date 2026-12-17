@@ -66,7 +66,7 @@ fn contextual_aliases_cover_writers_and_history_companions_without_adding_reads(
         .publication_aliases([&short], &[], &[&short, &path("S", "T_CHANGES")])
         .is_err());
 
-    let (mut plan, _) = ingest();
+    let (mut plan, _) = history::history(1);
     plan.request.discovery = None;
     plan.jobs.clear();
     plan.request.dialect = "snowflake".into();
@@ -84,7 +84,7 @@ fn contextual_aliases_cover_writers_and_history_companions_without_adding_reads(
 
 #[test]
 fn the_update_marker_has_the_exact_case_of_the_executor_column() {
-    let (mut plan, _) = ingest();
+    let (mut plan, _) = history::history(1);
     plan.request.discovery = None;
     plan.jobs.clear();
     plan.request.dialect = "snowflake".into();
@@ -94,7 +94,7 @@ fn the_update_marker_has_the_exact_case_of_the_executor_column() {
     });
     plan.seal();
     assert!(plan.validate().is_err());
-    plan.definition.slots[1].name = "updated_at".into();
+    plan.definition.slots.last_mut().unwrap().name = "updated_at".into();
     plan.seal();
     plan.validate().unwrap();
     plan.request.dialect = "sqlite".into();
@@ -109,7 +109,7 @@ fn old_sqlite_release_keeps_its_exact_id_and_snowflake_requires_its_own_snapshot
     request.validate().unwrap();
     assert_eq!(request.dialect, "sqlite");
     assert_eq!(serde_json::to_string(&request).unwrap(), original);
-    let (_, receipt) = ingest();
+    let (_, receipt) = history::history(1);
     let mut snapshot = ReleaseSnapshot {
         version: VERSION,
         request_id: fingerprint(&request),
@@ -147,11 +147,11 @@ fn old_sqlite_release_keeps_its_exact_id_and_snowflake_requires_its_own_snapshot
 
 #[test]
 fn a_static_plan_is_bound_to_its_profile_and_excludes_all_target_aliases() {
-    let (mut plan, receipt) = ingest();
+    let (mut plan, receipt) = history::history(1);
     let mut foreign = plan.clone();
     foreign.request.dialect = "snowflake".into();
     foreign.seal();
-    foreign.validate().unwrap();
+    assert!(foreign.validate().is_err());
     assert!(foreign.accept(&receipt).is_err());
 
     plan.request.discovery = None;
@@ -164,7 +164,7 @@ fn a_static_plan_is_bound_to_its_profile_and_excludes_all_target_aliases() {
     plan.validate().unwrap();
     assert_ne!(sqlite_id, plan.plan_id);
     let slot = Slot {
-        name: "id".into(),
+        name: "ID".into(),
         ..plan.definition.slots[0].clone()
     };
     plan.definition.slots.push(slot);
@@ -190,7 +190,7 @@ fn a_static_plan_is_bound_to_its_profile_and_excludes_all_target_aliases() {
 
 #[test]
 fn hidden_shared_ancestors_must_have_one_position_even_across_path_splits() {
-    let (plan, _) = ingest();
+    let (plan, _) = history::history(1);
     let mut first = plan.request.discovery.unwrap().intervals.remove(0);
     first.to = position("left", 1);
     let mut common = position("shared", 7);

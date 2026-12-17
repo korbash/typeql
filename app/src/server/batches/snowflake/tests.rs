@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use typeql_protocol::refresh::{Address, BatchKind, HistoryRegistry, HistorySchema, SchemaColumn};
+use typeql_protocol::refresh::{Address, HistoryRegistry, HistorySchema, SchemaColumn};
 
 const REV: u64 = 17;
 const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -41,8 +41,7 @@ fn configured(profile: &str) -> Config {
 
 fn loader_body(source: &str, generation: &str) -> Value {
     json!({
-        "source": source, "generation": generation, "batch_id": 1, "kind": "snapshot",
-        "parts": [
+        "source": source, "generation": generation, "batch_id": 1, "parts": [
             {"version": 0, "schema_version": 10, "expected_rows": 0},
             {"version": 1, "schema_version": 11, "expected_rows": 2}
         ]
@@ -88,10 +87,7 @@ fn replay_forwards_counts_and_skips_controller_and_model() {
                 (delivery.project, delivery.source, delivery.generation),
                 ("store", "raw.USERS", request.generation.as_str())
             );
-            assert_eq!(
-                (batch.batch_id, batch.kind, batch.breaking),
-                (1, BatchKind::Snapshot, false)
-            );
+            assert_eq!((batch.batch_id, batch.breaking), (1, false));
             let parts: Vec<_> = batch
                 .parts
                 .iter()
@@ -107,12 +103,9 @@ fn replay_forwards_counts_and_skips_controller_and_model() {
             200,
             json!({
                 "status": "published", "source": "raw.USERS", "generation": generation(),
-                "batch_id": 1, "kind": "snapshot", "breaking": false, "rows": 2,
+                "batch_id": 1, "breaking": false, "rows": 2,
                 "published_at": "1970-01-01T00:00:20.123000000Z",
-                "parts": [
-                    {"version": 0, "schema_version": 10, "rows": 0, "content_hash": EMPTY},
-                    {"version": 1, "schema_version": 11, "rows": 2, "content_hash": DIGEST}
-                ]
+                "content_hash": "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
             })
         )
     );
@@ -313,7 +306,6 @@ fn snapshot(input: &Input) -> Status {
 /// A single authenticated delivery, independent of any refresh interval.
 fn registry(input: &Input, batch: HistoryBatch) -> HistoryRegistry {
     let mut history = HistoryRegistry {
-        delivery_predecessors: Some(vec![]),
         batches: vec![batch],
         ..Default::default()
     };
@@ -453,25 +445,18 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
         assert_eq!(status(&reply), 200, "{pinned:?}");
     }
 
-    // A previous serialization without the target still resolves the
-    // exact sealed proposal. A target that disagrees with it is refused.
-    let old = changed(input, |i| i.target.clear());
-    let legacy = plan(&config, &resolve, &state(&build, &old, None), REV, &old).unwrap();
-    assert_eq!(legacy.plan.plan_id, input.plan_id);
+    let missing = changed(input, |i| i.target.clear());
+    assert!(plan(
+        &config,
+        &unused,
+        &state(&build, &missing, None),
+        REV,
+        &missing
+    )
+    .is_err());
     let mut previous = state(&build, reopened, Some("r1"));
-    let old_active = changed(reopened, |i| i.target.clear());
-    previous
-        .inputs
-        .insert(reopened.address.scan(), old_active.clone());
-    assert_eq!(
-        plan(&config, &resolve, &previous, REV, &old_active)
-            .unwrap()
-            .plan
-            .plan_id,
-        reopened.plan_id
-    );
     previous.targets.clear();
-    assert!(plan(&config, &unused, &previous, REV, &old_active).is_err());
+    assert!(plan(&config, &unused, &previous, REV, reopened).is_err());
     let mut changed_owner = state(&build, reopened, Some("r1"));
     changed_owner
         .targets

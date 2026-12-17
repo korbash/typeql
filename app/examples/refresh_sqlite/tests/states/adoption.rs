@@ -22,9 +22,9 @@ fn request(f: &Fixture, plan: &RefreshPlan) -> ReleaseRequest {
 fn transfer_keeps_the_wal_history_and_refuses_a_second_pin() -> Result<()> {
     let (f, plan) = fixture()?;
     let old = f.current()?;
-    old.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
     let applied = bound(&f, plan.clone())?;
     let receipt = f.execute(applied.clone())?;
+    old.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
     let request = request(&f, &plan);
     let root = env::temp_dir().join(format!("typeql-adopt-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root)?;
@@ -128,7 +128,7 @@ fn transfer_keeps_the_wal_history_and_refuses_a_second_pin() -> Result<()> {
 }
 
 #[test]
-fn previously_retained_generations_require_their_own_input_evidence() -> Result<()> {
+fn unverified_source_generations_fail_the_history_audit() -> Result<()> {
     let (f, plan) = fixture()?;
     f.execute(bound(&f, plan.clone())?)?;
     let AdapterResponse::Release(snapshot) =
@@ -149,7 +149,7 @@ fn previously_retained_generations_require_their_own_input_evidence() -> Result<
         };
         db.execute(update, [])?;
         let error = f.0.history_inputs(&snapshot).unwrap_err();
-        assert!(error.contains("earlier generation"), "{error}");
+        assert!(error.contains("batch evidence"), "{error}");
         db.execute(restore, [&snapshot.heads[0].positions[0].generation])?;
     }
     Ok(())

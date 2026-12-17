@@ -1,4 +1,4 @@
-use super::{queue::Queue, snowflake, start, Config, Journal, Result, WAKE};
+use super::{queue::Queue, snowflake, start, Config, Journal, Result};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -329,7 +329,6 @@ impl<P: BatchPublisher, Q: Operations> Http<P, Q> {
             }
             let (code, response) = self.publisher.publish(&sources, &body);
             if code == 200 {
-                WAKE.notify_one();
                 self.operations.published();
             }
             (code, response)

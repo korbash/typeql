@@ -1,6 +1,7 @@
 use super::super::tests::{batch, column, contract, query, scalar};
 use super::*;
 use rusqlite::Connection;
+use std::collections::BTreeMap;
 
 fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
     let rules = contract();
@@ -18,7 +19,6 @@ fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
         &rules,
         &columns,
         &["TENANT".into(), "ID".into(), "R".into()],
-        false,
         dialect,
     )?;
     let layout = HistoryContract {
@@ -51,7 +51,7 @@ fn jobs(packet: Batch, dialect: &str) -> Result<Vec<Job>> {
     relation::with_interning(|| History::new(&schema, &layout)?.ingest(&packet, "gen"))
 }
 
-fn run(old: &str, raw: &str, kind: BatchKind) -> std::result::Result<Connection, String> {
+fn run(old: &str, raw: &str) -> std::result::Result<Connection, String> {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_old(TENANT,ID,R,V,G,B,AMOUNT,FEE);
@@ -69,7 +69,7 @@ fn run(old: &str, raw: &str, kind: BatchKind) -> std::result::Result<Connection,
     let rows = scalar(&db, "SELECT COUNT(*) FROM _tq_delivery_2") as u64;
     let packet = Batch {
         breaking: true,
-        ..batch(kind, rows)
+        ..batch(rows)
     };
     query(&db, &jobs(packet, "sqlite").unwrap())?;
     Ok(db)
@@ -78,17 +78,13 @@ fn run(old: &str, raw: &str, kind: BatchKind) -> std::result::Result<Connection,
 const OLD: &str = "('A',1,5,1,'origin',1,100,NULL), ('A',1,7,NULL,'gen',1,NULL,NULL)";
 
 #[test]
-fn old_observations_and_tombstones_are_appended_without_reassigning_first_batch() {
+fn late_revisions_and_tombstones_are_each_appended_once() {
     let db = run(
         OLD,
         "
-        (2,'A',1,5,1,'gen',2,100,NULL),
         (2,'A',1,6,2,'gen',2,150,0),
-        (2,'A',1,7,NULL,'gen',2,NULL,NULL),
         (2,'A',1,8,1,'gen',2,100,NULL),
-        (2,'B',1,5,NULL,'gen',2,NULL,NULL),
-        (2,'A',1,6,2,'gen',2,150,0)",
-        BatchKind::Delta,
+        (2,'B',1,5,NULL,'gen',2,NULL,NULL)",
     )
     .unwrap();
     assert_eq!(scalar(&db, "SELECT count(*) FROM patch"), 3);
@@ -115,42 +111,42 @@ fn contradictions_even_on_losing_rows_cannot_be_authorized_by_breaking() {
         (
             OLD,
             "(2,'A',1,5,1,'gen',2,101,NULL)",
-            "revision conflict for AMOUNT",
+            "repeated history pair",
         ),
         (
             OLD,
             "(2,'A',1,5,1,'gen',2,100.0,NULL)",
-            "revision conflict for AMOUNT",
+            "repeated history pair",
         ),
         (
             OLD,
             "(2,'A',1,5,2,'gen',2,100,NULL)",
-            "revision conflict for V",
+            "repeated history pair",
         ),
         (
             "",
             "(2,'A',1,5,1,'gen',2,1.0,NULL),(2,'A',1,5,1,'gen',2,1,NULL)",
-            "revision conflict for AMOUNT",
+            "repeated history pair",
         ),
         (
             "",
             "(2,'A',1,5,2,'gen',2,NULL,0),(2,'A',1,5,2,'gen',2,NULL,NULL)",
-            "revision conflict for FEE",
+            "repeated history pair",
         ),
         (
             "",
             "(2,'A',1,5,2,'gen',2,NULL,NULL),(2,'A',1,5,NULL,'gen',2,NULL,NULL)",
-            "revision conflict for V",
+            "repeated history pair",
         ),
         (
             "('A',1,5,1,NULL,1,100,NULL)",
             "(2,'A',1,5,1,'gen',2,100,NULL)",
-            "missing first batch evidence",
+            "repeated history pair",
         ),
         (
             "('A',1,5,1,'gen',3,100,NULL)",
             "(2,'A',1,5,1,'gen',2,100,NULL)",
-            "missing first batch evidence",
+            "repeated history pair",
         ),
         (
             "",
@@ -183,71 +179,28 @@ fn contradictions_even_on_losing_rows_cannot_be_authorized_by_breaking() {
         (
             "",
             "(2,'A',1,5,1,'gen',1,1,NULL)",
-            "wrong first batch for incoming state",
+            "wrong batch for incoming state",
         ),
         (
             "",
             "(2,'A',1,5,1,'wrong',2,1,NULL)",
-            "wrong first batch for incoming state",
+            "wrong batch for incoming state",
         ),
         ("", "(1,'A',1,5,1,'gen',2,1,NULL)", "invalid _batch_id"),
     ] {
         let raw = format!("{value},(2,'A',1,10,1,'gen',2,42,NULL)");
-        assert_eq!(
-            run(old, &raw, BatchKind::Delta).unwrap_err(),
-            reason,
-            "{value}"
-        );
+        assert_eq!(run(old, &raw).unwrap_err(), reason, "{value}");
     }
 }
 
 #[test]
-fn snapshot_is_a_certificate_of_tips_and_never_implicitly_deletes() {
-    for (raw, expected) in [
-        ("", "snapshot omits known key"),
-        ("(2,'B',1,8,1,'gen',2,1,NULL)", "snapshot omits known key"),
-        (
-            "(2,'A',1,6,1,'gen',2,1,NULL)",
-            "snapshot revision regressed",
-        ),
-        (
-            "(2,'A',1,8,2,'gen',2,1,NULL),(2,'A',1,9,1,'gen',2,2,NULL)",
-            "duplicate snapshot key",
-        ),
-        (
-            "(2,'A',1,8,2,'gen',2,1,NULL),(2,'A',1,8,2,'gen',2,1,NULL)",
-            "duplicate snapshot key",
-        ),
-    ] {
-        assert_eq!(run(OLD, raw, BatchKind::Snapshot).unwrap_err(), expected);
-    }
-    for (old, raw, kind) in [
-        ("", "", BatchKind::Snapshot),
-        (OLD, "", BatchKind::Delta),
-        (
-            OLD,
-            "(2,'A',1,7,NULL,'gen',2,NULL,NULL)",
-            BatchKind::Snapshot,
-        ),
-    ] {
-        let db = run(old, raw, kind).unwrap();
-        assert_eq!(scalar(&db, "SELECT count(*) FROM patch"), 0);
-    }
-}
-
-#[test]
-fn history_sql_has_no_operations_or_synthetic_order_and_requires_first_snapshot() {
+fn first_delta_has_no_operations_or_synthetic_order() {
     for dialect in ["sqlite", "snowflake"] {
         let initial = Batch {
             batch_id: 1,
-            ..batch(BatchKind::Delta, 0)
+            ..batch(0)
         };
-        assert!(jobs(initial, dialect).is_err());
-        let snapshot = Batch {
-            batch_id: 1,
-            ..batch(BatchKind::Snapshot, 0)
-        };
-        for job in jobs(snapshot, dialect).unwrap() {
+        for job in jobs(initial, dialect).unwrap() {
             for forbidden in [
                 "_seq",
                 "_op",

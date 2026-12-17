@@ -12,15 +12,20 @@ fn table(source: &str, version: i64) -> String {
     }
 }
 
-pub fn schema(db: &Connection) {
+pub fn registry(db: &Connection) {
     db.execute_batch(
         "CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, version INTEGER,
             input_table TEXT, layout TEXT, columns TEXT, PRIMARY KEY(source,schema_version));
-         CREATE TABLE BATCHES(source TEXT, batch_id INTEGER, version INTEGER,
-            schema_version INTEGER, kind TEXT, breaking INTEGER, published_at TEXT,
-            parts TEXT, rows INTEGER, content_hash TEXT, PRIMARY KEY(source,batch_id,version));",
+         CREATE TABLE BATCHES(source TEXT, batch_id INTEGER, breaking INTEGER, published_at TEXT,
+            rows INTEGER, content_hash TEXT, PRIMARY KEY(source,batch_id));
+CREATE TABLE _TQ_DRAFTS AS SELECT * FROM BATCHES WHERE 0;
+CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);",
     )
     .unwrap();
+}
+
+pub fn schema(db: &Connection) {
+    registry(db);
     for source in ["USERS", "DEALS", "RESTARTED"] {
         let versions = if source == "USERS" { 0..=1 } else { 0..=2 };
         for version in versions {
@@ -86,33 +91,42 @@ fn content(db: &Connection, name: &str, batch: i64) -> (usize, String) {
     (hashes.len(), part.digest())
 }
 
-pub fn manifest(
-    db: &Connection,
-    source: &str,
-    batch: i64,
-    kind: &str,
-    breaking: bool,
-    parts: &[i64],
-) {
+pub fn manifest(db: &Connection, source: &str, batch: i64, breaking: bool, parts: &[i64]) {
     let tx = db.unchecked_transaction().unwrap();
-    for &version in parts {
-        let (count, digest) = content(&tx, &table(source, version), batch);
-        tx.execute(
-            "INSERT INTO BATCHES VALUES(?,?,?,?,?,?,?,?,?,?)",
-            params![
-                format!("raw.{source}"),
-                batch,
-                version,
-                10 + version,
-                kind,
-                breaking,
-                format!("2026-01-02T03:04:05.{batch:09}Z"),
-                serde_json::to_string(parts).unwrap(),
-                i64::try_from(count).unwrap(),
-                digest
-            ],
-        )
+    use sha2::{Digest, Sha256};
+    let mut total = 0;
+    let mut hash = Sha256::new();
+    let mut schemas = tx
+        .prepare("SELECT version, input_table FROM SCHEMAS WHERE source=? ORDER BY schema_version")
         .unwrap();
+    let formats = schemas
+        .query_map([format!("raw.{source}")], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap();
+    for item in formats {
+        let (version, name) = item.unwrap();
+        if !parts.contains(&version) {
+            continue;
+        }
+        let (count, digest) = content(&tx, &name, batch);
+        total += count;
+        if count > 0 {
+            hash.update(digest);
+        }
     }
+    drop(schemas);
+    tx.execute(
+        "INSERT INTO _TQ_DRAFTS VALUES(?,?,?,?,?,?)",
+        params![
+            format!("raw.{source}"),
+            batch,
+            breaking,
+            format!("2026-01-02T03:04:05.{batch:09}Z"),
+            total,
+            format!("{:x}", hash.finalize())
+        ],
+    )
+    .unwrap();
     tx.commit().unwrap();
 }

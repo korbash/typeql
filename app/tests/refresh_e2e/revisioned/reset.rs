@@ -17,7 +17,6 @@ fn accepted() -> Case {
         &c,
         "DEALS",
         1,
-        "snapshot",
         false,
         &[
             Live(17, 10, 1, 7, Some(100), "paid"),
@@ -25,7 +24,7 @@ fn accepted() -> Case {
         ],
     );
     c.run(HISTORY, &[]);
-    publish(&c, "DEALS", 2, "delta", false, &[Deleted(17, 20)]);
+    publish(&c, "DEALS", 2, false, &[Deleted(17, 20)]);
     c.run(HISTORY, &[]);
     c
 }
@@ -41,13 +40,13 @@ fn move_input(c: &Case) {
 }
 
 #[test]
-fn new_generation_keeps_all_revisions_first_batches_and_old_receipts() {
+fn new_generation_preserves_all_transferred_pairs_and_recovers_old_receipts() {
     let c = accepted();
     let old = c.run(HISTORY, &[]).receipt;
     let retained = || {
         rows(
             &c.dwh,
-            "SELECT * FROM DEAL_HISTORY WHERE revision <= 30 ORDER BY id, revision",
+            "SELECT id,revision,GENERATION,BATCH_ID,VERSION,BUYER_ID,AMOUNT,STATUS FROM DEAL_HISTORY WHERE revision <= 30 ORDER BY id, revision",
         )
     };
     let previous = retained();
@@ -57,9 +56,8 @@ fn new_generation_keeps_all_revisions_first_batches_and_old_receipts() {
         &c,
         "RESTARTED",
         1,
-        "snapshot",
         false,
-        &[Deleted(17, 20), Live(18, 31, 1, 9, Some(50), "paid")],
+        &[Live(18, 31, 1, 9, Some(50), "paid")],
     );
     let before = managed(&c);
     let interrupted = c.invoke(HISTORY, &["--reset"], Some("before_commit"));
@@ -77,6 +75,7 @@ fn new_generation_keeps_all_revisions_first_batches_and_old_receipts() {
         old.publication.generation
     );
     assert_eq!(result.receipt.counters.rows_before, 3);
+    assert_eq!(result.receipt.counters.inserted, 1);
     assert_eq!(result.receipt.counters.rows_after, 4);
     assert_eq!(retained(), previous);
     let after = managed(&c);
@@ -91,24 +90,25 @@ fn new_generation_keeps_all_revisions_first_batches_and_old_receipts() {
 }
 
 #[test]
-fn reset_cannot_skip_a_deleted_key_or_regress_its_maximum() {
-    for deleted in [None, Some(Deleted(17, 19))] {
-        let c = accepted();
-        move_input(&c);
-        let mut snapshot = vec![Live(18, 30, 2, 8, Some(40), "paid")];
-        snapshot.extend(deleted);
-        publish(&c, "RESTARTED", 1, "snapshot", false, &snapshot);
-        let before = managed(&c);
-        let rejected = c.invoke(HISTORY, &["--reset"], None);
-        assert!(!rejected.status.success(), "{rejected:?}");
-        assert_eq!(managed(&c), before);
-    }
+fn reset_keeps_every_state_absent_from_the_delta() {
+    let c = accepted();
+    move_input(&c);
+    publish(&c, "RESTARTED", 1, false, &[Deleted(17, 21)]);
+    let reset = c.run(HISTORY, &["--reset"]);
+    assert_eq!(reset.receipt.counters.rows_after, 4);
+    assert_eq!(reset.receipt.counters.inserted, 1);
+    assert_eq!(
+        rows(&c.dwh, "SELECT id FROM DEAL_HISTORY WHERE id=18").len(),
+        1
+    );
+    publish(&c, "RESTARTED", 2, true, &[Deleted(17, 20)]);
+    assert!(!c.invoke(HISTORY, &[], None).status.success());
 }
 
 #[test]
 fn replacing_a_deleted_key_blocks_release_even_without_an_expected_id() {
     let c = accepted();
-    publish(&c, "DEALS", 3, "delta", false, &[Deleted(19, 7)]);
+    publish(&c, "DEALS", 3, false, &[Deleted(19, 7)]);
     c.run(HISTORY, &[]);
     c.run("DEALS", &[]);
     c.run("BUYER_TOTALS", &[]);
@@ -134,16 +134,15 @@ fn replacing_a_deleted_key_blocks_release_even_without_an_expected_id() {
 }
 
 #[test]
-fn old_batch_witnesses_remain_part_of_the_release_after_reset() {
+fn new_batch_witnesses_are_checked_after_reset() {
     let c = accepted();
     move_input(&c);
     publish(
         &c,
         "RESTARTED",
         1,
-        "snapshot",
         false,
-        &[Deleted(17, 20), Live(18, 30, 2, 8, Some(40), "paid")],
+        &[Deleted(17, 21), Live(18, 31, 2, 8, Some(40), "paid")],
     );
     c.run(HISTORY, &["--reset"]);
     c.run("DEALS", &[]);
@@ -152,7 +151,7 @@ fn old_batch_witnesses_remain_part_of_the_release_after_reset() {
     let ready = inspect();
     assert!(ready.status.success(), "{ready:?}");
     assert_eq!(c.dwh.execute(
-        "UPDATE DEAL_HISTORY__typeql_batches SET BREAKING = 1 WHERE BATCH_ID = 2 AND BREAKING = 0",
+        "UPDATE DEAL_HISTORY__typeql_batches SET BREAKING = 1 WHERE BATCH_ID = 1 AND BREAKING = 0 AND GENERATION IN (SELECT GENERATION FROM DEAL_HISTORY WHERE revision=21)",
         [],
     ).unwrap(), 1);
     let blocked = inspect();

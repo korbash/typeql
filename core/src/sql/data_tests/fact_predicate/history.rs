@@ -101,7 +101,7 @@ pub(in crate::sql) fn shape(
             true,
         ),
         HistoryCheck::Required,
-        "invalid first batch".into(),
+        "invalid delivering batch".into(),
     ));
     bad.push((
         Sql::binary(

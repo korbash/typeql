@@ -183,53 +183,70 @@ impl Settings {
             {
                 return Err("refresh: inconsistent history position".into());
             }
+            states::verify(&tx, head)?;
             let address = &head.definition.address;
             if address.database != managed {
                 return Err("refresh: expected a single managed SQLite database".into());
             }
-            // Reset keeps all earlier observations in the relational catalogue.
-            // One source prefix cannot prove the other generations' contents.
-            let history = head
-                .definition
-                .history
-                .as_ref()
-                .ok_or("missing history contract")?;
-            let foreign_generation: bool = tx.query_row(
-                &format!(
-                    "SELECT EXISTS(SELECT 1 FROM {} WHERE GENERATION IS NOT ?1)
-                         OR EXISTS(SELECT 1 FROM {} WHERE {} IS NOT ?1)",
-                    table(&address.batches()),
-                    table(address),
-                    quote(&history.generation)
-                ),
-                [&source.generation],
-                |row| row.get(0),
-            )?;
-            if foreign_generation {
-                return Err("refresh: SQLite verification requires the authenticated prefixes of all retained history generations, earlier generation evidence is unavailable".into());
+            let mut generations = BTreeMap::new();
+            let mut stmt = tx.prepare(&format!(
+                "SELECT receipt FROM {}._tq_publications WHERE target=? ORDER BY version",
+                quote(&managed)
+            ))?;
+            for json in stmt.query_map([&head.definition.target], |r| r.get::<_, String>(0))? {
+                let publication: RefreshReceipt = serde_json::from_str(&json?)?;
+                let [prior] = publication.positions.as_slice() else {
+                    return Err("refresh: missing transfer position".into());
+                };
+                if prior.generation != fingerprint(&prior.address)
+                    || prior.address.database != self.registry.database
+                {
+                    return Err("refresh: invalid transfer source".into());
+                }
+                generations.insert(prior.generation.clone(), prior.clone());
             }
-            let prefix = discovery::states::discover(
-                &tx,
-                &self.registry,
-                &head.definition,
-                discovery::Window {
-                    after: 0,
-                    through: source.version,
-                    recheck: true,
-                },
-            )?;
-            if prefix.registry.batches.last().map(|b| b.batch_id) != Some(source.version) {
-                return Err("registry: missing history prefix".into());
+            if generations.get(&source.generation) != Some(source) {
+                return Err("refresh: missing active generation".into());
             }
-            let value = typeql_core::statistics::HistoryInput {
-                profile: SchemaProfile::Sqlite,
-                source: source.clone(),
-                registry: prefix.registry,
-                observed: prefix.observed,
-            };
-            if let Some(prior) = inputs.insert(source.address.clone(), value) {
-                if prior.source != *source {
-                    return Err("refresh: inconsistent history boundaries".into());
+            for source in generations.values() {
+                let mut definition = head.definition.clone();
+                definition.input = Some(source.address.clone());
+                let prefix = discovery::states::discover(
+                    &tx,
+                    &self.registry,
+                    &definition,
+                    discovery::Window {
+                        after: 0,
+                        through: source.version,
+                    },
+                    Default::default(),
+                    discovery::states::Input::Published,
+                )?;
+                if prefix.registry.batches.last().map(|b| b.batch_id) != Some(source.version) {
+                    return Err("registry: missing history prefix".into());
+                }
+                let catalogue=table(&address.batches());
+                for (b,summary) in prefix.registry.batches.iter().zip(prefix.registry.summaries(&source.address)?) {
+                    let matches:bool=tx.query_row(
+                        &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
+                        params![source.generation,b.batch_id,states::instant(&summary)?,b.breaking,summary.rows,b.content_hash()],|r|r.get(0))?;
+                    if !matches {return Err("registry: changed accepted batch".into());}
+                }
+                let value = typeql_core::statistics::HistoryInput {
+                    profile: SchemaProfile::Sqlite,
+                    family: head
+                        .definition
+                        .input
+                        .clone()
+                        .filter(|a| a != &source.address),
+                    source: source.clone(),
+                    registry: prefix.registry,
+                    observed: prefix.observed,
+                };
+                if let Some(prior) = inputs.insert(source.address.clone(), value) {
+                    if prior.source != *source {
+                        return Err("refresh: inconsistent history boundaries".into());
+                    }
                 }
             }
         }

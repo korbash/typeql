@@ -1,6 +1,8 @@
 //! Like refresh_e2e, run after cargo build --examples for this profile.
 #[path = "../../examples/support/refresh.rs"]
 mod example;
+#[path = "../../examples/support/history.rs"]
+mod history_fixture;
 #[path = "../../tests/support/temp_project.rs"]
 mod temp_project;
 
@@ -96,15 +98,13 @@ impl Fixture {
         fs::write(&scope, serde_json::to_vec(&self.config.scope).unwrap()).unwrap();
         let raw = self.project.join("raw.sqlite");
         let db = Connection::open(&raw).unwrap();
-        example::raw_schema(&db).unwrap();
-        db.execute_batch(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID) VALUES(1,1,'update',91);
-          INSERT INTO BATCHES VALUES('raw.USERS',1,'snapshot',0,1,1700000000);",
-        )
-        .unwrap();
+        history_fixture::schema(&db);
+        db.execute("INSERT INTO USERS_V1 VALUES(1,91,1,'name')", [])
+            .unwrap();
+        history_fixture::manifest(&db, "USERS", 1, false, &[1]);
         let result = Command::new(CLI)
             .current_dir(&self.project)
-            .args(["refresh", "dwh.USERS", "--plan", "--scope"])
+            .args(["refresh", "dwh.USER_HISTORY", "--plan", "--scope"])
             .arg(scope)
             .arg("--run")
             .arg(&self.config.adapter)
@@ -245,7 +245,7 @@ fn two_restarts_recover_the_same_committed_receipt_without_dispatch() {
     let receipt: RefreshReceipt = serde_json::from_str(&saved).unwrap();
     let db = Runner::new(&f.config, Some(&path)).unwrap();
     assert_eq!(f.journal.execute(&f.build, &plan, &db).unwrap(), receipt);
-    assert_eq!(count(&path, "SELECT count(*) FROM USERS_CHANGES"), 1);
+    assert_eq!(count(&path, "SELECT count(*) FROM USER_HISTORY_CHANGES"), 1);
     assert_eq!(count(&path, "SELECT count(*) FROM _tq_runs"), 1);
     f.journal.switch(None, &f.build, |_| Ok(())).unwrap();
     assert_eq!(
@@ -318,8 +318,7 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
     {
         let (_process, client, base) = listen(&mut offline());
         let request = json!({
-            "source":"raw.USERS", "generation":"initial", "batch_id":2, "kind":"delta",
-            "parts":[{"version":0,"schema_version":10,"expected_rows":0},
+            "source":"raw.USERS", "generation":"initial", "batch_id":2, "parts":[{"version":0,"schema_version":10,"expected_rows":0},
                      {"version":1,"schema_version":11,"expected_rows":1}]
         });
         let response = client
@@ -337,7 +336,7 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
     assert_eq!(count(&f.config.journal, pending), 0);
     let db = f.journal.path().unwrap();
     assert_eq!(count(&db, "SELECT count(*) FROM _tq_runs"), 1);
-    assert_eq!(count(&db, "SELECT count(*) FROM USERS_CHANGES"), 1);
+    assert_eq!(count(&db, "SELECT count(*) FROM USER_HISTORY_CHANGES"), 1);
 }
 
 #[test]

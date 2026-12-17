@@ -27,7 +27,7 @@ t.D=H.discount
 t.C=H.currency
 dwh.Events=t
 Deal.buyer_id=Deal.buyer.id
-H.first_batch=H.batch.id
+H.delivering_batch=H.batch.id
 "#;
 
 fn database() -> Connection {
@@ -96,7 +96,7 @@ fn deleted_states_keep_identity_and_references_but_have_no_live_payload() {
             &mut p,
             &db,
             "shop.lua",
-            "revision,version,amount,discount,first_batch",
+            "revision,version,amount,discount,delivering_batch",
             "revision"
         ),
         json!([

@@ -351,7 +351,8 @@ names.users:  NameKey | MetricFamily(namespace, name) | NamespaceMembers(namespa
    ключа, ревизии и метки. Он выбирает последнюю запись по всем вариантам
    и проецирует живые ключи. Разные фильтры над одним корнем не делят
    результат выбора без доказательства эквивалентности.
-4. Объявление `changes` на полной истории регистрирует одного писателя
+4. Для таблиц вне истории `changes` запрещён. Заполненную извне таблицу, включая итог на `Unit`, публикуют без режима заполнения. Для поддержания вычисляемой таблицы по формулам задают `refresh`.
+   Объявление `changes` на полной истории регистрирует одного писателя
    и один вход поставщика для всех ветвей. Профиль проверяет физическое
    хранение. В каждом физическом входе, включая `Deleted`, и в хранилище
    истории обязательны `id` и `revision` без NULL (§5.3.1 семантики).
@@ -364,7 +365,9 @@ names.users:  NameKey | MetricFamily(namespace, name) | NamespaceMembers(namespa
    удалённых ключей.
 5. Исполнитель закрепляет все части [поставки](materialization-refresh.md#формат-и-порядок)
    и передаёт описания в Rust. Проверить соответствие варианта и формата,
-   общий порядок ревизий, равенство повторов и ссылки по указанным целям.
+   общий порядок ревизий, уникальность каждой пары (id, revision) во всех
+   поставках поколения и ссылки по указанным целям. Любой повтор отклонить
+   без сравнения значений.
    Ключ для ссылки на `identity.User` восстанавливать по всем известным
    пользователям. Ссылка на `history.User` дополнительно требует ревизии.
    Профиль обеспечивает точное сравнение и атомарную фиксацию или
@@ -407,7 +410,7 @@ tables: (namespace, name) → {
   row: physical name → row.COL cell (t:row, declared physical type),
   slots: label → (expression over row.COL cells, formula cell),
   row_key, row_inverse, declared_constraints, max_lag?,
-  population: none | changes(input, on_schema_change?) | refresh(mode, every?)
+  population: none | changes(history_input, on_schema_change?) | refresh(mode, every?)
 }
 requirements: list of (target_domain, target_view, from?, max_lag?)
 recoveries: (target_domain, target_view) → {

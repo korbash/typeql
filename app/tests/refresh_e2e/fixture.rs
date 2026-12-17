@@ -11,32 +11,12 @@ use std::{
 };
 use typeql_protocol::refresh::{JobRole, RefreshPlan, RefreshReceipt};
 
-use super::example;
-
-pub(super) const USER_COLUMNS: &str = "ID,VERSION,INGESTED_AT";
-pub(super) const DEAL_COLUMNS: &str = "ID,BUYER_ID,AMOUNT,STATUS,VERSION,INGESTED_AT";
-
-// Derive the first accepted update from *all* published batches, before
-// restricting the latest state to the most recent snapshot. An earlier delete
-// or a publication with a smaller wall-clock time cannot supply the timestamp.
-pub(super) fn deliveries(database: &str, table: &str) -> String {
-    format!(
-        "SELECT d.*, CASE WHEN d._op='update' THEN
-             strftime('%Y-%m-%dT%H:%M:%S.000000000Z', first_value(b.published_at) OVER (
-                 PARTITION BY d.ID ORDER BY d._op='update' DESC, d._batch_id, d._seq
-             ), 'unixepoch') END AS INGESTED_AT
-         FROM {database}.{table} d JOIN {database}.BATCHES b ON b.batch_id=d._batch_id
-         WHERE b.source='raw.{table}'"
-    )
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Deal(pub i64, pub i64, pub Option<i64>, pub &'static str);
 
 pub struct Case {
     pub raw: Connection,
     pub dwh: Connection,
-    pub max_batches: Option<u64>,
     pub schema_approvals: Option<PathBuf>,
     project: TempProject,
 }
@@ -97,37 +77,12 @@ impl Case {
             raw,
             dwh,
             project,
-            max_batches: None,
             schema_approvals: None,
         };
         case.revise(source);
         case
     }
 
-    pub fn new(source: &str) -> Self {
-        let case = Self::empty(source);
-        let raw = &case.raw;
-        example::raw_schema(raw).unwrap();
-        // Full state = latest operation per id since the most recent snapshot.
-        // Rank *after* joining the registry, so a hidden event cannot win.
-        for table in ["USERS", "DEALS"] {
-            let published = deliveries("main", table);
-            raw.execute_batch(&format!(
-                "CREATE TEMP VIEW live_{table} AS
-                   WITH history AS (
-                     SELECT d.*, row_number() OVER (
-                         PARTITION BY ID ORDER BY _batch_id DESC, _seq DESC) AS priority
-                     FROM ({published}) d WHERE _batch_id >= (
-                         SELECT max(batch_id) FROM BATCHES
-                         WHERE source='raw.{table}' AND kind='snapshot'))
-                   SELECT * FROM history WHERE priority=1 AND _op='update';"
-            ))
-            .unwrap();
-        }
-        case
-    }
-
-    // TempProject keeps this trace, the model and both DBs on a failing run.
     pub fn trace(&self, text: &str) {
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -140,39 +95,6 @@ impl Case {
     pub fn revise(&self, source: &str) {
         self.trace(source);
         fs::write(self.project.join("model.lua"), source).unwrap();
-    }
-
-    pub fn enable_schemas(&self) {
-        self.raw
-            .execute_batch(
-                "ALTER TABLE BATCHES ADD COLUMN schema_version INTEGER DEFAULT 1;
-                 CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, input_table TEXT,
-                     columns TEXT, layout TEXT, PRIMARY KEY(source, schema_version));",
-            )
-            .unwrap();
-    }
-
-    // The supplier freezes the entire physical layout at registration,
-    // including service and unused columns. A rowid alias is non-null even
-    // when table_xinfo omits the flag and has no separate primary key index.
-    pub fn register_schema(&self, source: &str, version: u64, input_table: &str, columns: &str) {
-        self.trace(&format!(
-            "schema {source} {version} {input_table} {columns}"
-        ));
-        let inserted = self
-            .raw
-            .execute(
-                r#"INSERT INTO SCHEMAS(source, schema_version, input_table, columns, layout)
-               SELECT ?1, ?2, ?3, ?4, json_group_object(name, json_object(
-                   'type', type, 'nullable', json(CASE WHEN "notnull" OR
-                       (pk=1 AND type='INTEGER' AND NOT EXISTS (
-                           SELECT 1 FROM pragma_index_list(?3) WHERE origin='pk'
-                       )) THEN 'false' ELSE 'true' END)))
-               FROM pragma_table_xinfo(?3) HAVING count(*) > 0"#,
-                params![source, version, input_table, columns],
-            )
-            .unwrap();
-        assert_eq!(inserted, 1, "missing input table {input_table}");
     }
 
     pub(super) fn invoke(&self, table: &str, flags: &[&str], failure: Option<&str>) -> Output {
@@ -209,7 +131,6 @@ impl Case {
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
-            .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
             .env_remove("TYPEQL_REFRESH_FAIL")
@@ -219,9 +140,7 @@ impl Case {
         if let Some(point) = failure {
             cmd.env("TYPEQL_REFRESH_FAIL", point);
         }
-        if let Some(limit) = self.max_batches {
-            cmd.env("TYPEQL_REFRESH_MAX_BATCHES", limit.to_string());
-        }
+
         if let Some(path) = &self.schema_approvals {
             cmd.env("TYPEQL_REFRESH_SCHEMA_APPROVALS", path);
         }
@@ -261,63 +180,6 @@ impl Case {
             })
             .unwrap();
         assert_eq!(run.receipt.counters.rows_after, count, "{table}");
-        run
-    }
-
-    pub fn users(&self, ids: std::ops::RangeInclusive<i64>) {
-        for (i, id) in ids.enumerate() {
-            self.raw
-                .execute(
-                    "INSERT INTO USERS(_batch_id,_seq,_op,ID) VALUES(1,?,'update',?)",
-                    params![i + 1, id],
-                )
-                .unwrap();
-        }
-        self.publish("USERS", 1, "snapshot", false);
-        self.run("USERS", &[]);
-        self.compare(
-            "USERS",
-            USER_COLUMNS,
-            1,
-            &format!("SELECT {USER_COLUMNS} FROM live_users"),
-        );
-    }
-
-    pub fn stage(&self, batch: u64, deals: &[Deal]) {
-        let tx = self.raw.unchecked_transaction().unwrap();
-        for (i, &Deal(id, buyer, amount, status)) in deals.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO DEALS(_batch_id,_seq,_op,ID,BUYER_ID,AMOUNT,STATUS)
-                 VALUES(?,?,'update',?,?,?,?)",
-                params![batch, i + 1, id, buyer, amount, status],
-            )
-            .unwrap();
-        }
-        tx.commit().unwrap();
-    }
-
-    pub fn publish(&self, table: &str, id: u64, kind: &str, breaking: bool) {
-        self.trace(&format!(
-            "publish {table} batch={id} {kind} breaking={breaking}"
-        ));
-        self.raw
-            .execute(
-                &format!(
-                    "INSERT INTO BATCHES(source,batch_id,kind,breaking,rows,published_at)
-                 SELECT 'raw.{table}',?1,?2,?3,COUNT(*),1700000000+?1
-                 FROM {table} WHERE _batch_id=?1"
-                ),
-                params![id, kind, breaking],
-            )
-            .unwrap();
-    }
-
-    pub fn ingest(&self, batch: u64, kind: &str, breaking: bool, rows: &[Deal]) -> Run {
-        self.stage(batch, rows);
-        self.publish("DEALS", batch, kind, breaking);
-        let run = self.run("DEALS", &[]);
-        assert_eq!(run.position("DEALS"), batch);
-        self.check_deals();
         run
     }
 
@@ -385,4 +247,153 @@ pub fn rows(db: &Connection, sql: &str) -> Vec<Vec<Value>> {
     .unwrap()
     .collect::<rusqlite::Result<_>>()
     .unwrap()
+}
+
+use super::revisioned::producer;
+pub(super) const USER_COLUMNS: &str = "ID,VERSION";
+pub(super) const DEAL_COLUMNS: &str = "ID,BUYER_ID,AMOUNT,STATUS,VERSION";
+
+pub(super) fn live(database: &str, table: &str, cut: &str) -> String {
+    format!("WITH states AS (
+ SELECT d.*, 1 AS VERSION FROM {database}.{table} d JOIN {database}.BATCHES b ON b.batch_id=d._batch_id AND b.source='raw.{table}' WHERE d._batch_id <= {cut}
+ ) SELECT s.* FROM states s WHERE NOT EXISTS(
+ SELECT 1 FROM states later WHERE later.id=s.id AND later.revision>s.revision)
+ AND NOT EXISTS(SELECT 1 FROM {database}.{table}_DELETED t JOIN {database}.BATCHES b ON b.batch_id=t._batch_id AND b.source='raw.{table}' WHERE t._batch_id <= {cut} AND t.id=s.id AND t.revision>s.revision)")
+}
+
+impl Case {
+    pub fn new(source: &str) -> Self {
+        let c = Self::empty(source);
+        producer::registry(&c.raw);
+        c.family("USERS", "");
+        c.family(
+            "DEALS",
+            ",BUYER_ID INTEGER NOT NULL, AMOUNT REAL, STATUS TEXT NOT NULL",
+        );
+        c
+    }
+    pub fn family(&self, table: &str, fields: &str) {
+        // Revision zero is local to the fixture. Assign the next revision
+        // across both branches, even for multiple states in one batch.
+        self.raw
+            .execute_batch(&format!(
+                "CREATE TABLE {table}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0{fields}) STRICT;
+             CREATE TABLE {table}_DELETED(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0) STRICT;
+             CREATE TEMP VIEW live_{table} AS {};",
+                live("main", table, "9223372036854775807")
+            ))
+            .unwrap();
+        for branch in [table.to_owned(), format!("{table}_DELETED")] {
+            self.raw
+                .execute_batch(&format!(
+                    "CREATE INDEX revisions_{branch} ON {branch}(id,revision);
+                 CREATE TRIGGER next_{branch} AFTER INSERT ON {branch} WHEN NEW.revision=0 BEGIN
+                   UPDATE {branch} SET revision=1+max(
+                     coalesce((SELECT max(revision) FROM {table} WHERE id=NEW.id),0),
+                     coalesce((SELECT max(revision) FROM {table}_DELETED WHERE id=NEW.id),0))
+                   WHERE rowid=NEW.rowid;
+                 END;"
+                ))
+                .unwrap();
+        }
+    }
+    pub fn users(&self, ids: std::ops::RangeInclusive<i64>) {
+        for id in ids {
+            self.raw
+                .execute("INSERT INTO USERS(_batch_id,id) VALUES(1,?)", [id])
+                .unwrap();
+        }
+        self.publish("USERS", 1, false);
+        self.run("USERS", &[]);
+        self.compare(
+            "USERS",
+            USER_COLUMNS,
+            1,
+            &format!("SELECT {USER_COLUMNS} FROM live_users"),
+        );
+    }
+    pub fn stage(&self, batch: u64, deals: &[Deal]) {
+        let tx = self.raw.unchecked_transaction().unwrap();
+        for &Deal(id, buyer, amount, status) in deals {
+            tx.execute(
+                "INSERT INTO DEALS(_batch_id,id,BUYER_ID,AMOUNT,STATUS) VALUES(?,?,?,?,?)",
+                params![batch, id, buyer, amount, status],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    pub fn delete(&self, table: &str, batch: u64, id: i64) {
+        self.raw
+            .execute(
+                &format!("INSERT INTO {table}_DELETED(_batch_id,id) VALUES(?,?)"),
+                params![batch, id],
+            )
+            .unwrap();
+    }
+    pub fn register_schema(
+        &self,
+        table: &str,
+        schema: u64,
+        version: u64,
+        name: &str,
+        mapping: Option<&str>,
+    ) {
+        self.raw.execute(r#"INSERT INTO SCHEMAS SELECT ?1,?2,?3,?4,json_group_object(name,json_object('type',type,'nullable',json(CASE WHEN "notnull" THEN 'false' ELSE 'true' END))),coalesce(?5,json_group_object(name,name) FILTER(WHERE name NOT IN ('revision','_batch_id'))) FROM pragma_table_info(?4)"#,params![format!("raw.{table}"),schema,version,name,mapping]).unwrap();
+    }
+    pub fn draft(&self, table: &str, batch: u64, breaking: bool) {
+        if batch == 1 {
+            for (version, name) in [(0, format!("{table}_DELETED")), (1, table.to_owned())] {
+                self.register_schema(table, version + 1, version, &name, None);
+            }
+        }
+        let mut stmt = self
+            .raw
+            .prepare("SELECT version FROM SCHEMAS WHERE source=? GROUP BY version")
+            .unwrap();
+        let versions = stmt
+            .query_map([format!("raw.{table}")], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<i64>>>()
+            .unwrap();
+        producer::manifest(&self.raw, table, batch as i64, breaking, &versions);
+    }
+    pub fn publish(&self, table: &str, batch: u64, breaking: bool) {
+        self.draft(table, batch, breaking);
+        self.run(&format!("{table}_HISTORY"), &[]);
+    }
+    pub fn ingest(&self, batch: u64, breaking: bool, deals: &[Deal]) -> Run {
+        self.stage(batch, deals);
+        self.publish("DEALS", batch, breaking);
+        let run = self.run("DEALS", &[]);
+        self.check_deals();
+        run
+    }
+}
+
+#[test]
+fn revisions_continue_across_live_and_deleted_rows_in_one_delivery() {
+    let c = super::initial();
+    c.delete("DEALS", 2, 17);
+    c.stage(
+        2,
+        &[Deal(17, 7, Some(1), "paid"), Deal(18, 7, None, "pending")],
+    );
+    c.publish("DEALS", 2, false);
+    c.run("DEALS", &[]);
+    c.check_deals();
+    use rusqlite::types::Value::Integer;
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT id,revision FROM DEALS_HISTORY WHERE BATCH_ID=2 ORDER BY id,revision"
+        ),
+        [
+            [Integer(17), Integer(2)],
+            [Integer(17), Integer(3)],
+            [Integer(18), Integer(2)]
+        ]
+    );
 }

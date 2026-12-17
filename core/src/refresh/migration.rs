@@ -3,8 +3,7 @@
 mod history;
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Action, Address, BatchKind, Definition, Discovery, Migration, Mode, ReadEquation,
-    RefreshReceipt, Schedule,
+    Action, Address, Definition, Discovery, Migration, Mode, ReadEquation, RefreshReceipt, Schedule,
 };
 
 #[derive(Debug)]
@@ -23,19 +22,6 @@ impl Decision {
     }
 }
 
-/// Facts obtained from the current immutable equations, beyond the
-/// fingerprints that are available in the previous receipt.
-pub(super) struct SourceBaseline {
-    pub transitions: String,
-    pub additions: BTreeMap<String, PropertyBaseline>,
-}
-
-pub(super) enum PropertyBaseline {
-    Independent,
-    SharedWith(String),
-    Membership,
-}
-
 /// The caller must first bind discovery to the static plan via
 /// `accept_discovery`. That checks the scope, read set, predecessor, common
 /// ancestors at the new cut, and continuity of every raw batch interval.
@@ -45,18 +31,6 @@ pub fn decide(
     full: bool,
     reset: bool,
     equations: &[ReadEquation],
-) -> Result<Decision, String> {
-    // Fingerprints alone cannot prove independence of different formulas.
-    decide_with_baseline(definition, state, full, reset, equations, None)
-}
-
-pub(super) fn decide_with_baseline(
-    definition: &Definition,
-    state: Option<&Discovery>,
-    full: bool,
-    reset: bool,
-    equations: &[ReadEquation],
-    baseline: Option<&SourceBaseline>,
 ) -> Result<Decision, String> {
     let source = definition.mode == Mode::Ingest;
     if source && full {
@@ -105,14 +79,7 @@ pub(super) fn decide_with_baseline(
             );
             return Ok(plan);
         }
-        if old.history.is_some() != definition.history.is_some() {
-            plan.select(
-                Action::MigrationRequired,
-                "cannot switch delivery protocols in place: preserve the old receipts, verify the final delivery boundary and import an independent archive with authoritative revisions and Deleted states",
-            );
-            return Ok(plan);
-        }
-        compare(&mut plan, old, definition, baseline);
+        compare(&mut plan, old, definition);
         if source {
             ingest(&mut plan, state, Some(old), definition, reset);
         } else {
@@ -156,33 +123,8 @@ fn schedule(definition: &Definition, state: &Discovery) -> Result<Schedule, Stri
     })
 }
 
-fn compare(
-    plan: &mut Decision,
-    old: &Definition,
-    new: &Definition,
-    baseline: Option<&SourceBaseline>,
-) {
+fn compare(plan: &mut Decision, old: &Definition, new: &Definition) {
     let migration = &mut plan.migration;
-    match (&old.fact, &new.fact) {
-        (Some(a), Some(b)) => {
-            if a.identity != b.identity || a.fixed != b.fixed {
-                migration.incompatible.push("fact identity changed".into());
-            } else if !new.keeps_fact_key(old) {
-                migration
-                    .incompatible
-                    .push("recovered fact key columns changed".into());
-            }
-            if a.version != b.version || a.ingested_at != b.ingested_at {
-                migration
-                    .incompatible
-                    .push("fact metadata columns changed".into());
-            }
-        }
-        (None, None) => {}
-        _ => migration
-            .incompatible
-            .push("first-ingestion history cannot be inferred from a legacy publication".into()),
-    }
     let catalog_changed = old.catalogs != new.catalogs;
     // Both endpoints of the SQL plan would inline today's catalog. On a
     // derived table, compare every new value to the actual published row
@@ -197,54 +139,12 @@ fn compare(
         let Some(applied) = slots.remove(name) else {
             migration.added.push(name.clone());
             migration.backfill.push(name.clone());
-            if let Some(fact) = &new.fact {
-                if plan.action == Action::Reset {
-                    continue;
-                }
-                // A second binding of an observed property is constrained
-                // by the first one, even when both allow NULL.
-                match new.copy_source(old, slot) {
-                    Ok(Some(source)) => {
-                        migration.copies.insert(name.clone(), source.name.clone());
-                    }
-                    Ok(None) => match baseline.and_then(|b| b.additions.get(name)) {
-                        Some(PropertyBaseline::Independent)
-                            if slot.nullable && fact.properties.contains_key(name) => {}
-                        Some(PropertyBaseline::SharedWith(prior)) => {
-                            migration.incompatible.push(format!(
-                                "{name}: cannot assume NULL because the equation for {prior} uses the same property"
-                            ));
-                        }
-                        Some(PropertyBaseline::Membership) => {
-                            migration.incompatible.push(format!(
-                                "{name}: cannot assume NULL because input membership depends on this property"
-                            ));
-                        }
-                        _ => migration.incompatible.push(format!(
-                            "{name}: no verified NULL baseline for the new property"
-                        )),
-                    },
-                    Err(reason) => migration.incompatible.push(reason),
-                }
-            }
             continue;
         };
         if applied.ty != slot.ty || applied.nullable != slot.nullable {
             migration
                 .incompatible
                 .push(format!("{name}: physical type or nullability changed"));
-        }
-        // A different physical binding is not a change to the condition
-        // of a property. Never interpret old values under a new declaration.
-        if let (Some(a), Some(b)) = (&old.fact, &new.fact) {
-            let property = a.properties.get(name);
-            if property != b.properties.get(name)
-                || (applied.formula != slot.formula && property.is_none())
-            {
-                migration.incompatible.push(format!(
-                    "{name}: previous property declaration is not preserved"
-                ));
-            }
         }
         if new.key.contains(name) {
             if !new.same_key_formula(old, slot, applied) {
@@ -266,8 +166,7 @@ fn compare(
         history::compare(plan, old, a, new, b);
         return;
     }
-    let contract_on_old_columns = baseline.map_or(&new.contract, |b| &b.transitions);
-    migration.transitions = &old.contract != contract_on_old_columns;
+    migration.transitions = old.contract != new.contract;
     if catalog_changed {
         plan.diagnostics.push(if recheck {
             "inline catalog changed, compare membership and every computed slot".into()
@@ -279,7 +178,7 @@ fn compare(
         plan.diagnostics
             .push("recheck membership on the union of the old and new domains".into());
     }
-    if !migration.backfill.is_empty() && new.fact.is_none() {
+    if !migration.backfill.is_empty() {
         plan.diagnostics.push(format!(
             "backfill new or changed slots on the new domain: {}",
             migration.backfill.join(", ")
@@ -322,112 +221,15 @@ fn ingest(
         return;
     }
     let moved = old.is_some_and(|old| old.input != new.input);
-    let new_snapshot = input.from.is_none()
-        && input
-            .batches
-            .first()
-            .is_some_and(|batch| batch.batch_id == 1 && batch.kind == BatchKind::Snapshot);
     if reset && !moved {
         plan.select(
             Action::MigrationRequired,
             "--reset requires a previous publication and a new raw input address",
         );
-    } else if new.history.is_some() {
-        history::ingest(plan, old, new, input, reset, moved, new_snapshot);
-    } else if reset && new_snapshot {
-        if new.fact.is_some() {
-            if old.is_some_and(|d| new.can_transfer_fact_history(d)) {
-                plan.diagnostics.push(
-                    "carry first-ingestion history across the reset by the same typed keys, including absent facts".into(),
-                );
-            } else {
-                plan.diagnostics.push(
-                    "no proven correspondence to existing fact history, the initial snapshot establishes a new history boundary".into(),
-                );
-            }
-        }
-        plan.select(
-            Action::Reset,
-            "start a new generation from a confirmed snapshot without revalidating previous events",
-        );
-    } else if moved {
-        plan.select(
-            Action::MigrationRequired,
-            "new raw input requires --reset and a confirmed initial snapshot",
-        );
-    } else if old.is_none() {
-        if !new_snapshot {
-            plan.select(
-                Action::Unavailable,
-                "waiting for a confirmed initial snapshot",
-            );
-        }
-    } else if input
-        .from
-        .as_ref()
-        .is_none_or(|from| from.generation != input.to.generation)
-        || !plan.migration.incompatible.is_empty()
-        || (new.fact.is_none() && !plan.migration.backfill.is_empty())
-        || plan.migration.membership
-    {
-        plan.select(
-            Action::MigrationRequired,
-            "raw history is incompatible, supply a new input address and snapshot with --reset",
-        );
-    } else if !input.history && !input.batches.is_empty() {
-        plan.select(
-            Action::Unavailable,
-            "missing raw history, recover from a snapshot at a new input address with --reset",
-        );
-    } else if old.is_some_and(|applied| !new.accepts_source_baseline(applied, input)) {
-        plan.select(
-            Action::MigrationRequired,
-            "legacy SQLite numeric source requires a confirmed snapshot as its next delivery. \
-             If a delta is already pending, use --reset with a snapshot at a new raw input address",
-        );
-    } else if plan.migration.transitions && !input.batches.is_empty() {
-        plan.select(
-            Action::MigrationRequired,
-            "finish pending batches under the applied contract before changing transition rules",
-        );
-    } else if plan.migration.backfill.len() > plan.migration.added.len()
-        && input
-            .batches
-            .first()
-            .is_some_and(|b| b.kind == BatchKind::Delta)
-    {
-        plan.select(
-            Action::MigrationRequired,
-            "finish pending deltas under the applied fact contract before changing when or allowed versions, or supply a complete snapshot as the first new delivery",
-        );
-    } else if !plan.migration.backfill.is_empty() {
-        for (destination, source) in &plan.migration.copies {
-            plan.diagnostics.push(format!(
-                "copy {source} to {destination} for every retained row"
-            ));
-        }
-        // The first complete snapshot is a replacement state on the
-        // boundary. A delta could leave old rows untouched, so it may
-        // follow a migration only after checking the whole prior state.
-        let boundary = input.from.as_ref().map_or(0, |p| p.version);
-        let action = if input
-            .batches
-            .first()
-            .is_some_and(|b| b.kind == BatchKind::Snapshot)
-        {
-            "validate the complete replacement snapshot and its transitions"
-        } else {
-            "validate all current rows with NULL for new independent properties before accepting deltas. If values must be supplied or cleared, use a complete snapshot at this boundary"
-        };
-        plan.diagnostics.push(format!(
-            "migrate fact properties {} after batch {boundary}: {action}",
-            plan.migration.backfill.join(", ")
-        ));
-    } else if old == Some(new) && input.batches.is_empty() {
-        plan.select(Action::Verify, "no pending batches or definition changes");
+    } else {
+        history::ingest(plan, old, new, input, reset, moved);
     }
 }
-
 fn derived(
     plan: &mut Decision,
     state: &Discovery,
@@ -513,7 +315,7 @@ fn derived(
             return;
         }
     }
-    let incompatible = incompatible_reads(&previous.read_equations, equations, &state.intervals);
+    let incompatible = incompatible_reads(&previous.read_equations, equations);
     if generation_changed {
         if full {
             plan.select(
@@ -564,14 +366,8 @@ fn derived(
                 !applied.is_empty()
                     && state.intervals.iter().any(|input| {
                         &input.to.address == *address
-                            && input.definition.as_ref().is_some_and(|d| {
-                                // The prior cut predates any new fact
-                                // properties. Compare this consumer with
-                                // its stored rows, never by assuming NULL
-                                // for a property in a missing old image.
-                                applied == current
-                                    || d.fact.is_some() && applied.is_subset(&current)
-                            })
+                            && input.definition.is_some()
+                            && applied == current
                             && input.history
                             && input.from.as_ref().is_some_and(|prior| {
                                 prior.generation == input.to.generation
@@ -614,13 +410,12 @@ fn derived(
 /// columns we use is unchanged. Check both directions: the old calculation
 /// may have depended on a different physical path.
 pub(super) fn compatible_reads(old: &[ReadEquation], new: &[ReadEquation]) -> bool {
-    incompatible_reads(old, new, &[]).is_empty()
+    incompatible_reads(old, new).is_empty()
 }
 
 fn incompatible_reads<'a>(
     old: &'a [ReadEquation],
     new: &'a [ReadEquation],
-    inputs: &[typeql_protocol::refresh::Interval],
 ) -> BTreeSet<&'a Address> {
     fn exact(eq: &ReadEquation) -> (&Address, &str, &str, &[String]) {
         (&eq.address, &eq.formula, &eq.fingerprint, &eq.columns)
@@ -653,19 +448,6 @@ fn incompatible_reads<'a>(
         if let [column] = eq.columns.as_slice() {
             if !old_columns.contains(&(&eq.address, column)) {
                 if surviving.contains(&(&eq.address, &eq.formula, &eq.fingerprint)) {
-                    continue;
-                }
-                // Only a pinned fact writer can attest to the equivalence
-                // of a new value formula and its retained key-role formula.
-                if inputs
-                    .iter()
-                    .find(|i| i.to.address == eq.address)
-                    .and_then(|i| i.definition.as_ref())
-                    .and_then(|d| super::plan::copied_key_read(d, new, eq))
-                    .is_some_and(|key| {
-                        before.contains(&exact(&key)) && after.contains(&exact(&key))
-                    })
-                {
                     continue;
                 }
             }

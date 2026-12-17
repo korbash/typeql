@@ -148,38 +148,6 @@ fn a_new_condition_requires_a_new_baseline_even_on_identical_rows() {
 }
 
 #[test]
-fn version_and_first_arrival_are_checked_in_the_stored_snapshot() {
-    for (version, expected) in [
-        ("tq.Integer", 3),
-        ("tq.value(tq.Integer, 1) | tq.value(tq.Integer, 2)", 4),
-    ] {
-        let source = GRAPH.replace("tq.Integer", version);
-        let (_project, model) = table_model(&source);
-        let db = managed_database();
-        let (partial, _) = plan(&model, &["DEALS"]);
-        let check = checked(&partial, CheckKind::FactVersion, "V");
-        assert!(evidence(check).unwrap().contains("earlier"));
-        db.execute_batch(
-            "UPDATE dwh.DEALS SET V=0 WHERE ID=1;
-             UPDATE dwh.DEALS SET V=NULL WHERE ID=2;
-             UPDATE dwh.DEALS SET V=-1 WHERE ID=3;
-             UPDATE dwh.DEALS SET V=4, RECEIVED=NULL WHERE ID=4;",
-        )
-        .unwrap();
-        let counts = verify(&model, &db, &partial);
-        assert_eq!(counts[&check.id], expected);
-        let arrival = checked(&partial, CheckKind::NotNull, "RECEIVED");
-        assert_eq!(counts[&arrival.id], 1);
-        db.execute_batch("UPDATE dwh.DEALS SET V=1.5 WHERE ID=1;")
-            .unwrap();
-        let valid_type = checked(&partial, CheckKind::ValueType, "V");
-        assert!(rows(&db, evidence(valid_type).unwrap())
-            .iter()
-            .any(|row| row[0] == Cell::Integer(1)));
-    }
-}
-
-#[test]
 fn conditional_reference_checks_presence_even_for_valid_foreign_keys() {
     let source = DEALS
         .replace(
@@ -259,37 +227,6 @@ fn eligibility_evidence_is_required_only_for_measurements_using_the_property() {
         }
     }
     assert!(used, "the zero-discount observation must be checked");
-}
-
-#[test]
-fn enabling_changes_adds_a_version_promise_to_the_same_physical_input() {
-    let graph_start = GRAPH.find("    changes = {").unwrap();
-    let graph_end = GRAPH.find("\n}\nd.ID").unwrap();
-    let unmanaged = format!("{}{}", &GRAPH[..graph_start], &GRAPH[graph_end..]);
-    let managed = format!(
-        "{}    changes = {{input = {{database = \"raw\", table = \"DEALS\"}}}},{}",
-        &GRAPH[..graph_start],
-        &GRAPH[graph_end..]
-    );
-    let fingerprint = |source: &str, required: bool| {
-        let (_project, model) = table_model(source);
-        assert_eq!(
-            model
-                .manifest
-                .checks
-                .iter()
-                .any(|c| c.kind == CheckKind::FactVersion),
-            required
-        );
-        model
-            .manifest
-            .jobs
-            .iter()
-            .find_map(|job| job.inputs.get("dwh.DEALS"))
-            .unwrap()
-            .clone()
-    };
-    assert_ne!(fingerprint(&managed, true), fingerprint(&unmanaged, false));
 }
 
 const OPTIONAL: &str = r#"

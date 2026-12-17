@@ -103,10 +103,8 @@ pub(super) struct Db {
     runs_schema: Option<String>,
     // The first server generation may use the control schema too. Its
     // delivery approval proofs are distinct from standalone discovery.
-    pub(super) server_delivery: bool,
     pub(super) coordinated: bool,
     pub(super) registry: Address,
-    pub(super) max_batches: u64,
     pub(super) source_lag: Option<u64>,
     pub(super) serialized: bool,
     run: Transport,
@@ -120,14 +118,12 @@ impl Db {
             database: "DB".into(),
             schema: "CONTROL".into(),
             runs_schema: None,
-            server_delivery: false,
             coordinated: true,
             serialized: true,
             registry: Address {
                 database: "raw".into(),
                 table: "BATCHES".into(),
             },
-            max_batches: 256,
             source_lag: None,
             run: Box::new(move |sql, _| run(sql)),
         }
@@ -154,23 +150,14 @@ impl Db {
             database: database.into(),
             table: table.into(),
         };
-        let max_batches = optional("TYPEQL_REFRESH_MAX_BATCHES")?
-            .as_deref()
-            .unwrap_or("256")
-            .parse::<u64>()
-            .ok()
-            .filter(|n| (1..=256).contains(n))
-            .ok_or("refresh: expected TYPEQL_REFRESH_MAX_BATCHES in 1..=256")?;
         let db = Self {
             scope,
             database: config.database.clone(),
             schema: config.schema.clone(),
             runs_schema: None,
-            server_delivery: false,
             coordinated: optional("TYPEQL_REFRESH_DELIVERY")?.as_deref() == Some("coordinated"),
             serialized: optional("TYPEQL_REFRESH_WRITERS")?.as_deref() == Some("serialized"),
             registry,
-            max_batches,
             source_lag: optional("TYPEQL_REFRESH_SOURCE_LAG_SECONDS")?
                 .map(|s| s.parse::<u64>())
                 .transpose()
@@ -201,7 +188,6 @@ impl Db {
             self.check_runs_schema(schema)?;
         }
         self.runs_schema = runs_schema.map(str::to_owned);
-        self.server_delivery = true;
         Ok(())
     }
 

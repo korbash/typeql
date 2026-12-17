@@ -31,121 +31,107 @@ fn publication(text: &str) -> Result<(u64, u32)> {
     Ok(((n / 1_000_000_000) as u64, (n % 1_000_000_000) as u32))
 }
 
-fn manifests(rows: &[Row], through: u64) -> Result<Vec<HistoryBatch>> {
-    let batches = parse_manifests(rows, 1)?;
-    if through == 0 || batches.len() as u64 != through {
-        return Err("registry: incomplete published prefix".into());
+fn batch(row: &Row, mut parts: Vec<HistoryPart>) -> Result<HistoryBatch> {
+    let (published_at, published_at_nanos) = publication(required(row, 3)?)?;
+    parts.sort_unstable_by_key(|part| part.version);
+    let b = HistoryBatch {
+        batch_id: required(row, 1)?.parse()?,
+        breaking: required(row, 2)?.parse()?,
+        published_at,
+        published_at_nanos,
+        parts,
+    };
+    if b.parts.iter().map(|p| p.rows).sum::<u64>() != required(row, 4)?.parse::<u64>()?
+        || b.content_hash() != required(row, 5)?
+    {
+        return Err(format!("batch {}: rows or content_hash mismatch", b.batch_id).into());
     }
-    Ok(batches)
-}
-
-fn parse_manifests(rows: &[Row], first: u64) -> Result<Vec<HistoryBatch>> {
-    let mut batches = Vec::new();
-    let mut remaining = rows;
-    while let Some(header) = remaining.first() {
-        let id = first
-            .checked_add(batches.len() as u64)
-            .filter(|id| *id != 0)
-            .ok_or("registry: invalid batch number")?;
-        let versions: Vec<u64> = serde_json::from_str(required(header, 7)?)?;
-        if versions.is_empty()
-            || versions.windows(2).any(|w| w[0] >= w[1])
-            || versions.len() > remaining.len()
-        {
-            return Err(format!("batch {id}: incomplete or invalid parts").into());
-        }
-        let kind = match required(header, 4)? {
-            "snapshot" => BatchKind::Snapshot,
-            "delta" if id != 1 => BatchKind::Delta,
-            _ => {
-                return Err(format!("batch {id}: invalid kind or missing initial snapshot").into())
-            }
-        };
-        let breaking = required(header, 5)?.parse::<bool>()?;
-        let (published_at, published_at_nanos) = publication(required(header, 6)?)?;
-        let mut parts = Vec::with_capacity(versions.len());
-        let (group, tail) = remaining.split_at(versions.len());
-        for (row, &version) in group.iter().zip(&versions) {
-            let schema_version = required(row, 3)?.parse::<u64>()?;
-            if required(row, 0)? != required(header, 0)?
-                || required(row, 1)?.parse::<u64>()? != id
-                || required(row, 2)?.parse::<u64>()? != version
-                || schema_version == 0
-                || required(row, 4)? != required(header, 4)?
-                || required(row, 5)? != required(header, 5)?
-                || required(row, 6)? != required(header, 6)?
-                || serde_json::from_str::<Vec<u64>>(required(row, 7)?)? != versions
-            {
-                return Err(
-                    format!("batch {id}: gap, duplicate or inconsistent part {version}").into(),
-                );
-            }
-            parts.push(HistoryPart {
-                version,
-                schema_version,
-                rows: required(row, 8)?.parse()?,
-                content_hash: required(row, 9)?.into(),
-            });
-        }
-        batches.push(HistoryBatch {
-            batch_id: id,
-            kind,
-            breaking,
-            published_at,
-            published_at_nanos,
-            parts,
-        });
-        remaining = tail;
-    }
-    Ok(batches)
+    Ok(b)
 }
 
 fn read_batches(
     db: &Db,
-    source: &str,
+    headers: &Address,
+    input: &Address,
+    target: &Address,
     after: u64,
     pinned: Option<u64>,
-) -> Result<(Vec<HistoryBatch>, Option<u64>)> {
-    let registry = table(&db.registry);
+) -> Result<HistoryRegistry> {
+    let name = input.scan();
+    let source = name.as_str();
     let mut predicate = format!("SOURCE={}", lit(source));
     if let Some(through) = pinned {
         predicate.push_str(&format!(" AND BATCH_ID<={through}"));
     }
-    // Count distinct numbers in the unselected tail without loading its
-    // formats, manifests or rows. A later addition cannot invalidate a
-    // pinned nonempty interval.
-    let totals = db.query(&format!(
-        "SELECT MIN(BATCH_ID), MAX(BATCH_ID), COUNT(DISTINCT BATCH_ID), COUNT(*)-COUNT(BATCH_ID)
-         FROM {registry} WHERE {predicate}"
-    ))?;
-    let [total] = totals.as_slice() else {
-        return Err("registry: invalid prefix count".into());
-    };
-    let seen = required(total, 1)?.parse::<u64>()?;
-    if required(total, 0)? != "1"
-        || required(total, 2)?.parse::<u64>()? != seen
-        || required(total, 3)? != "0"
-        || seen < after
-        || pinned.is_some_and(|p| p != seen)
-    {
-        return Err("registry: missing or non-contiguous raw input history".into());
-    }
-    let through = pinned.unwrap_or_else(|| seen.min(after.saturating_add(db.max_batches)));
-    let rows = manifest_rows(
+    let rows = header_rows(
         db,
+        headers,
         source,
-        &format!("{predicate} AND BATCH_ID <= {through}"),
+        &format!("{predicate} AND BATCH_ID>{after}"),
     )?;
-    Ok((manifests(&rows, through)?, (through < seen).then_some(seen)))
+    let through = after
+        .checked_add(rows.len().try_into()?)
+        .ok_or("batch overflow")?;
+    if through == 0 || pinned.is_some_and(|p| p != through) {
+        return Err("registry: missing or non-contiguous batch".into());
+    }
+    let mut formats = formats::load_selected(
+        db,
+        Some(target),
+        &formats::schemas(db),
+        source,
+        input,
+        &BTreeSet::new(),
+    )?;
+    let mut parts = BTreeMap::<u64, Vec<HistoryPart>>::new();
+    for (&number, format) in &formats {
+        for row in counts(db, format, after, through)? {
+            parts
+                .entry(required(&row, 0)?.parse()?)
+                .or_default()
+                .push(HistoryPart {
+                    version: format.version,
+                    schema_version: number,
+                    rows: required(&row, 1)?.parse()?,
+                    content_hash: required(&row, 2)?.into(),
+                });
+        }
+    }
+    let mut batches = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let id = after + i as u64 + 1;
+        let item = batch(row, parts.remove(&id).unwrap_or_default())?;
+        if item.batch_id != id {
+            return Err("registry: missing or repeated batch".into());
+        }
+        batches.push(item);
+    }
+    if batches.len() as u64 != through - after || !parts.is_empty() {
+        return Err("registry: incomplete published prefix".into());
+    }
+    let used = batches
+        .iter()
+        .flat_map(|b| b.parts.iter().map(|p| p.schema_version))
+        .collect::<BTreeSet<_>>();
+    formats.retain(|number, _| used.contains(number));
+    Ok(HistoryRegistry {
+        formats,
+        batches,
+        ..Default::default()
+    })
 }
 
 fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
-    let registry = table(&db.registry);
+    header_rows(db, &db.registry, source, predicate)
+}
+
+fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Result<Vec<Row>> {
+    let registry = table(headers);
     let rows = db.query(&format!(
-        "SELECT SOURCE,BATCH_ID,VERSION,SCHEMA_VERSION,KIND,LOWER(TO_VARCHAR(BREAKING)),
-                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),PARTS,\"ROWS\",CONTENT_HASH
+        "SELECT SOURCE,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),\"ROWS\",CONTENT_HASH
          FROM {registry} WHERE {predicate}
-         ORDER BY BATCH_ID,VERSION"
+         ORDER BY BATCH_ID"
     ))?;
     if rows
         .iter()
@@ -159,30 +145,33 @@ fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
 /// Data tests need the complete prefix at the release cut, never the
 /// bounded next interval that a writer would consume.
 pub(super) fn prefix(db: &Db, target: &Definition, position: &Position) -> Result<HistoryRegistry> {
-    let schemas = formats::check_registries(db)?;
-    let source = position.address.scan();
-    let (batches, _) = read_batches(db, &source, 0, Some(position.version))?;
-    let formats = formats::load(
+    formats::check_registries(db)?;
+    read_batches(
         db,
-        Some(&target.address),
-        &schemas,
-        &source,
+        &db.registry,
         &position.address,
-        &batches,
-    )?;
-    Ok(HistoryRegistry {
-        batches,
-        formats,
-        ..Default::default()
-    })
+        &target.address,
+        0,
+        Some(position.version),
+    )
 }
 
 pub(super) fn part_counts(db: &Db, format: &HistorySchema, through: u64) -> Result<Vec<Row>> {
+    counts(db, format, 0, through)
+}
+fn counts(db: &Db, format: &HistorySchema, after: u64, through: u64) -> Result<Vec<Row>> {
     let relation = format!(
-        r#"{} WHERE "_batch_id" BETWEEN 1 AND {through}"#,
+        r#"{} WHERE "_batch_id" > {after} AND "_batch_id" <= {through}"#,
         table(&format.address)
     );
     db.query(&digest::digest(&relation, &format.layout, true)?)
+}
+
+pub(super) fn drafts(db: &Db) -> Address {
+    Address {
+        database: db.registry.database.clone(),
+        table: "_TQ_DRAFTS".into(),
+    }
 }
 
 pub(super) fn discover(
@@ -190,8 +179,7 @@ pub(super) fn discover(
     plan: &RefreshPlan,
     prior: Option<&RefreshPlan>,
     time: u64,
-    accepted: &BTreeMap<u64, Batch>,
-) -> Result<(Interval, HistoryRegistry, Option<u64>)> {
+) -> Result<(Interval, HistoryRegistry)> {
     let input = plan
         .definition
         .input
@@ -219,47 +207,49 @@ pub(super) fn discover(
         .and_then(raw)
         .filter(|i| !i.batches.is_empty())
         .map(|i| i.to.version);
-    let schemas = formats::check_registries(db)?;
-    let (batches, available) = read_batches(db, &source, after, pinned)?;
-    let last = batches.last().ok_or("registry: missing initial snapshot")?;
-    let through = last.batch_id;
+    formats::check_registries(db)?;
+    let head = db.query(&format!(
+        "SELECT COALESCE(MAX(BATCH_ID),0) FROM {} WHERE SOURCE={}",
+        table(&db.registry),
+        lit(&source)
+    ))?;
+    if head
+        .first()
+        .and_then(|r| r.first())
+        .and_then(Option::as_deref)
+        != Some(after.to_string().as_str())
+    {
+        return Err("registry: BATCHES does not match the accepted position".into());
+    }
+    let mut registry = read_batches(
+        db,
+        &drafts(db),
+        input,
+        &plan.definition.address,
+        after,
+        pinned,
+    )?;
+    let through = after + registry.batches.len() as u64;
+    let stamp = if let Some(batch) = registry.batches.last() {
+        (batch.published_at, batch.published_at_nanos)
+    } else {
+        let rows = manifest_rows(
+            db,
+            &source,
+            &format!("SOURCE={} AND BATCH_ID={after}", lit(&source)),
+        )?;
+        let [row] = rows.as_slice() else {
+            return Err("registry: missing accepted delivery".into());
+        };
+        publication(required(row, 3)?)?
+    };
     // The publication timestamp alone proves no end-to-end freshness.
     let lag = db.source_lag.and_then(|supplier| {
-        time.checked_sub(last.published_at)
-            .filter(|seconds| *seconds != 0 || last.published_at_nanos == 0)
+        time.checked_sub(stamp.0)
+            .filter(|seconds| *seconds != 0 || stamp.1 == 0)
             .and_then(|seconds| seconds.checked_add(supplier))
     });
-    let formats = formats::load(
-        db,
-        Some(&plan.definition.address),
-        &schemas,
-        &source,
-        input,
-        &batches,
-    )?;
-    let mut registry = HistoryRegistry {
-        formats,
-        batches,
-        ..Default::default()
-    };
-    digest::verify(db, &registry, through)?;
     let summaries = registry.summaries(input)?;
-    for batch in &summaries {
-        if let Some(saved) = accepted.get(&batch.batch_id) {
-            if saved != batch {
-                return Err(format!(
-                    "registry: replay fingerprint mismatch at batch {}",
-                    batch.batch_id
-                )
-                .into());
-            }
-        } else if batch.batch_id <= after {
-            return Err("registry: accepted batch archive incomplete".into());
-        }
-    }
-
-    // Only the last accepted format of EACH version and the pending
-    // interval belong on the wire, even after a long chain of deltas.
     if after != 0 {
         registry.previous = prior
             .ok_or("registry: missing predecessor")?
@@ -267,30 +257,10 @@ pub(super) fn discover(
             .ok_or("registry: missing predecessor evidence")?
             .latest;
     }
-    if db.server_delivery {
-        let earlier = registry
-            .batches
-            .get(..usize::try_from(after)?)
-            .ok_or("registry: missing accepted delivery evidence")?;
-        registry.delivery_predecessors = Some(HistoryRegistry::delivery_predecessors(earlier));
-    }
-    registry.batches.retain(|b| b.batch_id > after);
-    let used = registry
-        .previous
-        .values()
-        .map(|s| s.schema_version)
-        .chain(
-            registry
-                .batches
-                .iter()
-                .flat_map(|b| b.parts.iter().map(|p| p.schema_version)),
-        )
-        .collect::<BTreeSet<_>>();
-    registry.formats.retain(|id, _| used.contains(id));
-    let batches = summaries
-        .into_iter()
-        .filter(|b| b.batch_id > after)
-        .collect::<Vec<_>>();
+    registry
+        .formats
+        .extend(draft::previous(db, input, &registry.previous)?);
+    let batches = summaries;
     let interval = Interval {
         from,
         to: Position {
@@ -307,15 +277,9 @@ pub(super) fn discover(
         volume: None,
         batches,
     };
-    Ok((
-        interval,
-        registry,
-        bound.map_or(available, |d| d.available_through),
-    ))
+    Ok((interval, registry))
 }
 
-// Only expose confirmations for compatible transitions in this exact
-// interval. The same read runs again under the execution revision check.
 pub(super) fn bind_approvals(db: &Db, plan: &RefreshPlan, state: &mut Discovery) -> Result<()> {
     if state.history.is_none() || plan.definition.on_schema_change != SchemaPolicy::Stop {
         return Ok(());
@@ -335,7 +299,7 @@ pub(super) fn bind_approvals(db: &Db, plan: &RefreshPlan, state: &mut Discovery)
             .join(",");
         let registry = state.history.as_mut().ok_or("missing batch history")?;
         for row in db.query(&format!(
-            "SELECT DISTINCT ID FROM _TQ_APPROVALS WHERE ID IN ({ids})"
+            "SELECT ID FROM _TQ_APPROVALS WHERE ID IN ({ids}) GROUP BY ID"
         ))? {
             let id = required(&row, 0)?;
             if pending.contains(id) {
@@ -349,26 +313,19 @@ pub(super) fn bind_approvals(db: &Db, plan: &RefreshPlan, state: &mut Discovery)
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn part(version: &str) -> Row {
-        [
-            "raw.S",
-            "1",
-            version,
-            "7",
-            "snapshot",
-            "false",
-            "1700000000000000001",
-            "[0,2]",
-            "0",
-            "h",
-        ]
-        .map(|v| Some(v.into()))
-        .to_vec()
-    }
-
     #[test]
     fn exact_publication_instant() {
-        let batches = manifests(&[part("0"), part("2")], 1).unwrap();
+        let row = [
+            "raw.S",
+            "1",
+            "false",
+            "1700000000000000001",
+            "0",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ]
+        .map(|v| Some(v.into()))
+        .to_vec();
+        let batches = [batch(&row, vec![]).unwrap()];
         assert_eq!(batches[0].published_at, 1_700_000_000);
         assert_eq!(batches[0].published_at_nanos, 1);
         assert_eq!(
@@ -377,27 +334,5 @@ mod tests {
         );
         assert!(publication("253402300800000000000").is_err());
         assert!(publication("-1").is_err());
-    }
-
-    #[test]
-    fn reject_partial_or_inconsistent_manifest() {
-        assert!(manifests(&[part("0")], 1).is_err());
-        assert!(manifests(&[part("0"), part("0")], 1).is_err());
-        assert!(manifests(&[part("0"), part("2")], 2).is_err());
-        for (i, bad) in [
-            (0, "raw.s"),
-            (1, "2"),
-            (2, "1"),
-            (3, "0"),
-            (4, "delta"),
-            (5, "true"),
-            (6, "1700000000000000002"),
-            (7, "[2,0]"),
-            (8, "-1"),
-        ] {
-            let mut other = part("2");
-            other[i] = Some(bad.into());
-            assert!(manifests(&[part("0"), other], 1).is_err());
-        }
     }
 }

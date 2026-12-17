@@ -1,6 +1,4 @@
-//! Validate the physical cut in Snowflake. Only metadata and scalar
-//! aggregates leave the database. State hashes include all rows, even those
-//! that are invisible in current(), and every journal entry and first batch.
+//! Commit each journal delta. Reconcile the entire database only during an audit.
 use super::*;
 
 type Layout = BTreeMap<String, SchemaColumn>;
@@ -62,7 +60,6 @@ fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
             ("BATCH_ID", "NUMBER(38,0)"),
             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
             ("BREAKING", "BOOLEAN"),
-            ("KIND", "VARCHAR"),
         ]
         .into_iter()
         .map(|(name, ty)| {
@@ -80,13 +77,15 @@ fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
     Ok(tables)
 }
 
-pub(in super::super) fn state_hash(_db: &Db, plan: &RefreshPlan) -> Result<String> {
-    let mut hashes = Vec::new();
-    for (a, layout) in layouts(&plan.definition)? {
-        let sql = registry::digest_sql(&table(&a), &layout)?;
-        hashes.push(format!("(SELECT DIGEST FROM ({sql}))"));
-    }
-    Ok(format!("SHA2(CONCAT({}), 256)", hashes.join(", ")))
+pub(in super::super) fn state_hash(d: &Definition, position: &Position) -> Result<String> {
+    let patch = format!(
+        "{} WHERE GENERATION = {} AND VERSION = {}",
+        journal(d),
+        lit(&position.generation),
+        position.version
+    );
+    let digest = registry::digest_sql(&patch, &derived::journal_layout(d)?)?;
+    Ok(format!("(SELECT DIGEST FROM ({digest}))"))
 }
 
 // This consumer provisions a closed layout before first publication or
@@ -140,7 +139,60 @@ pub(super) fn verify_layout(db: &Db, d: &Definition, saved: Option<&Definition>)
 fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<()> {
     let Some(archive) = saved else { return Ok(()) };
     let head = &archive.head;
+    for run in &archive.writes {
+        let hash = state_hash(&run.receipt.definition, &run.receipt.publication)?;
+        if scalar(db, &format!("SELECT {hash}"))? != run.hash {
+            return Err("refresh: changed Snowflake journal".into());
+        }
+    }
+    if d.history.is_some() {
+        let catalog = table(&companion(&d.address, "__typeql_batches"));
+        let mut count = 0u64;
+        for run in &archive.writes {
+            let input = run
+                .bound()
+                .intervals
+                .first()
+                .ok_or("missing history input")?;
+            for batch in &input.batches {
+                let at = u128::from(batch.published_at) * 1_000_000_000
+                    + u128::from(batch.published_at_nanos);
+                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",lit(&input.to.generation),batch.batch_id,batch.breaking);
+                if scalar(db, &sql)? != "1" {
+                    return Err("refresh: changed Snowflake batch reference".into());
+                }
+                count += 1;
+            }
+        }
+        if scalar(db, &format!("SELECT COUNT(*) FROM {catalog}"))? != count.to_string() {
+            return Err("refresh: unexpected Snowflake batch reference".into());
+        }
+    }
     let state = table(&d.address);
+    let mut matching = d
+        .slots
+        .iter()
+        .map(|s| {
+            format!(
+                "t.{} IS NOT DISTINCT FROM j.{}",
+                quote(&s.name),
+                quote(&format!("new_{}", s.name))
+            )
+        })
+        .collect::<Vec<_>>();
+    if d.history.is_none() {
+        let same = d
+            .key
+            .iter()
+            .map(|k| {
+                format!(
+                    " AND n.{0} IS NOT DISTINCT FROM j.{0}",
+                    quote(&format!("key_{k}"))
+                )
+            })
+            .collect::<String>();
+        matching.push(format!("j.GENERATION = {} AND NOT EXISTS (SELECT 1 FROM {} n WHERE n.GENERATION=j.GENERATION AND n.VERSION>j.VERSION{same})",lit(&head.receipt.publication.generation),journal(d)));
+    }
     let mut groups = Vec::new();
     for (relation, mut keys) in [
         (state.clone(), Vec::<String>::new()),
@@ -163,35 +215,15 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             "SELECT COUNT(*) FROM {relation} {group} HAVING COUNT(*) > 1"
         ));
     }
-    if d.history.is_some() {
-        groups.push(format!(
-            "SELECT COUNT(*) FROM {} GROUP BY GENERATION, BATCH_ID HAVING COUNT(*) > 1",
-            table(&companion(&d.address, "__typeql_batches"))
-        ));
-    }
     let sql = format!(
         "SELECT IFF((SELECT COUNT(*) FROM {state}) = {} AND NOT EXISTS ({})
-                    AND {} = {}, 1, 0)",
+                    AND NOT EXISTS (SELECT 1 FROM {state} t WHERE NOT EXISTS (SELECT 1 FROM {} j WHERE j.IS_PRESENT AND {})), 1, 0)",
         head.receipt.counters.rows_after,
         groups.join(" UNION ALL "),
-        state_hash(db, &head.plan)?,
-        lit(&head.hash),
+        journal(d), matching.join(" AND "),
     );
     if scalar(db, &sql)? != "1" {
         return Err("refresh: changed Snowflake contents, count or duplicate key".into());
     }
     Ok(())
-}
-
-pub(super) fn journal_count(db: &Db, d: &Definition, lower: u64, to: &Position) -> Result<u64> {
-    Ok(scalar(
-        db,
-        &format!(
-            "SELECT COUNT(*) FROM {} WHERE GENERATION = {} AND VERSION > {lower} AND VERSION <= {}",
-            journal(d),
-            lit(&to.generation),
-            to.version
-        ),
-    )?
-    .parse()?)
 }

@@ -26,7 +26,7 @@ type Resolve<'a> = dyn Fn(&Config, &Build) -> Result<Arc<ModelBuilder>> + Send +
 /// Snowflake inputs of the whole trusted build, for the controller to pin
 /// with `publish::save_with_inputs` together with its journal. Pass
 /// `release=None` only before the first opening, where an input admits only
-/// snapshot 1, and the open release afterwards. The generation identifies
+/// batch 1, and the open release afterwards. The generation identifies
 /// the input address across releases and the plan seals its static proposal.
 pub(crate) fn snowflake_inputs(
     config: &Config,
@@ -79,7 +79,7 @@ impl Publisher {
                 {
                     (current, active.manifest.release)
                 }
-                (None, None) if request.batch_id == 1 && request.kind == BatchKind::Snapshot => (
+                (None, None) if request.batch_id == 1 => (
                     Journal::pinned(tx)?.ok_or("server: no bootstrap contract")?,
                     generation_id.clone(),
                 ),
@@ -130,8 +130,10 @@ impl Publisher {
                     &contract,
                     &candidate,
                     (&installation, &generation_id),
-                    |generation, registry| {
-                        let jobs = model.history_delivery(&candidate, generation, registry)?;
+                    |state| {
+                        let mut incoming = candidate.request.clone();
+                        incoming.discovery = Some(state);
+                        let jobs = saved_plan(&model, &incoming, false)?;
                         let pinned = (self.resolve)(config, &build)?;
                         if release::request(config, &pinned, None)? != manifest {
                             return Err("server: changed release contract".into());

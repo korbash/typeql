@@ -380,60 +380,23 @@ pub(crate) fn fingerprints(
         .fingerprints)
 }
 
-/// A derived projection of the new API is not an old operation feed.
-/// The walk is on executed inputs only and creates no graph or registry.
-fn observes_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
-    let mut pending = vec![cell];
-    let mut seen = BTreeSet::new();
-    while let Some(cell) = pending.pop() {
-        crate::interrupt::check()?;
-        if !seen.insert(cell) {
-            continue;
-        }
-        let entry = fetch.cell(&cell)?;
-        if matches!(
-            entry.formula.operation,
-            Operation::HistoryProjection(_)
-                | Operation::HistoryBranch(_)
-                | Operation::History
-                | Operation::Current
-                | Operation::HistoryBatch
-        ) {
-            return Ok(true);
-        }
-        entry.result.value.visit_inputs(&mut |input| {
-            pending.push(*input);
-            Ok(())
-        })?;
-    }
-    Ok(false)
-}
-
-/// Return the required logical roles for a managed history row. Old
-/// operation feeds are validated independently in `fact`.
+/// Return the required logical roles for a managed history row.
 pub(crate) fn validate(
     cell: CellId,
     members: &Members,
     fill: &Fill,
-    legacy: Option<&str>,
     fetch: &mut dyn ReadCells,
 ) -> Result<Option<Vec<Path>>> {
     if fill.unmanaged() {
         return Ok(None);
     }
     let Some(domain) = materialized_domain(cell, fetch)? else {
-        if matches!(fill, Fill::Changes(_)) && observes_history(cell, fetch)? {
+        if matches!(fill, Fill::Changes(_)) {
             return Err("changes requires a complete history, use refresh for derived sets".into());
         }
         return Ok(None);
     };
-    if let Fill::Changes(changes) = fill {
-        if let Some(key) = legacy {
-            return Err(format!("changes.{key} is not supported on a history").into());
-        }
-        if changes.allow_delete || !changes.mutable.is_empty() {
-            return Err("changes on a history does not accept allow_delete or mutable".into());
-        }
+if let Fill::Changes(_) = fill {
         check(&domain, members, None, fetch)?;
     }
     key_paths(&domain).map(Some)

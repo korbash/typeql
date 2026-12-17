@@ -124,9 +124,10 @@ fn plan(
     if release.is_some()
         && (state.targets.len() != state.inputs.len()
             || state.inputs.iter().any(|(name, binding)| {
-                state.targets.get(name).is_none_or(|target| {
-                    target.is_empty() || (!binding.target.is_empty() && binding.target != *target)
-                })
+                state
+                    .targets
+                    .get(name)
+                    .is_none_or(|target| target.is_empty() || binding.target != *target)
             }))
         || release.is_none() && !state.targets.is_empty()
     {
@@ -138,7 +139,7 @@ fn plan(
         || state
             .inputs
             .iter()
-            .any(|(name, binding)| name != &binding.address.scan())
+            .any(|(name, binding)| binding.target.is_empty() || name != &binding.address.scan())
         || input.generation != fingerprint(&input.address)
         || input.bootstrap != release.is_none()
         || input.contract != contract(&state.build, release)?
@@ -146,18 +147,7 @@ fn plan(
         return Err("server: stale or untrusted Snowflake input".into());
     }
     let model = resolve(config, &state.build)?;
-    // The only legacy case without a target name is a pre-upgrade
-    // bootstrap that has never opened any release.
-    let plan = if let Some(target) = state.targets.get(&source) {
-        proposal(config, &model, target)?
-    } else if !input.target.is_empty() {
-        proposal(config, &model, &input.target)?
-    } else {
-        let (_, plan) = bindings(config, &model, &state.build, None)?
-            .remove(&source)
-            .ok_or("server: unbound legacy Snowflake input")?;
-        plan
-    };
+    let plan = proposal(config, &model, &input.target)?;
     if plan.plan_id != input.plan_id || plan.definition.input.as_ref() != Some(&input.address) {
         return Err("server: proposal differs from the attested input".into());
     }
@@ -173,7 +163,6 @@ fn plan(
 fn batch(request: &PublishRequest) -> HistoryBatch {
     HistoryBatch {
         batch_id: request.batch_id,
-        kind: request.kind,
         breaking: request.breaking,
         published_at: 0,
         published_at_nanos: 0,
@@ -196,7 +185,7 @@ fn instant(batch: &HistoryBatch) -> Option<String> {
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
 }
 
-/// Refusals keep the adapter's reasons private.
+/// Only the sender’s own pair metadata and schema approvals are public.
 fn reply(
     request: &PublishRequest,
     outcome: std::result::Result<HistoryBatch, PublishError>,
@@ -214,6 +203,7 @@ fn reply(
             None => PublishReply::Unavailable,
         },
         Err(PublishError::Conflict) => PublishReply::Conflict,
+        Err(PublishError::RepeatedPair(pair)) => request.rejected(*pair),
         Err(PublishError::Rejected) => request.rejected(refusal(INVALID, None)),
         Err(PublishError::ApprovalRequired(ids)) => PublishReply::Rejected {
             source: request.source.clone(),

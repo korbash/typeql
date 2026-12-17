@@ -250,7 +250,7 @@ impl History<'_> {
         for claim in sql::accepted(store, rows, &self.contract)? {
             required.push(record.append(batch, claim, vec![])?);
         }
-        let Some((pins, input)) = inputs.and_then(|pins| {
+        let Some((pins, _)) = inputs.and_then(|pins| {
             pins.registries
                 .iter()
                 .find(|r| r.source.address == self.source)
@@ -259,65 +259,74 @@ impl History<'_> {
             required.push(record.missing(
                 batch,
                 CheckKind::Coverage,
-                "Для сверки всех состояний и первой поставки нужен полный закреплённый реестр",
+                "Для сверки всех состояний и их поставок нужен полный закреплённый реестр",
             )?);
             return Ok(required);
         };
         let profile = pins.profile;
-        let definition =
+        let mut definition =
             crate::refresh::history_definition(store, &rows.representation.name, profile.as_str())?;
-        // The current definition cannot certify the branch set of an
-        // earlier snapshot taken before a schema change.
-        if let Err(reason) = input
-            .registry
-            .validate_prefix(&definition, &input.source, profile)
-        {
-            required.push(record.missing(
-                batch,
-                CheckKind::Coverage,
-                &format!("Не подтверждён префикс поставок — {reason}"),
-            )?);
-            return Ok(required);
-        }
-        let contract = fingerprint(&(profile, pins.scope, pins.slice, input, &self.contract))?;
-        let expected: BTreeMap<u64, BTreeMap<u64, String>> = input
-            .registry
-            .batches
+        let family = pins
+            .registries
             .iter()
-            .map(|delivery| {
-                (
-                    delivery.batch_id,
-                    delivery
-                        .parts
-                        .iter()
-                        .map(|p| (p.version, p.content_hash.clone()))
-                        .collect(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let (db, table) = rows
-            .representation
-            .storage
-            .table()
-            .ok_or("missing history table")?;
-        let batches = format!("{table}{}", typeql_protocol::refresh::BATCHES_SUFFIX);
-        record
-            .inputs
-            .insert(batch::address(db, &batches), contract.clone());
-        let mut formats = BTreeSet::new();
-        for part in input.registry.batches.iter().flat_map(|b| &b.parts) {
-            let addr = &input.registry.formats[&part.schema_version].address;
-            if !formats.insert(addr) {
-                continue;
+            .filter(|r| r.family.as_ref().unwrap_or(&r.source.address) == &self.source)
+            .collect::<Vec<_>>();
+        let contract = fingerprint(&(profile, pins.scope, pins.slice, &family, &self.contract))?;
+        let mut incomplete = false;
+        for input in &family {
+            definition.input = Some(input.source.address.clone());
+            if let Err(reason) = input
+                .registry
+                .validate_prefix(&definition, &input.source, profile)
+            {
+                required.push(record.missing(
+                    batch,
+                    CheckKind::Coverage,
+                    &format!("Не подтверждён префикс поставок — {reason}"),
+                )?);
+                return Ok(required);
             }
-            ReadConstraint::excluding(rows.representation)?
-                .verify_scan(&scan(&addr.database, &addr.table))?;
-            record.inputs.insert(
-                batch::address(&addr.database, &addr.table),
-                contract.clone(),
-            );
+
+            let expected: BTreeMap<u64, BTreeMap<u64, String>> = input
+                .registry
+                .batches
+                .iter()
+                .map(|delivery| {
+                    (
+                        delivery.batch_id,
+                        delivery
+                            .parts
+                            .iter()
+                            .map(|p| (p.version, p.content_hash.clone()))
+                            .collect(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
+            let (db, table) = rows
+                .representation
+                .storage
+                .table()
+                .ok_or("missing history table")?;
+            let batches = format!("{table}{}", typeql_protocol::refresh::BATCHES_SUFFIX);
+            record
+                .inputs
+                .insert(batch::address(db, &batches), contract.clone());
+            let mut formats = BTreeSet::new();
+            for part in input.registry.batches.iter().flat_map(|b| &b.parts) {
+                let addr = &input.registry.formats[&part.schema_version].address;
+                if !formats.insert(addr) {
+                    continue;
+                }
+                ReadConstraint::excluding(rows.representation)?
+                    .verify_scan(&scan(&addr.database, &addr.table))?;
+                record.inputs.insert(
+                    batch::address(&addr.database, &addr.table),
+                    contract.clone(),
+                );
+            }
+            incomplete |= expected != input.observed || expected.is_empty();
         }
-        let missing_parts = if expected != input.observed || expected.is_empty() {
+        let missing_parts = if incomplete {
             let missing = record.missing(
                 batch,
                 CheckKind::HistoryPart,
@@ -329,7 +338,7 @@ impl History<'_> {
             None
         };
         let mut verified = required.clone();
-        match sql::deliveries(store, rows, &self.contract, input) {
+        match sql::deliveries(store, rows, &self.contract, &family) {
             Ok(claims) => {
                 let observed = missing_parts.is_none();
                 verified.extend(record_set(&record, batch, claims, required, missing_parts)?);
@@ -471,7 +480,9 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
         let mut formats = BTreeMap::new();
         for input in inputs.registries {
             if !seen.insert(profile.key(&input.source.address))
-                || !sources.iter().any(|h| h.source == input.source.address)
+                || !sources
+                    .iter()
+                    .any(|h| &h.source == input.family.as_ref().unwrap_or(&input.source.address))
             {
                 return Err(CoreError::Invalid(
                     "unknown or duplicate supplier registry".into(),

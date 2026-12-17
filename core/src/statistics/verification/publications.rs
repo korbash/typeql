@@ -1,14 +1,13 @@
 //! A receipt is evidence of normalized before/after presence. The size of an
 //! input batch, the number of groups and the count of modified slots are not.
 use super::*;
-use typeql_protocol::refresh::{Action, BatchKind, JobRole, Lineage, SchemaProfile};
+use typeql_protocol::refresh::{Action, JobRole, Lineage, SchemaProfile};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct TransitionReport {
     pub input: Address,
     pub generation: String,
     pub batch_id: u64,
-    pub kind: BatchKind,
     pub operations: u64,
     pub checked: TransitionCheck,
     pub fingerprint: String,
@@ -18,9 +17,6 @@ pub struct TransitionReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionCheck {
-    AllSteps,
-    Reachability,
-    Breaking,
     States,
 }
 
@@ -172,17 +168,8 @@ impl Counters {
                         input: input.clone(),
                         generation: source.to.generation.clone(),
                         batch_id: batch.batch_id,
-                        kind: batch.kind,
                         operations: batch.rows,
-                        checked: if receipt.definition.history.is_some() {
-                            TransitionCheck::States
-                        } else {
-                            match (batch.breaking, batch.kind) {
-                                (true, _) => TransitionCheck::Breaking,
-                                (false, BatchKind::Delta) => TransitionCheck::AllSteps,
-                                (false, BatchKind::Snapshot) => TransitionCheck::Reachability,
-                            }
-                        },
+                        checked: TransitionCheck::States,
                         fingerprint: batch.fingerprint.clone(),
                         publication: receipt.publication.clone(),
                     });

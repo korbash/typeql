@@ -19,6 +19,9 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod delivery;
+#[cfg(test)]
+#[path = "tests.rs"]
+mod references;
 
 type Column = (String, P);
 type Columns = BTreeMap<Vec<String>, Column>;
@@ -379,13 +382,11 @@ pub(super) fn checks(
     let mut inputs =
         RefreshReads::new(sql.stage(Stage::Candidates(Some("history_reference"))), sql);
     let mut addresses = BTreeMap::new();
-    for table in tables.iter().filter(|t| t.managed()) {
-        let address = table.address.clone().ok_or("missing managed address")?;
+    for table in tables {
+        let address = table.address.clone();
         let rows = if &address == staged {
             match scope {
                 HistoryScope::Archive => stage(sql),
-                // This view includes the new pairs plus all earlier first
-                // occurrences, including the unmaterialized prefix.
                 HistoryScope::Delivery { .. } => {
                     RelationRef::Table(sql.stage(Stage::Before(staged)))
                 }
@@ -425,7 +426,7 @@ pub(super) fn checks(
         .iter()
         .find(|t| &t.address == staged)
         .ok_or("missing staged history")?;
-    let mut pending = Vec::new();
+
     let mut jobs = Vec::new();
     let mut reads = BTreeSet::new();
     let mut catalogs = BTreeSet::new();
@@ -554,15 +555,13 @@ pub(super) fn checks(
                     candidates
                 };
                 if let HistoryScope::Delivery {
-                    batch,
+                    batch: _,
                     lookups,
                     probes,
                 } = &mut scope
                 {
                     references.probes(staged, probes);
-                    if let Some(job) = references.pending(sql, staged, *batch, pending.len())? {
-                        pending.push(job);
-                    }
+
                     lookups.insert((
                         target.address.clone(),
                         target_key.iter().map(|c| c.0.clone()).collect(),
@@ -610,8 +609,7 @@ pub(super) fn checks(
     }
     // A conflicting external interval means the managed cut isn't ready.
     // Never classify that as a bad reference in the incoming delivery.
-    pending.extend(jobs);
-    Ok((reads.into_iter().collect(), pending, catalogs))
+    Ok((reads.into_iter().collect(), jobs, catalogs))
 }
 
 #[cfg(test)]

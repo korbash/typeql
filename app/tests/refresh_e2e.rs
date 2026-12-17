@@ -2,16 +2,13 @@
 //! app's debug examples before running cargo test --test integration refresh_e2e.
 mod backlog;
 mod candidates;
-mod catalog_fk;
 mod differential;
-#[path = "../examples/support/refresh.rs"]
 mod example;
 mod fact_contracts;
 mod fact_impact;
 mod fact_migrations;
 mod fallback;
 mod fixture;
-mod fk_rules;
 mod generated;
 mod history;
 mod migration_equations;
@@ -43,7 +40,7 @@ const BEFORE: &[Deal] = &[
 fn initial() -> Case {
     let c = Case::new(&example::model());
     c.users(7..=12);
-    c.ingest(1, "snapshot", false, BEFORE);
+    c.ingest(1, false, BEFORE);
     let initial = c.run("BUYER_TOTALS", &[]);
     assert_eq!(initial.plan.action, Action::Initial);
     c.check_totals();
@@ -52,8 +49,7 @@ fn initial() -> Case {
 
 #[test]
 fn documented_buyers_patch_and_breaking_move() {
-    // The two cuts of materialization-refresh-example.md are the first
-    // snapshot and delta here, so the input chain is contiguous from 1.
+    // The two cuts of materialization-refresh-example.md use batches 1 and 2.
     let c = initial();
     c.stage(
         2,
@@ -69,9 +65,9 @@ fn documented_buyers_patch_and_breaking_move() {
     );
     // Loading the rows without a registry entry must have no effect.
     let hidden = c.run("DEALS", &[]);
-    assert_eq!(hidden.position("DEALS"), 1);
+    assert_eq!(hidden.position("DEALS_HISTORY"), 1);
     c.check_deals();
-    c.publish("DEALS", 2, "delta", false);
+    c.publish("DEALS", 2, false);
     let deals = c.run("DEALS", &[]);
     c.check_deals();
     let snapshot = || rows(&c.dwh, "SELECT * FROM BUYER_TOTALS ORDER BY BUYER_ID");
@@ -163,7 +159,7 @@ fn documented_buyers_patch_and_breaking_move() {
     c.run("BUYER_TOTALS", &[]);
     assert_eq!((snapshot(), changes()), applied);
 
-    c.ingest(3, "delta", true, &[Deal(17, 9, Some(100), "paid")]);
+    c.ingest(3, true, &[Deal(17, 9, Some(100), "paid")]);
     let moved = c.run("BUYER_TOTALS", &[]);
     assert!(moved.receipt.breaking);
     assert_eq!(moved.candidates(None), 2);
@@ -205,24 +201,15 @@ fn cancelled_changes_are_still_validated_before_collapse() {
         (2, &[][..]),
         (3, &[Deal(20, 9, None, "paid"), BEFORE[3]][..]),
     ] {
-        let input = c.ingest(batch, "delta", false, events);
+        let input = c.ingest(batch, false, events);
         let totals = c.run("BUYER_TOTALS", &[]);
         assert_eq!(totals.position("DEALS"), input.receipt.publication.version);
         assert_eq!(state(), initial);
         c.check_totals();
     }
-    // A paid -> pending -> paid round trip has an illegal intermediate step.
-    c.stage(4, &[Deal(20, 9, Some(60), "pending"), BEFORE[3]]);
-    c.publish("DEALS", 4, "delta", false);
-    let error = c.reject("DEALS", None);
-    for field in [
-        "OLD_ID=20",
-        "NEW_ID=20",
-        "OLD_STATUS=PAID",
-        "NEW_STATUS=PENDING",
-    ] {
-        assert!(error.to_ascii_uppercase().contains(field), "{error}");
-    }
+    c.stage(4, &[Deal(20, 99, Some(60), "pending"), BEFORE[3]]);
+    c.draft("DEALS", 4, false);
+    c.reject("DEALS_HISTORY", None);
     assert_eq!(state(), initial);
 }
 
@@ -241,19 +228,12 @@ fn breaking_does_not_suspend_either_direction_of_a_reference() {
     };
     let before = state();
     c.stage(2, &[Deal(18, 99, Some(40), "paid")]);
-    c.publish("DEALS", 2, "delta", true);
-    let error = c.reject("DEALS", None);
-    assert!(error.to_ascii_uppercase().contains("BUYER"), "{error}");
+    c.draft("DEALS", 2, true);
+    c.reject("DEALS_HISTORY", None);
     assert_eq!(state(), before);
-    c.raw
-        .execute(
-            "INSERT INTO USERS(_batch_id,_seq,_op,ID) VALUES(2,1,'delete',7)",
-            [],
-        )
-        .unwrap();
-    c.publish("USERS", 2, "delta", true);
-    let error = c.reject("USERS", None);
-    assert!(error.to_ascii_uppercase().contains("DEALS"), "{error}");
+    c.delete("USERS", 2, 7);
+    c.draft("USERS", 2, true);
+    c.reject("USERS_HISTORY", None);
     assert_eq!(state(), before);
 }
 

@@ -9,7 +9,7 @@ work=$(realpath "$work")
 export TYPEQL_REFRESH_RAW="$work/raw.sqlite" TYPEQL_REFRESH_DELIVERY=coordinated
 export TYPEQL_SUITE_TOKEN=typeql-isolated-http-fixture-only-0001
 unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_REFRESH_SQLITE TYPEQL_REFRESH_SCOPE \
-    TYPEQL_REFRESH_BATCHES TYPEQL_REFRESH_MAX_BATCHES TYPEQL_REFRESH_FAIL \
+    TYPEQL_REFRESH_BATCHES TYPEQL_REFRESH_FAIL \
     TYPEQL_REFRESH_PAUSED_AT TYPEQL_REFRESH_SCHEMA_APPROVALS
 state=$work/state
 config=$work/config.json
@@ -66,8 +66,7 @@ jq -n --arg main "$main" --arg state "$state" --arg sdk "$sdk" '{
 sqlite3 -bail "$TYPEQL_REFRESH_RAW" <<'SQL'
 CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns,
                       PRIMARY KEY(source,schema_version));
-CREATE TABLE BATCHES(source,batch_id,version,schema_version,kind,breaking,
-                      published_at,parts,rows,content_hash,PRIMARY KEY(source,batch_id,version));
+CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
 CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
 CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,NAME TEXT NOT NULL);
 WITH versions(v,t) AS (VALUES(0,'USERS_DELETED'),(1,'USERS_V1'))
@@ -117,7 +116,7 @@ post() {
     shift 3
     jq -nc --argjson n "$batch" '{
         source:"raw.USERS",generation:"initial",batch_id:$n,
-        kind:(if $n==1 then "snapshot" else "delta" end),
+
         parts:[{version:0,schema_version:10,expected_rows:0},{version:1,schema_version:11,expected_rows:1}]
     }' >"$work/$key.request"
     http "$key" "$code" /api/v1/batches/publish --json "@$work/$key.request" "$@"

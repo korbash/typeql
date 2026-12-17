@@ -8,15 +8,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 /// Immutable state deliveries use a separate wire version, including their
 /// schema fingerprints and unordered, typed content hashes.
-pub const HISTORY_VERSION: u32 = 2;
-
-// Only an exact lookup of an already committed plan may use the previous
-// v2 column naming rules. This choice never comes from a wire field.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Validation {
-    Current,
-    Recovery,
-}
+pub const HISTORY_VERSION: u32 = 4;
 
 /// Call with deterministic inputs (ordered collections, stable field order).
 pub fn fingerprint(value: &impl Serialize) -> String {
@@ -77,7 +69,7 @@ impl RecoveryRequest {
         {
             return Err("refresh recovery does not match the requested run".into());
         }
-        plan.accept_for(receipt, Validation::Recovery)
+        plan.accept(receipt)
     }
 }
 
@@ -144,8 +136,8 @@ pub use history::{
 };
 mod schema;
 pub use schema::{
-    InputSchema, SchemaChange, SchemaColumn, SchemaDecision, SchemaField, SchemaPolicy,
-    SchemaProfile, SchemaRef, SchemaRegistry, BATCHES_SUFFIX,
+    SchemaChange, SchemaColumn, SchemaDecision, SchemaPolicy, SchemaProfile, SchemaRef,
+    BATCHES_SUFFIX,
 };
 mod stage;
 pub use stage::Stage;
@@ -197,9 +189,6 @@ pub struct Definition {
     /// Admission of future formats is independent of row transition rules.
     #[serde(default, skip_serializing_if = "SchemaPolicy::is_compatible")]
     pub on_schema_change: SchemaPolicy,
-    /// When present, this source owns the first arrival time for its facts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fact: Option<FactContract>,
     /// State histories have immutable revisions and no operation stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryContract>,
@@ -215,81 +204,6 @@ pub struct KeyProof {
     pub identity: String,
     /// Exact key slot equation on the domain of this publication.
     pub formula: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FactContract {
-    /// Fingerprint of the fact identity and typed key, stable across formats.
-    pub identity: String,
-    /// Columns in proven logical key order. A trusted physical row address
-    /// alone cannot identify the same fact across generations.
-    pub key: Vec<String>,
-    /// The one tuple component proved by a literal filter instead of a
-    /// stored column. Its value belongs to the key, not to the identity
-    /// of the declaration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fixed: Option<FixedFactRole>,
-    /// Physical columns of the accepted state. The executor supplies the latter.
-    pub version: String,
-    pub ingested_at: String,
-    /// Direct declarations by column, fingerprinted without their predicates.
-    /// Slot formulas separately capture changes in applicability.
-    pub properties: std::collections::BTreeMap<String, String>,
-    /// Observed declarations by physical slot, for comparisons across reset.
-    /// Identity survives a result type change but does not prove a safe copy.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub declarations: std::collections::BTreeMap<String, FactDeclaration>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FactDeclaration {
-    /// Namespace, name and exact declaration domain of the property.
-    pub identity: String,
-    /// For references, the exact total injective key and its target domain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reference: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FixedFactRole {
-    /// Zero-based position in the complete tuple.
-    pub index: usize,
-    pub ty: String,
-    pub nullable: bool,
-    pub value: KeyLiteral,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyLiteral {
-    Null,
-    Bool(bool),
-    Integer(i64),
-    /// Round-tripping decimal representation of a finite non-integer.
-    Number(String),
-    Text(String),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FactKeyRole<'a> {
-    Column(&'a str),
-    Constant(&'a FixedFactRole),
-}
-
-impl FactContract {
-    /// Both history and transition checks compare every role in the
-    /// declared order, including a component omitted from storage.
-    pub fn key_roles(&self) -> impl ExactSizeIterator<Item = FactKeyRole<'_>> + '_ {
-        let fixed = self.fixed.as_ref().filter(|r| r.index <= self.key.len());
-        (0..self.key.len() + usize::from(fixed.is_some())).map(move |i| match fixed {
-            Some(r) if r.index == i => FactKeyRole::Constant(r),
-            Some(r) if r.index < i => FactKeyRole::Column(&self.key[i - 1]),
-            _ => FactKeyRole::Column(&self.key[i]),
-        })
-    }
 }
 
 /// Whether the represented set is all of Unit or a possibly empty subset.
@@ -341,58 +255,6 @@ impl Definition {
                 && self
                     .key_identity(slot)
                     .is_some_and(|identity| old.key_identity(previous) == Some(identity)))
-    }
-
-    /// A snapshot can restore current values, but cannot supply the first
-    /// arrival time of an absent fact. Keep the same identity and bindings
-    /// throughout a source generation, including across predicate changes.
-    fn preserves_facts(&self, old: &Self) -> bool {
-        match (&self.fact, &old.fact) {
-            (None, None) => true,
-            (Some(current), Some(previous)) => {
-                self.same_row_key(old)
-                    && self.domain == old.domain
-                    && self.keeps_fact_key(old)
-                    && current.version == previous.version
-                    && current.ingested_at == previous.ingested_at
-                    && previous
-                        .properties
-                        .iter()
-                        .all(|(column, property)| current.properties.get(column) == Some(property))
-                    && previous.declarations.iter().all(|(column, declaration)| {
-                        current.declarations.get(column) == Some(declaration)
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    /// Only the first delivery is guaranteed to have started from empty
-    /// state. After any transitions a legacy source may have acknowledged
-    /// a numeric class change without storing it. Never skip a pending delta.
-    pub fn accepts_source_baseline(&self, applied: &Self, input: &Interval) -> bool {
-        if self.history.is_some() || applied.history.is_some() {
-            return self.preserves_history(applied);
-        }
-        if !self.preserves_facts(applied) {
-            return false;
-        }
-        match (applied.refresh_semantics, self.refresh_semantics) {
-            (None, Some(RefreshSemantics::V2)) => {
-                // Adding the first numeric slot cannot expose a previously
-                // skipped numeric transition in the retained fact columns.
-                let first_numeric = applied.fact.is_some()
-                    && !applied.slots.iter().any(Slot::has_numeric_classes)
-                    && self.slots.iter().any(Slot::has_numeric_classes);
-                first_numeric
-                    || input.from.as_ref().is_some_and(|p| p.version == 1)
-                    || input
-                        .batches
-                        .first()
-                        .is_some_and(|b| b.kind == BatchKind::Snapshot)
-            }
-            (old, new) => old == new,
-        }
     }
 
     /// Only for FK checks between sources. These depend on key identity
@@ -460,13 +322,7 @@ pub struct Discovery {
     pub previous: Option<RefreshReceipt>,
     pub intervals: Vec<Interval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schemas: Option<SchemaRegistry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryRegistry>,
-    /// Last registry number observed when the executor selected a strict
-    /// prefix of a raw input. The tail is outside the pin and the receipt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub available_through: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -526,13 +382,6 @@ pub struct Interval {
 #[serde(deny_unknown_fields)]
 pub struct Batch {
     pub batch_id: u64,
-    /// Registry selection and fingerprint of that immutable format description.
-    /// Omit both on legacy deliveries to preserve the sealed plan ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schema_version: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
-    pub kind: BatchKind,
     pub breaking: bool,
     pub rows: u64,
     pub published_at: u64,
@@ -544,13 +393,6 @@ pub struct Batch {
 
 fn is_zero(value: &u32) -> bool {
     *value == 0
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchKind {
-    Delta,
-    Snapshot,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -729,16 +571,6 @@ impl Action {
 }
 
 impl RefreshPlan {
-    /// Selected upper bound and last observed registry number, if more
-    /// deliveries remain. Only an accepted receipt proves the selected cut.
-    pub fn continuation(&self) -> Option<(u64, u64)> {
-        let discovery = self.request.discovery.as_ref()?;
-        Some((
-            discovery.intervals.first()?.to.version,
-            discovery.available_through?,
-        ))
-    }
-
     /// Includes the compiler, SQL, input definitions, pins and predecessor.
     pub fn seal(&mut self) {
         self.plan_id.clear();

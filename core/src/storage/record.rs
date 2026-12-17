@@ -275,7 +275,7 @@ mod tests {
     use super::*;
     use crate::{
         lua_boundary::{LogicalShape, ModuleOutput},
-        refresh::{Address, Changes, Fill, Mutation, SchemaPolicy},
+        refresh::{Address, Changes, Fill, SchemaPolicy},
         storage::{
             bindings::{BindingCell, Representation, Storage},
             cell_operation::Operation,
@@ -299,8 +299,6 @@ mod tests {
                         table: "history".into(),
                     },
                     on_schema_change,
-                    allow_delete: true,
-                    mutable: BTreeMap::from([("amount".into(), Mutation::Any)]),
                 })
             });
             let rep = Representation {
@@ -335,7 +333,6 @@ mod tests {
                 optional: false,
                 max_lag: rep.max_lag,
                 fill: rep.fill,
-                legacy_option: None,
             };
             let row = encode(&operation).unwrap();
             for key in [
@@ -343,7 +340,6 @@ mod tests {
                 "literals",
                 "catalog_rows",
                 "max_lag",
-                "allow_delete",
             ] {
                 assert!(!row.windows(key.len()).any(|part| part == key.as_bytes()));
             }

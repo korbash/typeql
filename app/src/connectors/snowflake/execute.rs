@@ -150,20 +150,32 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
             ));
         }
     }
+    if d.history.is_some() {
+        if let Some(history) = &bound.history {
+            for b in &history.batches {
+                p.dml(format!(
+                    "DELETE FROM {} WHERE SOURCE={} AND BATCH_ID={}",
+                    table(&registry::drafts(db)),
+                    lit(&bound.intervals[0].to.address.scan()),
+                    b.batch_id
+                ));
+                p.affected(1);
+            }
+        }
+        return history_transaction(db, plan, rev, started, p);
+    }
     if plan.action == Action::Verify && plan.jobs.is_empty() {
+        let n = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
         p.counts(
             "0".into(),
             "0".into(),
             "0".into(),
             "0".into(),
-            format!("SELECT COUNT(*) FROM {}", table(&d.address)),
+            n.to_string(),
         );
-    } else if d.history.is_some() {
-        ingest::build(&mut p, plan, &publication)?;
     } else {
         derived::build(db, &mut p, plan, &publication)?;
     }
-    let state = inputs::state_hash(db, plan)?;
     db.verify_revision(rev)?;
     let trial = p.render_for_runs(&runs, rev, &plan.plan_id, plan.jobs.len(), None)?;
     let response = db.query(&trial)?;
@@ -177,6 +189,89 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     };
     let mut values: Vec<u64> = serde_json::from_str(values).map_err(|_| invalid)?;
     let ms = values.pop().ok_or(invalid)?;
+    render_commit(db, plan, rev, started, ms, p, publication, values)
+}
+pub(super) fn history_transaction(
+    db: &Db,
+    plan: &RefreshPlan,
+    rev: u64,
+    started: u64,
+    mut p: Program,
+) -> Result<String> {
+    let bound = plan
+        .request
+        .discovery
+        .as_ref()
+        .ok_or("missing history cut")?;
+    let publication = next_position(plan, bound)?;
+    let registry = table(&db.registry);
+    let source = lit(&bound.intervals[0].to.address.scan());
+    let history = bound.history.as_ref().ok_or("missing history input")?;
+    let predecessor = bound.intervals[0].from.as_ref().map_or(0, |p| p.version);
+    p.require(format!(
+        "SELECT COALESCE(MAX(BATCH_ID),0)={predecessor} FROM {registry} WHERE SOURCE={source}"
+    ));
+    ingest::build(&mut p, plan, &publication)?;
+    for batch in &history.batches {
+        let id = batch.batch_id;
+        let instant =
+            u128::from(batch.published_at) * 1_000_000_000 + u128::from(batch.published_at_nanos);
+        let rows = batch.parts.iter().map(|p| p.rows).sum::<u64>();
+        let hash = lit(&batch.content_hash());
+        let breaking = batch.breaking;
+        p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS",CONTENT_HASH) SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows},{hash}"#));
+        p.affected(1);
+    }
+    let mut values = Vec::new();
+    let mut total = 0u64;
+    for job in &plan.jobs {
+        match job.role {
+            JobRole::Check => values.push(0),
+            JobRole::Patch { batch: Some(id) } => {
+                let b = bound.intervals[0]
+                    .batches
+                    .iter()
+                    .find(|b| b.batch_id == id)
+                    .ok_or("invalid batch patch")?;
+                values.push(b.rows);
+                total = total.checked_add(b.rows).ok_or("delivery overflow")?;
+            }
+            _ => return Err("unexpected history job".into()),
+        }
+    }
+    let after = total
+        .checked_add(bound.previous.as_ref().map_or(0, |r| r.counters.rows_after))
+        .ok_or("history overflow")?;
+    values.extend([total, 0, 0, total, after]);
+    render_commit(db, plan, rev, started, started, p, publication, values)
+}
+fn render_commit(
+    db: &Db,
+    plan: &RefreshPlan,
+    rev: u64,
+    started: u64,
+    ms: u64,
+    p: Program,
+    publication: Position,
+    values: Vec<u64>,
+) -> Result<String> {
+    let bound = plan.request.discovery.as_ref().ok_or("missing cut")?;
+    let d = &plan.definition;
+    let runs = db.runs_table()?;
+    let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
+    let target = lit(&d.target);
+    let state = if plan.action == Action::Verify {
+        format!(
+            "SELECT STATE_HASH FROM {runs} WHERE PLAN_ID={}",
+            lit(&bound
+                .previous
+                .as_ref()
+                .ok_or("verification without a predecessor")?
+                .plan_id)
+        )
+    } else {
+        inputs::state_hash(d, &publication)?
+    };
     let receipt = receipt(plan, bound, publication, &values, started, ms)?;
     plan.accept(&receipt)?;
     // Preserve all opaque protocol strings and full-width integers as JSON

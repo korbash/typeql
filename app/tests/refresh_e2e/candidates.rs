@@ -1,6 +1,6 @@
 //! Reconstruct the prior input directly from published raw rows, then replay
 //! each candidate query. The full comparisons below do not use the adapter's log.
-use super::fixture::{deliveries, rows, Case, Run, DEAL_COLUMNS, USER_COLUMNS};
+use super::fixture::{live, rows, Case, Run, DEAL_COLUMNS, USER_COLUMNS};
 use rusqlite::Connection;
 use typeql_protocol::refresh::{Address, JobRole, Stage};
 
@@ -43,25 +43,18 @@ pub(super) fn stage(c: &Case, run: &Run) -> Connection {
     let buyers = Stage::Before(&users).name();
     let changed_buyers = Stage::Changed(&users).name();
     let old = Stage::Old.name();
-    let published = deliveries("raw", "DEALS");
+    let published = live("raw", "DEALS", &cut.to_string());
     db.execute_batch(&format!(
         "CREATE TEMP TABLE {buyers} AS SELECT {USER_COLUMNS} FROM dwh.USERS;
          CREATE TEMP TABLE {changed_buyers} (ID INTEGER);
          CREATE TEMP TABLE {before} AS
-            WITH ranked AS (
-                SELECT d.*, ROW_NUMBER() OVER (
-                    PARTITION BY ID ORDER BY _batch_id DESC, _seq DESC) AS priority
-                FROM ({published}) d
-                WHERE _batch_id <= {cut} AND _batch_id >= (
-                    SELECT MAX(batch_id) FROM raw.BATCHES WHERE source='raw.DEALS'
-                    AND kind='snapshot' AND batch_id <= {cut}))
-            SELECT {DEAL_COLUMNS} FROM ranked WHERE priority=1 AND _op='update';
+            SELECT {DEAL_COLUMNS} FROM ({published});
          CREATE TEMP TABLE {changed} AS
-            SELECT ID FROM (SELECT * FROM {before}
+            SELECT ID FROM (SELECT ID FROM (SELECT * FROM {before}
                 EXCEPT SELECT {DEAL_COLUMNS} FROM dwh.DEALS)
-            UNION
+            UNION ALL
             SELECT ID FROM (SELECT {DEAL_COLUMNS} FROM dwh.DEALS
-                EXCEPT SELECT * FROM {before});
+                EXCEPT SELECT * FROM {before})) GROUP BY ID;
          CREATE TEMP TABLE {old} AS
             SELECT BUYER_ID,SUM(AMOUNT) AS TOTAL,COUNT(*) AS DEALS FROM {before}
             WHERE STATUS='paid' AND BUYER_ID IS NOT NULL GROUP BY BUYER_ID;"
@@ -94,7 +87,7 @@ pub(super) fn verify(c: &Case, run: &Run, exact: Option<(&[i64], &[i64])>) {
         let missing = rows(&db, &format!(
             "WITH different AS (
                  SELECT BUYER_ID FROM (SELECT {columns} FROM expected EXCEPT SELECT {columns} FROM {old})
-                 UNION
+                 UNION ALL
                  SELECT BUYER_ID FROM (SELECT {columns} FROM {old} EXCEPT SELECT {columns} FROM expected))
              SELECT BUYER_ID FROM different EXCEPT SELECT BUYER_ID FROM {name}"
         ));
@@ -139,11 +132,11 @@ fn empty_journal_and_many_groups_bound_the_work_of_the_buyer_plan() {
             .map(|id| Deal(id, 1 + id % groups, Some(amount), "paid"))
             .collect::<Vec<_>>()
     };
-    c.ingest(1, "snapshot", false, &deals(1));
+    c.ingest(1, false, &deals(1));
     c.run("BUYER_TOTALS", &[]);
 
     for (batch, delta, expected) in [(2, vec![], 0), (3, deals(2), groups)] {
-        c.ingest(batch, "delta", false, &delta);
+        c.ingest(batch, false, &delta);
         let run = c.run("BUYER_TOTALS", &[]);
         assert_eq!(
             run.plan.action,

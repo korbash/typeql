@@ -1,7 +1,53 @@
 //! A consumer prepares a closed copy, compares its ID under the cutover
 //! lock and only then exposes that exact pair of model and database.
-use super::{catalog_fk, example, initial, migrations, rows, Case, Deal, BEFORE};
+use super::{example, initial, migrations, rows, Case, Deal, BEFORE};
 use serde_json::Value;
+const CATALOG: &str = r#"
+local shop = tq.namespace("shop")
+local dwh = tq.namespace("dwh")
+tq.set_default_namespace(shop)
+tq.use(shop)
+shop.User = tq.dimension()
+local User = shop.User
+User:declare("id", tq.Integer, {inverse = true})
+User:declare("code", tq.String, {inverse = true})
+local users = tq.catalog{schema = User, rows = {
+    {ID = 7, CODE = "east"}, {ID = 8, CODE = "west"}
+}}
+users.ID = User.id
+users.CODE = User.code
+dwh.USERS = users
+local history=tq.namespace("history")
+local State=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=State(1)
+V:declare("buyer_id", tq.Integer)
+V:declare("amount", tq.Number | nil)
+V:declare("status", tq.String)
+history.Deal=tq.one_of{V, State("deleted")}
+local H=history.Deal
+local h=H:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
+h.id=H.id
+h.revision=H.revision
+h.VERSION=H.version
+h.GENERATION=H.batch.generation
+h.BATCH_ID=H.batch.id
+h.BUYER_ID = H.buyer_id
+h.AMOUNT = H.amount
+h.STATUS = H.status
+dwh.DEALS_HISTORY=h
+shop.Deal=H:current()
+local Deal=shop.Deal
+Deal.buyer=User.id:inverse(Deal.buyer_id)
+local u = Deal:materialized_as{database="dwh",table="DEALS",refresh={mode="incremental"}}
+u.ID = Deal.id
+u.VERSION=Deal.version
+u.BUYER_ID = Deal.buyer_id
+u.CODE=Deal.buyer.code
+u.AMOUNT = Deal.amount
+u.STATUS = Deal.status
+dwh.DEALS=u
+
+"#;
 use std::process::Output;
 
 fn inspect(c: &Case, expected: Option<&str>) -> Output {
@@ -34,7 +80,7 @@ fn blocked(c: &Case, expected: Option<&str>) {
 #[test]
 fn sqlite_release_rejects_another_profile_even_with_the_same_scope() {
     let c = initial();
-    let id = verified(&c, None, 3);
+    let id = verified(&c, None, 5);
     let inspect = |profile: &str| {
         c.invoke_refresh(
             "--verify-release",
@@ -48,7 +94,7 @@ fn sqlite_release_rejects_another_profile_even_with_the_same_scope() {
         !rejected.status.success() && rejected.stdout.is_empty(),
         "{rejected:?}"
     );
-    assert_eq!(verified(&c, Some(&id), 3), id);
+    assert_eq!(verified(&c, Some(&id), 5), id);
 }
 
 #[test]
@@ -56,11 +102,11 @@ fn interrupted_migration_cannot_expose_either_build_on_a_mixed_database() {
     let original = migrations::source();
     let c = Case::new(&original);
     c.users(7..=12);
-    c.ingest(1, "snapshot", false, BEFORE);
+    c.ingest(1, false, BEFORE);
     c.run("BUYER_TOTALS", &[]);
     blocked(&c, None); // The saved build includes the missing LEDGER.
     c.run("LEDGER", &[]);
-    let old = verified(&c, None, 4);
+    let old = verified(&c, None, 6);
 
     let revised = original.replace("status:eq", "status:ne");
     c.revise(&revised);
@@ -74,31 +120,31 @@ fn interrupted_migration_cannot_expose_either_build_on_a_mixed_database() {
     c.run("LEDGER", &[]);
     let runs = || rows(&c.dwh, "SELECT plan_id FROM _tq_runs ORDER BY plan_id");
     let before = runs();
-    let ready = verified(&c, None, 4);
+    let ready = verified(&c, None, 6);
     assert_ne!(ready, old);
     blocked(&c, Some(&old));
-    assert_eq!(verified(&c, Some(&ready), 4), ready);
+    assert_eq!(verified(&c, Some(&ready), 6), ready);
     assert_eq!(runs(), before);
 }
 
 #[test]
 fn different_cuts_are_valid_but_a_new_head_or_changed_rows_invalidate_the_id() {
     let c = initial();
-    let original = verified(&c, None, 3);
+    let original = verified(&c, None, 5);
     // The total still uses DEALS@1, which remains a valid historical cut.
-    c.ingest(2, "delta", false, &[Deal(22, 11, Some(25), "paid")]);
-    let next = verified(&c, None, 3);
+    c.ingest(2, false, &[Deal(22, 11, Some(25), "paid")]);
+    let next = verified(&c, None, 5);
     assert_ne!(original, next);
     blocked(&c, Some(&original));
     // Verify records a new head without changing generation or version.
     c.run("DEALS", &[]);
     blocked(&c, Some(&next));
-    let ready = verified(&c, None, 3);
+    let ready = verified(&c, None, 5);
 
     c.revise(&(example::model() + "\n-- another saved build\n"));
     blocked(&c, Some(&ready));
     c.revise(&example::model());
-    assert_eq!(verified(&c, None, 3), ready);
+    assert_eq!(verified(&c, None, 5), ready);
     c.dwh
         .execute_batch(
             "CREATE TEMP TABLE saved AS SELECT * FROM _tq_publications
@@ -110,7 +156,7 @@ fn different_cuts_are_valid_but_a_new_head_or_changed_rows_invalidate_the_id() {
     c.dwh
         .execute_batch("INSERT INTO _tq_publications SELECT * FROM saved")
         .unwrap();
-    assert_eq!(verified(&c, None, 3), ready);
+    assert_eq!(verified(&c, None, 5), ready);
     c.dwh
         .execute_batch("UPDATE BUYER_TOTALS SET TOTAL=TOTAL+1")
         .unwrap();
@@ -123,14 +169,16 @@ fn different_cuts_are_valid_but_a_new_head_or_changed_rows_invalidate_the_id() {
 
 #[test]
 fn ordinary_readers_of_active_writers_must_fit_the_physical_columns() {
-    let model = example::model();
-    let users = model.split_once("shop.Deal =").unwrap().0;
+    let users = &example::users();
     let c = Case::new(users);
     c.users(7..=12);
     let definition = c.preview("USERS").definition;
     for column in ["EXTRA", "updated_at"] {
         c.revise(&format!(
             r#"{users}
+shop.Reader=tq.dimension()
+local User=shop.Reader
+User:declare("id", tq.Integer, {{inverse=true}})
 User:declare("extra", tq.Integer)
 local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
 alias.ID = User.id
@@ -151,18 +199,23 @@ dwh.READ = alias
         );
     }
 
+    let model = example::model();
     let inputs = model.split_once("local Paid =").unwrap().0;
     c.revise(inputs);
-    c.ingest(1, "snapshot", false, BEFORE);
+    c.ingest(1, false, BEFORE);
     let alias = |ty: &str| {
         format!(
             r#"{inputs}
+shop.Reader=tq.dimension()
+local Deal=shop.Reader
+Deal:declare("id",tq.Integer,{{inverse=true}})
+Deal:declare("version",tq.Integer)
 Deal:declare("also_amount", {ty})
 local alias = Deal:materialized_as{{database = "DWH", table = "deals"}}
 alias.id = Deal.id
 alias.amount = Deal.also_amount
 alias.version = Deal.version
-alias.ingested_at = Deal.ingested_at
+
 dwh.READ = alias
 "#
         )
@@ -174,19 +227,21 @@ dwh.READ = alias
         blocked(&c, None);
     }
     c.revise(&alias("tq.Number | nil"));
-    let ready = verified(&c, None, 2);
-    assert_eq!(verified(&c, Some(&ready), 2), ready);
+    let ready = verified(&c, None, 4);
+    assert_eq!(verified(&c, Some(&ready), 4), ready);
 }
 
 #[test]
 fn refresh_checks_only_requested_columns_of_a_managed_read_alias() {
-    let model = example::model();
-    let users = model.split_once("shop.Deal =").unwrap().0;
+    let users = &example::users();
     let c = Case::new(users);
     c.users(7..=8);
     let reader = |equations: &str| {
         format!(
             r#"{users}
+shop.Reader=tq.dimension()
+local User=shop.Reader
+User:declare("id", tq.Integer, {{inverse=true}})
 User:declare("extra", tq.Number)
 local alias = User:materialized_as{{database = "dwh", table = "USERS"}}
 {equations}
@@ -246,7 +301,7 @@ fn retired_heads_cannot_return_as_unmanaged_aliases() {
     let c = initial();
     let model = example::model();
     c.revise(model.split_once("local totals =").unwrap().0);
-    verified(&c, None, 2);
+    verified(&c, None, 4);
     c.revise(&model.replace(
         "refresh = {mode = \"incremental\", every = tq.hours(1)},",
         "",
@@ -256,10 +311,10 @@ fn retired_heads_cannot_return_as_unmanaged_aliases() {
 
 #[test]
 fn applied_catalog_and_read_equations_must_still_match() {
-    let c = Case::new(catalog_fk::MODEL);
-    c.ingest(1, "snapshot", false, &[Deal(17, 7, None, "east")]);
-    verified(&c, None, 1);
-    c.revise(&catalog_fk::MODEL.replace("\"east\"", "\"north\""));
+    let c = Case::new(CATALOG);
+    c.ingest(1, false, &[Deal(17, 7, None, "east")]);
+    verified(&c, None, 2);
+    c.revise(&CATALOG.replace("\"east\"", "\"north\""));
     blocked(&c, None);
 
     let model = r#"

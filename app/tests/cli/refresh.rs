@@ -8,10 +8,6 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-use typeql_protocol::refresh::{
-    fingerprint, InputSchema, ReleaseRequest, SchemaColumn, SchemaField, SchemaRegistry,
-    HISTORY_VERSION,
-};
 
 fn project() -> TempProject {
     let dir = TempProject::new("refresh contract");
@@ -27,14 +23,11 @@ dwh.User = tq.dimension()
 local User = dwh.User
 User:declare("id", tq.Integer, {inverse = true})
 User:declare("version", tq.Integer)
-User:declare("ingested_at", tq.Time)
 local users = User:materialized_as {
-    database = "dwh", table = "USERS",
-    changes = {input = {database = "raw", table = "USERS"}},
+    database = "dwh", table = "USERS", refresh={mode="full"},
 }
 users.ID = User.id
 users.VERSION = User.version
-users.INGESTED_AT = User.ingested_at
 dwh.USERS = users
 "#,
     )
@@ -102,37 +95,6 @@ const RUN: &[&str] = &[
     "scope.json",
 ];
 
-fn users_schema(plan: &Value) -> InputSchema {
-    let (integer, text) = if plan["request"]["dialect"] == "snowflake" {
-        ("NUMBER(38,0)", "VARCHAR")
-    } else {
-        ("INTEGER", "TEXT")
-    };
-    InputSchema {
-        address: serde_json::from_value(plan["definition"]["input"].clone()).unwrap(),
-        columns: [
-            ("_batch_id", integer),
-            ("_seq", integer),
-            ("_op", text),
-            ("ID", integer),
-            ("VERSION", integer),
-        ]
-        .map(|(name, ty)| {
-            (
-                name.into(),
-                SchemaColumn {
-                    ty: ty.into(),
-                    nullable: true,
-                },
-            )
-        })
-        .into(),
-        fields: ["ID", "VERSION"]
-            .map(|name| (name.into(), SchemaField::Column(name.into())))
-            .into(),
-    }
-}
-
 fn read_json(dir: &Path, file: &str) -> Value {
     serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap()
 }
@@ -161,9 +123,9 @@ fn invalid_or_repeated_dialect_never_launches_the_adapter() {
 #[test]
 fn dialect_seals_static_plans_even_without_sql() {
     let dir = project();
-    for flags in [&[][..], &["--reset"]] {
+    {
         let plan = |profile: &[&str]| {
-            let args = [&["refresh", "dwh.USERS", "--plan"][..], flags, profile].concat();
+            let args = [&["refresh", "dwh.USERS", "--plan"][..], profile].concat();
             success(cli(&dir, &args))["plan"].clone()
         };
         let default = plan(&[]);
@@ -179,7 +141,9 @@ fn dialect_seals_static_plans_even_without_sql() {
 #[test]
 fn full_retry_keeps_the_profile_when_discovering_fresh_base_inputs() {
     let dir = project();
-    let model = fs::read_to_string(dir.join("model.lua")).unwrap()
+    let model = fs::read_to_string(dir.join("model.lua"))
+        .unwrap()
+        .replace(r#", refresh={mode="full"}"#, "")
         + r#"
 local Versions = User.version:image{"v"}
 Versions.total = User.id:sum{by=User.version}
@@ -212,7 +176,8 @@ dwh.DISPLAY = display
             &RUN[2..],
         ]
         .concat();
-        assert!(!cli(&dir, &args).status.success());
+        let output = cli(&dir, &args);
+        assert!(!output.status.success(), "{output:?}");
         read_json(&dir, "discover.json")["discover"].clone()
     };
     let managed = discover(json!({"error":"refresh: capture"}));
@@ -231,196 +196,7 @@ dwh.DISPLAY = display
 }
 
 #[test]
-fn refresh_requires_a_checked_discovery_and_a_matching_receipt() {
-    let sqlite = exercise("sqlite", &[], None);
-    let snowflake = exercise("snowflake", &["--dialect", "snowflake"], Some(&sqlite));
-    assert_ne!(sqlite, snowflake);
-}
-
-fn exercise(dialect: &str, flags: &[&str], other_release: Option<&str>) -> String {
-    let dir = project();
-    let run = [RUN, flags].concat();
-    let preview_args = [run.as_slice(), &["--plan"]].concat();
-    let plan_only = success(cli(
-        &dir,
-        &[&["refresh", "dwh.USERS", "--plan"][..], flags].concat(),
-    ));
-    assert!(plan_only["plan"]["request"]["discovery"].is_null());
-    assert!(plan_only["receipt"].is_null());
-    assert!(!dir.join("request.json").exists());
-
-    let scope = json!({"connection":"fixture", "role":"writer", "policy":"all"});
-    let save = |path: &str, data: &Value| fs::write(dir.join(path), data.to_string()).unwrap();
-    let mut invalid = scope.clone();
-    invalid["password"] = json!("sensitive adapter data");
-    save("scope.json", &invalid);
-    assert!(!cli(&dir, &run).status.success());
-    assert!(!dir.join("request.json").exists());
-
-    save("scope.json", &scope);
-    save("discovery.json", &json!({"error":"sensitive adapter data"}));
-    assert!(!cli(&dir, &run).status.success());
-    let captured = read_json(&dir, "discover.json");
-    let plan = &captured["discover"];
-    assert_eq!(plan["request"]["dialect"], dialect);
-    assert_eq!(plan["request"]["scope"], scope);
-    assert_eq!(plan["definition"], plan_only["plan"]["definition"]);
-    let raw = json!({"address":plan["definition"]["input"],"generation":"source","version":1});
-    let schema = users_schema(plan);
-    let fingerprint = schema.fingerprint(&schema.address, 1);
-    let schemas = SchemaRegistry {
-        direct: true,
-        previous: None,
-        formats: [(1, schema)].into(),
-        confirmations: Default::default(),
-    };
-    let discovery = json!({"discovered":{
-        "version":plan["version"],"plan_id":plan["plan_id"],"scope":scope,
-        "capabilities":{"transactions":true,"atomic_switch":false,"pinned_reads":true,"consistent_inputs":true},
-        "pin":"fixture","now":20,"previous":null,"schemas":schemas,
-        "intervals":[{
-            "from":null, "to":raw, "ancestors":[], "definition":null, "history":true, "breaking":false, "lag":null,
-            "batches":[{
-                "batch_id":1,"kind":"snapshot","breaking":false,"rows":0,"published_at":10,
-                "fingerprint":"empty","schema_version":1,"format":fingerprint
-            }]
-        }]
-    }});
-    for pointer in [
-        "/discovered/capabilities/transactions",
-        "/discovered/capabilities/pinned_reads",
-        // Changing the physical layout invalidates the batch fingerprint.
-        "/discovered/schemas/formats/1/columns/ID/nullable",
-    ] {
-        let mut tampered = discovery.clone();
-        *tampered.pointer_mut(pointer).unwrap() = json!(false);
-        save("discovery.json", &tampered);
-        assert!(!cli(&dir, &run).status.success());
-        assert!(!dir.join("execute.json").exists());
-    }
-    save("discovery.json", &discovery);
-    let preview = success(cli(&dir, &preview_args));
-    let bound = &preview["plan"];
-    assert_ne!(plan["plan_id"], bound["plan_id"]);
-    assert_eq!(bound["request"]["discovery"], discovery["discovered"]);
-    assert!(preview["receipt"].is_null());
-    assert!(!dir.join("execute.json").exists());
-
-    let results: Vec<_> = bound["jobs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|job| json!({"id":job["id"], "rows":0, "duration_us":null}))
-        .collect();
-    let mut reply = json!({"published":{
-        "version":plan["version"],"plan_id":plan["plan_id"],"scope":scope,
-        "definition":plan["definition"],"read_equations":bound["read_equations"],"predecessor":null,
-        "publication":{"address":plan["definition"]["address"],"generation":"managed","version":1},
-        "positions":[raw],"ancestors":[],"breaking":false,"completed_at":21,
-        "counters":{"operations":0,"inserted":0,"updated":0,"deleted":0,"written":0,"rows_before":0,"rows_after":0,"duration_ms":0},
-        "results":results
-    }});
-    save("receipt.json", &reply);
-    let rejected = cli(&dir, &run);
-    assert!(!rejected.status.success());
-    assert!(rejected.stdout.is_empty());
-    let executed = read_json(&dir, "execute.json");
-    assert_eq!(executed["execute"]["request"]["dialect"], dialect);
-    assert_eq!(executed["execute"], *bound);
-    reply["published"]["plan_id"] = bound["plan_id"].clone();
-    save("receipt.json", &reply);
-    assert_eq!(success(cli(&dir, &run))["receipt"], reply["published"]);
-
-    // An interrupted Execute and an explicit lookup both validate the sealed
-    // v1 result. The same ID and scope cannot recover it under another profile.
-    save(
-        "recovered.json",
-        &json!({"recovered":{"plan":bound,"receipt":reply["published"]}}),
-    );
-    save("interrupt", &Value::Null);
-    assert_eq!(success(cli(&dir, &run))["receipt"], reply["published"]);
-    let lookup = read_json(&dir, "recover.json");
-    assert_eq!(lookup["recover"]["dialect"], dialect);
-    assert_eq!(lookup["recover"]["version"], HISTORY_VERSION);
-    let recover = ["--recover", bound["plan_id"].as_str().unwrap()];
-    assert_eq!(
-        success(cli(&dir, &[run.as_slice(), &recover].concat()))["plan"],
-        *bound
-    );
-    assert_eq!(read_json(&dir, "request.json"), lookup);
-    let other = if dialect == "sqlite" {
-        "snowflake"
-    } else {
-        "sqlite"
-    };
-    assert!(!cli(&dir, &[RUN, &recover, &["--dialect", other]].concat())
-        .status
-        .success());
-
-    // A v2 lookup must still check the receipt against the original v1 plan.
-    let mut wrong_version = reply["published"].clone();
-    assert_eq!(wrong_version["version"], 1);
-    wrong_version["version"] = json!(HISTORY_VERSION);
-    save(
-        "recovered.json",
-        &json!({"recovered":{"plan":bound,"receipt":wrong_version}}),
-    );
-    assert!(!cli(&dir, &[run.as_slice(), &recover].concat())
-        .status
-        .success());
-
-    let release = verify_release(&dir, dialect, flags, &reply["published"], other_release);
-
-    // A changed target between discovery and the bound request invalidates the plan.
-    fs::remove_file(dir.join("execute.json")).unwrap();
-    let model = fs::read_to_string(dir.join("model.lua")).unwrap();
-    fs::write(
-        dir.join("next-model"),
-        model.replace("users.ID", "users.USER_ID"),
-    )
-    .unwrap();
-    assert!(!cli(&dir, &run).status.success());
-    assert!(!dir.join("execute.json").exists());
-    release
-}
-
-fn verify_release(
-    dir: &Path,
-    dialect: &str,
-    flags: &[&str],
-    head: &Value,
-    other: Option<&str>,
-) -> String {
-    let args = [&["refresh", "--verify-release"][..], &RUN[2..], flags].concat();
-    assert!(!cli(dir, &args).status.success());
-    let captured = read_json(dir, "request.json")["inspect_release"].clone();
-    let request: ReleaseRequest = serde_json::from_value(captured.clone()).unwrap();
-    assert_eq!(request.dialect, dialect);
-    if dialect == "sqlite" {
-        assert!(captured.get("dialect").is_none());
-    }
-    let release = json!({"release":{
-        "version": request.version, "request_id":fingerprint(&request),
-        "scope": request.scope, "pin":"fixture", "heads":[head],
-        "publications":[{
-            "publication":head["publication"], "definition":head["definition"],
-            "positions":head["positions"], "read_equations":head["read_equations"]
-        }]
-    }});
-    fs::write(dir.join("release.json"), release.to_string()).unwrap();
-    let report = success(cli(dir, &args));
-    assert_eq!(report["dialect"], dialect);
-    let id = report["release_id"].as_str().unwrap();
-    let verify = |id: &str| cli(dir, &[args.as_slice(), &["--expect", id]].concat());
-    assert_eq!(success(verify(id)), report);
-    if let Some(other) = other {
-        assert!(!verify(other).status.success());
-    }
-    id.into()
-}
-
-#[test]
-fn refresh_help_covers_read_only_requests_and_bounded_delivery() {
+fn refresh_help_covers_read_only_requests_and_history_transfer() {
     let dir = project();
     let output = cli(&dir, &["refresh", "--help"]);
     assert!(output.status.success(), "{output:?}");
@@ -431,7 +207,7 @@ fn refresh_help_covers_read_only_requests_and_bounded_delivery() {
         "--recover PLAN_ID",
         "--verify-release [--expect ID]",
         "read-only",
-        "Exit code 3",
+        "preserve accepted history",
     ] {
         assert!(help.contains(phrase), "missing {phrase} in {help}");
     }

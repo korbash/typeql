@@ -77,43 +77,7 @@ pub(super) fn digest(relation: &str, layout: &Layout, by_batch: bool) -> Result<
     ))
 }
 
-// Scan each physical table once, including rows of previously attested
-// batches. No unpublished tail participates, even in the digest sort.
-pub(super) fn verify(db: &Db, registry: &HistoryRegistry, through: u64) -> Result<()> {
-    let mut scans = BTreeMap::new();
-    for batch in &registry.batches {
-        for part in &batch.parts {
-            let format = registry
-                .formats
-                .get(&part.schema_version)
-                .ok_or("missing Snowflake format")?;
-            if format.version != part.version {
-                return Err(
-                    format!("batch {} version differs from SCHEMAS", batch.batch_id).into(),
-                );
-            }
-            let (_, expected) = scans
-                .entry(&format.address)
-                .or_insert_with(|| (&format.layout, BTreeMap::new()));
-            if expected.insert(batch.batch_id, part).is_some() {
-                return Err("multiple versions in one physical input table".into());
-            }
-        }
-    }
-    for (address, (layout, expected)) in scans {
-        let relation = format!(
-            r#"{} WHERE "_batch_id" BETWEEN 1 AND {through}"#,
-            table(address)
-        );
-        verify_rows(
-            address,
-            expected,
-            db.query(&digest(&relation, layout, true)?)?,
-        )?;
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 fn verify_rows(
     address: &Address,
     mut expected: BTreeMap<u64, &HistoryPart>,

@@ -34,38 +34,46 @@ pub(super) fn read(
         {
             return Err("data tests: inconsistent Snowflake source position".into());
         }
-        let prefix = registry::prefix(db, d, source)?;
-        prefix.validate_prefix(d, source, PROFILE)?;
-        let accepted = archives
+        let generations = archives
             .remove(&d.address)
             .ok_or("missing history archive")?;
-        let summaries = prefix.summaries(&source.address)?;
-        if accepted.len() != summaries.len()
-            || summaries
-                .iter()
-                .any(|b| accepted.get(&b.batch_id) != Some(b))
-        {
-            return Err("data tests: deliveries differ from the accepted archive".into());
+        if generations.get(&source.address).map(|p| &p.0) != Some(source) {
+            return Err("data tests: missing active generation".into());
         }
-        let raw = prefix.formats.values().map(|f| &f.address);
-        let managed = snapshot.heads.iter().map(|h| &h.definition);
-        check_addresses(db, managed.clone().map(|d| &d.address).chain(raw.clone()))?;
-        check_companions(&db.database, managed.clone(), raw.clone())?;
-        if raw
-            .clone()
-            .any(|address| targets.contains(&PROFILE.resolved_key(address, &db.database)))
-        {
-            return Err("data tests: raw branch aliases a managed target".into());
-        }
-        let value = HistoryInput {
-            profile: PROFILE,
-            source: source.clone(),
-            observed: observe(db, &prefix, source.version)?,
-            registry: prefix,
-        };
-        if let Some(prior) = inputs.insert(source.address.clone(), value) {
-            if prior.source != *source {
-                return Err("data tests: inconsistent source boundaries".into());
+        for (address, (source, accepted)) in &generations {
+            let mut prior = d.clone();
+            prior.input = Some(address.clone());
+            let prefix = registry::prefix(db, &prior, source)?;
+            prefix.validate_prefix(&prior, source, PROFILE)?;
+            let summaries = prefix.summaries(&source.address)?;
+            if accepted.len() != summaries.len()
+                || summaries
+                    .iter()
+                    .any(|b| accepted.get(&b.batch_id) != Some(b))
+            {
+                return Err("data tests: deliveries differ from the accepted archive".into());
+            }
+            let raw = prefix.formats.values().map(|f| &f.address);
+            let managed = snapshot.heads.iter().map(|h| &h.definition);
+            check_addresses(db, managed.clone().map(|d| &d.address).chain(raw.clone()))?;
+            check_companions(&db.database, managed.clone(), raw.clone())?;
+            if raw
+                .clone()
+                .any(|address| targets.contains(&PROFILE.resolved_key(address, &db.database)))
+            {
+                return Err("data tests: raw branch aliases a managed target".into());
+            }
+            let value = HistoryInput {
+                profile: PROFILE,
+                family: d.input.clone().filter(|a| a != address),
+                source: source.clone(),
+                observed: observe(db, &prefix, source.version)?,
+                registry: prefix,
+            };
+            if let Some(prior) = inputs.insert(source.address.clone(), value) {
+                if prior.source != *source {
+                    return Err("data tests: inconsistent source boundaries".into());
+                }
             }
         }
     }
@@ -94,7 +102,11 @@ fn observe(db: &Db, prefix: &HistoryRegistry, through: u64) -> DbResult<Observed
             }
         }
     }
-    let mut observed = Observed::new();
+    let mut observed: Observed = prefix
+        .batches
+        .iter()
+        .map(|b| (b.batch_id, BTreeMap::new()))
+        .collect();
     for (format, mut parts) in scans.into_values() {
         for row in registry::part_counts(db, format, through)? {
             let [Some(id), Some(count), Some(digest)] = row.as_slice() else {
@@ -132,7 +144,7 @@ fn observe(db: &Db, prefix: &HistoryRegistry, through: u64) -> DbResult<Observed
 mod tests {
     use super::super::inputs;
     use super::*;
-    use typeql_protocol::refresh::{BatchKind, HistoryBatch, HistoryPart, SchemaColumn};
+    use typeql_protocol::refresh::{HistoryBatch, HistoryPart, SchemaColumn};
 
     #[test]
     fn actual_hashes_include_empty_parts_and_exclude_the_unpublished_tail() {
@@ -164,7 +176,7 @@ mod tests {
             batches: [1, 2]
                 .map(|id| HistoryBatch {
                     batch_id: id,
-                    kind: BatchKind::Delta,
+
                     breaking: false,
                     published_at: id,
                     published_at_nanos: 0,
@@ -181,7 +193,9 @@ mod tests {
         let db = Db::mock(
             receipt.scope.clone(),
             Box::new(|sql| {
-                assert!(sql.contains(r#""DB"."raw"."T" WHERE "_batch_id" BETWEEN 1 AND 2"#));
+                assert!(
+                    sql.contains(r#""DB"."raw"."T" WHERE "_batch_id" > 0 AND "_batch_id" <= 2"#)
+                );
                 assert!(sql.contains(r#""unused""#));
                 assert!(sql.contains("PARTITION BY b"));
                 Ok(vec![vec![

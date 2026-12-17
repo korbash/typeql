@@ -12,8 +12,7 @@ mod release;
 pub use evidence::{check_record, save_check, upper_bounds};
 pub use generation::{abandon_candidate, pin_candidate, Generation};
 mod receipt;
-pub(super) use receipt::previous_format;
-use receipt::{saved, Confirmation, Frontier, Saved};
+pub(super) use receipt::Confirmation;
 mod state;
 mod writer;
 pub use release::{active_release, open_release, Release};
@@ -41,6 +40,7 @@ fn reason(error: Box<dyn std::error::Error>, fallback: &str) -> String {
 pub enum PublishError {
     Conflict,
     Rejected,
+    RepeatedPair(Box<typeql_protocol::refresh::publish::Violation>),
     ApprovalRequired(Vec<String>),
     /// No write was attempted or the transaction confirmed its rollback.
     /// The same operation may return to the queue without a recovery fence.
@@ -77,7 +77,6 @@ impl Request<'_> {
 
     fn matches(&self, b: &HistoryBatch) -> bool {
         self.batch.batch_id == b.batch_id
-            && self.batch.kind == b.kind
             && self.batch.breaking == b.breaking
             && self.batch.parts.len() == b.parts.len()
             && self
@@ -115,13 +114,12 @@ pub type Compile = dyn FnOnce(
 fn replay(
     db: &Db,
     req: &Request,
-    manifest: &HistoryBatch,
+    saved: &Confirmation,
     expected: Option<&Confirmation>,
 ) -> Result<HistoryBatch> {
-    let saved = saved(db, req, manifest)?
-        .ok_or(PublishError::Conflict)?
-        .record;
-    if expected.is_some_and(|expected| expected != &saved) {
+    let manifest = &saved.batch;
+    saved.verify(db, req.source, req.generation, manifest)?;
+    if expected.is_some_and(|expected| expected != saved) {
         return Err("server: changed publication outcome".into());
     }
     if !req.matches(manifest) {
@@ -156,68 +154,13 @@ fn guard(db: &Db, req: &Request) -> Result<u64> {
     }
 }
 
-fn append(
-    p: &mut Program,
-    db: &Db,
-    record: &Confirmation,
-    tail: Option<&HistoryBatch>,
-    prior: Option<&Saved>,
-) -> Result<()> {
+fn append(p: &mut Program, record: &Confirmation) -> Result<()> {
     let batch = &record.batch;
-    let registry = table(&db.registry);
     let source = lit(&record.input.address.scan());
     let id = batch.batch_id;
-    let versions = batch.parts.iter().map(|p| p.version).collect::<Vec<_>>();
-    let parts = lit(&serde_json::to_string(&versions)?);
-    let kind = match batch.kind {
-        BatchKind::Snapshot => "snapshot",
-        BatchKind::Delta => "delta",
-    };
-    let instant =
-        u128::from(batch.published_at) * 1_000_000_000 + u128::from(batch.published_at_nanos);
-    let rows =
-        batch
-            .parts
-            .iter()
-            .map(|part| {
-                format!(
-        "SELECT {source},{id},{},{},'{kind}',{},TO_TIMESTAMP_TZ({instant},9),{parts},{},{}",
-        part.version, part.schema_version, batch.breaking, part.rows, lit(&part.content_hash)
-    )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-    // The protected last record and the global revision together carry
-    // the prefix proof. Require this same tail and the absence of a later
-    // publication in both relations under the writer lock.
-    if let Some(last) = tail {
-        let n = last.batch_id;
-        let count = last.parts.len();
-        p.require(format!(
-            "SELECT COUNT(*)={count} AND MAX(BATCH_ID)={n} FROM {registry} WHERE SOURCE={source} AND BATCH_ID>={n}"
-        ));
-        if let Some(saved) = prior {
-            let body = lit(&saved.body);
-            p.require(format!(
-                "SELECT COUNT(*)=1 AND MAX(BATCH_ID)={n} AND MAX(BODY)={body} FROM _TQ_BATCH_LOG WHERE SOURCE={source} AND BATCH_ID>={n}"
-            ));
-        } else {
-            p.require(format!(
-                "SELECT COUNT(*)=0 FROM _TQ_BATCH_LOG WHERE SOURCE={source}"
-            ));
-        }
-    } else {
-        p.require(format!(
-            "SELECT COUNT(*)=0 FROM {registry} WHERE SOURCE={source}"
-        ));
-        p.require(format!(
-            "SELECT COUNT(*)=0 FROM _TQ_BATCH_LOG WHERE SOURCE={source}"
-        ));
-    }
-    p.dml(format!(
-        r#"INSERT INTO {registry} (SOURCE,BATCH_ID,VERSION,SCHEMA_VERSION,KIND,BREAKING,PUBLISHED_AT,PARTS,"ROWS",CONTENT_HASH) {rows}"#
+    p.require(format!(
+        "SELECT COUNT(*)=0 FROM _TQ_BATCH_LOG WHERE SOURCE={source} AND BATCH_ID={id}"
     ));
-    p.affected(batch.parts.len());
     p.dml(format!(
         "INSERT INTO _TQ_BATCH_LOG (SOURCE,BATCH_ID,BODY) VALUES ({source},{id},{})",
         lit(&serde_json::to_string(record)?)
@@ -276,38 +219,19 @@ fn submit(
     proof: Option<&str>,
     planner: impl FnOnce(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
 ) -> Result<HistoryBatch> {
-    let NewDelivery {
-        rev,
-        stamp,
-        status,
-        tail,
-    } = delivery;
+    let NewDelivery { rev, stamp, status } = delivery;
     let input = status
         .inputs
         .get(req.source)
         .ok_or(PublishError::Conflict)?;
-    if !input.valid(db)
-        || input.generation != req.generation
-        || input.address.scan() != req.source
-        || (input.bootstrap && req.batch.batch_id != 1)
-        || (req.batch.batch_id == 1 && req.batch.kind != BatchKind::Snapshot)
-        || tail
-            .as_ref()
-            .map_or(0, |batch| batch.batch_id)
-            .checked_add(1)
-            != Some(req.batch.batch_id)
+    if !input.valid(db) || input.generation != req.generation || input.address.scan() != req.source
     {
         return Err(PublishError::Conflict.into());
     }
-    let prior = tail
-        .as_ref()
-        .map(|batch| saved(db, req, batch))
-        .transpose()?
-        .flatten();
     let Proposal { plan, jobs } = planner(rev, input, &status)?;
     plan.validate()?;
     if plan.plan_id != input.plan_id
-        || (!input.target.is_empty() && input.target != plan.request.target)
+        || input.target != plan.request.target
         || plan.request.scope.as_ref() != Some(&db.scope)
         || plan.request.dialect != "snowflake"
         || plan.request.discovery.is_some()
@@ -318,10 +242,16 @@ fn submit(
         return Err("server: untrusted Snowflake contract".into());
     }
     check_plan(db, &plan, None)?;
-    let mut frontier = match tail.as_ref() {
-        Some(batch) => Frontier::continuation(db, req, &plan.definition, batch, prior.as_ref())?,
-        None => Frontier::default(),
-    };
+    let previous = inputs::draft(db, &plan)?;
+    let anchor = previous.as_ref().and_then(|r| r.positions.first()).cloned();
+    if anchor.as_ref().map_or(0, |p| p.version).checked_add(1) != Some(req.batch.batch_id) {
+        return Err(PublishError::Conflict.into());
+    }
+    let latest = previous
+        .as_ref()
+        .and_then(|r| r.history.as_ref())
+        .map(|e| e.latest.clone())
+        .unwrap_or_default();
     let mut batch = req.batch.clone();
     batch.published_at = 0;
     batch.published_at_nanos = 0;
@@ -334,21 +264,59 @@ fn submit(
         input: input.clone(),
         batch,
         formats,
-        frontier: None,
     };
     let possible = plan.definition.on_schema_change == SchemaPolicy::Stop
-        && frontier.changes_format(&record.batch);
+        && record.batch.parts.iter().any(|p| {
+            latest
+                .get(&p.version)
+                .is_some_and(|s| s.schema_version != p.schema_version)
+        });
     let (offer_id, offered) = offer(db, &mut record, stamp, possible)?;
-    let mut registry = frontier.registry(db, req, &record, &plan.definition)?;
-    let position = Position {
-        address: input.address.clone(),
-        generation: input.generation.clone(),
-        version: record.batch.batch_id,
+    let mut formats = draft::previous(db, &input.address, &latest)?;
+    formats.extend(record.formats.clone());
+    let registry = HistoryRegistry {
+        previous: latest,
+        formats,
+        batches: vec![record.batch.clone()],
+        ..Default::default()
+    };
+    let interval = Interval {
+        from: anchor,
+        to: Position {
+            address: input.address.clone(),
+            generation: input.generation.clone(),
+            version: record.batch.batch_id,
+        },
+        volume: None,
+        publications: vec![],
+        definition: None,
+        ancestors: vec![],
+        history: true,
+        breaking: record.batch.breaking,
+        lag: db.source_lag,
+        batches: registry.summaries(&input.address)?,
+    };
+    let mut discovery = Discovery {
+        version: plan.version,
+        plan_id: plan.plan_id.clone(),
+        scope: db.scope.clone(),
+        capabilities: Capabilities {
+            transactions: true,
+            atomic_switch: false,
+            pinned_reads: true,
+            consistent_inputs: true,
+        },
+        pin: db.archive_pin(fingerprint(&(rev, &registry, &previous))),
+        now: stamp / 1000,
+        previous,
+        intervals: vec![interval],
+        history: Some(registry),
     };
     let changes = plan
         .definition
-        .delivery_changes(&registry, &db.scope, &position, SchemaProfile::Snowflake)
+        .schema_changes(&discovery, "snowflake")
         .map_err(|_| PublishError::Rejected)?;
+    let registry = discovery.history.as_mut().ok_or("missing history")?;
     if changes
         .iter()
         .any(|change| change.decision == SchemaDecision::Incompatible)
@@ -403,22 +371,6 @@ fn submit(
         }
         return Err(PublishError::ApprovalRequired(pending).into());
     }
-    if !registry.confirmations.is_empty() {
-        let confirmed = plan.definition.delivery_changes(
-            &registry,
-            &db.scope,
-            &position,
-            SchemaProfile::Snowflake,
-        )?;
-        if confirmed.iter().any(|change| {
-            !matches!(
-                change.decision,
-                SchemaDecision::Compatible | SchemaDecision::Confirmed
-            )
-        }) {
-            return Err("server: stale approval".into());
-        }
-    }
     for id in &registry.confirmations {
         p.require(format!(
             "SELECT COUNT(*)=1 FROM _TQ_APPROVALS WHERE ID={}",
@@ -426,46 +378,39 @@ fn submit(
         ));
     }
 
-    let accepted = inputs::draft(db, &plan)?;
-    let checks = jobs(&plan, &input.generation, &registry)?;
+    let checks = jobs(&plan, &input.generation, registry)?;
     if checks.jobs.is_empty() || checks.jobs.iter().any(|job| !program::one_query(&job.sql)) {
-        return Err("server: invalid delivery jobs".into());
+        return Err("invalid delivery jobs".into());
     }
-    let mut scratch = Program::default();
-    // The queue lock is independent of REV. A former worker must also
-    // prove its claim before checking, even if it would otherwise reject.
-    if let Some(claim) = proof {
-        scratch.require(claim);
+    let mut bound = plan;
+    bound.jobs = checks.jobs;
+    bound.schema_changes = bound.definition.schema_changes(&discovery, "snowflake")?;
+    bound.request.discovery = Some(discovery);
+    bound.seal();
+    bound.validate()?;
+    for address in others {
+        p.require(format!(
+            r#"NOT EXISTS (SELECT 1 FROM {} WHERE "_batch_id"={})"#,
+            table(&address),
+            record.batch.batch_id
+        ));
     }
-    ingest::check_draft(
-        &mut scratch,
-        db,
-        &plan,
-        &record.batch,
-        &record.formats,
-        &checks,
-        accepted,
-        &others,
-    )?;
-    frontier.extend(&record)?;
-    record.frontier = Some(frontier);
-    append(&mut p, db, &record, tail.as_ref(), prior.as_ref())?;
+    append(&mut p, &record)?;
+    let sql = execute::history_transaction(db, &bound, rev, stamp, p)?;
     if db.revision()?.0 != rev {
         return Err(StaleDraft.into());
     }
-    let response = db.query(&p.publish_transaction(rev, &scratch)?);
+    let response = db.query(&sql);
     if let Ok(rows) = response {
-        if matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Some(message)] if message == program::PENDING_REFERENCE))
-        {
-            return Err(PublishError::DeferredDraft.into());
+        if let [row] = rows.as_slice() {
+            if let [Some(message)] = row.as_slice() {
+                if message.starts_with("check: ") {
+                    return Err(check_error(req, message).into());
+                }
+            }
         }
         if rolled_back(&rows) {
             return Err(StaleDraft.into());
-        }
-        if matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Some(message)] if message.starts_with("check: ")))
-        {
-            // guarded_run verifies REV again before returning a refusal.
-            return Err(PublishError::Rejected.into());
         }
     }
     // A definite reply and a lost reply require the same independent
@@ -473,7 +418,7 @@ fn submit(
     let now = db.revision()?.0;
     let manifest =
         draft::get(db, req.source, req.batch.batch_id)?.ok_or("unknown publication outcome")?;
-    if manifest != record.batch {
+    if manifest.batch != record.batch {
         return Err("server: another delivery occupied the same number".into());
     }
     let result = replay(db, req, &manifest, Some(&record))?;
@@ -489,10 +434,7 @@ fn run(
     guarded_run(db, req, planner, None)
 }
 
-/// A publication wakes the scheduler. Its grant, completion and first
-/// observation can each move the shared writer revision while a client
-/// immediately replays the batch. These retries cover only that read.
-/// A queue worker can separately retry a proven, fully rolled-back draft.
+/// Another writer can move REV while a client replays a batch. Retry only the read.
 const READ_ATTEMPTS: usize = 4;
 
 enum Delivery {
@@ -504,7 +446,6 @@ struct NewDelivery {
     rev: u64,
     stamp: u64,
     status: Status,
-    tail: Option<HistoryBatch>,
 }
 
 fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
@@ -523,15 +464,7 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
                 return Err(error);
             }
         };
-        let tail = draft::tail(db, req.source)?;
-        let original = match &tail {
-            Some(last) if last.batch_id == req.batch.batch_id => Some(last.clone()),
-            Some(last) if last.batch_id > req.batch.batch_id => Some(
-                draft::get(db, req.source, req.batch.batch_id)?
-                    .ok_or("server: missing earlier delivery")?,
-            ),
-            _ => None,
-        };
+        let original = draft::get(db, req.source, req.batch.batch_id)?;
         if observed
             .as_ref()
             .is_some_and(|first| Some(first) != original.as_ref())
@@ -541,12 +474,7 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
             return Err("server: published manifest changed during replay".into());
         }
         let Some(original) = original else {
-            return Ok(Delivery::New(Box::new(NewDelivery {
-                rev,
-                stamp,
-                status,
-                tail,
-            })));
+            return Ok(Delivery::New(Box::new(NewDelivery { rev, stamp, status })));
         };
         let result = replay(db, req, &original, None);
         if db.revision()?.0 == rev {
@@ -555,6 +483,38 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
         observed = Some(original);
     }
     Err(db::RevisionChanged.into())
+}
+
+// Only the two pair checks have a payload-free projection. Keep every other
+// sample private, including malformed or truncated diagnostics.
+fn check_error(req: &Request, message: &str) -> PublishError {
+    let batch = req.batch.batch_id;
+    let Some(json) = ["history", "conflicts"].iter().find_map(|name| {
+        message.strip_prefix(&format!("check: {} batch_{batch}_{name} ", req.source))
+    }) else {
+        return PublishError::Rejected;
+    };
+    #[derive(Deserialize)]
+    struct Pair {
+        new_id: serde_json::Value,
+        new_revision: serde_json::Value,
+        old_batch: u64,
+        old_version: u64,
+        new_version: u64,
+    }
+    let Ok(pair) = serde_json::from_str::<Pair>(json) else {
+        return PublishError::Rejected;
+    };
+    PublishError::RepeatedPair(Box::new(typeql_protocol::refresh::publish::Violation {
+        error: format!(
+            "repeated history pair old_batch={} old_version={} new_batch={batch} new_version={}",
+            pair.old_batch, pair.old_version, pair.new_version
+        ),
+        id: Some(pair.new_id),
+        revision: Some(pair.new_revision),
+        version: Some(pair.new_version),
+        ..Default::default()
+    }))
 }
 
 fn guarded_run(
@@ -575,7 +535,7 @@ fn guarded_run(
     if outcome.as_ref().is_err_and(|e| {
         matches!(
             e.downcast_ref::<PublishError>(),
-            Some(PublishError::Rejected | PublishError::Conflict)
+            Some(PublishError::Rejected | PublishError::RepeatedPair(_) | PublishError::Conflict)
         )
     }) {
         db.verify_revision(rev)?;
@@ -605,7 +565,7 @@ pub(crate) fn confirmed(
         project,
         source,
         generation,
-        batch: &batch,
+        batch: &batch.batch,
     };
     guard(&db, &request)?;
     replay(&db, &request, &batch, None)?;

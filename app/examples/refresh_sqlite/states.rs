@@ -75,21 +75,6 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
-pub(super) fn encoded_formats(
-    batch: &HistoryBatch,
-    formats: &BTreeMap<u64, HistorySchema>,
-) -> Result<String> {
-    let mut selected = BTreeMap::new();
-    for part in &batch.parts {
-        let id = part.schema_version;
-        selected.insert(
-            id,
-            formats.get(&id).ok_or("registry: missing branch format")?,
-        );
-    }
-    Ok(serde_json::to_string(&selected)?)
-}
-
 pub(super) fn prepare(
     db: &Connection,
     d: &Definition,
@@ -111,27 +96,22 @@ pub(super) fn prepare(
         db.execute_batch(&format!(
             "CREATE TABLE {catalogue}(
                  GENERATION TEXT NOT NULL, BATCH_ID INTEGER NOT NULL,
-                 PUBLISHED_AT TEXT NOT NULL, BREAKING INTEGER NOT NULL, KIND TEXT NOT NULL,
-                 MANIFEST TEXT NOT NULL, FORMATS TEXT NOT NULL,
+                 PUBLISHED_AT TEXT NOT NULL, BREAKING INTEGER NOT NULL,
+                 ROWS INTEGER NOT NULL, CONTENT_HASH TEXT NOT NULL,
                  PRIMARY KEY(GENERATION,BATCH_ID)
              ) STRICT;"
         ))?;
     }
     for (batch, summary) in registry.batches.iter().zip(&input.batches) {
-        let kind = match batch.kind {
-            BatchKind::Snapshot => "snapshot",
-            BatchKind::Delta => "delta",
-        };
         db.execute(
-            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?,?)"),
+            &format!("INSERT INTO {catalogue} VALUES(?,?,?,?,?,?)"),
             params![
                 input.to.generation,
                 batch.batch_id,
-                history::instant(summary)?,
+                instant(summary)?,
                 batch.breaking,
-                kind,
-                serde_json::to_string(batch)?,
-                encoded_formats(batch, &registry.formats)?
+                summary.rows,
+                batch.content_hash()
             ],
         )?;
     }
@@ -248,33 +228,24 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// A state patch must contain exactly the new observations in its delivery,
-/// including the original batch reference. The adapter can check this even
-/// on an occupied target where a zero insert count is otherwise plausible.
-/// The compiler has already checked conflicts with previously seen states.
+/// Check exact correspondence with the entire delivery, including storage classes.
 pub(super) fn check_patch(db: &Connection, d: &Definition, batch: u64) -> Result<()> {
     let delivery = quote(&Stage::Delivery(batch).name());
-    let seen = keys(d, |k| format!("r.{0} IS old.{0}", quote(k)), " AND ");
-    let staged = key_match(d, "r", "p");
     let fields = |prefix| {
         slots(d, |s| {
             let field = quote(&format!("{prefix}{s}"));
             format!("{field},typeof({field})")
         })
     };
-    // Both lookups use the physical key. Earlier batches in this run have
-    // been added to the temporary delta only. EXCEPT removes exact repeats.
     let differs: bool = db.query_row(
         &format!(
             "WITH expected AS MATERIALIZED (
             SELECT {} FROM temp.{delivery} r
-            WHERE NOT EXISTS (SELECT 1 FROM {} old WHERE {seen})
-              AND NOT EXISTS (SELECT 1 FROM temp._tq_delta p WHERE {staged})
          ), actual AS MATERIALIZED (SELECT {} FROM temp._tq_stage)
-         SELECT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM actual)
+         SELECT (SELECT count(*) FROM expected) <> (SELECT count(*) FROM actual)
+             OR EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM actual)
              OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM expected)",
             fields(""),
-            table(&d.address),
             fields("new_")
         ),
         [],
@@ -286,77 +257,88 @@ pub(super) fn check_patch(db: &Connection, d: &Definition, batch: u64) -> Result
     Ok(())
 }
 
-// The receipt binds the inputs and their schema decisions. Seal the actual
-// typed result too. A missing Deleted row, modified archived manifest or
-// changed first batch must fail even when the row count is identical.
-fn digest(db: &Connection, receipt: &RefreshReceipt) -> Result<String> {
-    let d = &receipt.definition;
-    discovery::stored_columns(db, d)?;
-    let schema = quote(&d.address.database);
-    let journal = Address {
-        database: d.address.database.clone(),
-        table: format!("{}_CHANGES", d.address.table),
-    };
-    let state = discovery::table_fingerprint(db, &d.address)?;
-    let changes = discovery::table_fingerprint(db, &journal)?;
-    let catalogue = discovery::table_fingerprint(db, &d.address.batches())?;
-    let (batches, publications): (String, String) = db.query_row(
-        &format!(
-            "SELECT (SELECT _tq_row_hashes(_tq_row_hash(generation, batch_id, batch)
-                       ORDER BY generation,batch_id) FROM {schema}._tq_batches WHERE target=?1),
-                    (SELECT _tq_row_hashes(_tq_row_hash(generation, version, receipt, logical_rows, breaking)
-                       ORDER BY generation,version) FROM {schema}._tq_publications WHERE target=?1)"
-        ),
-        [&d.target],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok(fingerprint(&(
-        receipt,
-        state,
-        changes,
-        catalogue,
-        batches,
-        publications,
-    )))
-}
-
+/// Full audit belongs to release verification and input transfer. Compare each
+/// recorded delivery with its protected receipt and its append-only journal.
 pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
     let d = &receipt.definition;
-    if d.history.is_none() {
-        return Ok(());
-    }
+    let Some(h) = &d.history else { return Ok(()) };
     let lost = "refresh: missing or modified history, journal or batch evidence";
     let schema = quote(&d.address.database);
-    let stored: Option<String> = db
-        .query_row(
-            &format!("SELECT digest FROM {schema}._tq_state_evidence WHERE target=? AND plan_id=?"),
-            params![d.target, receipt.plan_id],
+    let state = table(&d.address);
+    let catalogue = table(&d.address.batches());
+    let mut query = db.prepare(&format!(
+        "SELECT receipt FROM {schema}._tq_publications WHERE target=?"
+    ))?;
+    let mut count = 0u64;
+    let mut generations = BTreeMap::new();
+    for saved in query.query_map([&d.target], |r| r.get::<_, String>(0))? {
+        let r: RefreshReceipt = serde_json::from_str(&saved?)?;
+        storage::check_publication(db, &r)?;
+        let run: String = db.query_row(
+            &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
+            [&r.plan_id],
             |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| lost)?;
-    if stored.ok_or(lost)? != digest(db, receipt).map_err(|_| lost)? {
+        )?;
+        let plan: RefreshPlan = serde_json::from_str(&run)?;
+        let bound = plan.request.discovery.ok_or(lost)?;
+        let registry = bound.history.ok_or(lost)?;
+        let [position] = r.positions.as_slice() else {
+            return Err(lost.into());
+        };
+        for (batch, summary) in registry.batches.iter().zip(&bound.intervals[0].batches) {
+            let ok:bool=db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
+                params![position.generation,batch.batch_id, instant(summary)?,batch.breaking,summary.rows,batch.content_hash()],
+                |row|row.get(0))?;
+            if !ok {
+                return Err(lost.into());
+            }
+            count += 1;
+        }
+        generations
+            .entry(r.publication.generation.clone())
+            .or_insert_with(|| (r.definition.clone(), position.generation.clone()));
+    }
+    if db.query_row(&format!("SELECT count(*) FROM {catalogue}"), [], |r| {
+        r.get::<_, u64>(0)
+    })? != count
+    {
         return Err(lost.into());
     }
-    Ok(())
-}
-
-pub(super) fn save(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
-    let d = &receipt.definition;
-    let schema = quote(&d.address.database);
-    db.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS {schema}._tq_state_evidence(
-            target TEXT PRIMARY KEY, plan_id TEXT NOT NULL, digest TEXT NOT NULL
-         ) STRICT;"
-    ))?;
-    let digest = digest(db, receipt)?;
-    db.execute(
-        &format!(
-            "INSERT INTO {schema}._tq_state_evidence VALUES(?,?,?)
-             ON CONFLICT(target) DO UPDATE SET plan_id=excluded.plan_id,digest=excluded.digest"
-        ),
-        params![d.target, receipt.plan_id, digest],
-    )?;
+    let mut seen = 0u64;
+    for (generation, (before, source)) in generations {
+        let log = if generation == receipt.publication.generation {
+            journal(d)
+        } else {
+            format!(
+                "{schema}.{}",
+                quote(&format!("_tq_archive_{generation}_changes"))
+            )
+        };
+        let equal = before
+            .slots
+            .iter()
+            .map(|s| {
+                format!(
+                    "t.{} IS j.{}",
+                    quote(&s.name),
+                    quote(&format!("new_{}", s.name))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let (rows,missing):(u64,u64)=db.query_row(
+            &format!("SELECT count(*),count(*) FILTER(WHERE t.id IS NULL OR NOT ({equal}))
+            FROM {log} j LEFT JOIN {state} t ON t.id=j.key_id AND t.revision=j.key_revision AND t.{}=?",quote(&h.generation)),
+            [source], |r|Ok((r.get(0)?,r.get(1)?)))?;
+        if missing != 0 {
+            return Err(lost.into());
+        }
+        seen += rows;
+    }
+    if seen != receipt.counters.rows_after {
+        return Err(lost.into());
+    }
     Ok(())
 }
 
@@ -369,4 +351,38 @@ fn typed_temporal_values_keep_exact_binary_order() {
     assert!(!canonical("timestamp", "2026-03-01T22:15:60.000000000Z"));
     assert!(canonical("time", "23:59:59.999999999"));
     assert!(!canonical("time", "23:59:60.000000000"));
+}
+
+pub(super) fn instant(batch: &Batch) -> Result<String> {
+    use chrono::Datelike;
+    let nanos = batch.published_at_nanos;
+    let time = i64::try_from(batch.published_at)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, nanos))
+        .filter(|t| t.year() <= 9999 && nanos < 1_000_000_000)
+        .ok_or("registry: published_at outside tq.Time")?;
+    Ok(time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+}
+
+#[test]
+fn utc_storage_orders_nanoseconds_without_truncating_the_registry() -> Result<()> {
+    fn batch(batch_id: u64, published_at: u64, nanos: u32) -> Batch {
+        Batch {
+            batch_id,
+            breaking: false,
+            rows: 1,
+            published_at,
+            published_at_nanos: nanos,
+            fingerprint: "rows".into(),
+        }
+    }
+
+    let at = |nanos| instant(&batch(1, 1, nanos));
+    assert_eq!(at(0)?, "1970-01-01T00:00:01.000000000Z");
+    assert_eq!(at(1)?, "1970-01-01T00:00:01.000000001Z");
+    assert!(at(0)? < at(1)?);
+    assert!(at(100_000_000)? < at(110_000_000)?);
+    assert!(at(1_000_000_000).is_err());
+    assert!(instant(&batch(1, 253_402_300_800, 0)).is_err());
+    Ok(())
 }

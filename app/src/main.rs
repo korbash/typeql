@@ -127,13 +127,16 @@ fn main() {
         println!("typeql schema reports each table's declared max_lag in seconds when known.");
         return;
     }
-    if matches!(&arguments[1..], [cmd, flag] if cmd == typeql_lsp::cli::DATA_TESTS_COMMAND && flag == "--help") {
+    if matches!(&arguments[1..], [cmd, flag] if cmd == typeql_lsp::cli::DATA_TESTS_COMMAND && flag == "--help")
+    {
         println!("{}", typeql_lsp::cli::DATA_TESTS_USAGE);
         println!("  --batch    Print checks and jobs. Add --sql ID for one exact violation query.");
         println!("  --run      Run the adapter and save the manifest with the completed run.");
         println!("  --report   Recheck a completed run against the current model and scope.");
         println!("  --scope    JSON file with connection, role and policy identifiers.");
-        println!("  --slice    Current data version. Without a known match use --max-age (15m, 2h).");
+        println!(
+            "  --slice    Current data version. Without a known match use --max-age (15m, 2h)."
+        );
         println!("  ADDRESS    Filter test IDs by substring.");
         println!("  --sql     Print queries for violating rows instead of the JSON list.");
         return;
@@ -147,17 +150,16 @@ fn main() {
             "  --recover PLAN_ID   Read the original plan and receipt without executing it again."
         );
         println!("  --verify-release [--expect ID]   Check all managed tables without writing.");
-        println!(
-            "  Exit code 3 means the published prefix left batches pending when the plan was made."
-        );
         println!("  --scope    JSON file with connection, role and policy identifiers.");
         println!("  --full     Recalculate a derived table in full for this invocation.");
-        println!("  --reset    Start a new source generation from its initial snapshot.");
+        println!("  --reset    Start a new source generation and preserve accepted history.");
         return;
     }
     if matches!(&arguments[1..], [cmd, flag] if cmd == "sql" && flag == "--help") {
         println!("{}", typeql_lsp::cli::SQL_USAGE);
-        println!("  --statistics    Recheck saved measurements with the current --scope JSON file.");
+        println!(
+            "  --statistics    Recheck saved measurements with the current --scope JSON file."
+        );
         println!("  --slice         Current data version. Without a known match use --max-age (15m, 2h).");
         println!("  --explain-cost  Enable cost planning and show the search report.");
         println!("  --budget-ms     Enable cost planning with a search budget (default 5000 ms).");
@@ -174,8 +176,18 @@ fn main() {
         }
     }
     let commands = [
-        "rebuild", "check", "sql", "inspect", "preview", "schema", "fixtures", "test", "doctor",
-        "lock", "refresh", typeql_lsp::cli::DATA_TESTS_COMMAND,
+        "rebuild",
+        "check",
+        "sql",
+        "inspect",
+        "preview",
+        "schema",
+        "fixtures",
+        "test",
+        "doctor",
+        "lock",
+        "refresh",
+        typeql_lsp::cli::DATA_TESTS_COMMAND,
     ];
     let result = if arguments.get(1).map(String::as_str) == Some("owner")
         && arguments.get(2).map(String::as_str) == Some("stop")

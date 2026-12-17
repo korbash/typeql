@@ -16,7 +16,6 @@ pub(super) struct Observation {
     plan_id: Option<String>,
     completed_at: Option<u64>,
     deadline: Option<u64>,
-    queued_batches: Option<u64>,
     error: Option<String>,
 }
 
@@ -40,7 +39,6 @@ impl Observation {
             } else {
                 task.deadline
             },
-            queued_batches: task.queued_batches,
             error: task.error.as_deref().map(|message| {
                 // SQL and driver diagnostics never enter a stored status.
                 match message {
@@ -67,7 +65,6 @@ impl Observation {
             "completed_at":self.completed_at,
             "deadline":self.deadline,
             "overdue_seconds":self.deadline.map(|t| now.saturating_sub(t)),
-            "queued_batches":self.queued_batches,
             "error":self.error,
         })
     }
@@ -177,7 +174,6 @@ mod tests {
             completed_at: Some(10),
             deadline: Some(20),
             overdue_seconds: Some(0),
-            queued_batches: Some(2),
             error: None,
         };
         let observed = Observation::default().update(&task, 10);
@@ -185,14 +181,12 @@ mod tests {
         task.plan_id = None;
         task.completed_at = None;
         task.deadline = None;
-        task.queued_batches = None;
         task.error = Some("private driver diagnostic".into());
         let next = observed.update(&task, 31);
         let status = next.summary(&task.target, 42);
         assert_eq!(status["completed_at"], 10);
         assert_eq!(status["plan_id"], "committed");
         assert_eq!(status["overdue_seconds"], 22);
-        assert!(status["queued_batches"].is_null());
         assert_eq!(status["error"], "refresh_failed");
     }
 }

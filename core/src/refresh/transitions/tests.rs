@@ -7,66 +7,11 @@ use crate::{
         Type,
     },
     storage::{
-        bindings::BindingCell,
+        bindings::{BindingCell, Storage},
         cell_operation::{Argument, Method, Operation, SetRecipe, TableKey},
         CellFormula, CellInput, CellName, NameMetadata,
     },
 };
-
-#[test]
-fn every_three_state_graph_and_filter_agrees_with_walks() {
-    // All 2^9 edge sets, all 2^3 predicates. A shortest path to another
-    // vertex has at most two edges, so enumerate the paths independently.
-    let names = ["a", "b", "c"];
-    for edges in 0..512 {
-        let edge = |i: usize, j: usize| edges & (1 << (i * 3 + j)) != 0;
-        let mut graph = TransitionGraph::new();
-        let mut pairs = Vec::new();
-        for (i, start) in names.iter().enumerate() {
-            let targets = graph.entry((*start).into()).or_default();
-            for (j, end) in names.iter().enumerate() {
-                if edge(i, j) {
-                    targets.insert((*end).into());
-                }
-                if i == j || edge(i, j) || (0..3).any(|k| edge(i, k) && edge(k, j)) {
-                    pairs.push((i, j));
-                }
-            }
-        }
-        let states = States::new(0, reachable(&graph).unwrap());
-        for mask in 0..8 {
-            let selected = |i: usize| mask & (1 << i) != 0;
-            let outputs = names
-                .iter()
-                .enumerate()
-                .map(|(i, name)| ((*name).into(), Datum::Boolean(selected(i))))
-                .collect();
-            let entry = pairs.iter().any(|&(i, j)| !selected(i) && selected(j));
-            let exit = pairs.iter().any(|&(i, j)| selected(i) && !selected(j));
-            assert_eq!(states.differs(&outputs, None), entry || exit);
-            let mut rows = Membership::default();
-            rows.filter(Scalar {
-                known: Some(Known::Graph(states.clone(), std::sync::Arc::new(outputs))),
-                ..Scalar::default()
-            });
-            assert_eq!((rows.added, rows.removed), (entry, exit), "{edges} {mask}");
-        }
-    }
-}
-
-#[test]
-fn incomplete_closure_is_not_evidence() {
-    let graph: TransitionGraph = [
-        ("pending".into(), BTreeSet::from(["paid".into()])),
-        ("paid".into(), BTreeSet::new()),
-    ]
-    .into();
-    let mut budget = 32;
-    assert!(matches!(
-        closure(&graph, &mut budget),
-        Err(crate::CoreError::Limit(_))
-    ));
-}
 
 struct Model {
     store: std::rc::Rc<Store>,
@@ -83,6 +28,8 @@ impl Model {
             Null,
             Unit,
             Time,
+            TimeOfDay,
+            Record,
             Duration,
             CalendarDuration,
         ]
@@ -113,18 +60,37 @@ impl Model {
         Ok(id)
     }
 
-    fn dimension(&mut self, name: &str) -> Result<CellId> {
-        self.put(
-            Operation::Dimension {
-                declaration: NominalDeclKey {
-                    namespace: "shop".into(),
-                    name: name.into(),
-                },
-            },
-            &[],
-        )
+    fn family(&mut self, name: &str, number: CellId) -> Result<(CellId, CellId, CellId)> {
+        let family = self.put(
+            Operation::HistoryFamily(NominalDeclKey {
+                namespace: "shop".into(),
+                name: name.into(),
+            }),
+            &[number, number],
+        )?;
+        let live = self.put(Operation::HistoryBranch(Some(1)), &[family])?;
+        let deleted = self.put(Operation::HistoryBranch(None), &[family])?;
+        Ok((family, live, deleted))
     }
-
+    fn project(&mut self, domain: CellId, name: &str) -> Result<CellId> {
+        self.put(Operation::HistoryProjection(name.into()), &[domain])
+    }
+    fn views(&mut self, fields: &[CellId]) -> Result<(CellId, CellId)> {
+        let history = self.put(Operation::History, fields)?;
+        let id = self.project(history, "id")?;
+        let revision = self.project(history, "revision")?;
+        let state = self.put(
+            crate::history::state_key(history)?.operation,
+            &[id, revision],
+        )?;
+        let key = self.put(
+            Operation::HistoryProjection("key".into()),
+            &[history, state],
+        )?;
+        let version = self.project(history, "version")?;
+        let current = self.put(Operation::Current, &[history, key, revision, version, id])?;
+        Ok((history, current))
+    }
     fn field(&mut self, domain: CellId, name: &str, ty: CellId) -> Result<CellId> {
         self.field_when(domain, name, ty, None)
     }
@@ -167,7 +133,6 @@ impl Model {
         name: &str,
         domain: CellId,
         columns: &[(&str, CellId)],
-        mutable: BTreeMap<String, Mutation>,
     ) -> Result<Representation> {
         let selection = self.put(
             Operation::Composition(columns.iter().map(|(name, _)| (*name).into()).collect()),
@@ -206,8 +171,7 @@ impl Model {
                     database: "raw".into(),
                     table: name.into(),
                 },
-                mutable,
-                allow_delete: false,
+
                 on_schema_change: Default::default(),
             }),
         })
@@ -221,62 +185,68 @@ fn a_fixed_slot_still_depends_on_each_condition_argument() -> Result<()> {
         Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
         &[],
     )?;
-    let deal = m.dimension("Deal")?;
-    let id = m.field(deal, "id", number)?;
-    let version = m.field(deal, "version", number)?;
-    let read = m.put(Operation::Member(Default::default()), &[deal, version])?;
+    let (u, live, deleted) = m.family("User", number)?;
+    let (_, user) = m.views(&[u, live, deleted])?;
+    let user_id = m.project(user, "id")?;
+    let (d, live, deleted) = m.family("Deal", number)?;
+    let stage = m.field(live, "stage", number)?;
+    let read = m.put(Operation::Member(Default::default()), &[live, stage])?;
     let condition = m.call(Method::Gt, &[read], Argument::Scalar(1.into()))?;
-    let discount = m.field_when(deal, "discount", number, Some(condition))?;
-    let property = m.put(Operation::Member(Default::default()), &[deal, discount])?;
-    let user = m.dimension("User")?;
-    let user_id = m.field(user, "id", number)?;
-    let buyer = m.field_when(deal, "buyer", user, Some(condition))?;
-    let encoded = m.put(Operation::Member(Default::default()), &[buyer, user_id])?;
-    let mut deals = m.table(
-        "DEALS",
-        deal,
-        &[
-            ("ID", id),
-            ("VERSION", version),
-            ("DISCOUNT", discount),
-            ("BUYER_ID", encoded),
-        ],
-        [("VERSION".into(), Mutation::Any)].into(),
-    )?;
-    let mut analysis = Analysis::new(&m.store, [(&deals, false)])?;
-    for cell in [discount, property, encoded] {
-        let proof = analysis.prove(cell, deal)?;
-        assert!(proof.changed);
-        assert!(proof
-            .reasons
-            .iter()
-            .any(|reason| matches!(reason, Reason::Column { column, .. } if column == "VERSION")));
+    let discount = m.field_when(live, "discount", number, Some(condition))?;
+    let buyer = m.field_when(live, "buyer", user, Some(condition))?;
+    let (deal, current) = m.views(&[d, live, deleted, stage, discount, buyer])?;
+    let mut columns = vec![];
+    let mut pairs = vec![];
+    for domain in [deal, current] {
+        let discount = m.project(domain, "discount")?;
+        let property = m.put(Operation::Member(Default::default()), &[domain, discount])?;
+        let buyer = m.project(domain, "buyer")?;
+        let encoded = m.put(Operation::Member(Default::default()), &[buyer, user_id])?;
+        let stage = m.project(domain, "stage")?;
+        let version = m.project(domain, "version")?;
+        for cell in [discount, property, encoded] {
+            assert_eq!(
+                crate::refresh::states::condition_inputs(cell, &mut m.store.fetch())?,
+                BTreeSet::from([stage, version])
+            );
+            pairs.push((cell, domain));
+        }
+        if domain == deal {
+            columns.extend([
+                ("STAGE", stage),
+                ("VERSION", version),
+                ("DISCOUNT", discount),
+                ("BUYER_ID", encoded),
+            ]);
+        }
     }
-    let Fill::Changes(contract) = &mut deals.fill else {
-        unreachable!()
-    };
-    contract.mutable.clear();
-    let mut immutable = Analysis::new(&m.store, [(&deals, false)])?;
-    for cell in [property, encoded] {
-        assert!(!immutable.prove(cell, deal)?.changed);
+    let deals = m.table("DEALS", deal, &columns)?;
+    let mut analysis = Analysis::for_profile(&m.store, [(&deals, false)], SchemaProfile::Sqlite)?;
+    for (cell, domain) in pairs {
+        assert_eq!(analysis.prove(cell, domain)?.changed, domain == current);
     }
     Ok(())
 }
-
 #[test]
 fn resolved_filters_references_and_interval_assumptions() -> Result<()> {
     let mut m = Model::new()?;
     let ty = |kind| Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(kind)));
     let string = m.put(ty(BuiltinKind::String), &[])?;
     let number = m.put(ty(BuiltinKind::Number), &[])?;
-    let user = m.dimension("User")?;
-    let user_id = m.field(user, "id", number)?;
-    let country = m.field(user, "country", string)?;
-    let deal = m.dimension("Deal")?;
-    let id = m.field(deal, "id", number)?;
-    let buyer = m.field(deal, "buyer", user)?;
-    let amount = m.field(deal, "amount", number)?;
-    let status = m.field(deal, "status", string)?;
+    let (u, v, del) = m.family("User", number)?;
+    let country = m.field(v, "country", string)?;
+    let (users_history, user) = m.views(&[u, v, del, country])?;
+    let user_id = m.project(user, "id")?;
+    let country = m.project(user, "country")?;
+    let (d, v, del) = m.family("Deal", number)?;
+    let buyer = m.field(v, "buyer", user)?;
+    let amount = m.field(v, "amount", number)?;
+    let status = m.field(v, "status", string)?;
+    let (deal, current) = m.views(&[d, v, del, buyer, amount, status])?;
+    let id = m.project(deal, "id")?;
+    let buyer = m.project(deal, "buyer")?;
+    let amount = m.project(deal, "amount")?;
+    let status = m.project(deal, "status")?;
     let member = Operation::Member(Default::default());
     let buyer_id = m.put(member.clone(), &[buyer, user_id])?;
     let buyer_country = m.put(member.clone(), &[buyer, country])?;
@@ -308,23 +278,10 @@ fn resolved_filters_references_and_interval_assumptions() -> Result<()> {
     let price = m.put(member, &[closed, amount])?;
     let total = m.call(Method::Sum, &[price, key], by.clone())?;
     let count = m.call(Method::Count, &[closed, key], by)?;
-    let users = m.table(
-        "USERS",
-        user,
-        &[("ID", user_id), ("COUNTRY", country)],
-        [("COUNTRY".into(), Mutation::Any)].into(),
-    )?;
-    let graph = [
-        (
-            "pending".into(),
-            BTreeSet::from(["paid".into(), "cancelled".into()]),
-        ),
-        ("paid".into(), BTreeSet::from(["refunded".into()])),
-        ("refunded".into(), BTreeSet::new()),
-        ("cancelled".into(), BTreeSet::new()),
-    ]
-    .into();
-    let mut deals = m.table(
+
+    let country_field = m.project(users_history, "country")?;
+    let users = m.table("USERS", users_history, &[("COUNTRY", country_field)])?;
+    let deals = m.table(
         "DEALS",
         deal,
         &[
@@ -333,75 +290,72 @@ fn resolved_filters_references_and_interval_assumptions() -> Result<()> {
             ("STATUS", status),
             ("AMOUNT", amount),
         ],
-        [
-            ("STATUS".into(), Mutation::Graph(graph)),
-            ("AMOUNT".into(), Mutation::Any),
-        ]
-        .into(),
     )?;
-    let normal =
-        |table: &Representation| Analysis::new(&m.store, [(table, false), (&users, false)]);
-    let local = LocalCells::new();
-    let mut proof = normal(&deals)?.with_local(&local);
-    for (set, exit) in [
-        (paid_rows, true),
-        (refunds, false),
-        (closed, false),
-        (closed_check, false),
-        (positive_refunds, true),
-    ] {
-        let facts = proof.prove(set, set)?;
-        assert_eq!(
-            (facts.added, facts.removed, facts.changed),
-            (true, exit, false),
-            "{facts:?}"
-        );
-    }
-    assert!(proof.prove(status, deal)?.changed);
-    assert!(!proof.prove(status, refunds)?.changed);
-    assert!(proof.prove(status, closed)?.changed);
-    assert!(!proof.prove(ever_paid, closed)?.changed);
-    assert!(proof.prove(amount, refunds)?.changed);
-    assert!(!proof.prove(buyer, deal)?.changed);
-    let country = proof.prove(buyer_country, deal)?;
-    assert!(country.changed);
-    assert!(country
-        .reasons
-        .iter()
-        .any(|r| matches!(r, Reason::Column { column, .. } if column == "COUNTRY")));
-    assert!(!proof.prove(buyers, buyers)?.removed);
-    let count = proof.prove(count, buyers)?;
-    let total = proof.prove(total, buyers)?;
-    assert!(count.changed && total.changed);
-    let reads_amount =
-        |r: &Reason| matches!(r, Reason::Column { column, .. } if column == "AMOUNT");
-    assert!(total.reasons.iter().any(reads_amount));
-    assert!(!count.reasons.iter().any(reads_amount));
-    let mut broken = Analysis::new(&m.store, [(&deals, true), (&users, false)])?;
-    assert!(broken.prove(closed, closed)?.removed);
-    assert!(broken.prove(buyer, deal)?.changed);
-    // Both keys are Number. The reference stays fixed even though the
-    // native representation of an individual key value can change.
-    assert!(proof.prove(id, deal)?.changed);
-    assert!(broken.prove(id, deal)?.changed);
-    assert!(!broken.prove(user, user)?.removed);
+    let current_status = m.project(current, "status")?;
+    let current_buyer = m.project(current, "buyer")?;
+    let current_paid = m.call(
+        Method::Eq,
+        &[current_status],
+        Argument::Scalar("paid".into()),
+    )?;
+    let current_rows = m.call(Method::Filter, &[current, current_paid], Argument::Input(1))?;
     let mut alias = deals.clone();
+    alias.name = "dwh.ALIAS".into();
     let Fill::Changes(contract) = &mut alias.fill else {
         unreachable!()
     };
     contract.input.database = "RAW".into();
-    let mut repeated = Analysis::new(&m.store, [(&deals, false), (&alias, true)])?;
-    assert!(repeated.prove(closed, closed)?.removed);
-    assert!(!normal(&deals)?.prove(closed, closed)?.removed);
-    let Fill::Changes(contract) = &mut deals.fill else {
-        unreachable!()
-    };
-    contract.allow_delete = true;
-    let mut deletions = normal(&deals)?;
-    assert!(deletions.prove(closed, closed)?.removed);
-    assert!(deletions.prove(buyer, deal)?.changed);
-    let mut untrusted = Analysis::new(&m.store, [])?;
-    assert!(untrusted.prove(closed, closed)?.removed);
-    assert!(untrusted.prove(id, deal)?.changed);
+    for breaking in [false, true] {
+        let local = LocalCells::new();
+        let mut proof = Analysis::for_profile(
+            &m.store,
+            [(&deals, breaking), (&users, false), (&alias, !breaking)],
+            SchemaProfile::Sqlite,
+        )?
+        .with_local(&local);
+        for set in [
+            deal,
+            paid_rows,
+            refunds,
+            closed,
+            closed_check,
+            positive_refunds,
+            buyers,
+        ] {
+            let facts = proof.prove(set, set)?;
+            assert_eq!(
+                (facts.added, facts.removed, facts.changed),
+                (true, false, false),
+                "{facts:?}"
+            );
+        }
+        for (metric, on) in [
+            (status, deal),
+            (status, refunds),
+            (status, closed),
+            (ever_paid, closed),
+            (amount, refunds),
+            (buyer_id, deal),
+            (id, deal),
+        ] {
+            let fact = proof.prove(metric, on)?;
+            assert!(!fact.changed, "{fact:?}");
+        }
+        assert!(proof.prove(buyer_country, deal)?.changed);
+        for set in [user, current, current_rows] {
+            let facts = proof.prove(set, set)?;
+            assert!(facts.added && facts.removed);
+        }
+        for field in [current_status, current_buyer] {
+            assert!(proof.prove(field, current)?.changed);
+        }
+        let count = proof.prove(count, buyers)?;
+        let total = proof.prove(total, buyers)?;
+        assert!(count.changed && total.changed);
+        let reads_amount =
+            |r: &Reason| matches!(r, Reason::Column { column, .. } if column == "AMOUNT");
+        assert!(total.reasons.iter().any(reads_amount));
+        assert!(!count.reasons.iter().any(reads_amount));
+    }
     Ok(())
 }

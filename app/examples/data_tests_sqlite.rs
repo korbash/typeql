@@ -32,30 +32,29 @@ use typeql_core::{
 };
 use typeql_protocol::refresh::RefreshReceipt;
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Request {
-    History(Box<VerificationManifest>),
-    Full(StatisticsManifest),
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    match serde_json::from_reader(io::stdin().lock())? {
-        Request::Full(manifest) => serde_json::to_writer(io::stdout().lock(), &execute(manifest)?)?,
-        Request::History(plan) => {
-            let interval = &plan.interval;
-            if plan.version != VERIFICATION_VERSION
-                || interval.scope != plan.manifest.scope
-                || plan.manifest.slice.as_ref() != Some(&interval.to)
-            {
-                return Err("unsupported fixture history".into());
-            }
-            let answer = VerificationAnswer {
-                plan_id: plan.plan_id,
-                run: execute_pinned(plan.manifest, Some(interval))?,
-            };
-            serde_json::to_writer(io::stdout().lock(), &answer)?;
+    // Decode the concrete packet directly. Untagged enum buffering loses
+    // JSON integer keys in the version map of a history contract.
+    let packet: serde_json::Value = serde_json::from_reader(io::stdin().lock())?;
+    if packet.get("interval").is_some() {
+        let plan: VerificationManifest = serde_json::from_value(packet)?;
+        let interval = &plan.interval;
+        if plan.version != VERIFICATION_VERSION
+            || interval.scope != plan.manifest.scope
+            || plan.manifest.slice.as_ref() != Some(&interval.to)
+        {
+            return Err("unsupported fixture history".into());
         }
+        let answer = VerificationAnswer {
+            plan_id: plan.plan_id,
+            run: execute_pinned(plan.manifest, Some(interval))?,
+        };
+        serde_json::to_writer(io::stdout().lock(), &answer)?;
+    } else {
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &execute(serde_json::from_value(packet)?)?,
+        )?;
     }
     Ok(())
 }
@@ -196,7 +195,7 @@ fn pin_users(
             .jobs
             .iter()
             .flat_map(|job| job.inputs.keys())
-            .any(|name| name != "dwh.USERS")
+            .any(|name| name != "dwh.USERS_HISTORY")
     {
         return Err("unsupported managed fixture scope".into());
     }
@@ -205,33 +204,34 @@ fn pin_users(
         db.execute_batch("ATTACH 'file:prior.db?mode=ro' AS prior")?;
     }
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")?;
-    let pin =
-        |schema: &str, slice: Option<&str>| -> Result<RefreshReceipt, Box<dyn std::error::Error>> {
-            let query = format!(
-                "SELECT r.receipt FROM {schema}._tq_heads h
+    let pin = |schema: &str,
+               slice: Option<&str>|
+     -> Result<RefreshReceipt, Box<dyn std::error::Error>> {
+        let query = format!(
+            "SELECT r.receipt FROM {schema}._tq_heads h
                    JOIN {schema}._tq_runs r USING(plan_id)
-                  WHERE h.address='USERS' AND h.plan_id=?"
-            );
-            let json: String = db.query_row(&query, [slice], |r| r.get(0))?;
-            let head: RefreshReceipt = serde_json::from_str(&json)?;
-            let expected_schema: bool = db.query_row(
-                "SELECT COUNT(*) = 3 FROM pragma_table_info('USERS', ?)
-                 WHERE (name IN ('ID', 'VERSION') AND type = 'INTEGER')
-                    OR (name = 'INGESTED_AT' AND type = 'TEXT')",
+                  WHERE h.address='USERS_HISTORY' AND h.plan_id=?"
+        );
+        let json: String = db.query_row(&query, [slice], |r| r.get(0))?;
+        let head: RefreshReceipt = serde_json::from_str(&json)?;
+        let expected_schema: bool = db.query_row(
+                "SELECT COUNT(*) = 5 FROM pragma_table_info('USERS_HISTORY', ?)
+                 WHERE (upper(name) IN ('ID', 'REVISION', 'BATCH_ID', 'VERSION') AND type = 'INTEGER')
+                    OR (name = 'GENERATION' AND type = 'TEXT')",
                 [schema],
                 |r| r.get(0),
             )?;
-            if !expected_schema || Some(head.plan_id.as_str()) != slice || head.scope != scope {
-                return Err("unavailable managed fixture slice".into());
-            }
-            Ok(head)
-        };
+        if !expected_schema || Some(head.plan_id.as_str()) != slice || head.scope != scope {
+            return Err("unavailable managed fixture slice".into());
+        }
+        Ok(head)
+    };
     let current = pin("dwh", manifest.slice.as_deref())?;
     if let Some(interval) = interval {
         let prior = pin("prior", Some(&interval.from))?;
         let input = interval
             .inputs
-            .get("dwh.USERS")
+            .get("dwh.USERS_HISTORY")
             .ok_or("missing users input")?;
         let chain = input
             .publications
@@ -239,7 +239,7 @@ fn pin_users(
             .ok_or("missing publication evidence")?;
         if interval.inputs.len() != 1
             || input.previous.database != "prior"
-            || input.previous.table != "USERS"
+            || input.previous.table != "USERS_HISTORY"
             || !input.comparison.as_ref().is_some_and(|c| {
                 c.exact && c.previous == "sqlite-integer-utc-v1" && c.current == c.previous
             })
@@ -266,11 +266,13 @@ fn pin_users(
         }
     }
     Ok(BTreeMap::from([(
-        "dwh.USERS".into(),
+        "dwh.USERS_HISTORY".into(),
         BTreeMap::from([
-            ("ID".into(), "integer".into()),
+            ("id".into(), "integer".into()),
+            ("revision".into(), "integer".into()),
             ("VERSION".into(), "integer".into()),
-            ("INGESTED_AT".into(), "datetime".into()),
+            ("GENERATION".into(), "string".into()),
+            ("BATCH_ID".into(), "integer".into()),
         ]),
     )]))
 }

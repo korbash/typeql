@@ -27,7 +27,7 @@ fn count(db: &Connection, ctes: &Ctes, query: &Query) -> Result<usize> {
 }
 
 #[test]
-fn repeated_deliveries_retain_first_batch_and_losing_conflicts() -> Result<()> {
+fn equal_and_conflicting_repeats_are_visible_before_maximum_selection() -> Result<()> {
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
@@ -41,7 +41,7 @@ fn repeated_deliveries_retain_first_batch_and_losing_conflicts() -> Result<()> {
         let mut ctes = vec![];
         let raw = RelationRef::Table("deliveries".into());
         let expected = Rows {
-            source: normalize(&mut ctes, &raw, &fields, &batch),
+            source: raw,
             keys: fields[..2].to_vec(),
             value: Some(batch.clone()),
         };
@@ -51,6 +51,9 @@ fn repeated_deliveries_retain_first_batch_and_losing_conflicts() -> Result<()> {
         let duplicates = repeated(&mut ctes, &actual);
         let first = crosschecks::values(&mut ctes, &actual, &expected, None)?;
         let coverage = crosschecks::coverage(&mut ctes, &actual, &expected, false)?;
+        assert_eq!(count(&db, &ctes, &conflicts)?, 1);
+        db.execute_batch("DELETE FROM deliveries WHERE batch=3")
+            .unwrap();
         for query in [&conflicts, &duplicates, &first, &coverage] {
             assert_eq!(count(&db, &ctes, query)?, 0);
         }
@@ -185,71 +188,39 @@ fn scoped_latest_selection_preserves_missing_and_repeated_current_rows() -> Resu
 }
 
 #[test]
-fn snapshot_compares_all_known_keys_before_collapsing_copies() -> Result<()> {
-    relation::with_interning(|| {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE TABLE deliveries(shop,id,rev,version,batch);
-             INSERT INTO deliveries VALUES (1,1,1,1,1),
-                (1,1,5,NULL,2),(1,1,5,NULL,2),(1,1,2,1,2),(2,1,1,1,2),
-                (1,1,2,1,3),(1,1,7,1,4);",
-        )
-        .unwrap();
-        let raw = RelationRef::Table("deliveries".into());
-        let keys = ["shop", "id"].map(field);
-        let mut ctes = vec![];
-        let bad = snapshot_mismatches(&mut ctes, &raw, &keys, &field("rev"), &field("batch"), 3);
-        // Rollback of a deletion and omission of a key first seen in a delta.
-        assert_eq!(count(&db, &ctes, &bad)?, 2);
-        db.execute_batch(
-            "DELETE FROM deliveries WHERE batch=3;
-            INSERT INTO deliveries VALUES (1,1,5,NULL,3),(2,1,1,1,3);",
-        )
-        .unwrap();
-        assert_eq!(count(&db, &ctes, &bad)?, 0);
-        db.execute_batch("INSERT INTO deliveries VALUES (2,1,1,1,3);")
-            .unwrap();
-        assert_eq!(count(&db, &ctes, &bad)?, 1);
-        db.execute_batch("DELETE FROM deliveries WHERE batch=3 AND shop=1;")
-            .unwrap();
-        assert_eq!(count(&db, &ctes, &bad)?, 2);
-        db.execute_batch("DELETE FROM deliveries;").unwrap();
-        assert_eq!(count(&db, &ctes, &bad)?, 0);
-        Ok(())
-    })
-}
-
-#[test]
 fn catalog_includes_empty_batches_and_exact_publication_instants() -> Result<()> {
-    use typeql_protocol::refresh::{BatchKind, HistoryBatch, BATCHES_SUFFIX};
+    use typeql_protocol::refresh::{HistoryBatch, BATCHES_SUFFIX};
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
         let catalog = format!("archive{BATCHES_SUFFIX}");
         db.execute_batch(&format!(
-            "CREATE TABLE {catalog}(generation,batch_id,published_at,breaking,kind);
-             INSERT INTO {catalog} VALUES ('G',1,'1970-01-01T00:00:01.000000001Z',0,'snapshot'),
-                ('G',2,'1970-01-01T00:00:02.000000001Z',1,'delta');"
+            "CREATE TABLE {catalog}(generation,batch_id,published_at,breaking);
+             INSERT INTO {catalog} VALUES ('G',1,'1970-01-01T00:00:01.000000001Z',0),
+                ('G',2,'1970-01-01T00:00:02.000000001Z',1);"
         ))
         .unwrap();
-        let batches = [BatchKind::Snapshot, BatchKind::Delta].map(|kind| {
-            let id = if kind == BatchKind::Snapshot { 1 } else { 2 };
-            HistoryBatch {
-                batch_id: id,
-                kind,
-                breaking: id == 2,
-                published_at: id,
-                published_at_nanos: 1,
-                parts: vec![],
-            }
+        let batches = [1, 2].map(|id| HistoryBatch {
+            batch_id: id,
+            breaking: id == 2,
+            published_at: id,
+            published_at_nanos: 1,
+            parts: vec![],
         });
         let mut ctes = vec![];
-        let bad = catalog_mismatches(&mut ctes, "archive".into(), "G", &batches)?;
+        let bad = catalog_mismatches(
+            &mut ctes,
+            "archive".into(),
+            (&batches).iter().map(|b| ("G", b)),
+        )?;
         assert_eq!(count(&db, &ctes, &bad)?, 0);
-        let partial = catalog_mismatches(&mut ctes, "archive".into(), "G", &batches[..1])?;
+        let partial = catalog_mismatches(
+            &mut ctes,
+            "archive".into(),
+            (&batches[..1]).iter().map(|b| ("G", b)),
+        )?;
         assert_eq!(count(&db, &ctes, &partial)?, 1);
         for update in [
             "generation='Q'",
-            "kind='snapshot'",
             "breaking=0",
             "published_at='1970-01-01T00:00:02.000000002Z'",
         ] {

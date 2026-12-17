@@ -33,7 +33,7 @@ fn bounds(db: &Db, project: &str, revision: u64) -> Result<BTreeMap<String, u64>
             .collect::<Vec<_>>()
             .join(",");
         let rows = db.query(&format!(
-            "SELECT SOURCE, MIN(BATCH_ID), MAX(BATCH_ID), COUNT(DISTINCT BATCH_ID),
+            "SELECT SOURCE, MIN(BATCH_ID), MAX(BATCH_ID), COUNT(BATCH_ID),
              COUNT(*)-COUNT(BATCH_ID) FROM {} WHERE SOURCE IN ({names}) GROUP BY SOURCE",
             table(&db.registry)
         ))?;

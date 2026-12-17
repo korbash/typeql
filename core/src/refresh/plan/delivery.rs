@@ -1,5 +1,4 @@
-//! Compile one raw publication. No fictitious execution, prior receipt,
-//! refresh interval or decision to advance the materialized history.
+//! Compile batch-local integrity checks against accepted history.
 use super::*;
 use crate::refresh::HistoryDelivery;
 use typeql_protocol::refresh::{fingerprint, validate_batches, HistoryRegistry, SchemaProfile};
@@ -44,27 +43,19 @@ impl PublishedModel {
 }
 
 impl Planner<'_> {
-    fn delivery_jobs(
+    pub(super) fn delivery_jobs(
         &self,
         plan: &RefreshPlan,
         generation: &str,
         registry: &HistoryRegistry,
     ) -> Result<HistoryDelivery> {
         let d = &plan.definition;
-        let history = d.history.as_ref().ok_or("missing history contract")?;
         let source = d.input.as_ref().ok_or("missing history input")?;
         let [draft] = registry.batches.as_slice() else {
             return Err("expected exactly one history delivery".into());
         };
-        if generation != fingerprint(source)
-            || draft.kind == BatchKind::Snapshot
-                && !draft
-                    .parts
-                    .iter()
-                    .map(|p| &p.version)
-                    .eq(history.branches.keys())
-        {
-            return Err("wrong delivery generation or incomplete history snapshot".into());
+        if generation != fingerprint(source) {
+            return Err("wrong delivery generation".into());
         }
         let batches = registry.summaries(source)?;
         validate_batches(draft.batch_id.saturating_sub(1), &batches)?;

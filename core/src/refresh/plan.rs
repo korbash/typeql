@@ -7,23 +7,22 @@ use crate::{
     storage::Store,
     CoreError, PublishedModel,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
-    Action, Address, BatchKind, Definition, Discovery, Job, ReadEquation, ReadStrategy,
-    RefreshPlan, RefreshRequest, Slot, HISTORY_VERSION, VERSION,
+    Action, Address, Definition, Discovery, Job, ReadEquation, ReadStrategy, RefreshPlan,
+    RefreshRequest, Slot, HISTORY_VERSION, VERSION,
 };
 
 mod availability;
 mod definition;
 mod delivery;
+mod reader;
 mod reads;
 mod release;
-mod reader;
 pub(crate) use reader::ReadPin;
 #[cfg(test)]
 mod tests;
 mod windows;
-pub(super) use definition::copied_key_read;
 use definition::{Table, Tables, Target};
 
 type Result<T> = std::result::Result<T, CoreError>;
@@ -32,10 +31,7 @@ type Result<T> = std::result::Result<T, CoreError>;
 /// ingestion. They have no adapter positions or mutable execution state.
 pub(crate) fn history_definition(store: &Store, name: &str, dialect: &str) -> Result<Definition> {
     let tables = Tables::load_for(store, name, dialect)?;
-    let definition = tables
-        .target(name)?
-        .resolve_for(store, dialect)?
-        .definition;
+    let definition = tables.target(name)?.resolve_for(store, dialect)?.definition;
     if definition.history.is_none() {
         return Err(format!("{name} has no accepted history").into());
     }
@@ -98,68 +94,6 @@ struct Inputs {
 }
 
 impl Planner<'_> {
-    fn source_baseline(
-        &self,
-        changes: &super::Changes,
-        prior: &Definition,
-    ) -> Result<migration::SourceBaseline> {
-        use super::migration::PropertyBaseline;
-        use crate::storage::bindings::fact;
-
-        let mut baseline = migration::SourceBaseline {
-            transitions: definition::transitions(changes, Some(prior))?,
-            additions: BTreeMap::new(),
-        };
-        let retained: BTreeSet<_> = prior.slots.iter().map(|s| &s.name).collect();
-        let mut added = self
-            .target
-            .expressions
-            .iter()
-            .filter(|(name, _, _)| !retained.contains(name))
-            .peekable();
-        if added.peek().is_none() {
-            return Ok(baseline);
-        }
-        let mut fetch = self.store.fetch();
-        // Prefer a concrete witness column. Membership of the stored
-        // population can itself constrain a property omitted from the row.
-        let observed = fact::observed_fields(
-            self.target
-                .expressions
-                .iter()
-                .filter(|(name, _, _)| retained.contains(name))
-                .map(|(name, metric, _)| (Some(name.as_str()), *metric))
-                .chain([(None, self.target.root)]),
-            &mut fetch,
-        )?;
-        for (name, metric, _) in added {
-            // Ask whether the property itself was observed. A new discount
-            // can depend on an already observed version in its predicate.
-            let field = match fact::direct_field(*metric, &mut fetch)? {
-                Some(field) => Some(field),
-                None => fact::conditional_field(*metric, &mut fetch)?,
-            };
-            let witness = if let Some(field) = field {
-                observed.get(&field)
-            } else {
-                // A computed slot needs an actual value even if its result
-                // type includes NULL. Identify the old input in diagnostics.
-                let inputs = fact::observed_fields([(name.as_str(), *metric)], &mut fetch)?;
-                let Some(witness) = inputs.keys().find_map(|field| observed.get(field)) else {
-                    continue;
-                };
-                Some(witness)
-            };
-            let proof = match witness {
-                Some(Some(column)) => PropertyBaseline::SharedWith((*column).into()),
-                Some(None) => PropertyBaseline::Membership,
-                None => PropertyBaseline::Independent,
-            };
-            baseline.additions.insert(name.clone(), proof);
-        }
-        Ok(baseline)
-    }
-
     fn build(&mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
         let mut proposed = request.clone();
         proposed.discovery = None;
@@ -230,20 +164,12 @@ impl Planner<'_> {
         equations: &[ReadEquation],
     ) -> Result<RefreshPlan> {
         let definition = self.target.definition.clone();
-        let previous = request.discovery.as_ref().and_then(|d| d.previous.as_ref());
-        let baseline = match (&self.table.representation.fill, previous) {
-            (Fill::Changes(changes), Some(prior)) if definition.fact.is_some() => {
-                Some(self.source_baseline(changes, &prior.definition)?)
-            }
-            _ => None,
-        };
-        let mut d = migration::decide_with_baseline(
+        let mut d = migration::decide(
             &definition,
             request.discovery.as_ref(),
             request.full,
             request.reset,
             equations,
-            baseline.as_ref(),
         )?;
         let schema_changes = match &request.discovery {
             Some(state) => definition.schema_changes(state, &request.dialect)?,
@@ -361,18 +287,8 @@ impl Planner<'_> {
                     definition::digest(&inputs.integrity)?
                 ));
             }
-            let check = if plan.definition.history.is_some() {
-                "check every part and every (ID, revision) against accepted history before adding new states, including late arrivals and Deleted"
-            } else {
-                "check delivery order and all transitions before comparing final rows"
-            };
+            let check = "check every (id, revision) against accepted history, including late arrivals and Deleted";
             plan.diagnostics.push(format!("{}: {check}", address(raw)));
-            if let Some((through, available)) = plan.continuation() {
-                plan.diagnostics.push(format!(
-                    "{}: selected through batch {through} of {available} observed. Continue with a new run after publication",
-                    address(raw)
-                ));
-            }
         } else {
             for read in &inputs.reads {
                 let table = self.tables.writer(&address(read))?;
@@ -434,61 +350,35 @@ impl Planner<'_> {
             &self.target.columns,
             &plan.request.dialect,
         )?;
-        let history = plan.definition.history.is_some();
-        // A history snapshot attests the latest states, but never replaces
-        // earlier revisions. A changed condition must hold on the entire
-        // archive even when the next delivery is a complete snapshot.
-        if (plan.action == Action::Ingest && raw.from.is_some()
-            || history && plan.action == Action::Reset && state.previous.is_some())
-            && (plan.migration.transitions || !plan.migration.backfill.is_empty())
-        {
-            if history {
-                plan.jobs.extend(refresh_input::validate_history(&schema)?);
-            } else if !raw
-                .batches
-                .first()
-                .is_some_and(|b| b.kind == BatchKind::Snapshot)
-            {
-                plan.jobs.extend(refresh_input::validate_state(&schema)?);
-            }
+        // Recheck the retained states once when the contract changes.
+        // On a normal delivery the accepted archive is already trusted.
+        let changed = state
+            .previous
+            .as_ref()
+            .is_some_and(|r| r.definition != plan.definition);
+        if changed {
+            plan.jobs.extend(refresh_input::validate_history(&schema)?);
         }
-        if raw.batches.is_empty() {
-            plan.jobs.extend(inputs.integrity.iter().cloned());
-            return Ok(());
-        }
+        let history = state.history.as_ref().ok_or("missing history input")?;
         // Charge the bound metadata (including the predecessor's results)
         // once, then only the new jobs at each step. Leave room for the
         // final seal, row estimates and the saved-reply envelope.
         let mut budget = (typeql_protocol::protocol::MAX_MESSAGE_BYTES - 4096)
             .saturating_sub(typeql_protocol::engine::encode(plan)?.len());
-        for (index, batch) in raw.batches.iter().enumerate() {
+        for index in 0..raw.batches.len() {
             crate::interrupt::check()?;
             let first = plan.jobs.len();
-            // The first reset snapshot can share facts with the previous
-            // generation. Subsequent batches see the last applied patch.
-            let reset_from = if plan.action == Action::Reset && index == 0 {
-                Some(
-                    &state
-                        .previous
-                        .as_ref()
-                        .ok_or("reset requires a predecessor")?
-                        .definition,
-                )
-            } else {
-                None
+            let registry = typeql_protocol::refresh::HistoryRegistry {
+                formats: history.formats.clone(),
+                batches: vec![history.batches[index].clone()],
+                ..Default::default()
             };
-            plan.jobs.extend(if history {
-                refresh_input::history_ingest(&schema, batch, &raw.to.generation)?
-            } else {
-                refresh_input::ingest(&schema, batch, reset_from)?
-            });
-            // The executor applies each patch to the staged state only.
-            // Check that state before attempting the next delivery.
-            for mut check in inputs.integrity.clone() {
-                check.id = format!("batch_{}_{}", batch.batch_id, check.id);
-                plan.jobs.push(check);
-            }
+            let delivery = self.delivery_jobs(plan, &raw.to.generation, &registry)?;
+            plan.jobs.extend(delivery.jobs);
             charge_batch(&mut budget, &plan.jobs[first..], &raw.batches, index)?;
+        }
+        if changed {
+            plan.jobs.extend(inputs.integrity.iter().cloned());
         }
         Ok(())
     }
