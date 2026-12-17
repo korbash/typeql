@@ -29,12 +29,15 @@ use std::{
 pub const STAGE_REVISION: &str = "TYPEQL_SDK_STAGE_REVISION";
 const DEFAULT_KEEP: usize = 5;
 const INSTALLER: &str = include_str!("../sdk-install.sh");
-const USAGE: &str = "usage: typeql-dev sdk promote <revision> [--keep N] | prune [--keep N] | verify <revision> | list";
+const USAGE: &str = "usage: typeql-dev sdk stage <revision> | promote <revision> [--keep N] | prune [--keep N] | verify <revision> | list";
 
-pub fn run(_sdk: &Path, args: &[String]) -> Result<()> {
+pub fn run(sdk: &Path, args: &[String]) -> Result<()> {
     let root = root()?;
     let keep = keep_option(args)?;
     match args.first().map(String::as_str) {
+        // Packages an already built release without running the gate, for a
+        // revision integrated by explicit instruction.
+        Some("stage") => stage(sdk, revision_arg(args)?),
         Some("promote") => promote(&root, revision_arg(args)?, keep),
         Some("prune") => prune(&root, keep),
         Some("verify") => {
