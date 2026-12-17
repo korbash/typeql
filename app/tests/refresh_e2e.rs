@@ -180,7 +180,7 @@ fn documented_buyers_patch_and_breaking_move() {
 }
 
 #[test]
-fn cancelled_changes_are_still_validated_before_collapse() {
+fn cancelled_changes_collapse_even_through_an_unknown_reference() {
     let c = initial();
     let state = || {
         (
@@ -207,14 +207,17 @@ fn cancelled_changes_are_still_validated_before_collapse() {
         assert_eq!(state(), initial);
         c.check_totals();
     }
-    c.stage(4, &[Deal(20, 99, Some(60), "pending"), BEFORE[3]]);
-    c.draft("DEALS", 4, false);
-    c.reject("DEALS_HISTORY", None);
+    // An unknown buyer is not an acceptance error: the transient state is
+    // accepted into history and the collapsed interval is still empty.
+    let input = c.ingest(4, false, &[Deal(20, 99, Some(60), "pending"), BEFORE[3]]);
+    let totals = c.run("BUYER_TOTALS", &[]);
+    assert_eq!(totals.position("DEALS"), input.receipt.publication.version);
     assert_eq!(state(), initial);
+    c.check_totals();
 }
 
 #[test]
-fn breaking_does_not_suspend_either_direction_of_a_reference() {
+fn neither_direction_of_a_reference_gates_acceptance() {
     let c = initial();
     let state = || {
         (
@@ -227,14 +230,21 @@ fn breaking_does_not_suspend_either_direction_of_a_reference() {
         )
     };
     let before = state();
+    // Families are accepted independently: neither an unknown buyer nor a
+    // deleted target with live referrers rejects a batch.
     c.stage(2, &[Deal(18, 99, Some(40), "paid")]);
-    c.draft("DEALS", 2, true);
-    c.reject("DEALS_HISTORY", None);
-    assert_eq!(state(), before);
+    c.publish("DEALS", 2, true);
+    c.run("DEALS", &[]);
+    c.check_deals();
+    assert_eq!(
+        rows(&c.dwh, "SELECT BUYER_ID FROM DEALS WHERE ID=18").len(),
+        1
+    );
     c.delete("USERS", 2, 7);
-    c.draft("USERS", 2, true);
-    c.reject("USERS_HISTORY", None);
-    assert_eq!(state(), before);
+    c.publish("USERS", 2, true);
+    c.run("USERS", &[]);
+    assert!(rows(&c.dwh, "SELECT ID FROM USERS WHERE ID=7").is_empty());
+    assert_ne!(state(), before);
 }
 
 #[test]

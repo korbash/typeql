@@ -87,3 +87,48 @@ fn published_gap_blocks_advancement() {
         );
     }
 }
+
+#[test]
+fn replacing_rows_and_their_hash_cannot_rewrite_an_accepted_manifest() {
+    let c = start();
+    let before = rows(&c.dwh, "SELECT * FROM _tq_heads ORDER BY target");
+    // A forged prefix cannot replace the original, even if the new
+    // digest matches the new raw data and the row count is identical.
+    c.raw
+        .execute_batch(
+            "INSERT INTO DEALS_V1 VALUES(2,18,1,7,20,'paid');
+         CREATE TABLE original_manifest AS SELECT * FROM BATCHES
+            WHERE source='raw.DEALS' AND batch_id=1;
+         CREATE TABLE original_rows AS SELECT * FROM DEALS_V1 WHERE _batch_id=1;",
+        )
+        .unwrap();
+    c.raw
+        .execute_batch(
+            "UPDATE DEALS_V1 SET AMOUNT=11 WHERE _batch_id=1;
+         DELETE FROM BATCHES WHERE source='raw.DEALS' AND batch_id=1;
+         DELETE FROM _TQ_DRAFTS WHERE source='raw.DEALS' AND batch_id=1;",
+        )
+        .unwrap();
+    manifest(&c.raw, "DEALS", 1, false, &[0, 1, 2]);
+    c.reject("DEAL_HISTORY", None);
+    assert_eq!(
+        before,
+        rows(&c.dwh, "SELECT * FROM _tq_heads ORDER BY target")
+    );
+    c.raw
+        .execute_batch(
+            "BEGIN;
+         DELETE FROM DEALS_V1 WHERE _batch_id=1;
+         INSERT INTO DEALS_V1 SELECT * FROM original_rows;
+         DELETE FROM BATCHES WHERE source='raw.DEALS' AND batch_id=1;
+         DELETE FROM _TQ_DRAFTS WHERE source='raw.DEALS' AND batch_id=1;
+         INSERT INTO BATCHES SELECT * FROM original_manifest;
+         COMMIT;",
+        )
+        .unwrap();
+    let verified = c.run("DEAL_HISTORY", &[]);
+    assert_eq!(verified.plan.action, super::Action::Verify);
+    assert_eq!(verified.position("DEALS"), 1);
+    publish(&c, 2);
+    check(&c, 2);
+}

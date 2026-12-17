@@ -40,3 +40,52 @@ fn snowflake_requires_exact_carriers() {
         assert!(!profile.lossless(declared, target), "{declared} / {target}");
     }
 }
+
+fn history_schema() -> HistorySchema {
+    let columns = [
+        ("_batch_id", "INTEGER", false),
+        ("id", "INTEGER", false),
+        ("revision", "INTEGER", false),
+        ("PRICE", "REAL", true),
+        ("COMMENT", "TEXT", true),
+    ]
+    .into_iter()
+    .map(|(name, ty, nullable)| {
+        (
+            name.to_owned(),
+            SchemaColumn {
+                ty: ty.into(),
+                nullable,
+            },
+        )
+    })
+    .collect();
+    HistorySchema {
+        version: 1,
+        address: Address {
+            database: "raw".into(),
+            table: "SALES_V2".into(),
+        },
+        layout: columns,
+        columns: [("id", "id"), ("AMOUNT", "PRICE")]
+            .into_iter()
+            .map(|(name, from)| (name.to_owned(), from.to_owned()))
+            .collect(),
+    }
+}
+
+#[test]
+fn changes_report_physical_columns_nullability_and_logical_mappings() {
+    let old = history_schema();
+    let mut new = old.clone();
+    new.layout.remove("COMMENT");
+    new.layout.get_mut("PRICE").unwrap().nullable = false;
+    new.layout.get_mut("revision").unwrap().ty = "TEXT".into();
+    new.columns.remove("AMOUNT");
+    let changes = differences(&old, &new).join(" ");
+    for part in [
+        "COMMENT", "PRICE", "NOT NULL", "revision", "INTEGER", "TEXT", "AMOUNT", "absent",
+    ] {
+        assert!(changes.contains(part), "{changes}");
+    }
+}

@@ -152,3 +152,106 @@ fn predicate_changes_require_an_archive_check_even_on_an_empty_interval() {
     assert!(decision.migration.transitions);
     assert_eq!(plan(&old, &applied(&old)).action, Action::Verify);
 }
+
+fn next_delivery(d: &Definition) -> Discovery {
+    let mut state = applied(d);
+    state.intervals[0].to.version += 1;
+    state.intervals[0].batches.push(batch(42));
+    state
+}
+
+fn with_discount(mut d: Definition) -> Definition {
+    d.slots.push(slot("DISCOUNT", "discount when version >= 3"));
+    let h = d.history.as_mut().unwrap();
+    h.branches
+        .insert(3, BTreeMap::from([("DISCOUNT".into(), false)]));
+    h.branch_formulas.insert(
+        3,
+        BTreeMap::from([("DISCOUNT".into(), "V3.discount".into())]),
+    );
+    d
+}
+
+#[test]
+fn schema_policy_changes_do_not_require_draining_pending_deliveries() {
+    use typeql_protocol::refresh::SchemaPolicy;
+    for (before, after) in [
+        (SchemaPolicy::Stop, SchemaPolicy::Compatible),
+        (SchemaPolicy::Compatible, SchemaPolicy::Stop),
+    ] {
+        let mut d = history();
+        d.on_schema_change = before;
+        let state = next_delivery(&d);
+        d.on_schema_change = after;
+        let decision = plan(&d, &state);
+        assert_eq!(decision.action, Action::Ingest);
+        assert_eq!(decision.migration, Migration::default());
+    }
+}
+
+#[test]
+fn a_new_format_preserves_identity_but_a_new_declaration_does_not() {
+    let old = with_discount(history());
+    let state = next_delivery(&old);
+    let new_format = plan(&old, &state);
+    assert_eq!(new_format.action, Action::Ingest);
+    assert_eq!(new_format.migration, Migration::default());
+    for change in 0..4 {
+        let mut edited = old.clone();
+        match change {
+            0 => edited.history.as_mut().unwrap().identity = "order.id".into(),
+            1 => {
+                edited
+                    .history
+                    .as_mut()
+                    .unwrap()
+                    .branch_formulas
+                    .get_mut(&3)
+                    .unwrap()
+                    .insert("DISCOUNT".into(), "V3.other".into());
+                edited.slots.last_mut().unwrap().formula = "other discount".into();
+            }
+            2 => edited.history.as_mut().unwrap().revision = "BATCH_ID".into(),
+            _ => edited.slots.last_mut().unwrap().ty = "text".into(),
+        }
+        let decision = plan(&edited, &state);
+        assert_eq!(decision.action, Action::MigrationRequired, "change {change}");
+        assert!(!decision.migration.incompatible.is_empty(), "change {change}");
+    }
+    assert_eq!(
+        plan(&old, &applied(&source())).action,
+        Action::MigrationRequired
+    );
+}
+
+#[test]
+fn source_generation_requires_a_new_address_and_an_initial_delivery() {
+    let mut new = history();
+    let mut state = applied(&new);
+    let reset = |def: &Definition, state: &Discovery| {
+        decide(def, Some(state), false, true, &[]).unwrap().action
+    };
+    assert_eq!(reset(&new, &state), Action::MigrationRequired);
+    new.input = Some(address("RAW_V2"));
+    state.intervals[0].from = None;
+    state.intervals[0].to = position("RAW_V2", 1);
+    state.intervals[0].batches.push(batch(1));
+    assert_eq!(plan(&new, &state).action, Action::MigrationRequired);
+    assert_eq!(reset(&new, &state), Action::Reset);
+    assert!(decide(&new, Some(&state), true, false, &[]).is_err());
+    assert!(decide(&target(), None, false, true, &[]).is_err());
+}
+
+#[test]
+fn source_checks_distinguish_early_discovery_and_verified_noop() {
+    let def = history();
+    let mut state = applied(&def);
+    assert_eq!(plan(&def, &state).action, Action::Verify);
+    state.previous = None;
+    state.intervals[0].from = None;
+    state.intervals[0].to.version = 0;
+    assert_eq!(plan(&def, &state).action, Action::Unavailable);
+    state.intervals[0].to.version = 1;
+    state.intervals[0].batches.push(batch(1));
+    assert_eq!(plan(&def, &state).action, Action::Ingest);
+}

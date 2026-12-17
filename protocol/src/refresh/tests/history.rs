@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 mod delivery;
 mod facts;
+mod receipts;
 mod schemas;
 
 fn schema(version: u64, name: &str) -> HistorySchema {

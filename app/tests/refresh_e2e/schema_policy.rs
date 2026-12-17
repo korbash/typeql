@@ -377,3 +377,44 @@ fn even_consistent_physical_and_registry_edits_cannot_replace_an_accepted_schema
     c.register_schema("DEALS", 2, 1, "DEALS", Some(MAPPING));
     reject(&c);
 }
+
+#[test]
+fn consecutive_boundaries_require_separate_approvals_and_apply_together() {
+    let mut c = initial("stop", 40);
+    add_comment(&c);
+    publish(&c, 41, 2, false);
+    publish(&c, 42, 3, false);
+    // A breaking return to the first format is a third boundary of the same kind.
+    publish(&c, 43, 2, true);
+    let queued = preview(&c);
+    assert_eq!(queued.action, Action::MigrationRequired);
+    assert_eq!(queued.schema_changes.len(), 2);
+    let ids = queued
+        .schema_changes
+        .iter()
+        .map(|change| (change.batch_id, change.id.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids.iter().map(|(batch, _)| *batch).collect::<Vec<_>>(),
+        [42, 43]
+    );
+    assert_ne!(ids[0].1, ids[1].1);
+    approve(&mut c, &[&ids[0].1]);
+    let partial = preview(&c);
+    assert_eq!(
+        partial.schema_changes[0].decision,
+        SchemaDecision::Confirmed
+    );
+    assert_eq!(partial.schema_changes[1].decision, SchemaDecision::Stop);
+    reject(&c);
+    approve(&mut c, &[&ids[0].1, &ids[1].1]);
+    let run = c.run("DEALS_HISTORY", &[]);
+    assert_eq!(run.position("DEALS"), 43);
+    assert_eq!(run.plan.schema_changes.len(), 2);
+    assert!(run
+        .plan
+        .schema_changes
+        .iter()
+        .all(|change| change.decision == SchemaDecision::Confirmed));
+    assert_eq!(run.receipt.counters.inserted, 3);
+}

@@ -87,6 +87,56 @@ fn declarations_and_other_tables_need_no_ingestion_columns() -> Result<()> {
     Ok(())
 }
 
+fn with_changes(name: &str) -> Vec<Value> {
+    let mut table = input(name);
+    table[1]["table"]["storage"]["entries"]["s:changes"] = json!({"kind":"table","entries":{
+        "s:input":{"kind":"table","entries":{
+            "s:database":{"value":"raw"},"s:table":{"value":name}}}
+    }});
+    table
+}
+
+#[test]
+fn changes_on_an_ordinary_domain_is_rejected_without_publishing_or_changing_cells() -> Result<()> {
+    use crate::storage::CellNameKey;
+    let snapshot = |engine: &Engine| {
+        engine.with(|| {
+            let store = &crate::context::current().store;
+            let mut metrics = std::collections::BTreeMap::new();
+            for (key, declaration) in store.cell_namespace_members(&"fixture".into())? {
+                if let CellNameKey::Metric { name, .. } = key {
+                    let result = store.require_result(&declaration.cell)?;
+                    metrics.insert(name, (declaration.cell, result.type_hash));
+                }
+            }
+            Ok::<_, crate::CoreError>(metrics)
+        })
+    };
+    let schema = publish(fields())?;
+    schema.validate_declarations()?;
+    let logical = snapshot(&schema)?;
+    assert_eq!(logical.len(), 2);
+    for with_changes in [false, true] {
+        let mut records = fields();
+        records.extend(if with_changes {
+            self::with_changes("Events")
+        } else {
+            input("Events")
+        });
+        let engine = publish(records)?;
+        if with_changes {
+            // A table that is not a history cannot declare changes.
+            assert!(!engine.declaration_diagnostics(None)?.is_empty());
+            assert!(names(&engine)?.is_empty());
+        } else {
+            engine.validate_declarations()?;
+            assert_eq!(names(&engine)?, ["dwh.Events"]);
+        }
+        assert_eq!(snapshot(&engine)?, logical);
+    }
+    Ok(())
+}
+
 fn check_columns(
     records: Vec<Value>,
     check: impl FnOnce(&Store, &[Equation]) -> Result<()>,
