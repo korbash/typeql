@@ -632,6 +632,10 @@ impl Table {
         for (name, cell) in bindings::physical_columns(store, &self.representation)? {
             let (result, nullable) = bindings::physical_result(cell, &mut store.fetch())?;
             let ty = PhysicalType::logical(&result)?;
+            if ty == PhysicalType::Variant {
+                crate::sql::document::validate_layout(&result)
+                    .map_err(|e| format!("{}.{name}: {e}", self.representation.name))?;
+            }
             let column = Column {
                 physical: Some(name.clone()),
                 name,
@@ -721,6 +725,9 @@ impl Table {
         let null = Type::builtin(BuiltinKind::Null);
         for physical in self.physical(store)? {
             let name = &physical.column.name;
+            if physical.ty == PhysicalType::Variant && row_key.parts.iter().any(|p| &p.column == name) {
+                return Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
+            }
             let cell = equations
                 .remove(name)
                 .ok_or_else(|| format!("{}.{} has no writable formula", rep.name, name))?;

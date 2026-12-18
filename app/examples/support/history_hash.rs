@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 // affinity, in SQLite's order of precedence, only for this case.
 pub fn affinity_tag(declared: &str) -> char {
     let ty = declared.to_ascii_uppercase();
-    if ty.contains("INT") {
+    if ty.trim() == "JSON" {
+        'J'
+    } else if ty.contains("INT") {
         'I'
     } else if ["CHAR", "CLOB", "TEXT"].iter().any(|t| ty.contains(t)) {
         'T'
@@ -48,6 +50,9 @@ fn binary(bytes: &[u8]) -> Sha256 {
 pub fn row<'a>(tags: &str, values: impl Iterator<Item = ValueRef<'a>>) -> [u8; 64] {
     let mut hash = Sha256::new();
     for (declared, value) in tags.bytes().zip(values) {
+        if declared == b'J' {
+            continue;
+        }
         // Preserve the actual class of a non-null SQLite value, even
         // in a dynamically typed or otherwise unused raw column.
         let (tag, payload) = match value {

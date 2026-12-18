@@ -1019,7 +1019,8 @@ impl Type {
     }
 
     pub(crate) fn product_from_roles(fields: Vec<Component<Self>>) -> Self {
-        if fields.len() < 2 || fields.iter().any(|field| matches!(field.dtype.plain_node(), Some(Node::Empty))) {
+        if fields.is_empty() || (fields.len() == 1 && positional_roles(&fields))
+            || fields.iter().any(|field| matches!(field.dtype.plain_node(), Some(Node::Empty))) {
             return Self::empty();
         }
         Node::Product { fields }.into()

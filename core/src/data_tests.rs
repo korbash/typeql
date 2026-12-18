@@ -235,9 +235,8 @@ pub(crate) enum ReadAs {
     /// A column of facts, read with its declared type: its value is shown as
     /// the fact.
     Declared,
-    /// A column of tuples, Unit or values of several kinds: only its
-    /// presence and equality are tested, so its stored value is read as it
-    /// is, never decoded.
+    /// Read raw values for products, Unit and mixed kinds. A fixed
+    /// document is checked on this original value before any projection.
     Opaque,
 }
 
@@ -305,6 +304,18 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
         ReadAs::Carrier => {}
         // A reference to a fact is the test `reference` (§2.2).
         ReadAs::Declared => return Ok(Ok(false)),
+        ReadAs::Opaque if clean.product_layout(&null)?.is_some() => {
+            // A product can also contain a nominal key, Unit or a choice
+            // of unrelated carriers. They have no fixed document codec.
+            return match crate::sql::document::validate_layout(&clean) {
+                Ok(()) => Ok(Ok(true)),
+                Err(cause) if cause.invalidates_data_test() => Err(cause),
+                Err(_) => Ok(Err(format!(
+                    "Не для всех полей кортежа {} задано представление в одной JSON-колонке.",
+                    clean.presentation()?
+                ))),
+            };
+        }
         ReadAs::Opaque if tuple_or_unit(&clean) => {
             return Ok(Err(format!(
                 "значение типа {} (кортеж или Unit) читается как хранится, без разбора по ролям: принадлежность типу по колонке не проверяется",

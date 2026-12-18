@@ -75,7 +75,7 @@ impl Schema<'_> {
                 ),
             ]),
             P::Text | P::Date | P::Timestamp | P::Time => equal(kind, Sql::text("text")),
-            P::Variant => Sql::bool(false),
+            P::Variant => equal(kind, Sql::text("text")),
         }
     }
 }

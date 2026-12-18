@@ -356,7 +356,7 @@ fn unresolved_image_paths(
     let formula =
         crate::context::with(|c| c.store.formula(key))?.ok_or("missing image key formula")?;
     if matches!(formula.operation, Operation::Error(_))
-        || matches!(&formula.operation, Operation::Product { fields, .. } if fields.len() < 2)
+        || matches!(&formula.operation, Operation::Product { fields, named } if fields.is_empty() || (!named && fields.len() < 2))
     {
         return Ok(Vec::new());
     }

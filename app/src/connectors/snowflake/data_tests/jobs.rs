@@ -117,6 +117,7 @@ fn schema(db: &Db, address: &Address, wanted: &BTreeSet<&str>) -> Result<SchemaE
                     "TIMESTAMP_TZ" => "datetime",
                     "VARIANT" => "any",
                     "ARRAY" => "array",
+                    "OBJECT" => "object",
                     _ => "unknown",
                 };
                 columns.insert(name, carrier.into());

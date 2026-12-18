@@ -171,8 +171,14 @@ fn grouped_values(ctes: &mut Ctes, rows: &Rows, guards: &[String]) -> Result<Rel
         )
     };
     cols.push(multiplicity.aliased("multiplicity"));
+    let value = rows.value_at("s")?;
+    let representative = if value.physical() == PhysicalType::Variant {
+        Call::Document(crate::sql::document::Op::Representative)
+    } else {
+        Call::Min
+    };
     cols.push(
-        Sql::call(Call::Min, [rows.value_at("s")?])
+        Sql::call(representative, [value])
             .group_aggregate()
             .aliased("stored"),
     );
@@ -238,6 +244,17 @@ fn checked_values(
     missing: Option<Sql>,
     guards: &[String],
 ) -> Result<Query> {
+    compare_values(ctes, actual, expected, missing, guards, None)
+}
+
+pub(in crate::sql) fn compare_values(
+    ctes: &mut Ctes,
+    actual: &Rows,
+    expected: &Rows,
+    missing: Option<Sql>,
+    guards: &[String],
+    product: Option<&Type>,
+) -> Result<Query> {
     actual.compatible(expected)?;
     let mut found = stored(actual, "a")?;
     let wanted = stored(expected, "e")?;
@@ -269,7 +286,10 @@ fn checked_values(
         eligible,
         Sql::unary(
             Unary::Not,
-            Sql::compare(Binary::NullSafe, found, wanted, true),
+            match product {
+                Some(dtype) => crate::sql::document::same(found, wanted, dtype)?,
+                None => Sql::compare(Binary::NullSafe, found, wanted, true),
+            },
             false,
         ),
     ]));

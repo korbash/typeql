@@ -732,6 +732,41 @@ fn compile(
 }
 
 impl Planner<'_> {
+    // Encode only at the target boundary. Use typed role projections,
+    // never a display formula or a lookup on a second population.
+    fn stored_product(&mut self, value: layout::Value, dtype: &Type) -> super::Result<Sql> {
+        use crate::sql::{document::Op, relation::Call};
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let Some(fields) = dtype.product_layout(&null)? else {
+            return super::unsupported("a stored product needs a fixed set of roles");
+        };
+        let positional = fields[0].name == "1";
+        let mut args = Vec::new();
+        for field in fields.iter() {
+            if !positional {
+                args.push(Sql::text(field.name.clone()));
+            }
+            let ty = PhysicalType::logical(&field.dtype)?;
+            let part = self.role_value(&value, &field.name, ty);
+            args.push(if ty == PhysicalType::Variant {
+                self.stored_product(part, &field.dtype)?
+            } else if layout::always_null(&part.sql) {
+                scalar::typed_null(ty)
+            } else {
+                part.sql
+            });
+        }
+        let stored = Sql::call(Call::Document(Op::Pack { positional }), args);
+        Ok(if value.is_present_product() {
+            stored
+        } else {
+            Sql::case(
+                [(value.sql.is_null(true), stored)],
+                scalar::typed_null(PhysicalType::Variant),
+            )
+        })
+    }
+
     /// Read precisely the requested formulas. No display formulas, string
     /// conversions, implicit row labels or user-visible metric expansion.
     fn raw_projection(&mut self, root: &CellId, columns: &[Column]) -> super::Result<Query> {
@@ -740,10 +775,14 @@ impl Planner<'_> {
             let mut projection = Vec::new();
             for (name, id, physical) in columns {
                 let value = self.cell(id, scope.rows)?;
-                let sql = self.on_population(value, &scope).sql;
-                let scalar = if *physical == PhysicalType::Variant {
-                    return super::unsupported(format!("non-scalar refresh column {name}"));
-                } else if layout::always_null(&sql) {
+                let value = self.on_population(value, &scope);
+                if *physical == PhysicalType::Variant {
+                    let (dtype, _) = crate::storage::bindings::physical_result(*id, self.fetch())?;
+                    projection.push(self.stored_product(value, &dtype)?.aliased(name));
+                    continue;
+                }
+                let sql = value.sql;
+                let scalar = if layout::always_null(&sql) {
                     scalar::typed_null(*physical)
                 } else if sql.physical() == *physical {
                     sql

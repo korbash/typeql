@@ -4,6 +4,7 @@ use crate::model::{Column, StorageKind};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod data_tests;
+pub(crate) mod document;
 pub(crate) use data_tests::fact_predicate;
 pub(crate) mod planner;
 mod refresh_impact;
@@ -122,6 +123,9 @@ fn decode_stored(
             let product = decode_stored(value.clone(), product, path, discriminator, shape)?;
             let scalar = decode_stored(value, scalar, path, discriminator, shape)?;
             Sql::case([(is_array, product)], scalar)
+        }
+        StoredKey::Product { .. } if path.is_empty() && document::fixed(layout) => {
+            document::decode(value, layout, shape)?
         }
         StoredKey::Product { fields } => {
             let mut values = Vec::with_capacity(fields.len());

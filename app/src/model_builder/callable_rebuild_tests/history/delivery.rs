@@ -6,6 +6,8 @@ use typeql_protocol::refresh::{
     fingerprint, AccessScope, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile,
 };
 
+mod documents;
+
 fn request(dialect: SchemaProfile) -> RefreshRequest {
     RefreshRequest {
         target: "dwh.USER_HISTORY".into(),

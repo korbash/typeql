@@ -201,8 +201,8 @@ pub(crate) fn integer_operation(
 pub(crate) fn product_fields<T: Clone>(
     fields: &[(String, T)],
 ) -> Result<Vec<Component<T>>, crate::CoreError> {
-    if fields.len() < 2 {
-        return Err("named product expects at least two fields".into());
+    if fields.is_empty() {
+        return Err("named product expects at least one field".into());
     }
     let mut fields = fields.to_vec();
     fields.sort_by(|a, b| a.0.cmp(&b.0));

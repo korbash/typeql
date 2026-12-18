@@ -151,22 +151,40 @@ pub(super) fn stored_columns(
     Ok(columns)
 }
 
-fn row_columns(schema: &Schema) -> String {
+fn row_columns(schema: &Schema, managed: Option<&Definition>) -> String {
     schema
         .iter()
+        .filter(|(name, ty)| {
+            // STRICT targets use TEXT. Their saved slot contract, not
+            // the text's contents, identifies document columns.
+            history_hash::affinity_tag(ty) != 'J'
+                && !managed.is_some_and(|d| {
+                    d.slots
+                        .iter()
+                        .any(|slot| slot.name == *name && slot.ty == "variant")
+                })
+        })
         .map(|(name, _)| format!("r.{}", quote(name)))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
 pub(super) fn table_fingerprint(db: &Connection, address: &Address) -> Result<String> {
+    fingerprint_rows(db, address, None)
+}
+
+pub(super) fn fingerprint_rows(
+    db: &Connection,
+    address: &Address,
+    managed: Option<&Definition>,
+) -> Result<String> {
     register_hashes(db)?;
     let columns = schema(db, address)?;
     let digest: String = db.query_row(
         &format!(
             "SELECT _tq_row_hashes(h ORDER BY h) FROM
                (SELECT _tq_row_hash({}) AS h FROM {} AS r)",
-            row_columns(&columns),
+            row_columns(&columns, managed),
             table(address)
         ),
         [],

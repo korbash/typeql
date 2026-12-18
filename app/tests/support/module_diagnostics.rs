@@ -135,7 +135,7 @@ local Item = shop.Item:with_namespace(shop)
 local Other = shop.Other:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 Other:declare('flag', tq.Bool)
-local k = tq.tuple{a = Item.amount}
+local k = tq.tuple(Item.amount)
 local img = k:image()
 local f = Item:filter(k:defined())
 shop.K = img

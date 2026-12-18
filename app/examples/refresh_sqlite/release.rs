@@ -63,9 +63,12 @@ impl Settings {
                 return Err(format!("refresh: mismatched release head for {target}").into());
             }
             validate_layout(&tx, &receipt.definition)?;
-            // Hash typed rows inside SQLite, preserving duplicates and storage
-            // classes. A replacement with the same row count changes the pin.
-            contents.push(discovery::table_fingerprint(&tx, address)?);
+            // The slot layout identifies JSON stored in STRICT TEXT columns.
+            contents.push(discovery::fingerprint_rows(
+                &tx,
+                address,
+                Some(&receipt.definition),
+            )?);
             if receipt.definition.history.is_some() {
                 contents.push(discovery::table_fingerprint(&tx, &address.batches())?);
             }

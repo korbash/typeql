@@ -113,7 +113,12 @@ pub(in crate::sql) fn reader_violations(
                 Sql::text(format!("{label}: missing {name}")),
             ));
         }
-        if let Some(test) = history::refinement(&mut rows, &untrusted, name, required)? {
+        if required.has_product_type() {
+            failures.push((
+                crate::sql::document::invalid(column(name)?, required)?,
+                Sql::text(format!("{label}: invalid stored product for {name}")),
+            ));
+        } else if let Some(test) = history::refinement(&mut rows, &untrusted, name, required)? {
             tests.push((name, test));
         }
     }

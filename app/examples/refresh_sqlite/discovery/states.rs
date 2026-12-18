@@ -148,16 +148,18 @@ pub(crate) fn load(
 }
 
 pub(crate) fn row_digest(format: &HistorySchema) -> String {
-    let fields = format
+    // Do not fetch a document just to discard it in the digest UDF.
+    let scalar = format
         .layout
-        .keys()
-        .map(|column| format!("r.{}", quote(column)))
+        .iter()
+        .filter(|(_, c)| history_hash::affinity_tag(&c.ty) != 'J');
+    let fields = scalar
+        .clone()
+        .map(|(column, _)| format!("r.{}", quote(column)))
         .collect::<Vec<_>>()
         .join(",");
-    let tags: String = format
-        .layout
-        .values()
-        .map(|column| history_hash::affinity_tag(&column.ty))
+    let tags: String = scalar
+        .map(|(_, column)| history_hash::affinity_tag(&column.ty))
         .collect();
     format!("_tq_state_row('{tags}',{fields})")
 }

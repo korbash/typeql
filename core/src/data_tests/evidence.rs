@@ -45,11 +45,12 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<(), CoreError> 
             // identity. A VARIANT carrier alone cannot certify that layout.
             let expected = if dtype.nominal_roots().is_some() || dtype.is_empty()? {
                 "unknown"
-            } else if matches!(
-                dtype.carrier().logical_node(),
-                Some(crate::sets::Node::Product { .. })
-            ) {
-                "array"
+            } else if let Some(fields) = dtype.product_layout(&Type::builtin(BuiltinKind::Null))? {
+                if fields[0].name == "1" {
+                    "json_array"
+                } else {
+                    "json_object"
+                }
             } else {
                 match PhysicalType::logical(&dtype) {
                     Ok(ty) => ty.projection(),

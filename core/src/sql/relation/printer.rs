@@ -12,6 +12,8 @@ use typeql_protocol::protocol::MAX_MESSAGE_BYTES;
 
 #[path = "printer/sqlite_time.rs"]
 mod sqlite_time;
+#[path = "printer/document.rs"]
+mod document;
 
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
@@ -417,6 +419,7 @@ impl NativeOp {
         }
         let first = || d.show(&args[0]);
         match self {
+            Self::Call(Call::Document(op)) => document::print(op, d, args, out),
             Self::Call(Call::Contains) if d == Dialect::Sqlite => {
                 write!(out, "(INSTR({}, {}) > 0)", first(), d.show(&args[1]))
             }
@@ -826,6 +829,16 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
             minimum_bytes,
         };
         let uses = match value.0.as_ref() {
+            Expression::Native(NativeOp::Call(Call::Document(op)), _) => {
+                use crate::sql::document::Op;
+                match op {
+                    Op::Root | Op::Kind | Op::Read(P::Date) => 3,
+                    Op::Read(P::Timestamp) if walk.dialect == Dialect::Sqlite => 9,
+                    Op::Read(P::Time) if walk.dialect == Dialect::Sqlite => 5,
+                    Op::Read(P::Int) if walk.dialect == Dialect::Sqlite => 4,
+                    _ => 1,
+                }
+            }
             Expression::Native(NativeOp::Call(Call::IsInteger), _) => match walk.dialect {
                 Dialect::Sqlite => 6,
                 Dialect::Snowflake => 2,
@@ -929,7 +942,8 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
             Call::IsInteger if matches!(args.as_slice(), [value] if matches!(value.physical(), P::Int | P::Decimal | P::Double)) => {
                 Ok(())
             }
-            Call::Abs
+            Call::Document(_)
+            | Call::Abs
             | Call::Avg
             | Call::Contains
             | Call::Count
@@ -1010,6 +1024,7 @@ fn function_name(function: Call) -> &'static str {
         Call::DateTrunc => "DATE_TRUNC",
         Call::DayOfWeekIso => "DAYOFWEEKISO",
         Call::Floor => "FLOOR",
+        Call::Document(_) => "stored product",
         Call::Get => "GET",
         Call::Grouping => "GROUPING",
         Call::Hour => "HOUR",

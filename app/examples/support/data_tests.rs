@@ -176,6 +176,7 @@ fn inspect(
                     ("TEXT", Some("date")) => "date",
                     ("TEXT", Some("timestamp")) => "datetime",
                     ("TEXT", Some("time")) => "time",
+                    ("TEXT", Some("variant")) | ("JSON", _) => "json",
                     ("TEXT", _) => "string",
                     ("ANY", Some("decimal")) => "number",
                     ("ANY", Some("double")) => "double",

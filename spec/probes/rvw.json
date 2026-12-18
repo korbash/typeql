@@ -57,15 +57,13 @@
     }
   },
   "x2_tuple_union_role_only": {
-    "status": "diagnostic",
+    "status": "ok",
     "oracle": "manual",
-    "diagnostics": [
-      {
-        "line": 49,
-        "message": "tq.tuple expects at least two values",
-        "path": "project.lua"
-      }
-    ]
+    "columns": [
+      {"name":"id","nullable":false,"type":"Integer"},
+      {"name":"k","nullable":true,"type":"Integer"}
+    ],
+    "rows": [[1,1],[2,1],[3,3],[4,1],[5,3],[6,1],[7,3],[8,1]]
   },
   "x3_tuple_union_role_image": {
     "status": "ok",

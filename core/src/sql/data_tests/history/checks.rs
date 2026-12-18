@@ -20,6 +20,9 @@ fn field(table: &TestRelation<'_>, name: &str) -> Result<Field> {
             "нет колонки {name} для независимой сверки истории"
         ))
     })?;
+    if declared.has_product_type() {
+        return Ok((name.into(), PhysicalType::Variant));
+    }
     let (wide, read) = untrusted_type(declared)?;
     if read != crate::data_tests::ReadAs::Carrier {
         return Err(CoreError::UnavailableReference(format!(
@@ -57,6 +60,7 @@ fn claim(
 }
 
 fn compare(
+    table: &TestRelation<'_>,
     ctes: &Ctes,
     actual: &Rows,
     expected: &Rows,
@@ -82,7 +86,18 @@ fn compare(
     )?;
     let (bad, unit) = if observed.value.is_some() {
         (
-            crosschecks::values(&mut ctes, &observed, &required, None)?,
+            crosschecks::compare_values(
+                &mut ctes,
+                &observed,
+                &required,
+                None,
+                &[],
+                actual
+                    .value
+                    .as_ref()
+                    .and_then(|(name, _)| table.columns.get(name))
+                    .filter(|t| t.has_product_type()),
+            )?,
             Unit::Facts,
         )
     } else {
@@ -303,6 +318,7 @@ pub(crate) fn deliveries(
         )?);
         let full = scope::Previous::default();
         checks.push(compare(
+            table,
             &ctes,
             &actual,
             &expected,
@@ -320,6 +336,7 @@ pub(crate) fn deliveries(
                 CheckKind::StoredFormula
             };
             checks.push(compare(
+                table,
                 &ctes,
                 &actual,
                 &expected,
@@ -382,6 +399,7 @@ pub(crate) fn snapshot(
             )
         };
         let mut checks = vec![compare(
+            table,
             &ctes,
             &observed,
             &expected,
@@ -393,6 +411,7 @@ pub(crate) fn snapshot(
             observed.value = Some(field(table, left)?);
             expected.value = Some(field(base, right)?);
             checks.push(compare(
+                table,
                 &ctes,
                 &observed,
                 &expected,

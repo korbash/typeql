@@ -268,6 +268,11 @@ fn check(
                 }
                 let kind = reference_target(&target)?;
                 Some((target.family, kind))
+            } else if dtype.result.has_product_type() && slots.contains_key(&vec![name.clone()]) {
+                // A whole product has its own presence bit (the column's
+                // SQL NULL). Keep the existing split representation otherwise.
+                paths.push(vec![name.clone()]);
+                None
             } else {
                 empty_encoding(&dtype.result, &null, name)?;
                 leaves(

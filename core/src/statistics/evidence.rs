@@ -65,6 +65,8 @@ fn carrier(value: &str) -> bool {
             | "time"
             | "any"
             | "array"
+            | "object"
+            | "json"
             | "unknown"
             | "unreadable"
     )
@@ -86,6 +88,11 @@ impl SchemaEvidence {
                 (_, "unreadable") => return verdict(false),
                 ("unknown", _) | (_, "unknown") => unknown = true,
                 ("number", "integer") | ("integer", "number") | ("datetime", "date") => (),
+                // A compatible carrier is only a prerequisite. The value
+                // check must still establish shape and role types on rows.
+                ("json_object" | "json_array", "any" | "json" | "string")
+                | ("json_object", "object")
+                | ("json_array", "array") => (),
                 (a, b) if a == b => (),
                 _ => return verdict(false),
             }

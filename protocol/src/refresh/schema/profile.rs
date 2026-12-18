@@ -54,6 +54,7 @@ enum Carrier {
     Integer,
     Real,
     Text,
+    Json,
     Unknown,
 }
 
@@ -207,7 +208,8 @@ impl SchemaProfile {
             Self::Sqlite => match sqlite(declared) {
                 Carrier::Integer => matches!(target, "int" | "bool" | "decimal" | "double"),
                 Carrier::Real => matches!(target, "decimal" | "double"),
-                Carrier::Text => matches!(target, "text" | "date" | "timestamp" | "time"),
+                Carrier::Text => matches!(target, "text" | "date" | "timestamp" | "time" | "variant"),
+                Carrier::Json => target == "variant",
                 Carrier::Unknown => false,
             },
         }
@@ -235,6 +237,7 @@ fn sqlite(declared: &str) -> Carrier {
         "REAL" | "DOUBLE" | "DOUBLE PRECISION" | "FLOAT" => Carrier::Real,
         "TEXT" | "CHAR" | "CHARACTER" | "VARCHAR" | "VARYING CHARACTER" | "NCHAR"
         | "NATIVE CHARACTER" | "NVARCHAR" | "CLOB" => Carrier::Text,
+        "JSON" if base == ty => Carrier::Json,
         _ => Carrier::Unknown,
     }
 }

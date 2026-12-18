@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn json_is_excluded_but_text_and_revision_still_contribute() {
+    use rusqlite::types::ValueRef::{Integer, Text};
+    let tags: String = ["JSON", "TEXT", "INTEGER"]
+        .map(history_hash::affinity_tag)
+        .into_iter()
+        .collect();
+    let digest = |doc: &'static [u8], text: &'static [u8], revision| {
+        history_hash::row(
+            &tags,
+            [Text(doc), Text(text), Integer(revision)].into_iter(),
+        )
+    };
+    assert_eq!(digest(b"{}", b"a", 1), digest(b"{\"more\":2}", b"a", 1));
+    assert_ne!(digest(b"{}", b"a", 1), digest(b"{}", b"b", 1));
+    assert_ne!(digest(b"{}", b"a", 1), digest(b"{}", b"a", 2));
+}
+
 // The producer guide and Snowflake use these same cross-profile vectors.
 // The declared NOTE type is TEXT even in the typed NULL case.
 #[test]

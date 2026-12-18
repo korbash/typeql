@@ -46,12 +46,14 @@ pub(in crate::sql) fn history_violations(
     for (name, path) in &paths {
         let representative = *first.entry(path).or_insert(name);
         if representative != name {
-            let same = Sql::compare(
-                Binary::SameObservation,
-                column(representative)?,
-                column(name)?,
-                true,
-            );
+            let left = column(representative)?;
+            let right = column(name)?;
+            let dtype = &relation.columns[name];
+            let same = if dtype.has_product_type() {
+                crate::sql::document::same(left, right, dtype)?
+            } else {
+                Sql::compare(Binary::SameObservation, left, right, true)
+            };
             bad.push((
                 Sql::unary(Unary::Not, same, true),
                 HistoryCheck::Type,
@@ -297,6 +299,7 @@ pub(super) fn promises(
         .iter()
         .map(|(name, path)| (path.clone(), name.clone()))
         .collect();
+    let mut bad = Vec::new();
     let mut products = Vec::new();
     let mut product_tests = Vec::new();
     let mut product = |rows: &mut TestRows<'_, '_>,
@@ -326,6 +329,11 @@ pub(super) fn promises(
         Ok(())
     };
     for (name, declared) in &relation.columns {
+        // A whole product is checked below against the active branch.
+        // Its untrusted carrier alone says nothing about the inner roles.
+        if declared.has_product_type() {
+            continue;
+        }
         if let Some(valid) = refinement(&mut rows, &untrusted, name, declared)? {
             tests.push(Promise {
                 name,
@@ -398,7 +406,19 @@ pub(super) fn promises(
             }
             // A reference uses its full physical key. Every role has the
             // same presence obligation; the key image is checked separately.
-            let membership = if !reference
+            let membership = if !reference && declared.has_product_type() {
+                let invalid = crate::sql::document::invalid(column(name)?, &declared)?;
+                bad.push((
+                    Sql::predicates(
+                        true,
+                        true,
+                        [live(&version, branch.expect("live tag")), invalid],
+                    ),
+                    HistoryCheck::Type,
+                    format!("invalid stored product for V{tag}.{name}"),
+                ));
+                None
+            } else if !reference
                 && !relation.columns[name]
                     .without_null(&null)?
                     .subtype(&declared)?
@@ -419,7 +439,7 @@ pub(super) fn promises(
         }
     }
     if tests.is_empty() && products.is_empty() {
-        return Ok(Vec::new());
+        return Ok(bad);
     }
     let expressions = product_tests.into_iter().chain(
         tests
@@ -434,7 +454,6 @@ pub(super) fn promises(
         expressions,
         &column,
     )?;
-    let mut bad = Vec::new();
     for product in products {
         let mut invalid = Sql::unary(Unary::Not, product.components.valid(&sql), true);
         if let Some(condition) = product.condition {

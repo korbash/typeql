@@ -345,7 +345,7 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
 pub(super) fn affinity(slot: &Slot) -> Result<&'static str> {
     match slot.ty.as_str() {
         "int" | "bool" => Ok("INTEGER"),
-        "text" | "date" | "timestamp" | "time" => Ok("TEXT"),
+        "text" | "date" | "timestamp" | "time" | "variant" => Ok("TEXT"),
         _ if slot.has_numeric_classes() => Ok("ANY"),
         _ => Err("refresh: unsupported SQLite physical type".into()),
     }

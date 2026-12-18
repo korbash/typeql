@@ -78,6 +78,7 @@ pub(in crate::sql) enum Call {
     DayOfWeekIso,
     Floor,
     Get,
+    Document(crate::sql::document::Op),
     Grouping,
     Hour,
     Year,
@@ -118,6 +119,7 @@ impl Call {
             Self::Contains | Self::IsArray | Self::IsInteger | Self::RegexpLike => P::Bool,
             Self::ConvertTimezone | Self::DateAdd | Self::DateTrunc => P::Timestamp,
             Self::Get => P::Variant,
+            Self::Document(op) => op.physical(),
             Self::Lower
             | Self::SplitPart
             | Self::Substr
@@ -176,6 +178,8 @@ impl Call {
 impl Call {
     pub(in crate::sql) fn nullable(self, args: &[Sql]) -> bool {
         match self {
+            Self::Document(crate::sql::document::Op::Kind | crate::sql::document::Op::Pack { .. }) => false,
+            Self::Document(_) => true,
             Self::Count | Self::Grouping => false,
             Self::Avg | Self::Min | Self::Max | Self::Sum | Self::Get | Self::NullIf => true,
             _ => args.iter().any(Sql::nullable),
@@ -276,6 +280,9 @@ impl NativeOp {
                 // (symmetric +/- 10^p-1) and floating point values.
                 // These constant date/time masks are valid for their typed operands.
                 Call::ToCharFixed(_) => false,
+                // Document reads handle missing paths and malformed text
+                // without raising, including outside a row inverse.
+                Call::Document(op) => matches!(op, crate::sql::document::Op::Pack { .. }),
                 Call::Abs
                 | Call::SplitPart
                 // Emitted with a supported constant part on DATE/TIMESTAMP;

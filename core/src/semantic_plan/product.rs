@@ -156,7 +156,10 @@ pub(crate) fn lower_projection(
 }
 
 pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<BinaryValue> {
-    if values.len() < 2 {
+    if names.is_some() && values.is_empty() {
+        return Err("named tuple expects at least one field".into());
+    }
+    if names.is_none() && values.len() < 2 {
         return Err("tq.tuple expects at least two values".into());
     }
     if names.is_some_and(|names| names.len() != values.len()) {

@@ -43,9 +43,17 @@ fn row(layout: &Layout) -> Result<String> {
     }
     let cells = layout
         .iter()
+        // Document contents are outside the digest. Layout, row count,
+        // multiplicity and every scalar cell are still covered.
+        .filter(|(_, col)| !matches!(col.ty.as_str(), "VARIANT" | "ARRAY" | "OBJECT"))
         .map(|(name, col)| cell(name, &col.ty))
         .collect::<Result<Vec<_>>>()?;
-    Ok(format!("LOWER(SHA2({}, 256))", cells.join(" || ")))
+    let payload = if cells.is_empty() {
+        "''".to_owned()
+    } else {
+        cells.join(" || ")
+    };
+    Ok(format!("LOWER(SHA2({payload}, 256))"))
 }
 
 pub(in super::super) fn digest_sql(relation: &str, layout: &Layout) -> Result<String> {
@@ -143,6 +151,21 @@ pub(in super::super) fn table_fingerprint(db: &Db, address: &Address) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_do_not_affect_scalar_digests_or_multiplicity() {
+        let scalar = r#"{"id":{"type":"NUMBER","nullable":false}}"#;
+        let mixed = r#"{"id":{"type":"NUMBER","nullable":false},
+            "DOC":{"type":"VARIANT","nullable":true},
+            "X":{"type":"OBJECT","nullable":true},
+            "Y":{"type":"ARRAY","nullable":true}}"#;
+        assert_eq!(
+            fixture_hash_sql("T", 1, scalar).unwrap(),
+            fixture_hash_sql("T", 1, mixed).unwrap()
+        );
+        let docs = parse_layout(r#"{"D":{"type":"VARIANT","nullable":true}}"#).unwrap();
+        assert_eq!(row(&docs).unwrap(), "LOWER(SHA2('', 256))");
+    }
 
     #[test]
     fn sorted_cells_preserve_precision_and_nulls() {

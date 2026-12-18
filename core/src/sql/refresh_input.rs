@@ -79,7 +79,7 @@ impl<'a> Schema<'a> {
                 Some(physical) => physical,
                 None => P::logical(column.kind)?,
             };
-            if carrier == P::Variant {
+            if carrier == P::Variant && key.contains(name) {
                 return Err(
                     format!("input column {name} has no unambiguous scalar carrier").into(),
                 );

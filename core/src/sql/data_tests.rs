@@ -547,7 +547,7 @@ fn compile_query(
             Some(member(&mut cells, population, column, values[column])?),
         ));
     }
-    if let Some((column, declared)) = check {
+    if let Some((column, declared)) = check.filter(|(_, ty)| !ty.has_product_type()) {
         let is = membership(&mut cells, values[column], declared)?;
         let name = free_name(CHECK, &shown);
         columns.push((
@@ -734,6 +734,9 @@ fn shape(
             // key, except for NullKey. The summary guards the same predicate
             // explicitly because both populations share a scan there.
             let predicate = match query {
+                TestQuery::OutsideType { declared, .. } if declared.has_product_type() => {
+                    Predicate::Product(column.clone(), declared.clone())
+                }
                 TestQuery::OutsideType { .. } => Predicate::Outside(
                     column.clone(),
                     shown.last().ok_or("missing membership")?.name.clone(),
@@ -746,10 +749,7 @@ fn shape(
                 TestQuery::NullKey { .. } => vec![],
                 _ => key.to_vec(),
             };
-            let outside = matches!(
-                query,
-                TestQuery::OutsideType { .. }
-            );
+            let outside = matches!(query, TestQuery::OutsideType { .. });
             if (output.is_empty() || outside) && !output.contains(column) {
                 output.push(column.clone());
             }
@@ -929,6 +929,7 @@ enum Predicate {
     NullKey(String),
     Null(String),
     Outside(String, String),
+    Product(String, Type),
     Fact(Arc<FactCheck>, BTreeMap<String, String>),
     Flag(String),
     Facts,
@@ -951,6 +952,9 @@ impl Predicate {
         match self {
             Self::NullKey(column) | Self::Null(column) => {
                 conditions.push(displayed(shown, column)?.is_null(false))
+            }
+            Self::Product(column, dtype) => {
+                conditions.push(super::document::invalid(displayed(shown, column)?, dtype)?);
             }
             Self::Outside(column, test) => {
                 conditions.push(displayed(shown, column)?.is_null(true));
@@ -1052,6 +1056,9 @@ pub(crate) fn summaries(
         let p = match query {
             TestQuery::NullKey { .. } => Predicate::NullKey(name),
             TestQuery::Null { .. } => Predicate::Null(name),
+            TestQuery::OutsideType { declared, .. } if declared.has_product_type() => {
+                Predicate::Product(name, declared)
+            }
             TestQuery::OutsideType { declared, .. } => {
                 let test = membership(rows.cells, value, &declared)?;
                 Predicate::Outside(name, values.add(rows.cells, population, CHECK, test)?)
