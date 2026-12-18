@@ -327,10 +327,8 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
     if let Some(id) = sql_id {
         return counterexamples(&manifest, id);
     }
-    let packet = saved::wire(&manifest)?;
-    typeql_protocol::contract::validate("StatisticsManifest", &packet)?;
     let Some((program, file)) = execute else {
-        return Ok(packet);
+        return saved::wire(manifest);
     };
     // Only the invoking client runs the explicitly selected consumer adapter.
     let report = crate::data_test_runner::run(&manifest, Path::new(program), Path::new(file))?;

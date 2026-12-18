@@ -75,6 +75,49 @@ fn answer(job: &Job, values: &[u64]) -> JobResult {
     }
 }
 
+#[test]
+fn owner_catalog_checks_references_across_pages_before_execution() {
+    let (mut catalog, _, context) = fixture();
+    let validate = |m: &StatisticsManifest| m.validate_catalog(&context.scope, Some("42"));
+    for i in 0..300 {
+        let id = format!("probe_{i}");
+        catalog.checks.push(check(&id));
+        catalog.jobs.push(job(&id, vec![violations(&id)]));
+    }
+    catalog.checks[0].prerequisites.push("probe_299".into());
+    catalog.jobs.reverse();
+    validate(&catalog).unwrap();
+    let invalid = |reason: &str| {
+        Err(Rejection::InvalidManifest {
+            reason: reason.into(),
+        })
+    };
+    let mut broken = catalog.clone();
+    broken
+        .checks
+        .last_mut()
+        .unwrap()
+        .prerequisites
+        .push("missing".into());
+    assert_eq!(validate(&broken), invalid("cyclic check prerequisites"));
+    let mut broken = catalog.clone();
+    broken.jobs[0].columns[0] = violations("not_a_check");
+    assert_eq!(
+        validate(&broken),
+        invalid("invalid or duplicate check binding")
+    );
+    let mut broken = catalog.clone();
+    broken.jobs.push(broken.jobs[0].clone());
+    assert_eq!(
+        validate(&broken),
+        invalid("invalid job identity, SQL, inputs or columns")
+    );
+    catalog.scope.role = "other".into();
+    assert_eq!(validate(&catalog), Err(Rejection::Scope));
+    catalog.compiler = "other".into();
+    assert_eq!(validate(&catalog), Err(Rejection::Version));
+}
+
 pub(super) fn fixture() -> (StatisticsManifest, CompletedRun, AcceptanceContext) {
     let scope = AccessScope {
         connection: "account".into(),

@@ -439,7 +439,7 @@ impl ModelBuilder {
                     saved::wire(request)?,
                     &cancel,
                 )?;
-                serde_json::from_value(reply).map_err(|error| error.to_string().into())
+                request.decode_reply(reply)
             };
             // On a mismatch the owner requests the original before planning.
             // Retry once with the same file contents even if the file changed.

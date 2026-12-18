@@ -283,6 +283,27 @@ pub(crate) enum SavedReply {
 }
 
 impl SavedRequest {
+    /// CLI and server consume the same complete, framed owner reply.
+    /// Check the wire data before serde normalizes it, then check links
+    /// across all pages after decoding and verifying job fingerprints.
+    pub(crate) fn decode_reply(&self, packet: Value) -> Result<SavedReply, RequestFailure> {
+        let decode = |packet| {
+            serde_json::from_value(packet).map_err(|e| RequestFailure::from(e.to_string()))
+        };
+        let Self::StatisticsManifest { scope, slice, .. } = self else {
+            return decode(packet);
+        };
+        typeql_protocol::contract::validate("StatisticsManifest", &packet["value"])?;
+        let reply = decode(packet)?;
+        let SavedReply::StatisticsManifest(manifest) = &reply else {
+            return Err("unexpected statistics manifest reply".into());
+        };
+        manifest
+            .validate_catalog(scope, slice.as_deref())
+            .map_err(|reason| format!("invalid statistics manifest: {reason:?}"))?;
+        Ok(reply)
+    }
+
     /// Only whole-model inventories use the multi-frame reply protocol.
     pub(crate) fn workspace_method(&self) -> &'static str {
         match self {

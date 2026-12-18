@@ -1,4 +1,5 @@
 //! Offline controller tests share the persisted journal across restarts.
+mod catalog;
 mod opening;
 
 use super::{

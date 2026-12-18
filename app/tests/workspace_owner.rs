@@ -252,6 +252,117 @@ end
     fixture.success(&args);
 }
 
+#[test]
+fn nullable_writer_allows_a_strict_metric_on_the_filtered_domain() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("scope.json"),
+        r#"{"connection":"lab","role":"writer","policy":"all"}"#,
+    )
+    .unwrap();
+    let source = r#"
+local n = tq.namespace("instruments")
+local db = tq.namespace("inventory")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Sensor = tq.dimension()
+local Sensor = n.Sensor
+Sensor:declare("id", tq.Integer, {inverse=true})
+Sensor:declare("level", tq.Integer | nil)
+for _,name in ipairs{"incoming", "cache"} do
+    local t = Sensor:materialized_as{
+        database="main", table=name,
+        refresh=name == "cache" and {mode="full"} or nil,
+    }
+    t.ID = Sensor.id
+    t.LEVEL = Sensor.level
+    db[name] = t
+end
+local Row = tq.dimension()
+n.Row = Row
+Row:declare("id", tq.Integer, {inverse=true})
+Row:declare("raw_level", tq.Integer | nil)
+local t = Row:materialized_as{database="main", table="cache"}
+t.ID = Row.id
+t.LEVEL = Row.raw_level
+db.readings = t
+n.Measured = Row:filter(Row.raw_level:is_not())
+n.Measured.level = n.Measured.raw_level:as_type(tq.Integer)
+"#;
+    let path = fixture.0.join("lua/demo/model.lua");
+    let args = [
+        "refresh",
+        "--preflight",
+        "--dialect",
+        "snowflake",
+        "--scope",
+        "scope.json",
+    ];
+    // A row selector on the alias cannot narrow the physical contract.
+    let strict = source
+        .split("db.readings")
+        .next()
+        .unwrap()
+        .replace("raw_level\", tq.Integer | nil", "raw_level\", tq.Integer");
+    fs::write(
+        &path,
+        format!(
+            r#"{strict}
+t:with_inverse(function(rows) return rows:filter(rows.LEVEL:is_not()) end)
+db.readings = t
+"#
+        ),
+    )
+    .unwrap();
+    let error = fixture.run(&args);
+    assert!(!error.status.success());
+    let errors = String::from_utf8_lossy(&error.stderr);
+    assert!(
+        errors.contains("inventory.readings")
+            && errors.contains("LEVEL")
+            && errors.contains("expected Integer"),
+        "{errors}"
+    );
+
+    fs::write(&path, source).unwrap();
+    fs::write(
+        fixture.0.join("report.lua"),
+        r#"
+local n = tq.use("instruments", {only={"id","level"}})
+return n.Measured
+"#,
+    )
+    .unwrap();
+    fixture.success(&args);
+    let inspect = |name| -> Value {
+        serde_json::from_slice(&fixture.success(&["inspect", name, "--json"]).stdout).unwrap()
+    };
+    let measured = inspect("instruments.Measured");
+    assert!(measured["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "level" && c["type"]["name"] == "Integer"));
+    let query: Value =
+        serde_json::from_slice(&fixture.success(&["sql", "report.lua", "--json"]).stdout).unwrap();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE cache(ID INTEGER, LEVEL INTEGER);
+        INSERT INTO cache VALUES (1,NULL),(2,0),(3,-5);",
+    )
+    .unwrap();
+    let mut statement = db.prepare(query["sql"].as_str().unwrap()).unwrap();
+    let mut rows = statement
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>("id")?, r.get::<_, i64>("level")?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    rows.sort();
+    assert_eq!(rows, [(2, 0), (3, -5)]);
+}
+
 fn explorer_is_running(url: &str, pid: &Value) -> bool {
     // A different workspace can bind the same port as soon as this owner exits.
     reqwest::blocking::get(format!("{url}/api/health"))

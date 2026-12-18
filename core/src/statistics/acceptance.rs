@@ -4,6 +4,37 @@ use std::collections::{BTreeSet, VecDeque};
 type Counts = Result<Vec<u64>, Rejection>;
 
 impl StatisticsManifest {
+    /// Validate the complete owner reply before exposing jobs to a runner.
+    /// Counter bindings and prerequisites may cross wire validation pages.
+    pub fn validate_catalog(
+        &self,
+        scope: &AccessScope,
+        slice: Option<&str>,
+    ) -> Result<(), Rejection> {
+        if self.version != FORMAT_VERSION || self.compiler != crate::ENGINE_HASH {
+            return Err(Rejection::Version);
+        }
+        if self.model.trim().is_empty() {
+            return Err(Rejection::Model);
+        }
+        if self.dialect.trim().is_empty() {
+            return Err(Rejection::Dialect);
+        }
+        if &self.scope != scope || !self.valid_scope() {
+            return Err(Rejection::Scope);
+        }
+        if self.slice.as_deref() != slice || slice.is_some_and(|id| id.trim().is_empty()) {
+            return Err(Rejection::Slice);
+        }
+        self.check_schema().map(|_| ())
+    }
+
+    fn valid_scope(&self) -> bool {
+        [&self.scope.connection, &self.scope.role, &self.scope.policy]
+            .iter()
+            .all(|id| !id.trim().is_empty())
+    }
+
     /// Validate a completed cycle against the *current* manifest. Missing jobs
     /// mean an unfinished cycle. A job that ran unsuccessfully is instead an
     /// explicit result and blocks only its outputs and their dependants.
@@ -274,12 +305,7 @@ impl StatisticsManifest {
         if self.dialect.trim().is_empty() || self.dialect != run.dialect {
             return Err(Rejection::Dialect);
         }
-        if self.scope != run.scope
-            || self.scope != context.scope
-            || [&self.scope.connection, &self.scope.role, &self.scope.policy]
-                .iter()
-                .any(|id| id.trim().is_empty())
-        {
+        if self.scope != run.scope || self.scope != context.scope || !self.valid_scope() {
             return Err(Rejection::Scope);
         }
         if self.slice != run.slice
