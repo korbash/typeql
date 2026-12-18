@@ -77,6 +77,7 @@ impl Table {
             inverse,
             history,
         ))?;
+        let population = super::definition::document_population(rep, population)?;
         let mut columns = BTreeMap::new();
         for (name, cell) in bindings::physical_columns(store, rep)? {
             let (ty, nullable) = bindings::physical_result(cell, &mut store.fetch())?;

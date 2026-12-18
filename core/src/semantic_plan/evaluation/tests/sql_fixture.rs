@@ -306,6 +306,7 @@ pub(super) fn bind(
                 database: database.into(),
                 table: table.into(),
                 key: None,
+                json: Default::default(),
             }
         }
         Plan::Values { rows } => {

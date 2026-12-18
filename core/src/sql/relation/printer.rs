@@ -837,7 +837,8 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
                         Dialect::Sqlite => 13,
                         Dialect::Snowflake => 2,
                     },
-                    Op::Root | Op::Kind | Op::Read(P::Date) => 3,
+                    Op::Root(Some(_)) if walk.dialect == Dialect::Snowflake => 1,
+                    Op::Root(_) | Op::Kind | Op::Read(P::Date) => 3,
                     Op::Read(P::Timestamp) if walk.dialect == Dialect::Sqlite => 9,
                     Op::Read(P::Time) if walk.dialect == Dialect::Sqlite => 5,
                     Op::Read(P::Int) if walk.dialect == Dialect::Sqlite => 4,
@@ -1433,7 +1434,10 @@ mod dialect_tests {
         use crate::sql::document::Op;
         let branch = |table: &str| {
             let raw = Sql::column("s", "D", PhysicalType::Variant, true);
-            let root = Sql::call(Call::Document(Op::Root), [raw]);
+            let root = Sql::call(
+                Call::Document(Op::Root(Some(crate::model::DocumentStorage::Variant))),
+                [raw],
+            );
             let mut select = Select::new(vec![root.aliased("doc")]);
             select.from = Some(From::aliased(RelationRef::Table(table.into()), "s"));
             select.query()
@@ -1443,10 +1447,45 @@ mod dialect_tests {
         let branches = sql.split("UNION ALL").collect::<Vec<_>>();
         assert_eq!(branches.len(), 2);
         for part in branches {
-            assert!(part.contains("TRY_PARSE_JSON(IFF(SYSTEM$TYPEOF("), "{part}");
-            assert!(part.contains("LIKE 'VARCHAR%'"), "{part}");
-            assert!(part.contains("NULL)), TO_VARIANT("), "{part}");
-            assert!(!part.contains("CASE WHEN SYSTEM$TYPEOF"), "{part}");
+            assert!(part.contains(r#""s"."D""#), "{part}");
+            for unwanted in ["SYSTEM$TYPEOF", "TRY_PARSE_JSON", "TO_VARIANT"] {
+                assert!(!part.contains(unwanted), "{part}");
+            }
+        }
+    }
+
+    #[test]
+    fn join_on_document_role_respects_each_source_format() {
+        use crate::model::DocumentStorage;
+        for format in [DocumentStorage::Variant, DocumentStorage::Text] {
+            let raw = Sql::column("s", "D", PhysicalType::Variant, true);
+            let probe = crate::sql::document::selector(
+                raw,
+                &["id".into()],
+                PhysicalType::Text,
+                Some(format),
+            )
+            .unwrap();
+            let id = Sql::column("t", "id", PhysicalType::Text, false);
+            let mut select = Select::new(vec![id.aliased("id")]);
+            select.from = Some(From::aliased(RelationRef::Table("raw.A".into()), "s"));
+            select.joins.push(JoinClause::keys(
+                RelationRef::Table("raw.B".into()),
+                "t",
+                vec![JoinKey {
+                    probe,
+                    column: "id".into(),
+                    null_safe: false,
+                }],
+            ));
+            let sql = print_for(&[], &select.query(), Dialect::Snowflake).unwrap();
+            assert!(sql.contains("JOIN") && sql.contains("GET_PATH("), "{sql}");
+            assert!(!sql.contains("SYSTEM$TYPEOF"), "{sql}");
+            assert_eq!(
+                sql.contains("TRY_PARSE_JSON("),
+                format == DocumentStorage::Text,
+                "{sql}"
+            );
         }
     }
 

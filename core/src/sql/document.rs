@@ -6,14 +6,14 @@ use super::{
     Call, PhysicalType as P, Result, Shape, Sql, ValueOp,
 };
 use crate::{
-    model::StoredKey,
+    model::{DocumentStorage, StoredKey},
     semantic_plan::{identity::BuiltinKind, Type},
     sets::{Node, Predicate},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Op {
-    Root,
+    Root(Option<DocumentStorage>),
     Representative,
     NumericText { integer: bool },
     Kind,
@@ -25,7 +25,7 @@ pub(super) enum Op {
 impl Op {
     pub(super) fn physical(self) -> P {
         match self {
-            Self::Root | Self::Representative | Self::Pack { .. } => P::Variant,
+            Self::Root(_) | Self::Representative | Self::Pack { .. } => P::Variant,
             Self::Kind => P::Text,
             Self::NumericText { .. } => P::Bool,
             Self::Length => P::Int,
@@ -55,9 +55,9 @@ struct Path {
 }
 
 impl Path {
-    fn new(raw: Sql) -> Self {
+    fn new(raw: Sql, storage: Option<DocumentStorage>) -> Self {
         Self {
-            root: Sql::call(Call::Document(Op::Root), [raw]),
+            root: Sql::call(Call::Document(Op::Root(storage)), [raw]),
             path: String::new(),
             legacy: false,
         }
@@ -221,8 +221,13 @@ impl Path {
 /// Read a discriminator without assuming membership in the reader's
 /// domain. A missing or wrongly typed path cannot turn into a matching
 /// discriminator through SQLite coercion or Snowflake rounding.
-pub(super) fn selector(raw: Sql, roles: &[String], carrier: P) -> Result<Sql> {
-    let mut at = Path::new(raw);
+pub(super) fn selector(
+    raw: Sql,
+    roles: &[String],
+    carrier: P,
+    storage: Option<DocumentStorage>,
+) -> Result<Sql> {
+    let mut at = Path::new(raw, storage);
     for role in roles {
         let index = role
             .parse::<usize>()
@@ -249,14 +254,17 @@ pub(super) fn selector(raw: Sql, roles: &[String], carrier: P) -> Result<Sql> {
 /// SQL NULL of the whole column is checked by the existing row/branch
 /// contract. JSON null at the root is not a product. A missing child or
 /// a JSON null child denotes Null only where the role admits it.
-pub(super) fn invalid(raw: Sql, dtype: &Type) -> Result<Sql> {
-    let path = Path::new(raw.clone());
+pub(super) fn invalid(raw: Sql, dtype: &Type, storage: Option<DocumentStorage>) -> Result<Sql> {
+    let path = Path::new(raw.clone(), storage);
     Ok(all([raw.is_null(true), not(path.valid(dtype)?)]))
 }
 
 /// Compare only typed observations. Extra keys, whitespace and property
 /// order have no logical meaning, including on an independently packed copy.
-pub(super) fn same(left: Sql, right: Sql, dtype: &Type) -> Result<Sql> {
+pub(super) fn same(
+    left: Sql, right: Sql, dtype: &Type,
+    formats: [Option<DocumentStorage>; 2],
+) -> Result<Sql> {
     fn compare(a: Path, b: Path, dtype: &Type) -> Result<Sql> {
         let null = Type::builtin(BuiltinKind::Null);
         if let Some(fields) = dtype.product_layout(&null)? {
@@ -273,7 +281,7 @@ pub(super) fn same(left: Sql, right: Sql, dtype: &Type) -> Result<Sql> {
         let read = Op::Read(P::logical(dtype)?);
         Ok(eq(a.at(read), b.at(read)))
     }
-    compare(Path::new(left), Path::new(right), dtype)
+    compare(Path::new(left, formats[0]), Path::new(right, formats[1]), dtype)
 }
 
 /// Mixed physical kinds and identities requiring another storage
@@ -303,10 +311,11 @@ pub(super) fn fixed(layout: &StoredKey) -> bool {
 
 pub(super) fn decode(
     raw: Sql,
+    storage: Option<DocumentStorage>,
     layout: &StoredKey,
     shape: &mut impl FnMut(&[String]) -> Shape,
 ) -> Result<Sql> {
-    let mut path = Path::new(raw);
+    let mut path = Path::new(raw, storage);
     let value = path.decode(layout, shape)?;
     // Before named storage, a trusted Snowflake column could already
     // contain all roles in storage order, recursively, as arrays.

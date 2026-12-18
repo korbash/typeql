@@ -906,6 +906,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
                     database: "db".into(),
                     table: physical.into(),
                     key: None,
+                    json: Default::default(),
                 },
                 name: key.into(),
                 unused: vec![],

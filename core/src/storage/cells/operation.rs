@@ -108,6 +108,8 @@ pub(crate) enum Operation {
         key: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        json: BTreeMap<String, crate::model::DocumentStorage>,
         /// Columns marked `tq.unused`: no expression reads them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unused: Vec<String>,

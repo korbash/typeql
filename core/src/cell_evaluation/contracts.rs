@@ -195,6 +195,7 @@ pub(super) fn representation(
         table,
         key,
         catalog_rows,
+        json,
         unused,
         optional,
         fill,
@@ -284,6 +285,15 @@ pub(super) fn representation(
         }
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         types.insert(name.clone(), dtype.result);
+    }
+    if !json.is_empty() && !fill.unmanaged() {
+        return Err("materialized_as json is for read-only bindings, writers determine the format".into());
+    }
+    for column in json.keys() {
+        let dtype = types.get(column)
+            .ok_or_else(|| format!("materialized_as json: missing product column {column}"))?;
+        crate::sql::document::validate_layout(dtype)
+            .map_err(|why| format!("materialized_as json.{column}: {why}"))?;
     }
     // One rule for every slot (semantics §5.3): its expression reads
     // only this table's row, and its type lies in the formula's type,

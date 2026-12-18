@@ -157,6 +157,7 @@ mod tests {
                                 database: "db".into(),
                                 table: version.to_string(),
                                 key: None,
+                                json: Default::default(),
                             },
                             name: String::new(),
                             unused: vec![],
@@ -244,6 +245,7 @@ mod tests {
                     database: "db".into(),
                     table: "first".into(),
                     key: None,
+                    json: Default::default(),
                 },
                 name: String::new(),
                 unused: vec![],
@@ -268,6 +270,7 @@ mod tests {
             database: "db".into(),
             table: "second".into(),
             key: None,
+            json: Default::default(),
         };
         store
             .stage_physical_binding(
@@ -362,6 +365,9 @@ pub(crate) enum Storage {
     Table {
         database: String,
         table: String,
+        /// Physical document formats specified on unmanaged inputs.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        json: BTreeMap<String, crate::model::DocumentStorage>,
         /// The trusted explicit row key by physical column names.
         #[serde(default)]
         key: Option<Vec<String>>,
@@ -501,6 +507,53 @@ pub(crate) enum ReadKind {
 }
 
 impl Representation {
+    /// Resolve only the physical carrier, never a promise about document
+    /// contents. The same saved writer name governs ordinary reads and checks.
+    pub(crate) fn document_storage(
+        &self,
+        store: &Store,
+        column: &str,
+    ) -> Result<Option<crate::model::DocumentStorage>> {
+        use crate::model::{DocumentStorage, PhysicalType};
+        let Storage::Table { database, table, json, .. } = &self.storage else {
+            return Ok(None);
+        };
+        if !self.fill.unmanaged() {
+            return Ok(Some(DocumentStorage::Variant));
+        }
+        let specified = json.get(column).copied();
+        let address = constraints::scan(database, table);
+        let key = CellNameKey::Project(ProjectName::Writer(address.clone()));
+        let Some(writer) = store.cell_selector_bindings(&key)?.into_iter().next() else {
+            return Ok(specified);
+        };
+        let root = store.require_cell(&writer.cell)?;
+        let Operation::ImplementationRepresentation { binding, .. } = &root.formula.operation else {
+            return Err(crate::CoreError::Internal(
+                "writer candidate without a table".into(),
+            ));
+        };
+        let Some(PhysicalBinding { contract: Contract::Representation(rep), .. }) =
+            store.checked_physical_binding(binding)? else {
+            return Ok(specified);
+        };
+        for (name, cell) in physical_columns(store, &rep)? {
+            if name != column {
+                continue;
+            }
+            let actual = match PhysicalType::logical(&declared_type(store, &cell)?)? {
+                PhysicalType::Text => DocumentStorage::Text,
+                PhysicalType::Variant => DocumentStorage::Variant,
+                _ => return Ok(specified),
+            };
+            if specified.is_some_and(|format| format != actual) {
+                return Err(format!("{}: json.{column} conflicts with writer {} at {address}", self.name, rep.name).into());
+            }
+            return Ok(Some(actual));
+        }
+        Ok(specified)
+    }
+
     /// Classify one table relative to the exact target population. A
     /// partition is proved separately over a complete collection of parts.
     pub(crate) fn read_kind(&self, target: &Domain, source: &Domain) -> Result<Option<ReadKind>> {

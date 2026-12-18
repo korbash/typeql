@@ -105,7 +105,7 @@ R:declare("detail",tq.product{
     code=tq.Integer,
     info=tq.product{units=tq.String(tq.Integer), rate=tq.String(tq.Number)|nil}
 })
-local t=R:materialized_as{database="dwh",table="MEASUREMENTS"}
+local t=R:materialized_as{database="dwh",table="MEASUREMENTS",json={DOC="text"}}
 t.ID=R.id
 t.DOC=R.detail
 t:with_inverse(function(r) return r:filter(r.DOC.code:eq(1)) end)
@@ -120,7 +120,8 @@ R:require_storage()
         .unwrap();
     let sql = test.sql.as_deref().unwrap();
     assert!(
-        sql.contains("GET_PATH") && sql.contains("TRY_TO_DECFLOAT"),
+        sql.contains("GET_PATH") && sql.contains("TRY_TO_DECFLOAT")
+            && sql.contains("TRY_PARSE_JSON") && !sql.contains("SYSTEM$TYPEOF"),
         "{sql}"
     );
     let db = fixture_database();

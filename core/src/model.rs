@@ -42,6 +42,14 @@ pub(crate) enum StoredKey {
     },
 }
 
+/// Physical representation only. The product and its roles are unchanged.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DocumentStorage {
+    Text,
+    Variant,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Column {
     pub name: String,
@@ -56,6 +64,8 @@ pub struct Column {
     pub(crate) physical_type: Option<PhysicalType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stored_key: Option<StoredKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) document: Option<DocumentStorage>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub(crate) enum FactDomain {

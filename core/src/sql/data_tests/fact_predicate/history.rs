@@ -50,7 +50,10 @@ pub(in crate::sql) fn history_violations(
             let right = column(name)?;
             let dtype = &relation.columns[name];
             let same = if dtype.has_product_type() {
-                crate::sql::document::same(left, right, dtype)?
+                crate::sql::document::same(left, right, dtype, [
+                    relation.documents.get(representative).copied(),
+                    relation.documents.get(name).copied(),
+                ])?
             } else {
                 Sql::compare(Binary::SameObservation, left, right, true)
             };
@@ -407,7 +410,7 @@ pub(super) fn promises(
             // A reference uses its full physical key. Every role has the
             // same presence obligation; the key image is checked separately.
             let membership = if !reference && declared.has_product_type() {
-                let invalid = crate::sql::document::invalid(column(name)?, &declared)?;
+                let invalid = crate::sql::document::invalid(column(name)?, &declared, relation.documents.get(name).copied())?;
                 bad.push((
                     Sql::predicates(
                         true,

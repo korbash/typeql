@@ -563,7 +563,7 @@ fn compile_query(
         &columns,
         &untrusted,
         |wrap, facts, shown| {
-            let (query, output) = shape(store, wrap, facts, shown, query, &key)?;
+            let (query, output) = shape(store, relation, wrap, facts, shown, query, &key)?;
             if !count {
                 return Ok((query, output));
             }
@@ -608,6 +608,7 @@ fn physical(kind: ResultColumnType) -> PhysicalType {
 /// The relation of a test over the CTE of its facts.
 fn shape(
     store: &Store,
+    relation: &TestRelation<'_>,
     wrap: &mut Wrap<'_, '_>,
     facts: Query,
     shown: &[ResultColumn],
@@ -735,7 +736,7 @@ fn shape(
             // explicitly because both populations share a scan there.
             let predicate = match query {
                 TestQuery::OutsideType { declared, .. } if declared.has_product_type() => {
-                    Predicate::Product(column.clone(), declared.clone())
+                    Predicate::Product(column.clone(), declared.clone(), relation.documents.get(column).copied())
                 }
                 TestQuery::OutsideType { .. } => Predicate::Outside(
                     column.clone(),
@@ -929,7 +930,7 @@ enum Predicate {
     NullKey(String),
     Null(String),
     Outside(String, String),
-    Product(String, Type),
+    Product(String, Type, Option<crate::model::DocumentStorage>),
     Fact(Arc<FactCheck>, BTreeMap<String, String>),
     Flag(String),
     Facts,
@@ -953,8 +954,8 @@ impl Predicate {
             Self::NullKey(column) | Self::Null(column) => {
                 conditions.push(displayed(shown, column)?.is_null(false))
             }
-            Self::Product(column, dtype) => {
-                conditions.push(super::document::invalid(displayed(shown, column)?, dtype)?);
+            Self::Product(column, dtype, storage) => {
+                conditions.push(super::document::invalid(displayed(shown, column)?, dtype, *storage)?);
             }
             Self::Outside(column, test) => {
                 conditions.push(displayed(shown, column)?.is_null(true));
@@ -1053,11 +1054,12 @@ pub(crate) fn summaries(
         };
         let value = rows.column_value(column)?;
         let name = values.add(rows.cells, population, column, value)?;
+        let storage = relation.documents.get(column).copied();
         let p = match query {
             TestQuery::NullKey { .. } => Predicate::NullKey(name),
             TestQuery::Null { .. } => Predicate::Null(name),
             TestQuery::OutsideType { declared, .. } if declared.has_product_type() => {
-                Predicate::Product(name, declared)
+                Predicate::Product(name, declared, storage)
             }
             TestQuery::OutsideType { declared, .. } => {
                 let test = membership(rows.cells, value, &declared)?;

@@ -20,7 +20,17 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
             write!(out, "ANY_VALUE({raw})")
         };
     }
-    if op == Op::Root {
+    if let Op::Root(storage) = op {
+        use crate::model::DocumentStorage;
+        // Only old bindings without a known carrier need dynamic dispatch.
+        // Snowflake may fail on SYSTEM$TYPEOF comparisons in joins/unions.
+        if !sqlite {
+            match storage {
+                Some(DocumentStorage::Variant) => return write!(out, "{raw}"),
+                Some(DocumentStorage::Text) => return write!(out, "TRY_PARSE_JSON({raw})"),
+                None => {}
+            }
+        }
         // Only a physical text column can need parsing. Never interpret
         // a nested JSON string as another document.
         return if sqlite {

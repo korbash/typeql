@@ -170,6 +170,7 @@ impl Model {
                 database: "dwh".into(),
                 table: name.into(),
                 key: None,
+                json: Default::default(),
             },
             unused: vec![],
             row_inverse: vec![],

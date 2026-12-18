@@ -154,6 +154,7 @@ impl Graph {
                         database: binding.database,
                         table: binding.table,
                         key: binding.key.clone(),
+                        json: binding.json,
                     },
                     binding.key,
                 )
@@ -316,6 +317,10 @@ impl Graph {
                 binding: key.clone(),
                 table: storage.table().map(|(_, table)| table.to_owned()),
                 key: explicit,
+                json: match &storage {
+                    Storage::Table { json, .. } => json.clone(),
+                    Storage::Finite { .. } => Default::default(),
+                },
                 catalog_rows: match &storage {
                     Storage::Finite { rows } => Some(rows.clone()),
                     Storage::Table { .. } => None,

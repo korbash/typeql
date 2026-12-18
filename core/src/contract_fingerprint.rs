@@ -53,6 +53,7 @@ mod tests {
             database: "db".into(),
             table: "items".into(),
             key: Some(vec!["id".into()]),
+            json: Default::default(),
         };
         assert_eq!(
             crate::data_tests::fingerprint(&("row_key", "shop.Items", &storage)).unwrap(),

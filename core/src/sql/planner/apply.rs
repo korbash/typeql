@@ -1135,7 +1135,8 @@ impl Planner<'_> {
                     } else {
                         self.raw_column(&binding, &current, name)?
                     };
-                    return Ok(Value::plain(crate::sql::document::selector(raw, roles, *carrier)?));
+                    let storage = self.document_storage(&binding, name);
+                    return Ok(Value::plain(crate::sql::document::selector(raw, roles, *carrier, storage)?));
                 }
                 Ok(Value::plain(self.column(&binding, &current, name)?))
             }

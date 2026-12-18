@@ -400,6 +400,16 @@ impl Physical {
     }
 }
 
+// A document role can select rows even when no document column is returned.
+pub(super) fn document_population(rep: &Representation, population: String) -> Result<String> {
+    match &rep.storage {
+        bindings::Storage::Table { json, .. } if !json.is_empty() => {
+            digest(&("document storage v1", &population, json))
+        }
+        _ => Ok(population),
+    }
+}
+
 fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
     digest(&(
         rep.domain.cell(store)?,
@@ -508,6 +518,9 @@ impl Table {
                 continue;
             };
             let stored = bindings::declared_type(store, source)?;
+            if required.has_product_type() {
+                read.document_storage(store, name)?;
+            }
             // Use the same physical compatibility rule as reader_contracts.
             if !fits_carrier(&stored, &required)? {
                 conflicts.push(format!(
@@ -574,6 +587,7 @@ impl Table {
             Some(fixed) => digest(&(&population, fixed))?,
             None => population,
         };
+        let population = document_population(rep, population)?;
         result.push(ReadEquation {
             address: scan.clone(),
             formula: digest(&("membership", &rep.name))?,

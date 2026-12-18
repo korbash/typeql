@@ -100,6 +100,7 @@ end,'materialized_as')
 ---@class TypeQLMaterialization : TypeQLTableAddress
 ---@field key? string[] Physical row key.
 ---@field optional? boolean Only available for unmanaged tables.
+---@field json? table<string, 'text'|'variant'> Physical format by column for stored products on unmanaged tables.
 ---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
 ---@field changes? TypeQLChanges Accept batches for a complete history. Excludes refresh.
 ---@field refresh? TypeQLRefresh Compute from formulas. Excludes changes.

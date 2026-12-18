@@ -65,6 +65,7 @@ pub(super) fn check_record(
             database: "db".into(),
             table: "t".into(),
             key: None,
+            json: Default::default(),
         },
         name: "db.t".into(),
         unused: vec![],
@@ -83,6 +84,7 @@ pub(super) fn check_record(
             equations: vec![],
             conditions: vec![],
             columns: BTreeMap::new(),
+            documents: BTreeMap::new(),
             key: vec![],
             fact_checks: vec![],
         };

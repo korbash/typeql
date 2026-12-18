@@ -115,7 +115,7 @@ pub(in crate::sql) fn reader_violations(
         }
         if required.has_product_type() {
             failures.push((
-                crate::sql::document::invalid(column(name)?, required)?,
+                crate::sql::document::invalid(column(name)?, required, table.documents.get(name).copied())?,
                 Sql::text(format!("{label}: invalid stored product for {name}")),
             ));
         } else if let Some(test) = history::refinement(&mut rows, &untrusted, name, required)? {

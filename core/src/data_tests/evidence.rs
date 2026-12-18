@@ -46,10 +46,11 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<(), CoreError> 
             let expected = if dtype.nominal_roots().is_some() || dtype.is_empty()? {
                 "unknown"
             } else if let Some(fields) = dtype.product_layout(&Type::builtin(BuiltinKind::Null))? {
-                if fields[0].name == "1" {
-                    "json_array"
-                } else {
-                    "json_object"
+                match table.document_storage(store, &column)? {
+                    Some(crate::model::DocumentStorage::Text) => "json_text",
+                    Some(crate::model::DocumentStorage::Variant) => "json_variant",
+                    None if fields[0].name == "1" => "json_array",
+                    None => "json_object",
                 }
             } else {
                 match PhysicalType::logical(&dtype) {

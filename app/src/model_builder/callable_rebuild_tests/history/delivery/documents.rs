@@ -7,6 +7,34 @@ use typeql_protocol::refresh::{
 };
 
 #[test]
+fn document_formats_are_declared_only_for_product_columns_on_readers() {
+    for (options, expected) in [
+        (r#"json={BODY="binary"}"#, "expects 'text' or 'variant'"),
+        (r#"json={NONE="text"}"#, "missing product column"),
+        (r#"json={K="text"}"#, "expected a fixed product layout"),
+        (r#"refresh={mode="full"},json={BODY="text"}"#, "writers determine the format"),
+    ] {
+        let mut p = Project::new();
+        let source = r#"
+local n=tq.namespace("instrument")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Message=tq.dimension()
+local M=n.Message
+M:declare("id",tq.Integer,{inverse=true})
+M:declare("data",tq.product{seq=tq.Integer})
+local t=M:materialized_as{database="raw",table="NOTES",OPTIONS}
+t.K=M.id
+t.BODY=M.data
+n.NOTES=t
+"#
+        .replace("OPTIONS", options);
+        p.write("notes.lua", Some(&source));
+        super::super::rejected(&mut p, "notes.lua", expected);
+    }
+}
+
+#[test]
 fn branch_checks_every_document_before_append() {
     let source = r#"
 local n=tq.namespace("sensor")
@@ -57,7 +85,8 @@ dwh.USER_HISTORY=t
             .sql;
         if dialect == SchemaProfile::Snowflake {
             assert!(
-                check.contains("GET_PATH(") && check.contains("'meta.ok'"),
+                check.contains("GET_PATH(") && check.contains("'meta.ok'")
+                    && !check.contains("SYSTEM$TYPEOF") && !check.contains("TRY_PARSE_JSON"),
                 "{check}"
             );
             continue;
@@ -192,7 +221,8 @@ B:require_storage()
         assert!(sql.contains("REASON") && sql.contains("TAG"));
         if dialect == SchemaProfile::Snowflake {
             assert!(
-                sql.contains("TRY_PARSE_JSON") && sql.contains("'unit.n'"),
+                sql.contains("TRY_PARSE_JSON") && sql.contains("'unit.n'")
+                    && !sql.contains("SYSTEM$TYPEOF"),
                 "{sql}"
             );
             continue;
@@ -256,7 +286,7 @@ n.Event=tq.dimension()
 local e=n.Event
 e:declare("id",tq.Integer,{inverse=true})
 e:declare("device",tq.product{id=tq.Integer,label=tq.String|nil}|nil)
-local t=e:materialized_as{database="raw",table="EVENTS"}
+local t=e:materialized_as{database="raw",table="EVENTS",json={DOC="variant"}}
 t.K=e.id
 t.DOC=e.device
 dwh.RAW=t
@@ -278,7 +308,8 @@ dwh.RESULT=u
         assert!(!sql.contains("FLATTEN(") && !sql.contains("json_each("));
         if dialect == SchemaProfile::Snowflake {
             assert!(
-                sql.contains("OBJECT_CONSTRUCT_KEEP_NULL(") && sql.contains("ARRAY_CONSTRUCT("),
+                sql.contains("OBJECT_CONSTRUCT_KEEP_NULL(") && sql.contains("ARRAY_CONSTRUCT(")
+                    && !sql.contains("SYSTEM$TYPEOF") && !sql.contains("TRY_PARSE_JSON"),
                 "{sql}"
             );
             continue;

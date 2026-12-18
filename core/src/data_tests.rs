@@ -82,6 +82,7 @@ pub(crate) struct TestRelation<'a> {
     pub conditions: Vec<CellId>,
     /// Physical columns with their declared types.
     pub columns: BTreeMap<String, Type>,
+    pub documents: BTreeMap<String, crate::model::DocumentStorage>,
     /// Physical names of the row key.
     pub key: Vec<String>,
     /// State assertions on this publication, including those for which no
@@ -375,9 +376,18 @@ impl<'a> TestRelation<'a> {
             .map(|part| part.column.clone())
             .collect::<Vec<_>>();
 
+        let mut documents = BTreeMap::new();
+        for (name, dtype) in &columns {
+            if dtype.has_product_type() {
+                if let Some(format) = representation.document_storage(store, name)? {
+                    documents.insert(name.clone(), format);
+                }
+            }
+        }
         Ok(Self {
             binding,
             representation,
+            documents,
             row_key: row_key.clone(),
             equations: representation.equations(store)?,
             conditions,
@@ -399,6 +409,7 @@ fn table_tests(
         database,
         table,
         key: explicit,
+        ..
     } = &representation.storage
     else {
         return Ok(());

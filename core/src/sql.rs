@@ -84,6 +84,7 @@ fn stored_element(value: Sql, position: usize) -> Sql {
 
 fn decode_stored(
     value: Sql,
+    storage: Option<crate::model::DocumentStorage>,
     layout: &crate::model::StoredKey,
     path: &mut Vec<usize>,
     discriminator: &impl Fn(&[usize]) -> Option<Sql>,
@@ -120,19 +121,19 @@ fn decode_stored(
                 Sql::text("ARRAY"),
                 true,
             );
-            let product = decode_stored(value.clone(), product, path, discriminator, shape)?;
-            let scalar = decode_stored(value, scalar, path, discriminator, shape)?;
+            let product = decode_stored(value.clone(), storage, product, path, discriminator, shape)?;
+            let scalar = decode_stored(value, storage, scalar, path, discriminator, shape)?;
             Sql::case([(is_array, product)], scalar)
         }
         StoredKey::Product { .. } if path.is_empty() && document::fixed(layout) => {
-            document::decode(value, layout, shape)?
+            document::decode(value, storage, layout, shape)?
         }
         StoredKey::Product { fields } => {
             let mut values = Vec::with_capacity(fields.len());
             for (index, (_, key)) in fields.iter().enumerate() {
                 let element = stored_element(value.clone(), index);
                 path.push(index);
-                values.push(decode_stored(element, key, path, discriminator, shape)?);
+                values.push(decode_stored(element, storage, key, path, discriminator, shape)?);
                 path.pop();
             }
             let roles = fields.iter().map(|(role, _)| role.clone()).collect::<Vec<_>>();

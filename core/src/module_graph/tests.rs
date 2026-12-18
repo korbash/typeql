@@ -483,6 +483,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     table: "updated".into(),
                     // A trusted empty key: these fixture tables store no metric.
                     key: Some(vec![]),
+                    json: Default::default(),
                 };
                 let origin = NameOwner::from_module(binding.owner.clone());
                 use crate::storage::{CellNameKey, ProjectName};

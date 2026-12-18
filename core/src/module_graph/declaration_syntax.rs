@@ -181,7 +181,7 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
     option_names(
         storage,
         &[
-            "database", "table", "key", "optional", "max_lag", "changes", "refresh",
+            "database", "table", "key", "optional", "max_lag", "changes", "refresh", "json",
         ],
         "materialized_as",
     )?;
@@ -224,7 +224,23 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
             Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
             Some(_) => return Err("materialized_as optional expects a boolean".into()),
         };
+    let mut json = BTreeMap::new();
+    if let Some(value) = option(storage, "json") {
+        use crate::model::DocumentStorage;
+        for (key, entry) in options(value, "materialized_as json expects a column map")? {
+            let TableKey::Name(name) = key else {
+                return Err("materialized_as json expects physical column names".into());
+            };
+            let format = match entry.string() {
+                Some("text") => DocumentStorage::Text,
+                Some("variant") => DocumentStorage::Variant,
+                _ => return Err(format!("materialized_as json.{name} expects 'text' or 'variant'").into()),
+            };
+            json.insert(name.clone(), format);
+        }
+    }
     Ok(TableBinding {
+        json,
         database: string("database")?,
         table: string("table")?,
         key,

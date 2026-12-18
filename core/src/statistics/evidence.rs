@@ -90,7 +90,9 @@ impl SchemaEvidence {
                 ("number", "integer") | ("integer", "number") | ("datetime", "date") => (),
                 // A compatible carrier is only a prerequisite. The value
                 // check must still establish shape and role types on rows.
-                ("json_object" | "json_array", "any" | "json" | "string")
+                ("json_text", "string" | "json")
+                | ("json_variant", "any" | "json")
+                | ("json_object" | "json_array", "any" | "json" | "string")
                 | ("json_object", "object")
                 | ("json_array", "array") => (),
                 (a, b) if a == b => (),
@@ -326,6 +328,26 @@ mod tests {
         ));
         run.sources.clear();
         assert_eq!(run.check_slice(&job), Ok(()));
+    }
+
+    #[test]
+    fn an_explicit_document_format_constrains_the_physical_carrier() {
+        for (format, carrier, matches) in [
+            ("json_text", "string", true),
+            ("json_text", "any", false),
+            ("json_variant", "any", true),
+            ("json_variant", "string", false),
+            ("json_object", "any", true),
+            ("json_object", "string", true),
+            ("json_variant", "json", true),
+        ] {
+            let schema = SchemaEvidence {
+                exists: true,
+                columns: BTreeMap::from([("D".into(), carrier.into())]),
+            };
+            let expected = BTreeMap::from([("D".into(), format.into())]);
+            assert_eq!(schema.evaluate(&expected), verdict(matches), "{format} {carrier}");
+        }
     }
 
     #[test]

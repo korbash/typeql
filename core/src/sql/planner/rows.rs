@@ -1356,6 +1356,14 @@ impl Planner<'_> {
                     // Rows outside the table inverse need not satisfy its promises.
                     nullable: nullable || !source.row_inverse.is_empty(),
                     physical_type: Some(physical),
+                    document: if result.has_product_type()
+                        || (self.untrusted.is_some()
+                            && crate::storage::bindings::declared_type(store, &cell)?.has_product_type())
+                    {
+                        source.document_storage(store, &name)?
+                    } else {
+                        None
+                    },
                     physical: Some(name),
                     stored_key,
                     ..Default::default()
@@ -1537,6 +1545,12 @@ impl Planner<'_> {
             });
         }
         Ok(())
+    }
+
+    pub(super) fn document_storage(
+        &self, binding: &str, name: &str,
+    ) -> Option<crate::model::DocumentStorage> {
+        self.reads.get(binding)?.members.get(name)?.document
     }
 
     /// The stored value of a column as it is, without reading its kinds.
@@ -1832,6 +1846,7 @@ impl Read {
         let raw = raw.typed(PhysicalType::Variant);
         let decoded = crate::sql::decode_stored(
             raw.clone(),
+            column.document,
             layout,
             &mut Vec::new(),
             &|path| {
