@@ -1447,7 +1447,7 @@ mod dialect_tests {
         let branches = sql.split("UNION ALL").collect::<Vec<_>>();
         assert_eq!(branches.len(), 2);
         for part in branches {
-            assert!(part.contains(r#""s"."D""#), "{part}");
+            assert!(part.contains(r#"."D" AS "doc""#), "{part}");
             for unwanted in ["SYSTEM$TYPEOF", "TRY_PARSE_JSON", "TO_VARIANT"] {
                 assert!(!part.contains(unwanted), "{part}");
             }

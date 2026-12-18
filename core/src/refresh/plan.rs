@@ -58,13 +58,21 @@ impl PublishedModel {
         self.with_reader(|store| {
             let tables = Tables::load_for(store, &request.target, &request.dialect)?;
             let table = tables.target(&request.target)?;
+            let (target, layout) = table.proposal_for(store, &request.dialect, &tables)?;
             let mut planner = Planner {
                 store,
                 tables: &tables,
                 table,
-                target: table.resolve_for(store, &request.dialect, &tables)?,
+                target,
                 base_only,
             };
+            if let Err(error) = layout {
+                if request.discovery.is_some() {
+                    return Err(error);
+                }
+                let plan = planner.decision(request, &[])?;
+                return planner.blocked(plan, error);
+            }
             planner.build(request)
         })
     }

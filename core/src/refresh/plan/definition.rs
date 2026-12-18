@@ -385,6 +385,7 @@ fn direct_key_proof(
 }
 
 struct Physical {
+    dtype: Type,
     column: Column,
     ty: PhysicalType,
 }
@@ -450,9 +451,25 @@ impl Table {
         dialect: &str,
         tables: &Tables,
     ) -> Result<Target> {
+        let (target, layout) = self.proposal_for(store, dialect, tables)?;
+        layout?;
+        Ok(target)
+    }
+
+    /// Preview can report an unsupported layout on the affected target.
+    /// All executable paths require a fully resolved, checked definition.
+    pub(super) fn proposal_for(
+        &self,
+        store: &Store,
+        dialect: &str,
+        tables: &Tables,
+    ) -> Result<(Target, Result<()>)> {
         use crate::sql::refresh_write::Dialect;
 
-        let mut target = self.resolve(store)?;
+        let (mut target, layout) = self.proposal(store)?;
+        if layout.is_err() {
+            return Ok((target, layout));
+        }
         let definition = &mut target.definition;
         if definition.mode == Mode::Ingest
             && dialect == Dialect::Sqlite.as_str()
@@ -474,7 +491,7 @@ impl Table {
                 store, &readers, definition, dialect, false,
             )?;
         }
-        Ok(target)
+        Ok((target, layout))
     }
 
     /// Only writer slots can be read through an ordinary alias. Technical
@@ -655,10 +672,6 @@ impl Table {
         for (name, cell) in bindings::physical_columns(store, &self.representation)? {
             let (result, nullable) = bindings::physical_result(cell, &mut store.fetch())?;
             let ty = PhysicalType::logical(&result)?;
-            if ty == PhysicalType::Variant {
-                crate::sql::document::validate_layout(&result)
-                    .map_err(|e| format!("{}.{name}: {e}", self.representation.name))?;
-            }
             let column = Column {
                 physical: Some(name.clone()),
                 name,
@@ -667,13 +680,19 @@ impl Table {
                 physical_type: Some(ty),
                 ..Default::default()
             };
-            physical.push(Physical { column, ty });
+            physical.push(Physical { dtype: result, column, ty });
         }
         physical.sort_by(|a, b| a.column.name.cmp(&b.column.name));
         Ok(physical)
     }
 
     pub fn resolve(&self, store: &Store) -> Result<Target> {
+        let (target, layout) = self.proposal(store)?;
+        layout?;
+        Ok(target)
+    }
+
+    fn proposal(&self, store: &Store) -> Result<(Target, Result<()>)> {
         let rep = &self.representation;
         // A state is addressed by its family, full ID and revision. Adding
         // a branch changes the accepted payload, not the identity of the
@@ -746,10 +765,18 @@ impl Table {
         let mut expressions = Vec::new();
         let mut slots = Vec::new();
         let null = Type::builtin(BuiltinKind::Null);
+        let mut layout = Ok(());
         for physical in self.physical(store)? {
             let name = &physical.column.name;
-            if physical.ty == PhysicalType::Variant && row_key.parts.iter().any(|p| &p.column == name) {
-                return Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
+            if physical.ty == PhysicalType::Variant && layout.is_ok() {
+                if row_key.parts.iter().any(|p| &p.column == name) {
+                    layout = Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
+                } else if let Err(error) = crate::sql::document::validate_layout(&physical.dtype) {
+                    if error.invalidates_data_test() {
+                        return Err(error);
+                    }
+                    layout = Err(format!("{}.{name}: {error}", rep.name).into());
+                }
             }
             let cell = equations
                 .remove(name)
@@ -820,12 +847,13 @@ impl Table {
             every,
             max_lag: rep.max_lag,
         };
-        Ok(Target {
+        let target = Target {
             definition,
             reader_check: None,
             root,
             columns,
             expressions,
-        })
+        };
+        Ok((target, layout))
     }
 }
