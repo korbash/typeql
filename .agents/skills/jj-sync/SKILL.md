@@ -46,7 +46,13 @@ invoke shell jj, invent identity metadata or create another backend.
 For implementation changes follow the [local SDK release procedure](../../../README.md#local-sdk-store)
 from the exact merged revision under a fresh lease. Verify the SDK store
 entry and report its revision separately from integration. The full gate is
-opt-in. Do not push this SDK to GitHub.
+opt-in.
+
+For an authorized public SDK publication, follow [AGENTS.md](../../../AGENTS.md).
+Check both GitHub and Tangled against the same integrated main commit before
+publishing. Fast-forward only. Verify each remote main by full commit ID.
+If only one succeeds, report both heads and retry the missing destination
+after checking ancestry again. Never include a consumer in this operation.
 
 Other repositories need their own gate configuration. In particular,
 starpets-data-model has no submit gate configured and retains its existing

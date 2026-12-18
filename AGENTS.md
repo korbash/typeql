@@ -182,8 +182,8 @@ update stops the server and requires explicit operator recovery. Follow the
 [GitHub App procedure](docs/typeql-server-github.md). Include this rule in
 the managed project's contributor and agent instructions.
 
-The SDK's own local integration queue below remains separate. It does not
-publish a consumer project or permit a direct write to any remote `main`.
+The SDK's own local integration queue below remains separate. Integrating an
+SDK change never publishes a consumer project or updates a remote branch.
 
 # Jujutsu workspace ownership
 
@@ -320,7 +320,15 @@ this root. It has no required parent repository or consumer checkout.
 
 Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside
-this migration. Tangled is the publication target; do not push to GitHub.
+this migration.
+
+Publish the public SDK to both [GitHub](https://github.com/korbash/typeql)
+and [Tangled](https://tangled.org/korbash.tngl.sh/typeql) when requested.
+Use one reviewed, integrated local `main` commit for both destinations.
+Check both remote heads before publishing. Only fast-forward each `main`,
+preserve other branches and verify the same full commit ID on both hosts.
+If either update is blocked, report the actual heads and the remaining work.
+Consumer projects use their own private PR workflow and must never be mirrored.
 
 Build with cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build. Lua source edits
 are read directly. Rebuild Rust explicitly. Run the same tool with check for
