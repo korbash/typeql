@@ -7,7 +7,7 @@ lock at `target/typeql-gate.lock` within the workspace.
 
 | Command | Scope |
 |---|---|
-| `make gate` | The server's normal integration checks |
+| `make gate` | Full gate only on a separate user request |
 | `make check` | The full probe corpus, Rust doctests, isolated cold-start tests and the ignored release scaling test in addition to the common checks |
 
 The portable equivalents are `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate`
@@ -33,17 +33,15 @@ and fixture roots before releasing the lock.
 
 ## Integrating a saved change
 
-After `workspace_unlock`, inspect the saved diff, queue its commit with
-`submit` and poll `submit_status` to a terminal state. The server checks the
-change against current `main` and integrates it after gate success. A passing
-gate with `TYPEQL_SDK_STAGE_REVISION` set stages the matching SDK. The
-queue promotes that build after moving `main`. See the [local SDK store](../README.md#local-sdk-store).
+Compile affected code and run focused tests for the changes. After
+`workspace_unlock`, review the diff and submit the saved commit with the
+[standing user instruction](../AGENTS.md#before-editing-and-through-completion)
+as `force_reason`. Poll `submit_status` to completion. Build and verify a
+[local SDK release](../README.md#local-sdk-store) for the merged implementation.
 
-For documentation-only changes, use the exact [standing instruction](../AGENTS.md#before-editing-and-through-completion)
-as `force_reason`. Skipping the gate creates no staged package for that
-commit. The last promoted SDK can therefore differ from the latest source
-revision. For mixed changes the normal gate applies unless the user explicitly
-instructs integration regardless of checks. A failed test grants no exception.
+Only a separate user request enables the full gate. For a requested gated
+submission, omit `force_reason`. The gate stages the matching SDK when
+`TYPEQL_SDK_STAGE_REVISION` is set and the queue promotes it after merging.
 
 The equivalent `bookmark_set(name="main", revision=saved_commit, force_reason=instruction)`
 uses the same queue. It preserves FIFO order, conflict detection, fresh-main

@@ -1,6 +1,6 @@
 ---
 name: jj-sync
-description: Submit completed TypeQL changes to the server merge queue and monitor integration, preserving outstanding leases and reporting gate failures.
+description: Integrate TypeQL changes after focused checks, skip the full gate by default and verify the local SDK release. Use the shared jj MCP queue.
 ---
 
 # Integrate through the server queue
@@ -11,13 +11,15 @@ If the result is already integrated, report it without a new submission.
 For explicitly authorized destinations other than protected main, use ordinary
 leased dedicated tools; do not change the configured gate destination from a tool.
 
-Complete edits in your assigned leased workspace. Local checks are optional;
-cargo check of affected crates is recommended. Stop all processes and call
+Complete edits in your assigned leased workspace. Compile changed targets and
+check likely regressions. Review documentation-only changes. Stop all processes and call
 workspace_unlock with a final message and checks_complete=true. Keep its full
 saved_commit for the handoff; never invent executor IDs or manage lease tokens.
 
-Call submit(repo, revision=saved_commit, message=description). It returns a
-ticket immediately. Poll submit_status(ticket, wait_seconds <= 30) to terminal:
+Use the exact standing instruction from AGENTS.md as force_reason in
+submit(repo, revision=saved_commit, force_reason=instruction). Only omit it
+if the user separately requests a gated submission. Poll submit_status with
+wait_seconds at most 30 until terminal.
 
 - queued/running: keep waiting; do not launch a second agent to integrate.
 - merged: report the new main commit, gate result and any flaky tests.
@@ -27,12 +29,9 @@ ticket immediately. Poll submit_status(ticket, wait_seconds <= 30) to terminal:
   then save/unlock and submit again.
 - cancelled: report cancellation; submit again only if still requested.
 
-The server rebases onto current main and automatically integrates after gate
-success in its permanent copy. If the user explicitly instructs integration
-regardless of checks, pass force_reason with that instruction to submit. The
-server skips only that ticket's gate and records the reason and caller. FIFO,
-conflict checks, current-main checks and lease protection still apply. Never infer
-force permission from an ordinary request to merge or from a failing test.
+The server rebases onto current main. Skipping the gate preserves FIFO,
+conflict checks, current-main checks and lease protection. A failing test
+requires investigation even when integration skips the gate.
 
 The equivalent bookmark_set(repo, name="main", revision=saved_commit,
 force_reason=instruction) enters the same server queue without an active lease;
@@ -44,9 +43,10 @@ run, undo and history rewrites cannot bypass the queue. For ordinary submissions
 a client missing submit needs an integration refresh/new conversation. Do not
 invoke shell jj, invent identity metadata or create another backend.
 
-Full check and zed-check are required before installing matching SDK artifacts;
-source hashes must match integrated sources. Installation and publishing are
-separate actions requiring their existing authorization. No push to GitHub.
+For implementation changes follow the [local SDK release procedure](../../../README.md#local-sdk-store)
+from the exact merged revision under a fresh lease. Verify the SDK store
+entry and report its revision separately from integration. The full gate is
+opt-in. Do not push this SDK to GitHub.
 
 Other repositories need their own gate configuration. In particular,
 starpets-data-model has no submit gate configured and retains its existing

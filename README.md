@@ -547,10 +547,41 @@ TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
 ### Local SDK store
 
-A successful `typeql-dev gate` can stage the package for a queued revision.
-After promotion, consumers install that exact revision. Documentation-only
-changes skip the gate and have no staged package. The store's `main` link
-can therefore lag behind the source bookmark.
+For routine development compile the changed targets, test the affected behavior
+and [integrate without the full gate](docs/merge-gate.md#integrating-a-saved-change).
+Run the gate only on a separate request. Build one local SDK release for
+the resulting implementation. Documentation alone needs no binary rebuild.
+
+The queue can report a missing staged package after a direct integration.
+Use a clean leased workspace at the exact merged revision returned by
+`submit_status`. Set `REVISION` to that full commit ID. Verify that the
+workspace base matches it and the source diff is empty. Prepare current
+[Angular assets](#build-from-source) if needed. Run these commands in the
+leased copy, with the workspace process helper when required.
+
+```sh
+set -eu
+test -n "$REVISION"
+export TYPEQL_SDK_STAGE_REVISION="$REVISION"
+typeql_dev() { cargo run --manifest-path tools/typeql-dev/Cargo.toml -- "$@"; }
+typeql_dev zed
+typeql_dev build
+typeql_dev sdk stage "$REVISION"
+```
+
+Recheck the local `main` bookmark before promotion. If a newer implementation
+has already landed, build that revision in its own clean copy. Never roll
+the store back over a newer release. For the current revision, finish with
+
+```sh
+typeql_dev sdk promote "$REVISION"
+typeql_dev sdk verify "$REVISION"
+```
+
+Verify the store link and release the build workspace without submitting
+an empty change. A successful gated submission may already have published
+the exact revision. In that case verify the existing entry.
+
 The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 `~/.local/share/typeql/sdk`:
 
@@ -558,11 +589,11 @@ The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 install.sh            consumer installer (sh, cp, sha256sum; no Cargo or npm)
 main -> REVISION      last promoted revision
 consumers             typeql.lock files registered by install.sh
-.staging/REVISION/    built by a passing gate, not yet on main
+.staging/REVISION/    built and verified, awaiting promotion
 REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
 ```
 
-The queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
+For opt-in checks the queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
 commit being gated; with the jj MCP queue, its `gates.json` entry is:
 
 ```json

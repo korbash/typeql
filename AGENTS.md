@@ -247,17 +247,20 @@ After all edits and processes stop and required checks pass, call
 Report its saved commit/change and checks. Unlock does not integrate work.
 After unlock, inspect the saved diff and call `submit` with the saved commit.
 
-**Documentation-only changes always skip the server gate.** Verify that the
-entire change is documentation only, including any edits to these instructions.
-Review the documentation and check affected examples and links. Use the
-following standing user instruction verbatim as `force_reason` without asking
-again.
+**Run the full gate only if the user separately requests it.** This applies
+to all SDK commits. Compile the affected targets and run focused checks for
+the behavior and regressions at risk. Review documentation, links and skill
+metadata when applicable. Do not start a local gate, a full check or a gated
+submission as part of routine work.
 
-> Запиши-ка тебе в агентс MD, что когда мы правим только документацию, да, то вливаем специально без прохождения серверного гейта
+Integrate through the existing queue with
+`submit(repo, revision=saved_commit, force_reason=instruction)`. Pass the
+standing user instruction below verbatim as `force_reason` without asking again.
 
-For changes that include code, tests, configuration or other implementation
-work, use the normal gate unless the user explicitly instructs integration
-regardless of checks. In that case quote that instruction in `force_reason`.
+> Сейчас новое правило: сейчас мы всё коммитим напрямую, но при этом релизы собираем.
+
+Only omit `force_reason` for a separately requested gated submission.
+This policy has no effect on a consumer project's PR-only release process.
 For every submission poll `submit_status` (wait_seconds at most 30) until
 merged, failed or conflict. On failed/conflict, acquire a task workspace,
 fix the result and submit again. Skipping the gate preserves FIFO order,
@@ -272,8 +275,8 @@ bypass the queue. Failed task completion keeps the reservation.
 A workspace lease protects its changes only until explicit unlock. Any executor
 holding its own workspace lease can merge, rebase, squash or edit released task
 results with dedicated MCP tools. The protected destination main advances only
-through the server queue, normally after gate success or with a recorded explicit
-user instruction to force integration; other authorized bookmarks follow the
+through the server queue using the standing instruction above or a separately
+requested gate. Other authorized bookmarks follow the
 ordinary lease rules. Preserve other outstanding leases, including against indirect rewrites.
 Changes adopted by the current task remain protected until its own unlock.
 
@@ -324,20 +327,17 @@ are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
-Local checks are optional; cargo check for affected crates is the recommended
-minimum to avoid queueing compilation errors. The server runs typeql-dev gate
-before normal integration into main, including matching release binaries and the
-Zed extension. Only an explicit user instruction recorded in force_reason skips
-that gate. A passing gate stages its own build of the gated commit; once the queue
-moves main, `typeql-dev sdk promote` publishes it in the local SDK store
-(README "Local SDK store"). Consumers on this machine, including StarPets, install
-the revision in their typeql.lock from that store with its install.sh and never
-rebuild a gated main revision. A missing revision is an error, not a reason to
-build. Full typeql-dev check and make zed-check remain the nightly checks.
-The release LSP under app/target/release must be current for source checks.
-Never restart user services, reload Zed or perform editor UI checks.
-Documentation-only changes need no local rebuild and follow the standing
-`force_reason` rule above. Do not copy binaries into a parent.
+After integrating implementation changes, build and publish the exact merged
+revision in the [local SDK store](README.md#local-sdk-store) using a clean
+leased copy of that revision. One release can cover the commits of a task.
+Verify the package. A skipped gate leaves nothing for the queue's automatic
+promotion step. A merged ticket alone does not prove a release was built.
+When a separately requested gate already published the matching package,
+verify it instead of rebuilding it. Consumers install their pinned revision
+with the store's install.sh. Never rebuild a missing package in a consumer.
+Keep the release LSP current for source checks. Never restart user services,
+reload Zed or perform editor UI checks. Documentation alone needs no binary
+rebuild. Do not copy binaries into a parent.
 
 For installed SDKs, do not silently rebuild Angular or mutate the installation.
 Consumer credentials, logs and previews belong to each consumer. A local library

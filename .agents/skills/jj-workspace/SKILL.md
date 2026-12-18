@@ -51,22 +51,22 @@ reserved; inspect its process before ending it.
 
 ## Finish
 
-Local checks are optional; cargo check for affected crates is recommended.
-The server gate runs for normal main integration; only an explicit user instruction
-recorded in force_reason permits a forced queued integration. Documentation/skill-only changes need review and skill validation,
-not unrelated Rust/Lua/browser builds. Then call `jj.workspace_unlock`:
+Compile affected targets and test likely regressions. Review documentation
+and validate changed skills. Run the full gate only on separate user request.
+Then call `jj.workspace_unlock`:
 
 ```json
 {"repo":"/absolute/assigned/workspace","message":"Describe completed work","checks_complete":true}
 ```
 
 Report the saved result and checks. Unlock saves and releases; it does not merge
-or publish. Call submit(repo, revision=saved_commit), retain its ticket and poll
+or publish. Call submit(repo, revision=saved_commit, force_reason=instruction)
+with the exact standing instruction from AGENTS.md. Omit force_reason only for
+a separately requested gated submission. Keep the ticket and poll
 submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
 integration into main. On failed/conflict, acquire your own workspace, continue
 from the reported result, fix it and submit a new saved result. Do not retry a
-known failure unchanged. An explicit user instruction to integrate regardless of
-checks permits submit(force_reason=instruction), or equivalently
+known failure unchanged. The equivalent call is
 bookmark_set(name="main", revision=saved_commit, force_reason=instruction).
 Both use the same server queue without an active task lease and retain FIFO,
 conflict and ownership checks. Record the instruction, never infer it from an
@@ -74,7 +74,8 @@ ordinary merge request. Main remains protected from normal bookmark_set, run and
 history rewrites. If tools are missing, report the client integration problem;
 do not create another backend or bypass ownership.
 
-Full check plus zed-check is required before SDK installation. Other leases and
+After implementation changes, follow the [local SDK release procedure](../../../README.md#local-sdk-store)
+for the exact merged commit and verify the result. Other leases and
 legacy quarantine remain protected. Resume interrupted workspace transitions
 only under the original executor identity after inspecting work and processes.
 Cleanup still requires proven integration and preserves local/ignored files;
