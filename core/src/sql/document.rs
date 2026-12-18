@@ -15,6 +15,7 @@ use crate::{
 pub(super) enum Op {
     Root,
     Representative,
+    NumericText { integer: bool },
     Kind,
     Length,
     Read(P),
@@ -26,6 +27,7 @@ impl Op {
         match self {
             Self::Root | Self::Representative | Self::Pack { .. } => P::Variant,
             Self::Kind => P::Text,
+            Self::NumericText { .. } => P::Bool,
             Self::Length => P::Int,
             Self::Read(ty) => ty,
         }
@@ -167,12 +169,16 @@ impl Path {
                     ]),
                     Predicate::NonZero => not(eq(self.at(Op::Read(P::Decimal)), Sql::int(0))),
                     Predicate::Text(parser) => {
-                        let parsed = super::scalar::try_text(&self.at(Op::Read(P::Text)), *parser)?;
-                        let exists = parsed.clone().is_null(true);
-                        if *parser == crate::sets::TextParser::Integer {
-                            all([exists, Sql::call(Call::IsInteger, [parsed])])
-                        } else {
-                            exists
+                        use crate::sets::TextParser;
+                        let text = self.at(Op::Read(P::Text));
+                        match parser {
+                            TextParser::Number | TextParser::Integer => Sql::call(
+                                Call::Document(Op::NumericText {
+                                    integer: *parser == TextParser::Integer,
+                                }),
+                                [text],
+                            ),
+                            _ => super::scalar::try_text(&text, *parser)?.is_null(true),
                         }
                     }
                     Predicate::Temporal { .. } if P::logical(dtype)? == P::Date => {
@@ -210,6 +216,34 @@ impl Path {
             P::Variant => return Err("ambiguous scalar in stored product".into()),
         })
     }
+}
+
+/// Read a discriminator without assuming membership in the reader's
+/// domain. A missing or wrongly typed path cannot turn into a matching
+/// discriminator through SQLite coercion or Snowflake rounding.
+pub(super) fn selector(raw: Sql, roles: &[String], carrier: P) -> Result<Sql> {
+    let mut at = Path::new(raw);
+    for role in roles {
+        let index = role
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .unwrap_or(0);
+        at = at.child(role, index);
+    }
+    let read = at.at(Op::Read(carrier));
+    let valid = match carrier {
+        P::Text => at.kind("text"),
+        P::Bool => at.kind("boolean"),
+        P::Int => at.present(&Type::refined(
+            Type::builtin(BuiltinKind::Number),
+            Predicate::Integer,
+        ))?,
+        P::Decimal | P::Double => at.present(&Type::builtin(BuiltinKind::Number))?,
+        P::Date | P::Timestamp | P::Time => at.kind("text"),
+        P::Variant => return Err("a row selector needs a scalar role".into()),
+    };
+    Ok(Sql::case([(valid, read)], Sql::null()))
 }
 
 /// SQL NULL of the whole column is checked by the existing row/branch

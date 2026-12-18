@@ -832,6 +832,11 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
             Expression::Native(NativeOp::Call(Call::Document(op)), _) => {
                 use crate::sql::document::Op;
                 match op {
+                    Op::NumericText { integer } => match walk.dialect {
+                        Dialect::Sqlite if *integer => 28,
+                        Dialect::Sqlite => 13,
+                        Dialect::Snowflake => 2,
+                    },
                     Op::Root | Op::Kind | Op::Read(P::Date) => 3,
                     Op::Read(P::Timestamp) if walk.dialect == Dialect::Sqlite => 9,
                     Op::Read(P::Time) if walk.dialect == Dialect::Sqlite => 5,
@@ -1420,6 +1425,54 @@ mod dialect_tests {
             let err = print_for(&[], &query, Dialect::Sqlite).unwrap_err();
             assert!(err.to_string().contains(super::function_name(operation)));
             assert!(print_for(&[], &query, Dialect::Snowflake).is_ok());
+        }
+    }
+
+    #[test]
+    fn native_documents_in_both_union_branches_do_not_use_a_variant_case() {
+        use crate::sql::document::Op;
+        let branch = |table: &str| {
+            let raw = Sql::column("s", "D", PhysicalType::Variant, true);
+            let root = Sql::call(Call::Document(Op::Root), [raw]);
+            let mut select = Select::new(vec![root.aliased("doc")]);
+            select.from = Some(From::aliased(RelationRef::Table(table.into()), "s"));
+            select.query()
+        };
+        let union = Query::union(vec![branch("raw.A"), branch("raw.B")], true);
+        let sql = print_for(&[], &union, Dialect::Snowflake).unwrap();
+        let branches = sql.split("UNION ALL").collect::<Vec<_>>();
+        assert_eq!(branches.len(), 2);
+        for part in branches {
+            assert!(part.contains("TRY_PARSE_JSON(IFF(SYSTEM$TYPEOF("), "{part}");
+            assert!(part.contains("LIKE 'VARCHAR%'"), "{part}");
+            assert!(part.contains("NULL)), TO_VARIANT("), "{part}");
+            assert!(!part.contains("CASE WHEN SYSTEM$TYPEOF"), "{part}");
+        }
+    }
+
+    #[test]
+    fn numeric_string_roles_check_the_whole_decimal_in_both_profiles() {
+        use crate::sql::document::Op;
+        let text = Sql::parameter("v", PhysicalType::Text, true);
+        let checks = [false, true].map(|integer| {
+            Sql::call(Call::Document(Op::NumericText { integer }), [text.clone()])
+        });
+        let query = Select::new(checks.to_vec()).query();
+        let snow = print_for(&[], &query, Dialect::Snowflake).unwrap();
+        assert!(snow.contains("TRY_TO_DECFLOAT(") && snow.contains("FLOOR("), "{snow}");
+        let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
+        let db = sqlite();
+        let mut stmt = db.prepare(&sql).unwrap();
+        for (text, number, integer) in [
+            ("7", true, true), ("0.25", true, false), (" -3.00 ", true, true),
+            ("1.20e1", true, true), ("2E-3", true, false), ("1e-500", true, false),
+            ("9007199254740992.1", true, false), ("+01.0", true, true),
+            ("-0e-80", true, true), (".", false, false), ("1e-", false, false),
+            ("xyz", false, false), ("1foo", false, false), ("1e2.3", false, false),
+            ("1\0x", false, false), ("2e+2e+2", false, false), ("1e500", false, false),
+        ] {
+            let pair: (bool, bool) = stmt.query_row([text], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(pair, (number, integer), "{text}");
         }
     }
 

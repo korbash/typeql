@@ -420,6 +420,16 @@ fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
 fn fits_carrier(stored: &Type, required: &Type) -> Result<bool> {
     let from = PhysicalType::logical(stored)?;
     let to = PhysicalType::logical(required)?;
+    // A fixed product binding declares the existing document codec.
+    // Text stays text in storage, receipts and hashes. The reader must
+    // still prove the full product contract on the original selected rows.
+    if from == PhysicalType::Text && to == PhysicalType::Variant && required.has_product_type() {
+        return match crate::sql::document::validate_layout(required) {
+            Ok(()) => Ok(true),
+            Err(cause) if cause.invalidates_data_test() => Err(cause),
+            Err(_) => Ok(false),
+        };
+    }
     Ok(from == to || (from.conversion(to) == Conversion::Exact && stored.subtype(required)?))
 }
 
@@ -498,8 +508,7 @@ impl Table {
                 continue;
             };
             let stored = bindings::declared_type(store, source)?;
-            // Only promises on the same carrier can be discharged on
-            // actual rows. Never introduce an implicit cast or parse.
+            // Use the same physical compatibility rule as reader_contracts.
             if !fits_carrier(&stored, &required)? {
                 conflicts.push(format!(
                     "refresh: incompatible column {}.{name} for read alias {} (expected {}, writer {} provides {})",

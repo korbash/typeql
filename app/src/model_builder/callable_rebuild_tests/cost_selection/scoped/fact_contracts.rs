@@ -46,6 +46,111 @@ fn checked<'a>(manifest: &'a StatisticsManifest, kind: CheckKind, column: &str) 
 }
 
 #[test]
+fn checking_a_product_never_parses_a_variant_string_as_a_second_document() {
+    let source = r#"
+local n=tq.namespace("instrument")
+local w=tq.namespace("dwh")
+local R=tq.dimension()
+n.Record=R
+local E=n.Record:with_namespace(n)
+E:declare("id",tq.Integer,{inverse=true})
+E:declare("doc",tq.product{units=tq.String(tq.Integer)})
+local t=n.Record:materialized_as{database="dwh",table="MEASUREMENTS",key={"K"}}
+t.K=E.id
+t.DOC=E.doc
+w.Measurements=t
+"#;
+    let (_project, model) = table_model(source);
+    let tests = interrupt::with_engine_work(|| model.saved.data_tests()).unwrap();
+    let test = tests
+        .iter()
+        .find(|t| t.id.ends_with(":DOC") && t.id.starts_with("value_type:"))
+        .unwrap();
+    let sql = test.sql.as_deref().unwrap();
+    let db = fixture_database();
+    db.execute_batch(
+        r#"ATTACH ':memory:' AS dwh;
+        CREATE TABLE dwh.MEASUREMENTS(K INTEGER, DOC);
+        INSERT INTO dwh.MEASUREMENTS VALUES
+            (1, '{"units":"7","more":false}'),
+            (2, TO_VARIANT(PARSE_JSON('{"units":"7","other":[1]}'))),
+            (3, TO_VARIANT('{"units":"7"}')),
+            (4, TO_VARIANT(PARSE_JSON('[7]'))),
+            (5, 'null'), (6, '{'), (7, '{"units":7}'),
+            (8, '{"units":"x"}'), (9, '{"units":"0.25"}');"#,
+    )
+    .unwrap();
+    let mut ids = rows(&db, sql)
+        .into_iter()
+        .map(|r| match r[0] {
+            Cell::Integer(id) => id,
+            _ => panic!("missing key"),
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, [3, 4, 5, 6, 7, 8, 9]);
+}
+
+#[test]
+fn product_checks_keep_string_kind_and_filter_on_raw_nested_roles() {
+    let source = r#"
+local n=tq.namespace("instrument")
+local w=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Reading=tq.dimension()
+local R=n.Reading
+R:declare("id",tq.Integer,{inverse=true})
+R:declare("detail",tq.product{
+    code=tq.Integer,
+    info=tq.product{units=tq.String(tq.Integer), rate=tq.String(tq.Number)|nil}
+})
+local t=R:materialized_as{database="dwh",table="MEASUREMENTS"}
+t.ID=R.id
+t.DOC=R.detail
+t:with_inverse(function(r) return r:filter(r.DOC.code:eq(1)) end)
+w.Measurements=t
+R:require_storage()
+"#;
+    let (_project, model) = table_model(source);
+    let tests = interrupt::with_engine_work(|| model.saved.data_tests()).unwrap();
+    let test = tests
+        .iter()
+        .find(|t| t.id.ends_with(":DOC") && t.id.starts_with("value_type:"))
+        .unwrap();
+    let sql = test.sql.as_deref().unwrap();
+    assert!(
+        sql.contains("GET_PATH") && sql.contains("TRY_TO_DECFLOAT"),
+        "{sql}"
+    );
+    let db = fixture_database();
+    db.execute_batch(
+        r#"ATTACH ':memory:' AS dwh;
+        CREATE TABLE dwh.MEASUREMENTS(ID INTEGER, DOC TEXT);
+        INSERT INTO dwh.MEASUREMENTS VALUES
+            (1,'{"code":1,"info":{"units":"7","rate":"0.25","debug":false}}'),
+            (2,'{"code":1,"info":{"units":"7"}}'),
+            (3,'{"code":1,"info":{"units":"0.25"}}'),
+            (4,'{"code":1,"info":{"units":7}}'),
+            (5,'{"code":1,"info":{"units":"7","rate":"xyz"}}'),
+            (6,'{"code":1,"info":{"units":null}}'),
+            (7,'{"code":1,"info":{}}'),
+            (8,'{"code":2}'), (9,'{'), (10,'{"code":"1"}'),
+            (11,'{"code":1.25}'), (12,'{"code":1,"info":{"units":"7","rate":null}}');"#,
+    )
+    .unwrap();
+    let mut ids = rows(&db, sql)
+        .into_iter()
+        .map(|r| match r[0] {
+            Cell::Integer(id) => id,
+            _ => panic!("missing key"),
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, [3, 4, 5, 6, 7]);
+}
+
+#[test]
 fn conditional_checks_recompute_the_guard_on_each_physical_row() {
     let (_project, model) = table_model(DEALS);
     let db = deals();

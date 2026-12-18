@@ -9,6 +9,9 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
         return pack(d, args, positional, out);
     }
     let raw = d.show(&args[0]);
+    if let Op::NumericText { integer } = op {
+        return numeric_text(d, &raw, integer, out);
+    }
     if op == Op::Representative {
         // Used only on groups independently required to have COUNT(*) = 1.
         return if sqlite {
@@ -23,7 +26,12 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
         return if sqlite {
             write!(out, "CASE WHEN JSON_VALID({raw}) THEN {raw} END")
         } else {
-            write!(out, "CASE WHEN SYSTEM$TYPEOF({raw}) LIKE 'VARCHAR%' THEN TRY_PARSE_JSON(TO_VARCHAR({raw})) ELSE TO_VARIANT({raw}) END")
+            // A VARIANT-valued CASE over SYSTEM$TYPEOF can fail inside
+            // Snowflake UNION ALL. Select only the *text input* to the
+            // parser. Native values never make a round trip through text.
+            // Malformed VARCHAR falls back to a string, which cannot pass
+            // the object/array check or supply a document role.
+            write!(out, "COALESCE(TRY_PARSE_JSON(IFF(SYSTEM$TYPEOF({raw}) LIKE 'VARCHAR%', TO_VARCHAR({raw}), NULL)), TO_VARIANT({raw}))")
         };
     }
     let Some(Literal::Text(path)) = args[1].constant() else {
@@ -82,6 +90,55 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
         Op::Read(P::Time) => write!(out, "TRY_TO_TIME(AS_VARCHAR({value}))"),
         _ => Err(fmt::Error),
     }
+}
+
+// SQLite's CAST accepts numeric prefixes and maps non-numbers to zero.
+// Check the entire decimal token before considering the magnitude. Preserve
+// the decimal point and exponent for the integer test: binary64 rounds e.g.
+// 9007199254740992.1 to an integer, and 1e-500 to zero.
+fn numeric_text(
+    d: Dialect,
+    raw: &impl fmt::Display,
+    integer: bool,
+    out: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    if d == Dialect::Snowflake {
+        let n = format_args!("TRY_TO_DECFLOAT({raw})");
+        return if integer {
+            write!(out, "COALESCE({n} = FLOOR({n}), FALSE)")
+        } else {
+            write!(out, "({n} IS NOT NULL)")
+        };
+    }
+    let text = format_args!("LOWER(TRIM({raw}, CHAR(9,10,11,12,13,32)))");
+    let split = format_args!("INSTR({text} || 'e', 'e')");
+    let mantissa = format_args!("SUBSTR({text}, 1, {split} - 1)");
+    let exponent = format_args!("SUBSTR({text}, {split} + 1)");
+    // Require digits in the mantissa. Only a leading sign or one directly
+    // after 'e' is legal. No second exponent or decimal point is allowed.
+    write!(
+        out,
+        "(TYPEOF({raw}) = 'text' AND INSTR({raw}, CHAR(0)) = 0 \
+        AND {text} NOT GLOB '*[^0-9e.+-]*' AND {text} NOT GLOB '*[^e][+-]*' \
+        AND {text} NOT GLOB '*e*e*' AND {text} NOT GLOB '*.*.*' \
+        AND {text} NOT GLOB '*e*.*' AND {text} NOT GLOB '*e' \
+        AND {text} NOT GLOB '*e[+-]' AND {mantissa} GLOB '*[0-9]*' \
+        AND ABS(CAST({text} AS REAL)) <= 1.7976931348623157e308"
+    )?;
+    if integer {
+        let digits = format_args!("REPLACE(LTRIM({mantissa}, '+-'), '.', '')");
+        let zeros = format_args!("(LENGTH({digits}) - LENGTH(RTRIM({digits}, '0')))");
+        let fraction = format_args!(
+            "(LENGTH({mantissa}) - INSTR({mantissa} || '.', '.') + \
+            IIF(INSTR({mantissa}, '.') = 0, 1, 0))"
+        );
+        write!(
+            out,
+            " AND (RTRIM({digits}, '0') = '' OR \
+            CAST({exponent} AS INTEGER) >= {fraction} - {zeros})"
+        )?;
+    }
+    out.write_str(")")
 }
 
 struct SnowValue<'a> {

@@ -1125,6 +1125,18 @@ impl Planner<'_> {
         match current.binding(&key).cloned() {
             Some(Binding::Projection(projection)) => self.project_state(&projection, name, rows),
             Some(Binding::Read { binding }) => {
+                if let crate::storage::cell_operation::Operation::ImplementationRole {
+                    roles, carrier, ..
+                } = &formula.operation {
+                    // Independent checks keep the original document in the
+                    // column. A normal read exposes it beside the typed value.
+                    let raw = if self.untrusted.and_then(|u| u.column(&binding, name)).is_some() {
+                        self.column(&binding, &current, name)?
+                    } else {
+                        self.raw_column(&binding, &current, name)?
+                    };
+                    return Ok(Value::plain(crate::sql::document::selector(raw, roles, *carrier)?));
+                }
                 Ok(Value::plain(self.column(&binding, &current, name)?))
             }
             Some(Binding::Recovered(bound)) => {

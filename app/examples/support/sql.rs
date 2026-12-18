@@ -998,6 +998,13 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         })?;
         return Ok(json!(law));
     }
+    if name == "IFF" {
+        return Ok(if a[0].as_bool().unwrap_or_else(|| a[0].as_i64().is_some_and(|v| v != 0)) {
+            a[1].clone()
+        } else {
+            a[2].clone()
+        });
+    }
     if name != "ARRAY_CONSTRUCT" && a.iter().any(Json::is_null) {
         return Ok(Json::Null);
     }
@@ -1020,6 +1027,28 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             .cloned()
             .unwrap_or(Json::Null),
         "TO_VARIANT" => a[0].clone(),
+        "TRY_PARSE_JSON" => serde_json::from_str(text(0)?).unwrap_or(Json::Null),
+        "AS_VARCHAR" => json!(a[0].as_str()),
+        "AS_BOOLEAN" => json!(a[0].as_bool()),
+        "GET_PATH" => {
+            // Fixed identifier roles and zero-based array positions emitted
+            // by the document printer. Never parse a nested string as JSON.
+            let mut node = &a[0];
+            for step in text(1)?.split(['.', '[']).filter(|s| !s.is_empty()) {
+                let child = match step.strip_suffix(']') {
+                    Some(index) => node.get(index.parse::<usize>().map_err(|_| "GET_PATH index")?),
+                    None => node.get(step),
+                };
+                let Some(next) = child else { return Ok(Json::Null) };
+                node = next;
+            }
+            node.clone()
+        }
+        "TRY_TO_NUMBER" if a[1] == 38 && a[2] == 0 => {
+            let input = native_text(&a[0]);
+            let n = sqlite_decimal(&input).unwrap_or(Json::Null);
+            scalar("TYPEQL_TRY_INTEGER", &[n])?
+        }
         "IS_ARRAY" => json!(a[0].is_array()),
         "ARRAY_SIZE" => json!(a[0].as_array().map(Vec::len)),
         "TYPEOF" => json!(match &a[0] {
@@ -1045,6 +1074,15 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         // An integrality check must preserve exact IDs above 2^53.
         "FLOOR" if a[0].is_i64() => a[0].clone(),
+        "FLOOR" if a[0].get("__snowflake_scalar") == Some(&json!("DECFLOAT")) => {
+            let s = text(0)?;
+            let (_, _, exponent) = decimal_parts(s).ok_or("FLOOR decimal")?;
+            if exponent >= 0 {
+                a[0].clone()
+            } else {
+                json!(s.parse::<f64>().map_err(|_| "FLOOR decimal")?.floor())
+            }
+        }
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
@@ -1292,6 +1330,13 @@ pub(crate) fn register(db: &Connection) {
     for (name, arity) in [
         ("ARRAY_CONSTRUCT", -1),
         ("GET", 2),
+        ("GET_PATH", 2),
+        ("AS_VARCHAR", 1),
+        ("AS_BOOLEAN", 1),
+        ("IFF", 3),
+        ("TRY_PARSE_JSON", 1),
+        ("SYSTEM$TYPEOF", 1),
+        ("TRY_TO_NUMBER", 3),
         ("FLOOR", 1),
         ("TYPEQL_DIVISOR", 1),
         ("TYPEQL_INSTANT", 1),
@@ -1334,13 +1379,23 @@ pub(crate) fn register(db: &Connection) {
             arity,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
             move |ctx| {
+                if name == "SYSTEM$TYPEOF" {
+                    // In this fixture Snowflake VARIANTs travel as blobs.
+                    // SQL text can contain a document, including bad JSON.
+                    let ty = match ctx.get_raw(0) {
+                        ValueRef::Text(_) => "VARCHAR",
+                        ValueRef::Null => "NULL",
+                        _ => "VARIANT",
+                    };
+                    return Ok(Cell::Text(ty.into()));
+                }
                 let a: Vec<_> = (0..ctx.len()).map(|i| json_cell(ctx.get_raw(i))).collect();
                 let value =
                     scalar(name, &a).map_err(|e| rusqlite::Error::UserFunctionError(e.into()))?;
                 // SQLite has no Boolean scalar carrier. An element read
                 // from VARIANT keeps its JSON kind even across CTEs.
-                Ok(if (name == "TO_VARIANT" && !value.is_null())
-                    || (name == "GET" && value.is_boolean())
+                Ok(if (matches!(name, "TO_VARIANT" | "TRY_PARSE_JSON") && !value.is_null())
+                    || (matches!(name, "GET" | "GET_PATH") && value.is_boolean())
                 {
                     Cell::Blob(serde_json::to_vec(&value).unwrap())
                 } else {

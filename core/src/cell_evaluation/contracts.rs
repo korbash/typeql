@@ -480,6 +480,23 @@ pub(super) fn read(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result<C
             StaticType::Set(domain),
         );
     }
+    if let Operation::ImplementationRole { column, .. } = &formula.operation {
+        let (_, dtype) = input(formula, 2, fetch)?;
+        let source = Source::Input(domain_id);
+        return Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                expression: Expr::Node(Box::new(Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Field { plan: source.clone(), name: column.clone() },
+                })),
+                source,
+                properties: Properties { nullable: true },
+                unique: false,
+            }),
+            StaticType::Metric(MetricType { domain, result: set_type(&dtype)? }),
+        );
+    }
     let (_, selection) = input(formula, 1, fetch)?;
     let Value::Composition { members, .. } = selection.value else {
         return Err("stored column needs its representation view".into());
