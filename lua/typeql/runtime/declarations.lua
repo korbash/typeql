@@ -757,9 +757,12 @@ function M.declare(domain,name,returns,options,namespace,site,qualified)
   local D=require('typeql.dimensions.core')
   local value=D.symbol_declaration{domain=domain,name=name}
   local ref=token();remember(value,ref)
+  local result=D.sets.is(returns) and record_reference(returns,'type') or nil
+  local fact=D.fact_state(returns)
+  if fact and fact.annotated then result={['$typeql_literal']=argument(returns)} end
   append{kind='field',ref=ref,namespace=publication_namespace(namespace),qualified=qualified,
     access_path=site.scope.path,domain=record_reference(domain),name=M.text(name) or '',
-    returns=D.sets.is(returns) and record_reference(returns,'type') or nil,
+    returns=result,
     domain_location=dimension_location(domain),location=site.location,anchor=site.anchor,options=argument(options)}
   return value
 end

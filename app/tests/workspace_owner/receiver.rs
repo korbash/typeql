@@ -92,6 +92,99 @@ S.explicit = ref.explicit
 }
 
 #[test]
+fn ordered_case_results_prove_only_conditions_shared_by_every_possible_path() {
+    let f = Fixture::new();
+    fs::write(
+        f.0.join("lua/demo/model.lua"),
+        r#"
+local n = tq.namespace("oven")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Probe = tq.dimension()
+local P = n.Probe
+P:declare("heat", tq.Integer | nil)
+P:declare("spare", n.Probe | nil)
+P:declare("alarm", tq.Bool)
+P.fault = P:case{{P.heat:is(), "offline"}}
+P.signal = P:case{{P.fault:is_not(), -7}, default=4}
+P.shared = P:case{{P.heat:is(), 4}, {P.alarm, -7}, default=4}
+P.band = P:case{{P.heat:is(), 0}, {P.alarm, 1}, default=2}
+n.NoFault = P:filter(P.fault:is())
+n.Warm = P:filter(P.signal:gt(0))
+n.Offline = P:filter(P.signal:eq(-7))
+n.Online = P:filter(P.band:gt(0))
+n.Ambiguous = P:filter(P.shared:gt(0))
+n.Other = P:filter(P.spare.signal:gt(0))
+"#,
+    )
+    .unwrap();
+    let heat = |name| {
+        let out: Value =
+            serde_json::from_slice(&f.success(&["inspect", name, "--json"]).stdout).unwrap();
+        out["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "heat")
+            .unwrap()["type"]["name"]
+            .clone()
+    };
+    for name in ["oven.NoFault", "oven.Warm", "oven.Online"] {
+        assert_eq!(heat(name), "Integer", "{name}");
+    }
+    assert_eq!(heat("oven.Offline"), "Null");
+    assert_eq!(heat("oven.Ambiguous"), heat("oven.Probe"));
+    assert_eq!(heat("oven.Other"), heat("oven.Probe"));
+}
+
+#[test]
+fn typed_singletons_and_finite_ascii_case_maps_keep_their_literal_types() {
+    let f = Fixture::new();
+    fs::write(
+        f.0.join("lua/demo/model.lua"),
+        r#"
+local n = tq.namespace("oven")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Switch = tq.dimension()
+local S = n.Switch
+local function code(s) return tq.value(tq.String, s) end
+S:declare("mode", code("AUTO"))
+S:declare("source", code("ON") | code("On") | code("OFF") | nil)
+S:declare("comment", tq.String)
+S:declare("symbol", code("A") | code("Ö"))
+S.folded = S.source:lower():as_type(code("on") | code("off") | nil)
+S.restored = S.folded:upper()
+S.open = S.comment:lower()
+S.mixed = S.symbol:lower()
+"#,
+    )
+    .unwrap();
+    let out: Value =
+        serde_json::from_slice(&f.success(&["inspect", "oven.Switch", "--json"]).stdout).unwrap();
+    let variants = |name: &str| {
+        let field = out["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap();
+        let mut parts = field["type"]["name"]
+            .as_str()
+            .unwrap()
+            .split(" | ")
+            .collect::<Vec<_>>();
+        parts.sort_unstable();
+        parts
+    };
+    assert_eq!(variants("mode"), [r#""AUTO""#]);
+    assert_eq!(variants("folded"), [r#""off""#, r#""on""#, "Null"]);
+    assert_eq!(variants("restored"), [r#""OFF""#, r#""ON""#, "Null"]);
+    assert_eq!(variants("open"), ["String"]);
+    assert_eq!(variants("mixed"), ["String"]);
+}
+
+#[test]
 fn named_predicate_preserves_same_fact_narrowing() {
     let f = Fixture::new();
     fs::write(

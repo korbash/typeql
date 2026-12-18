@@ -197,11 +197,11 @@ impl TestRows<'_, '_> {
         derive(&mut deriver, self, values)
     }
 
-    fn population(&mut self, relation: &TestRelation<'_>) -> Result<CellId> {
+    fn row_conditions(&mut self, relation: &TestRelation<'_>) -> Result<Vec<CellId>> {
         if relation.conditions.is_empty() {
-            return Ok(self.read);
+            return Ok(Vec::new());
         }
-        let mut population = self.read;
+        let mut conditions = Vec::with_capacity(relation.conditions.len());
         for predicate in self.rewrite(relation.equations.iter(), &relation.conditions)? {
             let Some(predicate) = predicate else {
                 if !relation.representation.row_inverse.is_empty() {
@@ -213,6 +213,14 @@ impl TestRows<'_, '_> {
                 // filter. The declared table itself enumerates that subset.
                 continue;
             };
+            conditions.push(predicate);
+        }
+        Ok(conditions)
+    }
+
+    fn population(&mut self, relation: &TestRelation<'_>) -> Result<CellId> {
+        let mut population = self.read;
+        for predicate in self.row_conditions(relation)? {
             population = self.cells.put(CellFormula {
                 operation: Operation::Call {
                     method: Method::Filter,

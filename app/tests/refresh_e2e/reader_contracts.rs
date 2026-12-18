@@ -22,6 +22,97 @@ dwh.ENTRIES = t
 "#;
 
 #[test]
+fn the_inverse_reads_the_raw_nullable_column_before_enforcing_its_type() {
+    let c = setup(&STRICT.replace(
+        "dwh.ENTRIES = t",
+        "t:with_inverse(function(r) return r:filter(r.AMOUNT:is_not()) end)\ndwh.ENTRIES = t",
+    ));
+    publish(
+        &c,
+        "DEALS",
+        1,
+        false,
+        &[
+            Live(1, 1, 1, 7, None, "paid"),
+            Live(2, 1, 1, 7, Some(0), "paid"),
+        ],
+    );
+    c.run("DEAL_HISTORY", &[]);
+    c.run("DEALS", &[]);
+    publish(
+        &c,
+        "DEALS",
+        2,
+        false,
+        &[
+            Live(1, 2, 1, 7, Some(-4), "paid"),
+            Live(2, 2, 1, 7, None, "paid"),
+        ],
+    );
+    c.run("DEAL_HISTORY", &[]);
+    assert_eq!(c.run("DEALS", &[]).plan.action, Action::Incremental);
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID FROM DEALS WHERE AMOUNT IS NULL"),
+        [vec![Integer(2)]]
+    );
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID FROM DEALS WHERE AMOUNT=-4"),
+        [vec![Integer(1)]]
+    );
+}
+
+#[test]
+fn a_reader_requires_its_column_only_inside_the_selected_variant() {
+    let alias = STRICT.replace(
+        "dwh.ENTRIES = t",
+        r#"
+E:declare("status", tq.String | nil)
+t.STATUS = E.status
+t:with_inverse(function(r) return r:filter(r.STATUS:eq("paid")) end)
+dwh.ENTRIES = t"#,
+    );
+    let initial = setup(&alias);
+    publish(
+        &initial,
+        "DEALS",
+        1,
+        false,
+        &[Live(1, 1, 1, 7, None, "paid")],
+    );
+    initial.run("DEAL_HISTORY", &[]);
+    let error = initial.reject("DEALS", None);
+    assert!(error.contains("missing AMOUNT"), "{error}");
+
+    let c = setup(&alias);
+    publish(
+        &c,
+        "DEALS",
+        1,
+        false,
+        &[
+            Live(1, 1, 1, 7, None, "pending"),
+            Live(2, 1, 1, 7, Some(0), "paid"),
+        ],
+    );
+    c.run("DEAL_HISTORY", &[]);
+    c.run("DEALS", &[]);
+    publish(&c, "DEALS", 2, false, &[Live(2, 2, 1, 7, None, "pending")]);
+    c.run("DEAL_HISTORY", &[]);
+    assert_eq!(c.run("DEALS", &[]).plan.action, Action::Incremental);
+    publish(&c, "DEALS", 3, false, &[Live(1, 2, 1, 7, None, "paid")]);
+    c.run("DEAL_HISTORY", &[]);
+    let error = c.reject("DEALS", None);
+    assert!(error.contains("missing AMOUNT"), "{error}");
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT ID FROM DEALS WHERE STATUS='pending' AND AMOUNT IS NULL ORDER BY ID"
+        ),
+        [vec![Integer(1)], vec![Integer(2)]]
+    );
+}
+
+#[test]
 fn check_actual_values_before_publishing_a_stricter_read() {
     let c = setup(STRICT);
     publish(&c, "DEALS", 1, false, &[Live(1, 1, 1, 7, Some(0), "paid")]);
@@ -67,6 +158,52 @@ fn a_new_reader_cannot_inherit_an_unchecked_publication() {
     assert!(
         String::from_utf8_lossy(&result.stderr).contains("missing AMOUNT"),
         "{result:?}"
+    );
+}
+
+#[test]
+fn changing_an_inverse_rechecks_the_retained_history_against_the_new_selection() {
+    let c = setup("");
+    publish(&c, "DEALS", 1, false, &[Live(1, 1, 1, 7, None, "pending")]);
+    c.run("DEAL_HISTORY", &[]);
+    let alias = r#"
+local n = tq.namespace("ledger")
+n.Observation = tq.dimension()
+local O = n.Observation:with_namespace(n)
+O:declare("id", tq.Integer)
+O:declare("revision", tq.Integer)
+O:declare("stage", tq.String | nil)
+O:declare("amount", tq.Number)
+local t = n.Observation:materialized_as{database="dwh", table="DEAL_HISTORY", key={"id","revision"}}
+t.id = O.id
+t.revision = O.revision
+t.STATUS = O.stage
+t.AMOUNT = O.amount
+t:with_inverse(function(r) return r:filter(r.STATUS:eq("paid")) end)
+dwh.OBSERVATIONS = t
+"#;
+    c.revise(&format!("{}\n{alias}", model()));
+    publish(&c, "DEALS", 2, false, &[Live(1, 2, 1, 7, Some(9), "paid")]);
+    let second = c.run("DEAL_HISTORY", &[]);
+    assert!(second
+        .plan
+        .jobs
+        .iter()
+        .any(|j| j.id == "retained_read_contracts"));
+    c.revise(&format!(
+        "{}\n{}",
+        model(),
+        alias.replace("paid", "pending")
+    ));
+    publish(&c, "DEALS", 3, false, &[Live(1, 3, 1, 7, Some(10), "paid")]);
+    let failure = c.reject("DEAL_HISTORY", None);
+    assert!(failure.contains("missing AMOUNT"), "{failure}");
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT revision FROM DEAL_HISTORY ORDER BY revision"
+        ),
+        [vec![Integer(1)], vec![Integer(2)]]
     );
 }
 

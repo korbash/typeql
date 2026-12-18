@@ -261,6 +261,12 @@ pub(crate) fn apply(
                 )?;
             }
             returns = types.require(result)?.clone();
+            if matches!(function, ScalarCall::Lower | ScalarCall::Upper) {
+                let input = receiver.value.dtype.without_null(types.require("Null")?)?;
+                if let Some(mapped) = finite_case_map(&input, &returns, *function)? {
+                    returns = mapped;
+                }
+            }
             // The text of an integer is a string that parses as an integer
             // (`tq.String(tq.Integer)`): no other text literal equals it.
             if matches!(function, ScalarCall::CastString | ScalarCall::NumberText)
@@ -380,6 +386,32 @@ pub(crate) fn apply(
         returns,
         nullable,
     })
+}
+
+/// Case conversion agrees across the supported dialects on ASCII.
+/// A single unknown mapping makes the whole image unknown.
+fn finite_case_map(input: &Type, string: &Type, call: ScalarCall) -> Result<Option<Type>> {
+    let Some(values) = input.finite_literals() else {
+        return Ok(None);
+    };
+    let mut mapped = std::collections::BTreeSet::new();
+    for (_, value) in values {
+        crate::interrupt::check()?;
+        let Datum::String(text) = value else { return Ok(None) };
+        if !text.is_ascii() {
+            return Ok(None);
+        }
+        mapped.insert(match call {
+            ScalarCall::Lower => text.to_ascii_lowercase(),
+            ScalarCall::Upper => text.to_ascii_uppercase(),
+            _ => unreachable!(),
+        });
+    }
+    let parts = mapped
+        .into_iter()
+        .map(|text| string.literal(&Datum::String(text)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Some(Type::join_parts(parts)?))
 }
 
 /// The exact type of an operand: a literal keeps its singleton type.

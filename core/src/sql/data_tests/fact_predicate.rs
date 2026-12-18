@@ -117,15 +117,34 @@ pub(in crate::sql) fn reader_violations(
             tests.push((name, test));
         }
     }
-    if !tests.is_empty() {
+    // Only the reader's explicit row inverse limits its promises. Rebuild
+    // it on the very same nullable carriers as the checks, before assuming
+    // anything about the selected variant (including its required fields).
+    let selectors = if table.representation.row_inverse.is_empty() {
+        Vec::new()
+    } else {
+        rows.row_conditions(table)?
+    };
+    let mut selected = None;
+    if !tests.is_empty() || !selectors.is_empty() {
         let sql = row_scalars(
             store,
             &rows.cells.local,
             rows.read,
             &untrusted,
-            tests.iter().map(|(_, test)| *test),
+            tests
+                .iter()
+                .map(|(_, test)| *test)
+                .chain(selectors.iter().copied()),
             &column,
         )?;
+        if !selectors.is_empty() {
+            selected = Some(Sql::predicates(
+                true,
+                true,
+                selectors.iter().map(|id| sql[id].clone()),
+            ));
+        }
         for (name, test) in tests {
             let invalid = Sql::unary(Unary::Not, sql[&test].clone(), true);
             failures.push((
@@ -146,6 +165,11 @@ pub(in crate::sql) fn reader_violations(
             bad,
             Sql::text(format!("{label}: condition violated for {}", check.column)),
         ));
+    }
+    if let Some(selected) = selected {
+        for (bad, _) in &mut failures {
+            *bad = Sql::case([(selected.clone(), bad.clone())], Sql::bool(false));
+        }
     }
     Ok(failures)
 }
