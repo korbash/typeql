@@ -201,6 +201,19 @@ local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{
 local O = tq.file_namespace("output")
 local function cn(k) return cal.id:inverse(k):with_namespace(s) end
 local report = tq.use("probe_cube").build
-local function roles(input) return {kk = input:case{{input.b, cn(input.d1:to_date()).name}}, bb = input:case{{input.b:eq(false), cn(input.d1:to_date()).n}}} end
-local cube = report(P, s, roles, {"kk", "bb"}, {{}, {"kk"}, {"bb"}, {"kk", "bb"}}, {cnt = function(input, key) return input:count{by = key} end, sm = function(input, key) return input.v:sum{by = key} end})
+-- The two roles require opposite Boolean values. Resolve properties on P
+-- before the cube narrows its observations to a provably empty domain.
+local b, date, value = p.b, p.d1, p.v
+local function roles(input)
+  local flag = b:at(input)
+  local day = cn(date:at(input):to_date())
+  return {
+    kk = input:case{{flag, day.name}},
+    bb = input:case{{flag:eq(false), day.n}},
+  }
+end
+local cube = report(P, s, roles, {"kk", "bb"}, {{}, {"kk"}, {"bb"}, {"kk", "bb"}}, {
+  cnt = function(input, key) return input:count{by = key} end,
+  sm = function(input, key) return value:at(input):sum{by = key} end,
+})
 return cube

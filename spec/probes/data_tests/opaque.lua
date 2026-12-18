@@ -1,6 +1,6 @@
--- A tuple column and a column of T | Unit are read as stored: their presence
--- and equality are tested (not_null, unique), their membership in the type is
--- not, and the list says so (value_type with outcome no_evidence).
+-- A fixed tuple has a document codec. The second component must be a
+-- string even when the raw pair is present and unique. Integer | Unit
+-- still has no unambiguous codec and must report no_evidence.
 local n = tq.namespace("n")
 local w = tq.namespace("w")
 tq.use(n)

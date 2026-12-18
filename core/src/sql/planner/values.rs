@@ -32,20 +32,16 @@ impl Planner<'_> {
                 };
                 let layout = self.selection_layout(&dtype.result)?;
                 let mut translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
-                // A filtered read shares its raw scan with the inverse. The
-                // inverse has its own widened column cell; the original
-                // column's promise holds only on the selected facts.
+                // The row inverse is evaluated on the nullable carrier before
+                // the selected rows can rely on the column's declaration.
+                // Keep this widening local to the raw implementation cell.
                 if matches!(formula.operation, crate::storage::cell_operation::Operation::ImplementationColumn(_))
-                    && self.untrusted.is_none()
-                    && !self.rows(rows).optional
-                    && self.rows(rows).alias().is_some()
-                    && !plan.properties.nullable
-                    && translated.sql.nullable()
+                    && plan.properties.nullable
+                    && !translated.sql.nullable()
                     && translated.sql.physical() != PhysicalType::Variant
-                    && dtype.result.disjoint(&Type::builtin(BuiltinKind::Null))?
                 {
                     let ty = translated.sql.physical();
-                    translated.sql = translated.sql.typed_nullable(ty, false);
+                    translated.sql = translated.sql.typed_nullable(ty, true);
                 }
                 self.with_layout(translated, &dtype.result)
             }

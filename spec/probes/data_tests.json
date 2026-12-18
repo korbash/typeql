@@ -1145,7 +1145,7 @@
   "oracle": "manual",
   "gate": true,
   "tables": "dt_opaque",
-  "reason": "Items 1 and 2 carry the same pair (1, a), declared injective; item 3 has a NULL pair and item 2 a NULL level. The tuple column and the column of Integer | Unit are read as stored: their type is not checked (no_evidence).",
+  "reason": "Items 1 and 2 repeat the same injective pair. Item 3 lacks the pair, item 2 lacks its level, and the second component in item 4 is numeric. Only Integer | Unit lacks type evidence.",
   "columns": [
    {
     "name": "id",
@@ -1169,6 +1169,7 @@
    "fact_key:w.ITEMS": [],
    "row_key:w.ITEMS": [],
    "value_type:w.ITEMS:ID": [],
+   "value_type:w.ITEMS:PAIR": [[4, "[1,7]"]],
    "not_null:w.ITEMS:PAIR": [
     [
      3
@@ -1187,8 +1188,7 @@
    ]
   },
   "no_evidence": [
-   "value_type:w.ITEMS:LEVEL",
-   "value_type:w.ITEMS:PAIR"
+   "value_type:w.ITEMS:LEVEL"
   ]
  }
 }

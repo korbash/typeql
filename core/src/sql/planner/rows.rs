@@ -1353,8 +1353,9 @@ impl Planner<'_> {
                 Column {
                     name: name.clone(),
                     kind: result.storage_kind()?,
-                    // Rows outside the table inverse need not satisfy its promises.
-                    nullable: nullable || !source.row_inverse.is_empty(),
+                    // Scan compatibility uses the declared physical column. The
+                    // inverse reads its nullable carrier in its own expression.
+                    nullable,
                     physical_type: Some(physical),
                     document: if result.has_product_type()
                         || (self.untrusted.is_some()
