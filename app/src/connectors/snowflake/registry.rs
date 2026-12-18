@@ -41,10 +41,16 @@ fn batch(row: &Row, mut parts: Vec<HistoryPart>) -> Result<HistoryBatch> {
         published_at_nanos,
         parts,
     };
-    if b.parts.iter().map(|p| p.rows).sum::<u64>() != required(row, 4)?.parse::<u64>()?
-        || b.content_hash() != required(row, 5)?
-    {
-        return Err(format!("batch {}: rows or content_hash mismatch", b.batch_id).into());
+    // Only the parsed batch number and fixed labels may reach the caller.
+    let rows = b
+        .parts
+        .iter()
+        .try_fold(0_u64, |n, part| n.checked_add(part.rows));
+    if rows != Some(required(row, 4)?.parse::<u64>()?) {
+        return Err(format!("check: batch {} rows mismatch", b.batch_id).into());
+    }
+    if b.content_hash() != required(row, 5)? {
+        return Err(format!("check: batch {} content_hash mismatch", b.batch_id).into());
     }
     Ok(b)
 }

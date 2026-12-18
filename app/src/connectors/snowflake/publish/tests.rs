@@ -468,7 +468,8 @@ impl Fixture {
                     return Ok([0, 1]
                         .into_iter()
                         .filter(|&v| {
-                            sql.contains(&format!("IN ({})", v + 10))
+                            !sql.contains("s.SCHEMA_VERSION IN (")
+                                || sql.contains(&format!("IN ({})", v + 10))
                                 || sql.contains("IN (10,11)")
                                 || (v == 1 && sql.contains("IN (12)"))
                         })
@@ -572,6 +573,120 @@ impl Fixture {
 }
 
 #[test]
+fn standalone_draft_mismatches_survive_response_filtering_without_exposing_digests() {
+    // An empty first delivery and a second one spread across two formats.
+    let mut batch = record().batch;
+    batch.batch_id = 2;
+    for (part, (count, digit)) in batch.parts.iter_mut().zip([(2, "a"), (3, "b")]) {
+        part.rows = count;
+        part.content_hash = digit.repeat(64);
+    }
+    let correct = batch.content_hash();
+    for (count, digest, failure) in [
+        ("4", correct.clone(), Some("check: batch 2 rows mismatch")),
+        (
+            "5",
+            "f".repeat(64),
+            Some("check: batch 2 content_hash mismatch"),
+        ),
+        ("5", correct.clone(), None),
+    ] {
+        let f = Rc::new(Fixture::default());
+        let base = f.db();
+        let db = Db::mock(
+            base.scope.clone(),
+            Box::new(move |sql| {
+                assert!(
+                    sql.starts_with("SELECT ")
+                        || sql.starts_with("DESCRIBE ")
+                        || sql.starts_with("WITH ")
+                );
+                if sql.starts_with("SELECT COALESCE(MAX(BATCH_ID)") {
+                    return Ok(vec![row(&["0"])]);
+                }
+                if sql.starts_with("SELECT SOURCE,BATCH_ID") {
+                    assert!(sql.contains("_TQ_DRAFTS"));
+                    return Ok(vec![
+                        row(&[SOURCE, "1", "false", "10000000000", "0", EMPTY]),
+                        row(&[SOURCE, "2", "false", "20000000000", count, &digest]),
+                    ]);
+                }
+                if sql.starts_with("SELECT b, COALESCE(SUM") {
+                    assert!(sql.contains(r#""_batch_id" <= 2"#));
+                    let (n, hex) = if sql.contains(r#""T0""#) {
+                        ("2", "a")
+                    } else {
+                        ("3", "b")
+                    };
+                    return Ok(vec![row(&["2", n, &hex.repeat(64)])]);
+                }
+                base.query(sql)
+            }),
+        );
+        let reply =
+            super::super::response(super::super::run(db, AdapterRequest::Discover(proposal())))
+                .unwrap();
+        match (failure, reply) {
+            (Some(expected), AdapterResponse::Error(message)) => assert_eq!(message, expected),
+            (None, AdapterResponse::Discovered(cut)) => {
+                let batches = cut.history.unwrap().batches;
+                assert_eq!(batches.len(), 2);
+                assert_eq!(batches[1].content_hash(), correct);
+            }
+            _ => panic!("unexpected discovery result"),
+        }
+        assert!(f.writes.borrow().is_empty());
+        assert!(!f.committed.get());
+    }
+}
+
+#[test]
+fn standalone_history_seals_the_journal_before_consuming_a_draft() {
+    let entry = previous_run(&record()).unwrap();
+    let plan: RefreshPlan = serde_json::from_str(entry[6].as_deref().unwrap()).unwrap();
+    let db = Rc::new(Fixture::default()).db();
+    let sql = fixture::unescape(
+        &execute::history_transaction(
+            &db,
+            &plan,
+            20123,
+            Program::default(),
+            Some(&registry::drafts(&db)),
+        )
+        .unwrap(),
+    );
+    fixture::ordered(
+        &sql,
+        &[
+            "BEGIN TRANSACTION;",
+            r#"INSERT INTO "DWH"."Sales_CHANGES""#,
+            "tq_state_hash := (SELECT DIGEST FROM",
+            "LISTAGG(chunk_hash",
+            r#"FROM "DWH"."Sales_CHANGES" WHERE GENERATION = "#,
+            "AND VERSION = 1",
+            "tq_state_hash IS NOT NULL",
+            r#"DELETE FROM "raw"."_TQ_DRAFTS" WHERE SOURCE='raw.S' AND BATCH_ID=1"#,
+            "BREAKING=false",
+            "EPOCH_NANOSECOND",
+            r#""ROWS"=0 AND CONTENT_HASH="#,
+            r#"SELECT COUNT(*) FROM "raw"."_TQ_DRAFTS""#,
+            "SQLROWCOUNT, 0) <> 1",
+            "ROLLBACK; RETURN 'stale: stage=registry reason=draft_changed'",
+            r#"INSERT INTO "raw"."BATCHES""#,
+            "INSERT INTO _TQ_RUNS",
+            ":tq_state_hash",
+            "stage=commit",
+            "COMMIT;",
+        ],
+    );
+    assert_eq!(sql.matches("tq_state_hash :=").count(), 1);
+    let tail = &sql[sql.find("DELETE FROM").unwrap()..];
+    assert!(!tail.contains("LISTAGG("));
+    assert!(!tail.contains("FROM \"DWH\".\"Sales_CHANGES\""));
+    assert_eq!(sql.matches("COMMIT;").count(), 1);
+}
+
+#[test]
 fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     let f = Rc::new(Fixture::default());
     let original = record();
@@ -604,9 +719,12 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
         "AS DIGEST",
         "AS checked",
         "AS patched",
+        "tq_state_hash := (SELECT DIGEST FROM",
+        "tq_state_hash IS NOT NULL",
         r#"INSERT INTO "raw"."BATCHES""#,
         "SQLROWCOUNT, 0) <> 1",
         "INSERT INTO _TQ_RUNS",
+        ":tq_state_hash",
         "COMMIT;",
     ] {
         pos += sql[pos..]

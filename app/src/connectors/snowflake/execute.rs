@@ -207,12 +207,50 @@ pub(super) fn history_transaction(
     let publication = next_position(plan, bound)?;
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
-    let history = bound.history.as_ref().ok_or("missing history input")?;
     let predecessor = bound.intervals[0].from.as_ref().map_or(0, |p| p.version);
     p.require(format!(
         "SELECT COALESCE(MAX(BATCH_ID),0)={predecessor} FROM {registry} WHERE SOURCE={source}"
     ));
     ingest::build(&mut p, plan, &publication)?;
+    let mut values = Vec::new();
+    let mut total = 0u64;
+    for job in &plan.jobs {
+        match job.role {
+            JobRole::Check | JobRole::PairCandidates | JobRole::PairCheck(_) => values.push(0),
+            JobRole::Patch { batch: Some(id) } => {
+                let b = bound.intervals[0]
+                    .batches
+                    .iter()
+                    .find(|b| b.batch_id == id)
+                    .ok_or("invalid batch patch")?;
+                values.push(b.rows);
+                total = total.checked_add(b.rows).ok_or("delivery overflow")?;
+            }
+            _ => return Err("unexpected history job".into()),
+        }
+    }
+    let after = total
+        .checked_add(bound.previous.as_ref().map_or(0, |r| r.counters.rows_after))
+        .ok_or("history overflow")?;
+    values.extend([total, 0, 0, total, after]);
+    let history = HistoryCommit { values, drafts };
+    render_commit(db, plan, started, p, publication, Some(history))
+}
+
+struct HistoryCommit<'a> {
+    values: Vec<u64>,
+    drafts: Option<&'a Address>,
+}
+
+fn register_batches(
+    p: &mut Program,
+    db: &Db,
+    bound: &Discovery,
+    drafts: Option<&Address>,
+) -> Result<()> {
+    let history = bound.history.as_ref().ok_or("missing history input")?;
+    let registry = table(&db.registry);
+    let source = lit(&bound.intervals[0].to.address.scan());
     for batch in &history.batches {
         let id = batch.batch_id;
         let instant =
@@ -237,36 +275,16 @@ pub(super) fn history_transaction(
         p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS",CONTENT_HASH) SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows},{hash}"#));
         p.affected(1);
     }
-    let mut values = Vec::new();
-    let mut total = 0u64;
-    for job in &plan.jobs {
-        match job.role {
-            JobRole::Check | JobRole::PairCandidates | JobRole::PairCheck(_) => values.push(0),
-            JobRole::Patch { batch: Some(id) } => {
-                let b = bound.intervals[0]
-                    .batches
-                    .iter()
-                    .find(|b| b.batch_id == id)
-                    .ok_or("invalid batch patch")?;
-                values.push(b.rows);
-                total = total.checked_add(b.rows).ok_or("delivery overflow")?;
-            }
-            _ => return Err("unexpected history job".into()),
-        }
-    }
-    let after = total
-        .checked_add(bound.previous.as_ref().map_or(0, |r| r.counters.rows_after))
-        .ok_or("history overflow")?;
-    values.extend([total, 0, 0, total, after]);
-    render_commit(db, plan, started, p, publication, Some(values))
+    Ok(())
 }
+
 fn render_commit(
     db: &Db,
     plan: &RefreshPlan,
     started: u64,
     mut p: Program,
     publication: Position,
-    expected: Option<Vec<u64>>,
+    history: Option<HistoryCommit<'_>>,
 ) -> Result<String> {
     let bound = plan.request.discovery.as_ref().ok_or("missing cut")?;
     let d = &plan.definition;
@@ -283,9 +301,22 @@ fn render_commit(
                 .plan_id)
         )
     } else {
-        inputs::state_hash(d, &publication)?
+        let digest = inputs::state_hash(d, &publication)?;
+        if let Some(history) = &history {
+            // The journal now contains the complete delta. Finish its sorted
+            // digest before taking a write lock on either shared registry.
+            // Only a local scalar crosses this boundary, in the same block.
+            p.dml(format!("tq_state_hash := {digest}"));
+            p.require("tq_state_hash IS NOT NULL");
+            register_batches(&mut p, db, bound, history.drafts)?;
+            ":tq_state_hash".to_owned()
+        } else {
+            digest
+        }
     };
-    let values = expected.unwrap_or_else(|| vec![0; plan.jobs.len() + 5]);
+    let values = history
+        .map(|h| h.values)
+        .unwrap_or_else(|| vec![0; plan.jobs.len() + 5]);
     let receipt = receipt(plan, bound, publication, &values, started, started)?;
     let counters = if d.history.is_some() {
         plan.accept(&receipt)?;

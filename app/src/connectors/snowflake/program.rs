@@ -259,6 +259,7 @@ END IF;",
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
 tq_ok BOOLEAN;
 tq_example VARCHAR;
+tq_state_hash VARCHAR;
 tq_written_at TIMESTAMP_TZ(9);
 tq_ms NUMBER;
 ",
