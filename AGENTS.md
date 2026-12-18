@@ -259,7 +259,10 @@ standing user instruction below verbatim as `force_reason` without asking again.
 
 > Сейчас новое правило: сейчас мы всё коммитим напрямую, но при этом релизы собираем.
 
-Only omit `force_reason` for a separately requested gated submission.
+For a requested SDK PR gate, use the [remote PR procedure](docs/merge-gate.md#remote-sdk-pr-gate).
+Keep the local queue submission separate. Omitting `force_reason` invokes
+the configured queue command, which may run the entire suite locally.
+Do that only for an explicitly requested queue gate after verifying its runner.
 This policy has no effect on a consumer project's PR-only release process.
 For every submission poll `submit_status` (wait_seconds at most 30) until
 merged, failed or conflict. On failed/conflict, acquire a task workspace,
@@ -322,12 +325,17 @@ Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside
 this migration.
 
-Publish the public SDK to both [GitHub](https://github.com/korbash/typeql)
-and [Tangled](https://tangled.org/korbash.tngl.sh/typeql) when requested.
-Use one reviewed, integrated local `main` commit for both destinations.
-Check both remote heads before publishing. Only fast-forward each `main`,
-preserve other branches and verify the same full commit ID on both hosts.
-If either update is blocked, report the actual heads and the remaining work.
+Publish the public SDK only to [GitHub](https://github.com/korbash/typeql)
+when authorized. Leave Tangled untouched. Prefer an SDK topic branch and
+a draft PR explicitly targeting `main`. Check the exact branch tip and PR base.
+For an explicitly requested direct publication, fast-forward only and verify
+the full remote SHA. Preserve unrelated branches. Report divergence before
+reconciling histories. A local queue merge does not publish to GitHub.
+
+Run the remote SDK gate only on explicit request for a reviewed PR head.
+Use the full SHA and verify the base again before relying on its status.
+Neither opening the PR nor receiving a public comment authorizes execution,
+merging or promotion. Keep the consumer GitHub App out of the SDK repository.
 Consumer projects use their own private PR workflow and must never be mirrored.
 
 Build with cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build. Lua source edits

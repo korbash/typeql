@@ -2,8 +2,9 @@
 
 A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
-We publish the same SDK `main` commit on [GitHub](https://github.com/korbash/typeql/tree/main)
-and [Tangled](https://tangled.org/korbash.tngl.sh/typeql).
+The public SDK lives on [GitHub](https://github.com/korbash/typeql/tree/main).
+Target `main` explicitly for SDK pull requests. Maintainers can request a
+[remote gate for a reviewed PR](docs/merge-gate.md#remote-sdk-pr-gate).
 
 [Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
@@ -529,7 +530,6 @@ Users of a built package need the binary's platform libraries, but no Lua, Cargo
 Node or Python. Build and verify each package on its target host. External Lua
 interpreters, LuaRocks and third-party Lua C modules are unsupported.
 
-The Tangled workflow targets Linux and still needs verification on its spindle.
 Before publishing versioned platform archives, select an explicit redistribution
 license and pass acceptance on each target host. Windows/macOS are supported in
 source; their native builds and packages have not yet been verified.
@@ -594,8 +594,10 @@ consumers             typeql.lock files registered by install.sh
 REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
 ```
 
-For opt-in checks the queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
-commit being gated; with the jj MCP queue, its `gates.json` entry is:
+The manual PR gate never promotes a test merge. For installations that also
+enable a gate inside the jj queue, the queue must stage the exact candidate
+in `JJ_MCP_GATE_COMMIT`. The following example explicitly runs on the queue host.
+Use it only for an intentionally local queue gate.
 
 ```json
 {

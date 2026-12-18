@@ -62,7 +62,9 @@ Then call `jj.workspace_unlock`:
 Report the saved result and checks. Unlock saves and releases; it does not merge
 or publish. Call submit(repo, revision=saved_commit, force_reason=instruction)
 with the exact standing instruction from AGENTS.md. Omit force_reason only for
-a separately requested gated submission. Keep the ticket and poll
+a separately requested queue gate after confirming its runner. A requested
+[remote PR gate](../../../docs/merge-gate.md#remote-sdk-pr-gate) runs separately
+on the reviewed GitHub test merge. Keep the ticket and poll
 submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
 integration into main. On failed/conflict, acquire your own workspace, continue
 from the reported result, fix it and submit a new saved result. Do not retry a

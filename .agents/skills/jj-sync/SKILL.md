@@ -18,7 +18,9 @@ saved_commit for the handoff; never invent executor IDs or manage lease tokens.
 
 Use the exact standing instruction from AGENTS.md as force_reason in
 submit(repo, revision=saved_commit, force_reason=instruction). Only omit it
-if the user separately requests a gated submission. Poll submit_status with
+if the user separately requests a queue gate and you have verified its runner.
+An SDK PR gate uses the [manual remote procedure](../../../docs/merge-gate.md#remote-sdk-pr-gate).
+Poll submit_status with
 wait_seconds at most 30 until terminal.
 
 - queued/running: keep waiting; do not launch a second agent to integrate.
@@ -49,10 +51,10 @@ entry and report its revision separately from integration. The full gate is
 opt-in.
 
 For an authorized public SDK publication, follow [AGENTS.md](../../../AGENTS.md).
-Check both GitHub and Tangled against the same integrated main commit before
-publishing. Fast-forward only. Verify each remote main by full commit ID.
-If only one succeeds, report both heads and retry the missing destination
-after checking ancestry again. Never include a consumer in this operation.
+Publish only to GitHub. Prefer a topic branch and draft PR targeting main.
+Verify the reviewed head, base and test merge before using a gate result.
+Keep the local SDK release tied to the exact integrated revision. Leave
+Tangled and private consumers out of the SDK publication.
 
 Other repositories need their own gate configuration. In particular,
 starpets-data-model has no submit gate configured and retains its existing
