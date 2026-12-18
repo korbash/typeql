@@ -1,0 +1,41 @@
+{{- with .Values.batchIngress }}
+{{- if not $.Values.server.loaders }}
+{{- fail "batchIngress requires at least one authenticated server.loaders entry" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "typeql-server.fullname" $ }}-batches
+  labels:
+    {{- include "typeql-server.labels" $ | nindent 4 }}
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    {{- with .issuer }}
+    cert-manager.io/issuer: {{ . | quote }}
+    {{- end }}
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - {{ .host | quote }}
+      secretName: {{ .tlsSecret | quote }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /api/v1/batches/publish
+            pathType: Exact
+            backend:
+              service:
+                name: {{ include "typeql-server.fullname" $ }}
+                port:
+                  name: http
+          - path: /api/v1/operations/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "typeql-server.fullname" $ }}
+                port:
+                  name: http
+{{- end }}

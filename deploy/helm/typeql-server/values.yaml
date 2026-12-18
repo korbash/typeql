@@ -121,6 +121,14 @@ env: []
 service:
   port: 8080
 
+# Optional Traefik websecure route. Only batch publication and operation
+# polling are exposed. Supply a TLS Secret or name an existing cert-manager
+# Issuer in the release namespace to manage that Secret. No loader runs here.
+# batchIngress:
+#   host: batches.example.com
+#   tlsSecret: typeql-batches-tls
+#   issuer: typeql-le
+
 tmpSizeLimit: 1Gi
 terminationGracePeriodSeconds: 30
 resources: {}

@@ -841,6 +841,46 @@ extraVolumeMounts:
     mountPath: /etc/typeql-server/owner
 EOF
 
+# The gateway accepts a draft notification and operation polling only.
+# Keep probes, detailed status and management paths off the public route.
+for profile in full snowflake; do
+    if render "gateway-$profile" -f "$fixtures/$profile.yaml" \
+        --set batchIngress.host=batches.example.test,batchIngress.tlsSecret=batches-tls,batchIngress.issuer=example-le; then
+        route="$work/route-$profile"
+        doc_of "$work/gateway-$profile.yaml" Ingress "$server-batches" >"$route"
+        has "$profile: Traefik" "$route" 'ingressClassName: traefik'
+        has "$profile: TLS only" "$route" 'router.entrypoints: websecure'
+        has "$profile: require TLS" "$route" 'router.tls: "true"'
+        has "$profile: certificate" "$route" 'secretName: "batches-tls"'
+        has "$profile: issuer" "$route" 'cert-manager.io/issuer: "example-le"'
+        then_line "$profile: exact publication" "$route" 'path: /api/v1/batches/publish$' 'pathType: Exact'
+        then_line "$profile: poll" "$route" 'path: /api/v1/operations/$' 'pathType: Prefix'
+        [[ $(grep -c ' - path:' "$route") == 2 ]] || fail "$profile: unexpected public paths"
+        [[ $(grep -c "name: $server$" "$route") == 2 ]] || fail "$profile: unexpected gateway backends"
+        lacks "$profile: no internal endpoints or tokens" "$route" 'status|readyz|livez|tokenEnv|Bearer|secretKeyRef'
+    else
+        fail "$profile: gateway unavailable $(cat "$work/gateway-$profile.err")"
+    fi
+done
+if render existing-tls -f "$fixtures/full.yaml" --set batchIngress.host=batches.example.test,batchIngress.tlsSecret=existing; then
+    lacks 'existing certificate needs no issuer' "$work/existing-tls.yaml" 'cert-manager.io/issuer'
+else
+    fail 'gateway with pre-provisioned TLS'
+fi
+refuses no-batch-token 'loaders' <<'EOF'
+server: {loaders: []}
+batchIngress: {host: batches.example.test, tlsSecret: example}
+EOF
+refuses_on "$fixtures/full.yaml" no-batch-tls 'tlsSecret' <<'EOF'
+batchIngress: {host: batches.example.test}
+EOF
+refuses_on "$fixtures/full.yaml" wildcard-batch-host 'host' <<'EOF'
+batchIngress: {host: "*.example.test", tlsSecret: example}
+EOF
+refuses_on "$fixtures/full.yaml" custom-batch-path 'path' <<'EOF'
+batchIngress: {host: batches.example.test, tlsSecret: example, path: /status}
+EOF
+
 if ((failures)); then
     echo "$failures chart check(s) failed" >&2
     exit 1

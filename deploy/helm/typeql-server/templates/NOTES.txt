@@ -11,6 +11,15 @@ command, replacing --check with --open-first:
 See docs/typeql-server-snowflake-install.md in the TypeQL SDK.
 {{- end }}
 
+{{- with .Values.batchIngress }}
+
+Batch API (Bearer token required):
+  POST https://{{ .host }}/api/v1/batches/publish
+  GET  https://{{ .host }}/api/v1/operations/{id}
+Check the TLS certificate before submitting a request. A 202 is pending.
+Only 200 published confirms acceptance. Derived tables use their own schedule.
+{{- end }}
+
 Readiness and state:
   kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ include "typeql-server.fullname" . }} 8080:{{ .Values.service.port }}
   curl -s http://127.0.0.1:8080/readyz
