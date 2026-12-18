@@ -6,7 +6,7 @@ use super::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 #[derive(Deserialize)]
 struct Tree {
@@ -49,6 +49,38 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 const DISK: &str = "deploy adapter: GitHub export unavailable";
+
+// Match the external exporter's documented SDK relocation before TypeQL
+// fingerprints the project. The Git objects and blob cache remain byte-exact.
+fn server_descriptor(
+    bytes: Vec<u8>,
+    executable: impl FnOnce() -> Result<std::path::PathBuf>,
+) -> Result<Vec<u8>> {
+    use serde_json::value::{to_raw_value, RawValue};
+    let bad = "deploy: invalid typeql.json";
+    let mut fields: BTreeMap<String, &RawValue> =
+        serde_json::from_slice(&bytes).map_err(|_| bad)?;
+    let Some(library) = fields.get("library") else {
+        return Ok(bytes);
+    };
+    if serde_json::from_str::<String>(library.get())
+        .ok()
+        .as_deref()
+        != Some(".typeql/sdk-main")
+    {
+        return Ok(bytes);
+    }
+    let binary = executable()?;
+    let package = binary
+        .parent()
+        .and_then(Path::parent)
+        .filter(|p| p.is_absolute() && p.join("sdk.json").is_file())
+        .ok_or("deploy: GitHub export requires an installed server SDK")?;
+    // Keep every other value (including the raw execution limits) intact.
+    let path = to_raw_value(package).map_err(|_| bad)?;
+    fields.insert("library".into(), &path);
+    serde_json::to_vec(&fields).map_err(|_| bad.into())
+}
 impl<A: Remote> GitHub<'_, A> {
     pub(super) fn export(&self, commit: &str, tree: &str) -> Result<Build> {
         let dir = self.config.repository.parent().ok_or(DISK)?;
@@ -107,6 +139,11 @@ impl<A: Remote> GitHub<'_, A> {
             budget = budget
                 .checked_sub(bytes.len())
                 .ok_or("deploy: project exceeds export limit")?;
+            let bytes = if entry.path == "typeql.json" {
+                server_descriptor(bytes, || std::env::current_exe().map_err(|_| DISK.into()))?
+            } else {
+                bytes
+            };
             let dest = tmp.join(entry.path);
             fs::create_dir_all(dest.parent().ok_or(DISK)?).map_err(|_| DISK)?;
             use std::io::Write;
@@ -121,6 +158,35 @@ impl<A: Remote> GitHub<'_, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relocate_only_the_ignored_local_sdk_and_preserve_the_pin_and_raw_limits() {
+        use crate::workspace::Workspace;
+        let root = std::env::temp_dir().join(format!("tq-export-{}", uuid::Uuid::new_v4()));
+        let package = root.join("installed");
+        let project = root.join("project");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir(&project).unwrap();
+        let descriptor = project.join("typeql.json");
+        let bytes = br#"{"library":".typeql/sdk-main","sdk":{"source":"https://example.test/sdk","revision":"0123456789abcdef0123456789abcdef01234567","version":"0.3.0"},"execution":{"request_timeout_seconds":1e400}}"#.to_vec();
+        fs::write(&descriptor, &bytes).unwrap();
+        let lock = Workspace::load(&project).unwrap().lock(false).unwrap();
+        let binary = || Ok(package.join("bin/typeql-server"));
+        assert!(server_descriptor(bytes.clone(), binary).is_err());
+        fs::write(package.join("sdk.json"), "{}").unwrap();
+        let export = server_descriptor(bytes.clone(), binary).unwrap();
+        assert!(std::str::from_utf8(&export).unwrap().contains("1e400"));
+        assert_eq!(export, server_descriptor(bytes, binary).unwrap());
+        fs::write(&descriptor, &export).unwrap();
+        let resolved = Workspace::load(&project).unwrap();
+        assert_eq!(resolved.library, package.canonicalize().unwrap());
+        assert_eq!(resolved.lock(true).unwrap(), lock);
+        assert_eq!(
+            server_descriptor(export.clone(), || unreachable!()).unwrap(),
+            export
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn only_regular_project_paths() {
         for name in [
