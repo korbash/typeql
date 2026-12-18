@@ -69,6 +69,16 @@ fn jwt(app_id: u64, key: &[u8]) -> Result<String> {
     Ok(format!("{data}.{}", URL_SAFE_NO_PAD.encode(signature)))
 }
 
+fn github_request(client: &Client, method: Method, url: &str) -> reqwest::blocking::RequestBuilder {
+    // Both admission and recovery after a lost merge reply require
+    // merge_commit_sha. The 2026-03-10 PR response can omit it even
+    // when mergeable is true. Keep the verified REST contract explicit.
+    client
+        .request(method, url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+}
+
 fn send(
     client: &Client,
     token: &str,
@@ -77,11 +87,7 @@ fn send(
     body: Option<Value>,
 ) -> Result<Value> {
     let merging = method == Method::PUT;
-    let mut req = client
-        .request(method, url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2026-03-10");
+    let mut req = github_request(client, method, &url).bearer_auth(token);
     if let Some(body) = body {
         req = req.json(&body)
     }
@@ -192,6 +198,18 @@ impl Remote for Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pull_request_uses_the_contract_with_the_test_merge_sha() {
+        let req = github_request(
+            &Client::new(),
+            Method::GET,
+            "https://api.github.com/repos/owner/repo/pulls/17",
+        )
+        .build()
+        .unwrap();
+        assert_eq!(req.headers()["X-GitHub-Api-Version"], "2022-11-28");
+    }
+
     #[test]
     fn signs_short_lived_app_assertion() {
         let rsa = openssl::rsa::Rsa::generate(2048).unwrap();

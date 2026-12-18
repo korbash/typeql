@@ -228,6 +228,18 @@ fn lost_reply_reconciles_actual_sha_without_resubmitting_or_releasing_the_wrong_
 }
 
 #[test]
+fn missing_test_merge_sha_never_admits_the_reviewed_head() {
+    fixture(|repo| {
+        let mut pr: Value = repo.api.get("pulls/17").unwrap();
+        pr.as_object_mut().unwrap().remove("merge_commit_sha");
+        let pull: Pull = serde_json::from_value(pr).unwrap();
+        assert!(matches!(repo.admission(&pull), Err(e) if e == INVALID));
+        assert!(repo.api.calls.borrow().is_empty());
+        assert_eq!(repo.main().unwrap(), build('a'));
+    })
+}
+
+#[test]
 fn admission_is_explicit_bound_to_head_and_revocable() {
     fixture(|repo| {
         let mut count = 0;
