@@ -29,6 +29,8 @@ impl TryFrom<&str> for SchemaProfile {
 pub const BATCHES_SUFFIX: &str = "__typeql_batches";
 
 impl Address {
+    /// Reserved for older deployments and sealed plans. New writers
+    /// neither provision this address nor consult its contents.
     pub fn key_image(&self) -> Self {
         Self {
             database: self.database.clone(),

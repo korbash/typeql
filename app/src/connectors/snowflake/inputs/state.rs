@@ -46,7 +46,7 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
     Err("refresh: expected a single Snowflake aggregate".into())
 }
 
-fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
+fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
     let mut tables = vec![
         (d.address.clone(), derived::layout(d)?),
         (
@@ -54,7 +54,7 @@ fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
             derived::journal_layout(d)?,
         ),
     ];
-    if let Some(h) = &d.history {
+    if d.history.is_some() {
         let columns = [
             ("GENERATION", "VARCHAR"),
             ("BATCH_ID", "NUMBER(38,0)"),
@@ -75,10 +75,6 @@ fn layouts(d: &Definition, current: &[Slot]) -> Result<Vec<(Address, Layout)>> {
         })
         .collect();
         tables.push((companion(&d.address, "__typeql_batches"), columns));
-        let mut keys = derived::layout(d)?;
-        let names = h.image_fields(current);
-        keys.retain(|name, _| names.contains(name));
-        tables.push((d.address.key_image(), keys));
     }
     Ok(tables)
 }
@@ -104,10 +100,8 @@ pub(super) fn verify(db: &Db, plan: &RefreshPlan, saved: Option<&Archive>) -> Re
 
 pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definition>) -> Result<()> {
     let d = &plan.definition;
-    let old = saved
-        .map(|s| layouts(s, plan.current_fields()))
-        .transpose()?;
-    for (a, expected) in layouts(d, plan.current_fields())? {
+    let old = saved.map(layouts).transpose()?;
+    for (a, expected) in layouts(d)? {
         if registry::schema(db, &a)? != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
         }
@@ -118,9 +112,6 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
                 .find(|(p, _)| p == &a)
                 .ok_or("refresh: missing previous physical layout")?
                 .1;
-            if a == d.address.key_image() && saved.is_some_and(|s| s.contract != d.contract) {
-                continue;
-            }
             if !prior
                 .iter()
                 .all(|(name, ty)| expected.get(name) == Some(ty))
@@ -157,27 +148,7 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             return Err("refresh: changed Snowflake journal".into());
         }
     }
-    if let Some(h) = &d.history {
-        if head.receipt.definition.contract == d.contract {
-            let image = table(&d.address.key_image());
-            let (fields, expected) =
-                ingest::image_projection(h, head.plan.current_fields(), &table(&d.address));
-            if scalar(
-                db,
-                &format!(
-                    r#"WITH expected AS ({expected}) SELECT COUNT(*) FROM expected e FULL JOIN {image} i ON {} WHERE {}"#,
-                    ingest::same_id(h, "e", "i"),
-                    fields
-                        .iter()
-                        .map(|n| format!("e.{n} IS DISTINCT FROM i.{n}"))
-                        .collect::<Vec<_>>()
-                        .join(" OR ")
-                ),
-            )? != "0"
-            {
-                return Err("refresh: changed Snowflake key image".into());
-            }
-        }
+    if d.history.is_some() {
         let catalog = table(&companion(&d.address, "__typeql_batches"));
         let mut count = 0u64;
         for run in &archive.writes {

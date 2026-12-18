@@ -28,30 +28,14 @@ pub(super) fn execute_jobs(
         .filter(|_| plan.action != Action::Reset && d.history.is_none())
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
-    let mut have_pairs = None;
     let mut after_patch = false;
     for job in &plan.jobs {
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
-            JobRole::PairCandidates => {
-                let name = quote(&Stage::PairCandidates.name());
-                // Several consecutive drafts can be accepted in one run.
-                // Reuse the layout, never the preceding batch's witnesses.
-                have_pairs = Some(if let Some(nonempty) = have_pairs {
-                    if nonempty {
-                        db.execute(&format!("DELETE FROM temp.{name}"), [])?;
-                    }
-                    db.execute(&format!("INSERT INTO temp.{name} {sql}"), [])? != 0
-                } else {
-                    materialize(db, &name, sql)? != 0
-                });
-                0
-            }
-            JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier)
-                if have_pairs == Some(false) =>
-            {
-                0
+            JobRole::PairCandidates
+            | JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier) => {
+                return Err("refresh: recompile the legacy history plan before execution".into())
             }
             JobRole::Check | JobRole::PairCheck(_) => {
                 if after_patch {
@@ -352,7 +336,6 @@ fn stage(db: &Connection, plan: &RefreshPlan, old: &Definition, batch: Option<u6
             ),
             [timestamp],
         )?;
-        states::extend_image(db, plan, id)?;
         let changed = quote(&Stage::Changed(&d.address).name());
         db.execute_batch(&format!("DROP VIEW IF EXISTS temp.{changed}; CREATE TEMP VIEW {changed} AS SELECT {fields} FROM temp.{};",quote(&Stage::Delivery(id).name())))?;
     }

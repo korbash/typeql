@@ -109,7 +109,7 @@ fn wrong_generation_extra_manifest_and_changed_model_are_rejected() {
 }
 
 #[test]
-fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
+fn snowflake_acceptance_probes_pairs_and_checks_virtual_winners() {
     use sqlparser::{
         ast::{visit_expressions, visit_relations, BinaryOperator, Expr},
         dialect::SnowflakeDialect,
@@ -135,7 +135,6 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
     for job in &jobs {
         let mut relations = BTreeSet::new();
         let mut equality_keys = BTreeSet::new();
-        let mut comparisons = Vec::new();
         for stmt in Parser::parse_sql(&SnowflakeDialect, &job.sql).unwrap() {
             let _ = visit_expressions(&stmt, |expr| {
                 if let Expr::BinaryOp { left, op, right } = expr {
@@ -146,7 +145,6 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
                             if src != dst && op == &BinaryOperator::Eq {
                                 equality_keys.extend([x.value.clone(), y.value.clone()]);
                             }
-                            comparisons.push((op.clone(), x.value.clone(), y.value.clone()));
                         }
                     }
                 }
@@ -157,60 +155,22 @@ fn snowflake_acceptance_reads_witnesses_without_a_history_scan() {
                 ControlFlow::<()>::Continue(())
             });
         }
-        let reads_history = relations.contains(&table.scan());
-        let candidates = relations.contains(&Stage::PairCandidates.name());
+        assert!(!relations.contains(&table.key_image().scan()));
+        assert!(!relations.contains(&Stage::PairCandidates.name()));
         assert!(!relations.contains(&Stage::Old.name()));
         assert!(!relations.contains(&Stage::Before(table).name()));
-        if job.role != JobRole::PairCheck(PairScope::Earlier) {
-            assert!(!reads_history, "{relations:?}");
-        }
         match job.role {
-            JobRole::PairCandidates => {
-                assert!(
-                    relations.contains(&table.key_image().scan()) && equality_keys.contains("id"),
-                    "{relations:?}"
-                );
-                assert!(
-                    comparisons
-                        .iter()
-                        .any(|(op, _, rhs)| *op == BinaryOperator::LtEq && rhs == "revision"),
-                    "{comparisons:?}"
-                );
-                validated.push("image");
+            JobRole::PairCheck(PairScope::Archive) => {
+                assert!(relations.contains(&table.scan()));
+                assert!(equality_keys.contains("id") && equality_keys.contains("revision"));
+                validated.push("pair");
             }
-            JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier) => {
-                let late = job.role == JobRole::PairCheck(PairScope::Earlier);
-                let cmp = if late {
-                    BinaryOperator::Lt
-                } else {
-                    BinaryOperator::Eq
-                };
-                assert!(
-                    candidates
-                        && comparisons.contains(&(
-                            cmp,
-                            "new_revision".into(),
-                            "old_revision".into()
-                        )),
-                    "{comparisons:?}"
-                );
-                if late {
-                    assert!(
-                        reads_history
-                            && equality_keys.contains("id")
-                            && equality_keys.contains("revision")
-                    );
-                    validated.push("late");
-                } else {
-                    validated.push("maximum");
-                }
-            }
-            JobRole::Check if relations.contains(&table.key_image().scan()) => {
+            JobRole::Check if relations.contains(&Stage::Latest(table).name()) => {
                 assert!(equality_keys.contains("NAME"));
                 validated.push("unique");
             }
             _ => {}
         }
     }
-    assert_eq!(validated, ["image", "maximum", "late", "unique"]);
+    assert_eq!(validated, ["pair", "unique"]);
 }

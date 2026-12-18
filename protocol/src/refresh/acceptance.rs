@@ -228,7 +228,7 @@ impl RefreshPlan {
                 .all(|a| a.valid() && scans.insert(profile.key(a)) && reads.insert(a))
                 && self.check_reads.iter().all(|(a, slots)| {
                     let image = self.definition.history.as_ref().is_some_and(|h| {
-                        *a == self.definition.address.key_image()
+                        (*a == self.definition.address || *a == self.definition.address.key_image())
                             && slots.iter().any(|s| s.name == h.version)
                             && slots.iter().all(|s| self.definition.slots.contains(s))
                     });
@@ -631,6 +631,14 @@ impl RefreshPlan {
                 "verification cannot write",
             );
         }
+        // Older sealed plans prove uniqueness via candidates and two
+        // lookups. Keep the two complete sequences distinct on replay.
+        let pair_checks: &[JobRole] = if self.jobs.iter().any(|j| j.role == JobRole::PairCandidates)
+        {
+            &JobRole::LEGACY_PAIR_CHECKS
+        } else {
+            &JobRole::PAIR_CHECKS
+        };
         let mut probing = 0;
         let mut checked = false;
         let mut patches = vec![];
@@ -640,7 +648,7 @@ impl RefreshPlan {
                 JobRole::Check => checked = true,
                 JobRole::PairCandidates | JobRole::PairCheck(_) => {
                     require(
-                        source && checked && JobRole::PAIR_CHECKS.get(probing) == Some(&job.role),
+                        source && checked && pair_checks.get(probing) == Some(&job.role),
                         "unexpected or out-of-order history pair check",
                     )?;
                     probing += 1;
@@ -653,7 +661,7 @@ impl RefreshPlan {
                 }
                 JobRole::Patch { batch } => {
                     require(
-                        !source || probing == JobRole::PAIR_CHECKS.len(),
+                        !source || probing == pair_checks.len(),
                         "missing validation before source patch",
                     )?;
                     checked = false;

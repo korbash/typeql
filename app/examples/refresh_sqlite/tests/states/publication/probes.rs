@@ -145,12 +145,14 @@ shop.LINKS=b
             "ATTACH ? AS raw",
             [f.0.raw.as_ref().unwrap().to_str().unwrap()],
         )?;
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM dwh.sqlite_schema WHERE name IN ('T__typeql_keys','LINKS__typeql_keys')", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
         // Seed accepted state and ledger indexes without executing n separate CLI processes.
         db.execute_batch(&format!("CREATE TEMP TABLE numbers AS WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<{n}) SELECT i FROM seq;
 INSERT INTO dwh.T (id,revision,FIRST_ID,GEN,VER,V,updated_at)
  SELECT CASE WHEN i<={n}/2 THEN 10 ELSE 100+i END,i+2,i,'earlier',1,100+i,0 FROM numbers;
-INSERT INTO dwh.T__typeql_keys(id,revision,VER,FIRST_ID,V) SELECT 100+i,i+2,1,i,100+i FROM numbers WHERE i>{n}/2;
-UPDATE dwh.T__typeql_keys SET revision={n}/2+2,FIRST_ID={n}/2,V=100+{n}/2 WHERE id=10;
 INSERT INTO raw.LIVE SELECT i+100,i+5,i+1,100+i FROM numbers;
 INSERT INTO dwh._tq_batches SELECT 'old','earlier',i,'archived' FROM numbers;
 INSERT INTO raw.GONE VALUES(2,{n}+3,10);
@@ -175,7 +177,7 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
                 link(3)?;
             } // The target has returned.
             let (r, v): (i64, Option<i64>) = db.query_row(
-                "SELECT revision,V FROM dwh.T__typeql_keys WHERE id=10",
+                "SELECT revision,V FROM dwh.T WHERE id=10 ORDER BY revision DESC LIMIT 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
@@ -194,7 +196,7 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
             |row| row.get(0),
         )?;
         assert_eq!(late, 70);
-        // Conflicting ownership must roll back both the append and the key image.
+        // Conflicting ownership must roll back the append.
         db.execute_batch(&format!("INSERT INTO raw.LIVE VALUES(70,5,{n}+5,100+{n});"))?;
         let reject = send(5, 1, 1)?;
         assert!(
@@ -203,7 +205,7 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
         );
         assert_eq!(
             db.query_row(
-                "SELECT V FROM dwh.T__typeql_keys WHERE id=?",
+                "SELECT V FROM dwh.T WHERE id=? ORDER BY revision DESC LIMIT 1",
                 [n + 100],
                 |r| r.get::<_, i64>(0)
             )?,
@@ -218,9 +220,11 @@ INSERT INTO raw.LIVE VALUES(70,3,2,10),(70,4,{n}+4,10);"))?;
         );
         for (key, value) in [(10, n + 100), (n + 100, 70)] {
             assert_eq!(
-                db.query_row("SELECT V FROM dwh.T__typeql_keys WHERE id=?", [key], |r| {
-                    r.get::<_, i64>(0)
-                })?,
+                db.query_row(
+                    "SELECT V FROM dwh.T WHERE id=? ORDER BY revision DESC LIMIT 1",
+                    [key],
+                    |r| { r.get::<_, i64>(0) }
+                )?,
                 value
             );
         }

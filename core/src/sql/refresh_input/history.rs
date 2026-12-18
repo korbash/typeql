@@ -201,111 +201,35 @@ impl<'s, 'a> History<'s, 'a> {
         ))
     }
 
-    /// A new ID or an advancing revision never needs a history read. Keep
-    /// the delivery and maximum witnesses together until equality is ruled out.
-    fn candidates(&self, address: &Address) -> Result<Query> {
+    /// Probe the exact pair across every generation. A newer revision or
+    /// a deletion can never conceal an earlier delivery of the same pair.
+    fn collisions(&self, address: &Address) -> Result<Query> {
         let h = self.layout;
-        let rev = self.field(&h.revision)?;
-        let mut fields = self
-            .schema
-            .keys()
-            .map(|f| f.read("d").aliased(&format!("new_{}", f.name)))
-            .collect::<Vec<_>>();
-        let maximum = col("m", &h.revision, rev.carrier);
+        let mut fields = self.diagnostic("d");
         fields.extend([
-            self.field(&h.batch_id)?.read("d").aliased("new_batch"),
-            self.version("d")?.aliased("new_version"),
-            maximum.clone().aliased("old_revision"),
-            col("m", &h.batch_id, P::Int).aliased("old_batch"),
+            col("p", &h.batch_id, P::Int).aliased("old_batch"),
             Sql::native(
                 NativeOp::Coalesce,
-                [col("m", &h.version, P::Int), Sql::int(0)],
+                [col("p", &h.version, P::Int), Sql::int(0)],
             )
             .aliased("old_version"),
+            self.field(&h.batch_id)?.read("d").aliased("new_batch"),
+            self.version("d")?.aliased("new_version"),
         ]);
         let mut select = read("delivery", "d", fields);
         select.joins.push(JoinClause::Equal {
-            target: From::aliased(RelationRef::Table(address.key_image().scan()), "m"),
-            keys: vec![JoinKey {
-                probe: self.field(&h.key)?.read("d"),
-                column: h.key.clone(),
-                null_safe: false,
-            }],
+            target: From::aliased(RelationRef::Table(address.scan()), "p"),
+            keys: self
+                .schema
+                .keys()
+                .map(|f| JoinKey {
+                    probe: f.read("d"),
+                    column: f.name.to_owned(),
+                    null_safe: false,
+                })
+                .collect(),
             inner: true,
         });
-        select.clauses.push(Clause::Where(vec![Sql::binary(
-            Operator::LessEqual,
-            rev.read("d"),
-            maximum,
-            false,
-        )]));
-        Ok(select.query())
-    }
-
-    fn collisions(&self, earlier: Option<&Address>) -> Result<Query> {
-        let h = self.layout;
-        let input = &self.schema.contract.input;
-        let delivered = |f: &Field<'_>| col("d", &format!("new_{}", f.name), f.carrier);
-        let mut fields = vec![
-            Sql::int(1).aliased("pair_conflict"),
-            Sql::text(input.scan()).aliased("source"),
-        ];
-        fields.extend(
-            self.schema
-                .keys()
-                .map(|f| delivered(f).aliased(&format!("new_{}", f.name))),
-        );
-        let (batch, version) = if earlier.is_some() {
-            (
-                col("p", &h.batch_id, P::Int),
-                Sql::native(
-                    NativeOp::Coalesce,
-                    [col("p", &h.version, P::Int), Sql::int(0)],
-                ),
-            )
-        } else {
-            (
-                col("d", "old_batch", P::Int),
-                col("d", "old_version", P::Int),
-            )
-        };
-        fields.extend([
-            batch.aliased("old_batch"),
-            version.aliased("old_version"),
-            col("d", "new_batch", P::Int).aliased("new_batch"),
-            col("d", "new_version", P::Int).aliased("new_version"),
-        ]);
-        let mut select = Select::new(fields);
-        select.from = Some(From::aliased(
-            RelationRef::Table(self.schema.dialect.stage(Stage::PairCandidates)),
-            "d",
-        ));
-        let rev = self.field(&h.revision)?;
-        select.clauses.push(Clause::Where(vec![Sql::binary(
-            if earlier.is_some() {
-                Operator::Less
-            } else {
-                Operator::Equal
-            },
-            delivered(rev),
-            col("d", "old_revision", rev.carrier),
-            false,
-        )]));
-        if let Some(address) = earlier {
-            select.joins.push(JoinClause::Equal {
-                target: From::aliased(RelationRef::Table(address.scan()), "p"),
-                keys: self
-                    .schema
-                    .keys()
-                    .map(|f| JoinKey {
-                        probe: delivered(f),
-                        column: f.name.to_owned(),
-                        null_safe: false,
-                    })
-                    .collect(),
-                inner: true,
-            });
-        }
         Ok(select.query())
     }
 
@@ -375,21 +299,11 @@ impl<'s, 'a> History<'s, 'a> {
             invalid,
         )?;
         add(
-            "pair_candidates",
-            JobRole::PairCandidates,
+            "history",
+            JobRole::PairCheck(PairScope::Archive),
             vec![],
-            self.candidates(address)?,
+            self.collisions(address)?,
         )?;
-        for (name, scope, table) in [
-            ("maximum", PairScope::Maximum, None),
-            ("history", PairScope::Earlier, Some(address)),
-        ] {
-            jobs.push(Job {
-                id: format!("batch_{}_{name}", batch.batch_id),
-                role: JobRole::PairCheck(scope),
-                sql: relation::print_for(&[], &self.collisions(table)?, dialect)?,
-            });
-        }
         jobs.push(Job {
             id: format!("batch_{}_patch", batch.batch_id),
             role: JobRole::Patch {

@@ -511,18 +511,6 @@ impl HistoryContract {
         fields
     }
 
-    /// Keep a delivery witness for the maximum even when it is a tombstone.
-    pub fn image_fields(&self, current: &[Slot]) -> Vec<String> {
-        let mut names = self.pair_fields();
-        names.extend(
-            current
-                .iter()
-                .filter(|s| s.name != self.version)
-                .map(|s| s.name.clone()),
-        );
-        names
-    }
-
     /// Structural copies read the same role. Distinct payload copies are
     /// checked independently, including on superseded observations.
     pub fn project(
@@ -581,7 +569,7 @@ impl RefreshPlan {
         let image = self.definition.address.key_image();
         self.check_reads
             .iter()
-            .find(|(a, _)| *a == image)
+            .find(|(a, _)| *a == self.definition.address || *a == image)
             .map_or(&[], |(_, slots)| slots)
     }
 }

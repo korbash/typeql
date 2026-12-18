@@ -17,8 +17,10 @@ fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_changed_main_H(ID,R,V,LINK,LINK_R,A,B);
-         CREATE TABLE H__typeql_keys(ID PRIMARY KEY,R,V,A,B);
-         CREATE INDEX alt ON H__typeql_keys(A,B,V);",
+         CREATE TABLE H(ID,R,V,A,B,PRIMARY KEY(ID,R));
+         CREATE INDEX alt ON H(A,B,V);
+         CREATE TEMP VIEW _tq_latest_main_H AS SELECT r.* FROM H r
+          WHERE r.R=(SELECT MAX(p.R) FROM H p WHERE p.ID=r.ID);",
     )
     .unwrap();
     db
@@ -48,7 +50,7 @@ fn indexed(db: &Connection, sql: &str, index: &str) {
 fn only_touched_inverse_values_are_grouped_including_null_tuple_components() {
     let db = database();
     db.execute_batch(
-        "INSERT INTO H__typeql_keys(ID,R,V,A,B) VALUES
+        "INSERT INTO H(ID,R,V,A,B) VALUES
             (1,1,1,10,NULL),(2,1,1,10,NULL),(3,1,2,NULL,NULL),(4,1,1,NULL,NULL);
          INSERT INTO _tq_changed_main_H(ID,R,V,A,B) VALUES (4,1,1,NULL,NULL);",
     )
@@ -69,7 +71,14 @@ fn only_touched_inverse_values_are_grouped_including_null_tuple_components() {
     // The duplicate under a different key is outside this delivery.
     assert_eq!(violations(&db, &query), 0);
     indexed(&db, &query, "alt");
-    db.execute_batch("INSERT INTO H__typeql_keys(ID,R,V,A,B) VALUES (5,1,1,NULL,NULL);")
+    db.execute_batch("INSERT INTO H(ID,R,V,A,B) VALUES (5,1,1,NULL,NULL);")
+        .unwrap();
+    assert_eq!(violations(&db, &query), 1);
+    // Filter on branch and value only after selecting the winning revision.
+    db.execute_batch("INSERT INTO H VALUES (5,3,NULL,NULL,NULL),(5,2,1,NULL,NULL);")
+        .unwrap();
+    assert_eq!(violations(&db, &query), 0);
+    db.execute_batch("INSERT INTO H VALUES (5,4,1,NULL,NULL);")
         .unwrap();
     assert_eq!(violations(&db, &query), 1);
 }

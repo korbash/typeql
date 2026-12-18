@@ -1,5 +1,5 @@
-//! Probe only values touched by this delivery. The key image already
-//! reflects the winning revision of each affected ID, including deletions.
+//! Restrict latest rows to touched inverse values. Resolve winners before
+//! restricting their branch or payload, even when the winner is deleted.
 use super::*;
 
 #[cfg(test)]
@@ -36,7 +36,7 @@ pub(super) fn inverse_rows(
             .collect(),
     );
     select.from = Some(From::aliased(
-        RelationRef::Table(physical(&archive.address.key_image())),
+        RelationRef::Table(sql.stage(Stage::Latest(&archive.address))),
         "r",
     ));
     // Ordinary equality lets Snowflake use its search access path. Nullable

@@ -68,7 +68,6 @@ impl Settings {
             contents.push(discovery::table_fingerprint(&tx, address)?);
             if receipt.definition.history.is_some() {
                 contents.push(discovery::table_fingerprint(&tx, &address.batches())?);
-                contents.push(discovery::table_fingerprint(&tx, &address.key_image())?);
             }
             pins::collect_applied_inputs(&tx, &receipt, &mut publications)?;
             heads.push(receipt);

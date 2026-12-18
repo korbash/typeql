@@ -82,8 +82,6 @@ fn inputs(c: &Case, plan: &RefreshPlan) -> Connection {
         // Every key in the first batch occurs exactly once.
         db.execute_batch(&format!("ATTACH ':memory:' AS dwh;
             CREATE TABLE dwh.DEALS_HISTORY AS SELECT * FROM accepted.DEALS_HISTORY WHERE BATCH_ID=1;
-            CREATE TABLE dwh.DEALS_HISTORY__typeql_keys AS
-                SELECT id,revision,VERSION,BATCH_ID FROM dwh.DEALS_HISTORY;
             CREATE TEMP TABLE {delivery} AS SELECT BATCH_ID AS _batch_id,* FROM accepted.DEALS_HISTORY WHERE BATCH_ID=2;")).unwrap();
         return db;
     }

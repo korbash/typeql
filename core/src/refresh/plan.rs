@@ -255,8 +255,8 @@ impl Planner<'_> {
         }
         plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
-        // The image is maintained by this writer. Its projected slots are
-        // part of the plan, never a separate source position.
+        // Inverse checks read the winning rows from the same history.
+        // Its own target is not a second source position.
         if !inputs.current.is_empty() {
             let fields: Vec<_> = plan
                 .definition
@@ -269,7 +269,7 @@ impl Planner<'_> {
                 return Err("missing current lookup slot".into());
             }
             plan.check_reads
-                .push((plan.definition.address.key_image(), fields));
+                .push((plan.definition.address.clone(), fields));
         }
         let breaking = plan
             .request

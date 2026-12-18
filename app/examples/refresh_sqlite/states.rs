@@ -75,124 +75,38 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
-// The maximum is retained for every ID, including tombstones. Only the
-// optional unique-value projections depend on the acceptance checks.
-fn identifiers(names: &[String]) -> String {
-    names
-        .iter()
-        .map(|name| quote(name))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn image_rows(h: &HistoryContract, current: &[Slot], source: &str) -> String {
-    let fields = identifiers(&h.image_fields(current));
-    let keys = quote(&h.key);
-    let revision = quote(&h.revision);
-    format!("SELECT {fields} FROM (SELECT {fields},row_number() OVER (PARTITION BY {keys} ORDER BY {revision} DESC) AS _tq_rank FROM {source}) WHERE _tq_rank=1")
-}
-
-fn prepare_image(
-    db: &Connection,
-    plan: &RefreshPlan,
-    h: &HistoryContract,
-    bound: &Discovery,
-) -> Result<()> {
-    let d = &plan.definition;
-    let current = plan.current_fields();
-    let image = table(&d.address.key_image());
-    let slots = h
-        .image_fields(current)
-        .into_iter()
-        .map(|name| {
-            d.slots
-                .iter()
-                .find(|s| s.name == name)
-                .ok_or("missing history key image slot")
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    if let Some(old) = &bound.previous {
-        if old.definition.contract == d.contract {
-            let layout = discovery::schema(db, &d.address.key_image())?;
-            if layout.len() != slots.len()
-                || !layout.iter().zip(&slots).all(|((name, ty), slot)| {
-                    *name == slot.name
-                        && storage::affinity(slot).is_ok_and(|expected| ty == expected)
-                })
-            {
-                return Err(format!("refresh: incompatible key image layout for {image}. Rebuild from verified history before accepting batches").into());
-            }
-            return Ok(());
-        }
-        db.execute(&format!("DROP TABLE {image}"), [])?;
+// Use the history's (id, revision) index for the correlated maximum.
+// Value indexes accelerate equality probes without storing a second
+// population. A tombstone still wins over a late live row.
+fn prepare_inverse(db: &Connection, plan: &RefreshPlan, h: &HistoryContract) -> Result<()> {
+    let fields = plan.current_fields();
+    if fields.is_empty() || plan.action == Action::Verify {
+        return Ok(());
     }
-    let fields = slots
-        .iter()
-        .map(|slot| -> Result<_> {
-            Ok(format!(
-                "{} {}{}",
-                quote(&slot.name),
-                storage::affinity(slot)?,
-                if slot.nullable { "" } else { " NOT NULL" }
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?
-        .join(", ");
-    db.execute(
-        &format!(
-            "CREATE TABLE {image}({fields}, PRIMARY KEY ({})) STRICT",
-            quote(&h.key)
-        ),
-        [],
-    )?;
-    for column in current
-        .iter()
-        .map(|s| &s.name)
-        .filter(|name| **name != h.version)
-    {
-        let key = d.address.key_image();
-        let name = quote(&format!("_tq_owner_{}", fingerprint(&(&key, column))));
+    let a = &plan.definition.address;
+    for slot in fields.iter().filter(|s| s.name != h.version) {
+        let name = quote(&format!("_tq_owner_{}", fingerprint(&(a, &slot.name))));
         db.execute(
             &format!(
-                "CREATE INDEX {}.{name} ON {} ({})",
-                quote(&key.database),
-                quote(&key.table),
-                quote(column)
+                "CREATE INDEX IF NOT EXISTS {}.{name} ON {} ({})",
+                quote(&a.database),
+                quote(&a.table),
+                quote(&slot.name)
             ),
             [],
         )?;
     }
-    if bound.previous.is_some() {
-        db.execute(
-            &format!(
-                "INSERT INTO {image} {}",
-                image_rows(h, current, &table(&d.address))
-            ),
-            [],
-        )?;
-    }
+    let latest = quote(&Stage::Latest(a).name());
+    let history = table(a);
+    let id = quote(&h.key);
+    let rev = quote(&h.revision);
+    db.execute_batch(&format!(
+        "CREATE TEMP VIEW {latest} AS SELECT r.* FROM {history} r
+         WHERE r.{rev} = (SELECT MAX(p.{rev}) FROM {history} p WHERE p.{id} = r.{id})"
+    ))?;
     Ok(())
 }
 
-pub(super) fn extend_image(db: &Connection, plan: &RefreshPlan, batch: u64) -> Result<()> {
-    let d = &plan.definition;
-    let current = plan.current_fields();
-    let image = table(&d.address.key_image());
-    let source = format!("temp.{}", quote(&Stage::Delivery(batch).name()));
-    let h = d.history.as_ref().ok_or("missing history image contract")?;
-    let projection = image_rows(h, current, &source);
-    let assignments = h
-        .image_fields(current)
-        .iter()
-        .skip(1)
-        .map(|name| format!("{0}=excluded.{0}", quote(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let revision = quote(&h.revision);
-    let keys = quote(&h.key);
-    db.execute(&format!("INSERT INTO {image} {projection} ON CONFLICT({keys}) DO UPDATE SET {assignments} WHERE excluded.{revision}>{revision}"),[])?;
-    Ok(())
-}
 pub(super) fn prepare(
     db: &Connection,
     plan: &RefreshPlan,
@@ -210,7 +124,7 @@ pub(super) fn prepare(
     if input.batches.len() != registry.batches.len() {
         return Err("refresh: missing batch summaries".into());
     }
-    prepare_image(db, plan, contract, bound)?;
+    prepare_inverse(db, plan, contract)?;
     let catalogue = table(&d.address.batches());
     if bound.previous.is_none() {
         db.execute_batch(&format!(
@@ -350,24 +264,6 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
     })? != count
     {
         return Err(lost.into());
-    }
-    let image = table(&d.address.key_image());
-    let run: String = db.query_row(
-        &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
-        [&receipt.plan_id],
-        |row| row.get(0),
-    )?;
-    let plan: RefreshPlan = serde_json::from_str(&run)?;
-    let expected = image_rows(
-        d.history
-            .as_ref()
-            .ok_or("missing accepted history contract")?,
-        plan.current_fields(),
-        &state,
-    );
-    let bad:bool=db.query_row(&format!("WITH actual AS MATERIALIZED ({expected}) SELECT EXISTS(SELECT * FROM {image} EXCEPT SELECT * FROM actual) OR EXISTS(SELECT * FROM actual EXCEPT SELECT * FROM {image})"),[],|r|r.get(0))?;
-    if bad {
-        return Err("refresh: key image differs from accepted history".into());
     }
     let mut seen = 0u64;
     for (generation, (before, source)) in generations {

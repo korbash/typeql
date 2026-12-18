@@ -241,10 +241,7 @@ pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Re
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
     let a = &d.address;
     let schema = quote(&a.database);
-    if d.history.is_some()
-        && (exists(db, &a.database, &a.batches().table)?
-            || exists(db, &a.database, &a.key_image().table)?)
-    {
+    if d.history.is_some() && exists(db, &a.database, &a.batches().table)? {
         return Ok(false);
     }
     Ok(!exists(db, &a.database, &format!("{}_CHANGES", a.table))?

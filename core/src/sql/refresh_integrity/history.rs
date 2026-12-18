@@ -92,7 +92,7 @@ fn inverse(
         HistoryScope::Archive(current) => {
             current.insert(tag.0.clone());
             current.extend(columns.iter().map(|c| c.0.clone()));
-            RelationRef::Table(physical(&archive.address.key_image()))
+            RelationRef::Table(sql.stage(Stage::Latest(&archive.address)))
         }
         HistoryScope::Delivery(branches) => {
             let nullable = branches

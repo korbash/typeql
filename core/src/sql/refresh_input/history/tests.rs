@@ -58,7 +58,6 @@ fn run(old: &str, raw: &str) -> std::result::Result<Connection, String> {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_old(ID,R,V,G,B,AMOUNT,FEE);
-         CREATE TEMP VIEW _tq_old__typeql_keys AS SELECT * FROM (SELECT *,ROW_NUMBER() OVER(PARTITION BY ID ORDER BY R DESC) AS n FROM _tq_old) WHERE n=1;
          CREATE TEMP TABLE _tq_delivery_2(_batch_id,ID,R,V,G,B,AMOUNT,FEE);",
     )
     .unwrap();
@@ -169,6 +168,8 @@ fn first_delta_has_no_operations_or_synthetic_order() {
         };
         for job in jobs(initial, dialect).unwrap() {
             for forbidden in [
+                "__typeql_keys",
+                "_tq_pair_candidates",
                 "_seq",
                 "_op",
                 "ingested_at",

@@ -187,11 +187,7 @@ END IF;",
 
     /// Pair jobs only return typed key and delivery fields. Truncating the
     /// serialized witness would lose long IDs or cut through JSON escapes.
-    pub(super) fn pair_check(&mut self, scope: super::PairScope, sql: &str) {
-        let gated = scope != super::PairScope::Delivery;
-        if gated {
-            self.body.push_str("IF (tq_has_pairs) THEN\n");
-        }
+    pub(super) fn pair_check(&mut self, sql: &str) {
         writeln!(
             self.body,
             "SELECT MAX(example) INTO :tq_example FROM (
@@ -204,9 +200,6 @@ END IF;",
         END IF;"
         )
         .unwrap();
-        if gated {
-            self.body.push_str("END IF;\n");
-        }
         self.job("0");
     }
 
@@ -257,7 +250,6 @@ END IF;",
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
 tq_ok BOOLEAN;
-tq_has_pairs BOOLEAN;
 tq_example VARCHAR;
 tq_written_at TIMESTAMP_TZ(9);
 tq_ms NUMBER;

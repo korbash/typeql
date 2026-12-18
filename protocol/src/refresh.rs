@@ -399,8 +399,8 @@ pub struct RefreshPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub potential_aliases: Vec<(Address, Address)>,
     pub reads: Vec<Address>,
-    /// Typed slots read for integrity only. A writer's own key image
-    /// shares its position and is separate from the input scans.
+    /// Typed slots read for integrity only. A writer may check its own
+    /// history in the publication transaction without pinning a second input.
     pub check_reads: Vec<(Address, Vec<Slot>)>,
     #[serde(default)]
     pub read_equations: Vec<ReadEquation>,
@@ -451,6 +451,9 @@ pub struct Job {
 #[serde(rename_all = "snake_case")]
 pub enum PairScope {
     Delivery,
+    /// Equality on both key components across all accepted generations.
+    Archive,
+    // These two scopes remain decodable for archived receipts.
     Maximum,
     Earlier,
 }
@@ -472,7 +475,12 @@ pub enum JobRole {
 
 impl JobRole {
     /// Ordered proof required for each history batch, including empty ones.
-    pub const PAIR_CHECKS: [Self; 4] = [
+    pub const PAIR_CHECKS: [Self; 2] = [
+        Self::PairCheck(PairScope::Delivery),
+        Self::PairCheck(PairScope::Archive),
+    ];
+
+    pub(crate) const LEGACY_PAIR_CHECKS: [Self; 4] = [
         Self::PairCheck(PairScope::Delivery),
         Self::PairCandidates,
         Self::PairCheck(PairScope::Maximum),

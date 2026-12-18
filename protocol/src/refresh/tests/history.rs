@@ -137,6 +137,28 @@ fn each_batch_requires_the_complete_pair_proof() {
 }
 
 #[test]
+fn legacy_pair_receipts_require_the_entire_original_proof() {
+    let (mut plan, _) = history(1);
+    let at = plan
+        .jobs
+        .iter()
+        .position(|job| job.role == JobRole::PAIR_CHECKS[0])
+        .unwrap();
+    let legacy = JobRole::LEGACY_PAIR_CHECKS.into_iter().map(|role| Job {
+        id: format!("legacy-{role:?}"),
+        role,
+        sql: "SELECT 1 WHERE FALSE".into(),
+    });
+    plan.jobs
+        .splice(at..at + JobRole::PAIR_CHECKS.len(), legacy);
+    plan.seal();
+    plan.validate().unwrap();
+    plan.jobs.remove(at + 2);
+    plan.seal();
+    assert!(plan.validate().is_err());
+}
+
+#[test]
 fn approximate_or_unscaled_numeric_history_ids_are_not_supported() {
     let (plan, _) = history(1);
     for ty in ["double", "decimal"] {

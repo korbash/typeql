@@ -3,61 +3,6 @@
 use super::*;
 use std::collections::BTreeMap;
 
-/// Keep a maximum and a delivery witness even for a deleted fact.
-pub(super) fn image_projection(
-    h: &HistoryContract,
-    current: &[Slot],
-    source: &str,
-) -> (Vec<String>, String) {
-    let fields = h
-        .image_fields(current)
-        .iter()
-        .map(|name| quote(name))
-        .collect::<Vec<_>>();
-    let projection = fields.join(", ");
-    let partition = quote(&h.key);
-    let revision = quote(&h.revision);
-    let select=format!("SELECT {projection} FROM {source} QUALIFY ROW_NUMBER() OVER(PARTITION BY {partition} ORDER BY {revision} DESC)=1");
-    (fields, select)
-}
-
-pub(super) fn same_id(h: &HistoryContract, left: &str, right: &str) -> String {
-    format!("{left}.{0}={right}.{0}", quote(&h.key))
-}
-
-fn extend_image(p: &mut Program, plan: &RefreshPlan, h: &HistoryContract) {
-    let d = &plan.definition;
-    let target = table(&d.address.key_image());
-    let source = quote(&Stage::Changed(&d.address).name());
-    let (_, select) = image_projection(h, plan.current_fields(), &source);
-    let join = same_id(h, "t", "s");
-    let r = quote(&h.revision);
-    p.dml(format!("MERGE INTO {target} t USING ({select}) s ON {join} WHEN MATCHED AND s.{r}>t.{r} THEN UPDATE ALL BY NAME WHEN NOT MATCHED THEN INSERT ALL BY NAME"));
-}
-
-/// Columns follow the delivery scan in slot order, then its two witnesses.
-/// DDL must run before BEGIN. No history or input rows are read here.
-fn prepare_candidates(p: &mut Program, d: &Definition, h: &HistoryContract) -> Result<()> {
-    let name = quote(&Stage::PairCandidates.name());
-    let mut fields = d
-        .slots
-        .iter()
-        .filter(|s| d.key.contains(&s.name))
-        .map(|s| Ok(format!("{} {}", quote(&format!("new_{}", s.name)), ty(s)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let revision = ty(d
-        .slots
-        .iter()
-        .find(|s| s.name == h.revision)
-        .ok_or("missing history revision")?)?;
-    fields.push(format!(r#""new_batch" NUMBER, "new_version" NUMBER, "old_revision" {revision}, "old_batch" NUMBER, "old_version" NUMBER"#));
-    p.ddl(format!(
-        "CREATE TEMPORARY TABLE {name} ({})",
-        fields.join(",")
-    ));
-    Ok(())
-}
-
 pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position) -> Result<()> {
     let d = &plan.definition;
     let contract = d.history.as_ref().ok_or("expected a history definition")?;
@@ -91,16 +36,16 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
             quote(&Stage::Old.name())
         ));
     }
-    if discovery
-        .previous
-        .as_ref()
-        .is_some_and(|r| r.definition.contract != d.contract)
-    {
-        let image = table(&d.address.key_image());
-        let (fields, select) = image_projection(contract, plan.current_fields(), &target);
-        let fields = fields.join(", ");
-        p.dml(format!("DELETE FROM {image}"));
-        p.dml(format!("INSERT INTO {image} ({fields}) {select}"));
+    // Only an inverse check needs winners. The view reads the same
+    // transaction after each append and retains no rows between deliveries.
+    if !plan.current_fields().is_empty() && plan.action != Action::Verify {
+        let latest = quote(&Stage::Latest(&d.address).name());
+        let id = quote(&contract.key);
+        let rev = quote(&contract.revision);
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {latest} AS SELECT * FROM {target} \
+             QUALIFY {rev} = MAX({rev}) OVER (PARTITION BY {id})"
+        ));
     }
     let columns = d
         .slots
@@ -123,27 +68,14 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         record(p, d, batch, generation);
     }
 
-    if !registry.batches.is_empty() {
-        prepare_candidates(p, d, contract)?;
-    }
     let mut previous_patch = false;
     for job in &plan.jobs {
         match job.role {
-            JobRole::PairCandidates => {
-                let name = quote(&Stage::PairCandidates.name());
-                if previous_patch {
-                    p.dml(format!("DELETE FROM {name}"));
-                }
-                p.dml(format!("INSERT INTO {name} {}", job.sql));
-                p.dml("tq_has_pairs := (SQLROWCOUNT > 0)");
-                p.job("0");
-            }
-            JobRole::PairCheck(scope) => p.pair_check(scope, &job.sql),
+            JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => p.pair_check(&job.sql),
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
                 append(p, d, publication, id, &job.sql, &columns, previous_patch)?;
                 previous_patch = true;
-                extend_image(p, plan, contract);
             }
             _ => return Err("unexpected job in a history plan".into()),
         }
@@ -269,8 +201,7 @@ fn append(
         fields.push(format!("{new} AS {}", quote(&s.name)));
         values.push(new);
     }
-    // Checks and the maximum-revision index consume exactly the images
-    // appended by this job. Reuse that projection until the next patch.
+    // Checks consume exactly the appended rows of the most recent batch.
     if reuse {
         p.dml(format!("DELETE FROM {patch}"));
     } else {

@@ -244,28 +244,6 @@ impl Suite {
             let companion = format!("{table}__typeql_batches");
             self.sql(&format!("CREATE TABLE \"{companion}\"(GENERATION VARCHAR NOT NULL,BATCH_ID NUMBER NOT NULL,PUBLISHED_AT TIMESTAMP_TZ(9) NOT NULL,BREAKING BOOLEAN NOT NULL, \"ROWS\" NUMBER NOT NULL, CONTENT_HASH VARCHAR NOT NULL)"))?;
             self.tables.push(companion);
-            let keys = format!("{table}__typeql_keys");
-            let current = report["plan"]["check_reads"][0][1]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let history = &definition["history"];
-            let mut names = ["key", "revision", "version", "batch_id"]
-                .into_iter()
-                .map(|role| history[role].as_str().ok_or("missing history image role"))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            names.extend(current.iter().filter_map(|s| s["name"].as_str()));
-            let fields = ddl
-                .iter()
-                .filter(|col| {
-                    names
-                        .iter()
-                        .any(|name| col.starts_with(&format!("\"{name}\" ")))
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            self.sql(&format!("CREATE TABLE \"{keys}\"({})", fields.join(",")))?;
-            self.tables.push(keys);
         }
         Ok(())
     }

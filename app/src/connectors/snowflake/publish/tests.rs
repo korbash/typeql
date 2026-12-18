@@ -449,17 +449,6 @@ impl Fixture {
                         "T0" | "T1" | "T12" => layout(&record.formats[&10].layout),
                         "Sales" => layout(&derived::layout(&plan.definition)?),
                         "Sales_CHANGES" => layout(&derived::journal_layout(&plan.definition)?),
-                        "Sales__typeql_keys" => {
-                            let mut slots = derived::layout(&plan.definition)?;
-                            let fields = plan
-                                .definition
-                                .history
-                                .as_ref()
-                                .unwrap()
-                                .image_fields(plan.current_fields());
-                            slots.retain(|name, _| fields.contains(name));
-                            layout(&slots)
-                        }
                         "Sales__typeql_batches" => columns(&[
                             ("GENERATION", "VARCHAR"),
                             ("BATCH_ID", INT),
@@ -601,6 +590,9 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     let writes = f.writes.borrow();
     assert_eq!(writes.len(), 1);
     let sql = &writes[0];
+    assert!(!sql.contains("__typeql_keys"));
+    assert!(!sql.contains("_tq_pair_candidates"));
+    assert!(!sql.contains("_tq_latest_"), "no inverse to check");
     let mut pos = 0;
     for step in [
         "CREATE TEMPORARY",

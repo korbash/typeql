@@ -239,12 +239,13 @@ fn an_empty_history_still_requires_both_declared_not_null_constraints() -> Resul
 }
 
 #[test]
-fn an_old_key_image_layout_cannot_admit_another_delivery() -> Result<()> {
+fn admission_neither_creates_nor_uses_a_legacy_key_image() -> Result<()> {
     let (f, plan) = fixture()?;
     f.execute(bound(&f, plan.clone())?)?;
     let db = f.current()?;
     db.execute_batch(
-        "DROP TABLE T__typeql_keys; CREATE TABLE T__typeql_keys(id INTEGER PRIMARY KEY);",
+        "CREATE TABLE T__typeql_keys(id INTEGER PRIMARY KEY);
+         INSERT INTO T__typeql_keys VALUES(99);",
     )?;
     let raw = f.source()?;
     raw.execute_batch("INSERT INTO LIVE VALUES(50,2,2,10)")?;
@@ -253,12 +254,16 @@ fn an_old_key_image_layout_cannot_admit_another_delivery() -> Result<()> {
         [combined(&[hash(&[&[50, 2, 10, 2]])])],
     )?;
     let next = bound(&f, plan)?;
-    let error = f.execute(next).unwrap_err();
-    assert!(error.to_string().contains("key image"), "{error}");
+    f.execute(next)?;
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM T", [], |row| row.get::<_, usize>(0))?,
-        1
+        2
     );
+    let legacy: (i64, i64) =
+        db.query_row("SELECT COUNT(*), MAX(id) FROM T__typeql_keys", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    assert_eq!(legacy, (1, 99));
     Ok(())
 }
 
