@@ -90,24 +90,45 @@ fn first(tx: &Transaction<'_>) -> Result<Option<(i64, i64)>> {
     .map_err(db)
 }
 
+// Old installations and fresh bootstraps may not have a deployment
+// queue yet. Never create it on the reader or batch publication path.
+pub(in crate::server) fn paused(tx: &Transaction<'_>) -> Result<bool> {
+    let installed: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='tq_deploy_queue')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    if !installed {
+        return Ok(false);
+    }
+    Ok(current(tx)?.is_some_and(|item| item.report.pauses_increments()))
+}
+
 pub(super) fn front(journal: &Journal) -> Result<Option<Item>> {
     journal.transaction(|tx| {
-        let Some((ticket, event)) = first(tx)? else {
-            return Ok(None);
-        };
-        let json = tx
-            .query_row(
-                "SELECT report FROM tq_deploy_reports WHERE event=? AND ticket=?",
-                [event, ticket],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        Ok(Some(Item {
-            ticket,
-            event,
-            report: decode(json)?,
-        }))
+        init(tx)?;
+        current(tx)
     })
+}
+
+fn current(tx: &Transaction<'_>) -> Result<Option<Item>> {
+    let Some((ticket, event)) = first(tx)? else {
+        return Ok(None);
+    };
+    let json = tx
+        .query_row(
+            "SELECT report FROM tq_deploy_reports WHERE event=? AND ticket=?",
+            [event, ticket],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    Ok(Some(Item {
+        ticket,
+        event,
+        report: decode(json)?,
+    }))
 }
 
 impl Item {

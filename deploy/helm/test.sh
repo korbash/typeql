@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Static checks of the typeql-server chart: helm lint and helm template on
 # valid values and on values broken one way at a time. Needs bash, helm,
-# grep, awk and cmp; uses jq when present. Never contacts a cluster and
+# grep, awk, cmp and jq. Never contacts a cluster and
 # ignores the user's helm configuration, plugins and repositories.
 #
 #   deploy/helm/test.sh
@@ -845,4 +845,5 @@ if ((failures)); then
     echo "$failures chart check(s) failed" >&2
     exit 1
 fi
+bash "$here/tests/model-release.sh"
 echo "all chart checks passed"

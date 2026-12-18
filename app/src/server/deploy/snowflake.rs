@@ -98,6 +98,11 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub(in crate::server) fn paused(&self) -> bool {
+        self.front()
+            .is_some_and(|index| self.reports[index].pauses_increments())
+    }
+
     pub fn candidate(&self) -> Option<&Candidate> {
         self.pending.as_ref().map(|p| &p.candidate)
     }

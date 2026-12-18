@@ -13,7 +13,7 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--github-init SHA|--github-resume SHA]";
+    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--github-init SHA|--github-resume SHA]";
     if args == ["--sdk-revision"] {
         println!("{}", Workspace::BUILD_REVISION.unwrap_or_default());
         return Ok(());
@@ -34,6 +34,13 @@ async fn run() -> Result<()> {
     }
     Workspace::verify_executable()?;
     let config = Config::load(Path::new(file))?;
+    if server::deploy::managed()
+        && options
+            .first()
+            .is_some_and(|op| matches!(op.as_str(), "--deploy-once" | "--enqueue-pr"))
+    {
+        return Err("deploy: managed releases must use the pinned Helm hook".into());
+    }
     if let [op, sha] = options {
         if matches!(op.as_str(), "--github-init" | "--github-resume") {
             let (op, sha) = (op.clone(), sha.clone());
@@ -120,6 +127,21 @@ async fn run() -> Result<()> {
                     .map_err(|e| e.to_string())?
             );
             Ok(())
+        }
+        [option] if option == "--next-release" => {
+            let next =
+                tokio::task::spawn_blocking(move || server::deploy::github::next_release(&config))
+                    .await
+                    .map_err(|_| "deploy: release selection failed".to_string())??;
+            println!("{next}");
+            Ok(())
+        }
+        [option, number, head] if option == "--stage-pr" => {
+            let number = number.parse::<u64>().map_err(|_| "invalid PR number")?;
+            let head = head.clone();
+            tokio::task::spawn_blocking(move || server::deploy::stage(&config, number, &head))
+                .await
+                .map_err(|_| "deploy: stage failed".to_string())?
         }
         [option] if option == "--deploy-once" => {
             let report = tokio::task::spawn_blocking(move || server::deploy::once(&config))

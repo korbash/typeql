@@ -94,6 +94,16 @@
   ],
   "properties": {
     "global": {"type": "object"},
+    "modelRelease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sdk", "head", "number"],
+      "properties": {
+        "sdk": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "head": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "number": {"type": "integer", "minimum": 0}
+      }
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,

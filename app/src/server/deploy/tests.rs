@@ -318,6 +318,98 @@ impl Releases for Fixture {
 }
 
 #[test]
+fn helm_handoff_holds_an_opened_generation_until_the_matching_server_starts() {
+    let f = Fixture::new();
+    f.propose(1, "model", 2);
+    let journal = f.journal();
+    let queue = f.queue(&journal);
+    let target = helm::Target {
+        number: 1,
+        head: "model",
+        sdk: "sdk1",
+    };
+    queue.stage_target(&f, &target).unwrap();
+    assert_eq!(f.opened(), (2, Some(6)));
+    assert!(f.journal().read(paused).unwrap());
+    f.queue(&f.journal()).stage_target(&f, &target).unwrap();
+    assert_eq!(f.merged.borrow().len(), 1);
+    assert!(queue.acknowledge(&f, "other", "sdk1").is_err());
+    assert!(queue.acknowledge(&f, "model", "sdk2").is_err());
+    assert!(f.journal().read(paused).unwrap());
+    queue.acknowledge(&f, "model", "sdk1").unwrap();
+    assert!(!f.journal().read(paused).unwrap());
+    queue.acknowledge(&f, "model", "sdk1").unwrap();
+    assert_eq!(f.builds.get(), 1);
+}
+
+#[test]
+fn helm_refuses_an_unreviewed_head_or_different_sdk_before_preparation() {
+    for (head, sdk) in [("changed", "sdk1"), ("model", "other")] {
+        let f = Fixture::new();
+        f.propose(1, "model", 2);
+        let target = helm::Target {
+            number: 1,
+            head,
+            sdk,
+        };
+        assert!(f.queue(&f.journal()).stage_target(&f, &target).is_err());
+        assert!(!f.journal().read(paused).unwrap());
+        assert!(f.merged.borrow().is_empty());
+        assert_eq!(f.builds.get(), 0);
+    }
+}
+
+#[test]
+fn pause_drains_inflight_writers_and_survives_reopen() {
+    use crate::server::scheduler::{self, ActiveRelease};
+    struct NoRefresh;
+    impl ActiveRelease for NoRefresh {
+        fn current(&self, _: &Transaction<'_>) -> Result<Option<(Build, String)>> {
+            panic!("a paused pass must not select an active release")
+        }
+        fn model(
+            &self,
+            _: &Config,
+            _: &Build,
+        ) -> Result<std::sync::Arc<crate::model_builder::ModelBuilder>> {
+            panic!("a paused pass must not rebuild the model")
+        }
+    }
+
+    let f = Fixture::new();
+    let journal = f.journal();
+    assert!(!journal.read(paused).unwrap());
+    let active = journal.admit_increment().unwrap().unwrap();
+    let other = f.journal();
+    let drain = std::thread::spawn(move || other.drain_increments().unwrap());
+    // Prove the existing reader excludes a transition without sleeping.
+    assert!(matches!(
+        std::fs::File::open(f.config.journal.with_extension("increments"))
+            .unwrap()
+            .try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(active);
+    let held = drain.join().unwrap();
+    assert!(journal.admit_increment().unwrap().is_none());
+    drop(held);
+
+    f.propose(1, "change", 2);
+    f.enqueue(1);
+    assert!(!f.journal().read(paused).unwrap());
+    assert_eq!(f.step().phase, Phase::Preparing);
+    assert!(f.journal().read(paused).unwrap());
+    assert!(scheduler::tick(&f.config, &NoRefresh).unwrap().is_empty());
+    assert!(scheduler::run_explicit(&f.config, "dwh.total", &NoRefresh)
+        .unwrap_err()
+        .contains("paused"));
+    assert_eq!(f.step().phase, Phase::Verified);
+    assert!(f.journal().read(paused).unwrap());
+    f.finish();
+    assert!(!f.journal().read(paused).unwrap());
+}
+
+#[test]
 fn push_is_inert_and_report_reuses_data_even_after_duplicate_delivery() {
     let f = Fixture::new();
     f.propose(1, "report", 1);
@@ -427,8 +519,10 @@ fn refusal_leaves_pull_open_and_keeps_old_release() {
         f.fail_checks.set(!tests);
         f.enqueue(1);
         f.step();
+        assert!(f.journal().read(paused).unwrap());
         let rejected = f.step();
         assert_eq!(rejected.phase, Phase::Rejected);
+        assert!(!f.journal().read(paused).unwrap());
         assert!(rejected.diagnostic.unwrap().contains(if tests {
             "project tests"
         } else {
@@ -455,6 +549,7 @@ fn recover_each_cross_system_boundary_without_duplicate_merge_or_pointer() {
         assert_eq!(checked.plan.unwrap().affected, ["dwh.total"]);
         f.stop.set(fault);
         assert!(f.step().diagnostic.is_some());
+        assert!(f.journal().read(paused).unwrap());
         if fault != Stop::AfterPointer {
             assert_eq!(f.opened(), (1, Some(3)));
         }

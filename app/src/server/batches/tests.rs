@@ -201,6 +201,9 @@ fn http_publication() {
             .send()
             .unwrap();
         let status = response.status();
+        if code == 503 {
+            assert_eq!(response.headers()["retry-after"], "5");
+        }
         let result = response.json::<Value>().unwrap();
         assert_eq!(status, code, "{body} returned {result}");
         result
@@ -242,6 +245,15 @@ fn http_publication() {
     assert!(saved.get("parts").is_none());
     assert_eq!(saved["content_hash"].as_str().unwrap().len(), 64);
     let first = request.clone();
+    server::deploy::with_paused_publication(&journal, || {
+        assert_eq!(send(&first, 200), saved);
+        send(&next, 503);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM BATCHES", [], |r| r.get::<_, usize>(0))
+                .unwrap(),
+            1
+        );
+    });
     let mut invalid = first.clone();
     invalid["unexpected"] = json!(true);
     send(&invalid, 400);
@@ -293,7 +305,13 @@ fn http_publication() {
     };
     request["batch_id"] = json!(2);
     hold.store(true, Ordering::SeqCst);
-    let second = enqueue(&request);
+    let second = server::deploy::with_paused_publication(&journal, || {
+        let location = enqueue(&request);
+        poll(&location, 1, 202);
+        assert!(checking.try_recv().is_err());
+        assert_eq!(enqueue(&request), location);
+        location
+    });
     checking.recv_timeout(Duration::from_secs(15)).unwrap();
     // Readiness and acceptance remain live under the journal reservation.
     server::reconcile(&config, &journal).unwrap();

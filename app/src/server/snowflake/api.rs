@@ -37,6 +37,11 @@ pub(crate) fn confirmed_bindings(
     status: &Status,
 ) -> Result<Bindings> {
     let record = Service::new(config)?.confirm(revision, status)?;
+    // Replays bypass planning. New deliveries use this exact revision
+    // again when committing, so a concurrent pause invalidates a plan.
+    if record.queue.paused() {
+        return Err("server: publication paused for deployment".into());
+    }
     let mut targets = BTreeMap::new();
     if let Some(active) = &record.active {
         for head in &active.snapshot.heads {
@@ -463,6 +468,7 @@ impl<B: Store> Server<B> {
         Ok(serde_json::json!({"initialized":true, "generation":next.generation}))
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch(
         &self,
         build: &Build,
@@ -470,11 +476,33 @@ impl<B: Store> Server<B> {
         predecessor: Option<&str>,
         plan: &RefreshPlan,
     ) -> Result<Fence> {
+        self.dispatch_for(build, generation, predecessor, plan, None)
+    }
+
+    pub(super) fn dispatch_for(
+        &self,
+        build: &Build,
+        generation: &str,
+        predecessor: Option<&str>,
+        plan: &RefreshPlan,
+        candidate: Option<&crate::server::deploy::snowflake::Candidate>,
+    ) -> Result<Fence> {
         if !plan.action.executable() || plan.request.discovery.is_none() {
             return Err("server: expected a bound plan".into());
         }
         let (revision, mut record) = self.initialized()?;
-        if record.operation.is_some()
+        // A pass may have planned just before Preparing became durable.
+        // Match the exact candidate even for a reused active generation.
+        let admitted = match candidate {
+            None => !record.queue.paused(),
+            Some(c) => {
+                record.queue.paused()
+                    && record.queue.candidate() == Some(c)
+                    && c.generation == generation
+            }
+        };
+        if !admitted
+            || record.operation.is_some()
             || !record.authorized(build, generation)
             || record.active.as_ref().map(|a| a.manifest.release.as_str()) != predecessor
         {

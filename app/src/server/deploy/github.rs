@@ -402,7 +402,7 @@ impl<A: Remote> GitHub<'_, A> {
         })
     }
 
-    fn discover(&self, mut enqueue: impl FnMut(u64) -> Result<()>) -> Result<()> {
+    fn open_numbers(&self) -> Result<Vec<u64>> {
         #[derive(Deserialize)]
         struct Open {
             number: u64,
@@ -411,9 +411,35 @@ impl<A: Remote> GitHub<'_, A> {
         let pulls: Vec<Open> = self
             .api
             .pages("pulls?state=open&base=main&sort=created&direction=asc")?;
+        Ok(pulls
+            .into_iter()
+            .filter(|p| !p.draft)
+            .map(|p| p.number)
+            .collect())
+    }
+
+    fn next_release(&self) -> Result<Value> {
+        let base = self.main()?;
+        for number in self.open_numbers()? {
+            let Some(a) = self.admission(&self.pull(number)?)? else {
+                continue;
+            };
+            if a.base != base.commit {
+                return Err("deploy: model base moved".into());
+            }
+            if self.control(|s| Ok(s.admitted.get(&number) == Some(&a.request)))? {
+                continue;
+            }
+            let lock = self.model_lock(&a.tree)?;
+            return Ok(json!({"number": number, "head": a.head, "lock": lock}));
+        }
+        Ok(Value::Null)
+    }
+
+    fn discover(&self, mut enqueue: impl FnMut(u64) -> Result<()>) -> Result<()> {
         let mut scan = Ok(());
-        for p in pulls.into_iter().filter(|p| !p.draft) {
-            if let Err(error) = self.consider(p.number, &mut enqueue) {
+        for number in self.open_numbers()? {
+            if let Err(error) = self.consider(number, &mut enqueue) {
                 // A missing test merge or a bad project must not starve
                 // the other open PRs.
                 scan = Err(error);
@@ -446,6 +472,35 @@ fn client(config: &Config) -> Result<GitHub<'_>> {
             .as_ref()
             .ok_or("server: GitHub is not configured")?,
     )
+}
+
+/// A wake-up carries no authority: ask GitHub for the approved test merge.
+pub fn next_release(config: &Config) -> Result<Value> {
+    if !super::managed() || config.profile != typeql_protocol::refresh::SchemaProfile::Sqlite {
+        return Err("deploy: expected a managed SQLite installation".into());
+    }
+    let repo = client(config)?;
+    if super::log::front(&super::Journal::open(config)?)?.is_some() {
+        return Err("deploy: finish the pending Helm release before selecting another".into());
+    }
+    repo.next_release()
+}
+
+// Record the admission only in the stage Job. Merely looking up a lock or
+// rejecting an unavailable image must never consume the approval.
+pub(super) fn mark_staged(config: &Config, number: u64, head: &str) -> Result<()> {
+    let repo = client(config)?;
+    let a = repo
+        .admission(&repo.pull(number)?)?
+        .filter(|a| a.head == head)
+        .ok_or("deploy: PR approval or head changed")?;
+    repo.control(|s| {
+        if a.base != s.trusted.commit {
+            return Err("deploy: base changed before staging".into());
+        }
+        s.admitted.insert(number, a.request);
+        Ok(())
+    })
 }
 
 /// Operator-only commands. No HTTP endpoint can initialize or reset trust.

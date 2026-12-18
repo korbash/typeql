@@ -224,6 +224,7 @@ impl<B: Bridge> Storage for Server<B> {
             bootstrap: false,
             layout: &candidate.spec.layout,
             predecessor: Some(&candidate.predecessor),
+            candidate: Some(candidate),
         };
         for task in self
             .bridge

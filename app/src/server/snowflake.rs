@@ -103,6 +103,7 @@ struct Fenced<'a, B> {
     generation: &'a str,
     layout: &'a Layout,
     predecessor: Option<&'a str>,
+    candidate: Option<&'a super::deploy::snowflake::Candidate>,
     bootstrap: bool,
 }
 
@@ -120,9 +121,13 @@ impl<B: Store> Writer for Fenced<'_, B> {
 
     fn write(&self, plan: &RefreshPlan) -> Result<RefreshReceipt> {
         api::validate(&self.server.config, self.layout, plan)?;
-        let fence = self
-            .server
-            .dispatch(self.build, self.generation, self.predecessor, plan)?;
+        let fence = self.server.dispatch_for(
+            self.build,
+            self.generation,
+            self.predecessor,
+            plan,
+            self.candidate,
+        )?;
         let result = self.server.bridge.execute(&fence, plan);
         self.server.settle(&fence, plan, result)
     }
@@ -264,6 +269,7 @@ impl<B: Bridge> Server<B> {
             generation: &initial.generation,
             layout,
             predecessor: None,
+            candidate: None,
             bootstrap: false,
         };
         let tasks = self
@@ -359,6 +365,9 @@ impl<B: Bridge> Server<B> {
     fn pass(&self, explicit: Option<&str>) -> Result<Vec<Task>> {
         let _guard = self.lock()?;
         let (_, prior) = self.reconcile()?;
+        if prior.queue.paused() {
+            return scheduler::paused(explicit);
+        }
         let build = prior.current().ok_or("server: no pinned build")?;
         let active = prior.active.as_ref();
         if explicit.is_some() && active.is_none() {
@@ -378,6 +387,7 @@ impl<B: Bridge> Server<B> {
             layout,
             bootstrap,
             predecessor: active.map(|a| a.manifest.release.as_str()),
+            candidate: None,
         };
         let tasks = self
             .bridge
@@ -482,6 +492,7 @@ impl<B: Store> Server<B> {
         }
         let metadata = json!({
             "profile":"snowflake","mode":"test","revision":revision,"initialized":true,
+            "increments_paused": record.queue.paused(),
             "generation":record.generation,"pinned":record.pinned.as_ref().map(|b|&b.build_id),
             "release":record.active.as_ref().map(|a|json!({
                 "release":a.manifest.release,"build_id":a.build.build_id,

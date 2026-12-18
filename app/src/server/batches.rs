@@ -139,6 +139,9 @@ impl Publisher {
             return Ok(PublishReply::Unavailable);
         }
         let journal = Journal::open(config)?;
+        let Some(_admission) = journal.admit_increment()? else {
+            return Ok(PublishReply::Unavailable);
+        };
         // Hold a shared rollback-journal snapshot across planning. Independent
         // families can compile concurrently. Only SQLite's own write phase
         // needs an exclusive commit on the shared files.
@@ -154,6 +157,9 @@ impl Publisher {
             let settings = Settings::server(&path, &config.scope)?;
             if let Some(done) = settings.replay_batch(request).map_err(|e| e.to_string())? {
                 return Ok(done);
+            }
+            if super::deploy::paused(tx)? {
+                return Ok(PublishReply::Unavailable);
             }
             let installation: String = tx
                 .query_row(

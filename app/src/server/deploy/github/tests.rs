@@ -76,6 +76,16 @@ impl Remote for Fake {
                 "merged_by":{"id":self.actor.get(),"type":"Bot"},"mergeable":true,
                 "merge_commit_sha":if merged {sha('d')} else {sha('b')}
             })),
+            "git/trees/ffffffffffffffffffffffffffffffffffffffff" => Ok(json!({
+                "sha":sha('f'), "truncated":false, "tree":[{
+                    "path":"typeql.lock","mode":"100644","type":"blob",
+                    "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353"
+                }]
+            })),
+            "git/blobs/ab4e6b651d60cf950363ce990c92b0fc1ef8a353" => Ok(json!({
+                "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353",
+                "encoding":"base64", "content":"eyJyZXZpc2lvbiI6InBpbiJ9"
+            })),
             "pulls/17/reviews" => Ok(self.reviews.borrow().clone()),
             "issues/17/comments" => {
                 Ok(json!([{"id":20,"user":{"id":13},"body":format!("/merge {}",sha('c'))}]))
@@ -124,6 +134,24 @@ fn fixture(test: impl FnOnce(&mut GitHub<'_, Fake>)) {
     .unwrap();
     test(&mut repo);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn managed_selection_reads_the_approved_merge_lock_without_consuming_the_admission() {
+    fixture(|repo| {
+        let expected = json!({"number":17,"head":sha('c'),"lock":{"revision":"pin"}});
+        assert_eq!(repo.next_release().unwrap(), expected);
+        assert_eq!(repo.next_release().unwrap(), expected);
+        repo.control(|s| {
+            s.admitted.insert(17, 11);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(repo.next_release().unwrap(), Value::Null);
+        repo.api.reviews.replace(json!([]));
+        assert_eq!(repo.next_release().unwrap(), Value::Null);
+        assert!(repo.api.calls.borrow().is_empty());
+    })
 }
 
 #[test]

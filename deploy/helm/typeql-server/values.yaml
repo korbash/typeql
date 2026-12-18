@@ -6,6 +6,14 @@
 # No secret belongs here. Loader tokens come from existing Kubernetes Secrets
 # referenced by name and key.
 
+# Optional managed SQLite releases. Generate the override from an approved
+# project lock with deploy/helm/model-release.sh. Enable first with number 0
+# on an existing, open release. All claims must permit same-node sharing.
+# modelRelease:
+#   sdk: "<40-character SDK revision>"
+#   head: "<40-character model commit>"
+#   number: 0
+
 image:
   # Registry path without a tag, for example registry.example.com/typeql-server.
   repository: ""

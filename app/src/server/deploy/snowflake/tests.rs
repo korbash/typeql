@@ -470,6 +470,23 @@ impl Storage for Fixture {
 }
 
 #[test]
+fn durable_pause_tracks_only_the_front_deployment() {
+    let f = Fixture::new();
+    f.propose(2, 2, "original");
+    f.driver().enqueue(2).unwrap();
+    assert!(!f.state.borrow().queue.paused());
+    for phase in [Phase::Preparing, Phase::Checking, Phase::Verified] {
+        assert_eq!(f.step().phase, phase);
+        assert!(f.state.borrow().queue.paused());
+    }
+    f.propose(2, 3, "changed");
+    assert_eq!(f.step().phase, Phase::Queued);
+    assert!(!f.state.borrow().queue.paused());
+    f.finish();
+    assert!(!f.state.borrow().queue.paused());
+}
+
+#[test]
 fn report_only_keeps_the_active_writer_and_physical_reader() {
     let f = Fixture::new();
     assert!(f.driver().enqueue(2).is_err());
