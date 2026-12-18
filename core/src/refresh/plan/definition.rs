@@ -403,8 +403,8 @@ impl Physical {
 // A document role can select rows even when no document column is returned.
 pub(super) fn document_population(rep: &Representation, population: String) -> Result<String> {
     match &rep.storage {
-        bindings::Storage::Table { json, .. } if !json.is_empty() => {
-            digest(&("document storage v1", &population, json))
+        bindings::Storage::Table(table) if !table.json.is_empty() => {
+            digest(&("document storage v1", &population, &table.json))
         }
         _ => Ok(population),
     }

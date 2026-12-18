@@ -13,7 +13,7 @@ use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::sql::relation::{Clause, Expression, From, NativeOp, Query, RelationRef, Select};
 use crate::sql::{scalar::PhysicalType, Sql};
-use crate::storage::bindings::{Contract, Storage};
+use crate::storage::bindings::{Contract, Storage, TableStorage};
 use crate::storage::{CellFormula, CellId, GraphCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -1376,9 +1376,9 @@ impl Planner<'_> {
             .filter(|_| self.attempt.request.statistics.is_some())
             .map(|(database, table)| (database.to_owned(), table.to_owned()));
         let (storage, key, scalar_key) = match source.storage {
-            Storage::Table {
+            Storage::Table(TableStorage {
                 database, table, ..
-            } => {
+            }) => {
                 let row_key = store.row_key(binding)?.ok_or_else(|| {
                     crate::CoreError::Internal("implementation read is not a representation".into())
                 })?;

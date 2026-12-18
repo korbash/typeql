@@ -7,7 +7,7 @@ use crate::sql::fact_predicate::{self, FactCheck, FactCheckKind};
 use crate::storage::bindings::{
     declared_type, physical_columns,
     row_key::{requires_unit, unit_domain, RowKey, RowKeyRule},
-    BindingKind, Contract, Representation, Storage,
+    BindingKind, Contract, Representation, Storage, TableStorage,
 };
 use crate::storage::{cell_operation::Operation, CellId, Store};
 use crate::CoreError;
@@ -405,12 +405,12 @@ fn table_tests(
     tests: &mut Vec<DataTest>,
     mut batch: Option<&mut batch::Batch>,
 ) -> Result<()> {
-    let Storage::Table {
+    let Storage::Table(TableStorage {
         database,
         table,
         key: explicit,
         ..
-    } = &representation.storage
+    }) = &representation.storage
     else {
         return Ok(());
     };

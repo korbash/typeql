@@ -478,13 +478,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     panic!("expected a representation contract");
                 };
                 let before = c.store.stats().cells_created;
-                source.storage = Storage::Table {
+                source.storage = Storage::Table(crate::storage::bindings::TableStorage {
                     database: "main".into(),
                     table: "updated".into(),
                     // A trusted empty key: these fixture tables store no metric.
                     key: Some(vec![]),
                     json: Default::default(),
-                };
+                });
                 let origin = NameOwner::from_module(binding.owner.clone());
                 use crate::storage::{CellNameKey, ProjectName};
                 let root = c

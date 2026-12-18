@@ -153,12 +153,12 @@ mod tests {
                             max_lag: None,
                             fill: Default::default(),
                             scope: Default::default(),
-                            storage: Storage::Table {
+                            storage: Storage::Table(TableStorage {
                                 database: "db".into(),
                                 table: version.to_string(),
                                 key: None,
                                 json: Default::default(),
-                            },
+                            }),
                             name: String::new(),
                             unused: vec![],
                             row_inverse: vec![],
@@ -241,12 +241,12 @@ mod tests {
                 max_lag: None,
                 fill: Default::default(),
                 scope: Default::default(),
-                storage: Storage::Table {
+                storage: Storage::Table(TableStorage {
                     database: "db".into(),
                     table: "first".into(),
                     key: None,
                     json: Default::default(),
-                },
+                }),
                 name: String::new(),
                 unused: vec![],
                 row_inverse: vec![],
@@ -266,12 +266,12 @@ mod tests {
             unreachable!()
         };
         source.max_lag = Some(900);
-        source.storage = Storage::Table {
+        source.storage = Storage::Table(TableStorage {
             database: "db".into(),
             table: "second".into(),
             key: None,
             json: Default::default(),
-        };
+        });
         store
             .stage_physical_binding(
                 "source",
@@ -286,7 +286,7 @@ mod tests {
         assert!(
             matches!(loaded.contract, Contract::Representation(Representation {
                 max_lag: Some(900),
-                storage: Storage::Table { table, .. },
+                storage: Storage::Table(TableStorage { table, .. }),
                 ..
             }) if table == "second")
         );
@@ -360,18 +360,25 @@ impl BindingCell {
             .cell)
     }
 }
+
+/// The compact row codec numbers fields of structs, but stores the fields of
+/// struct variants positionally. Keep the table payload a struct so omitting
+/// an empty format map cannot shift the key. Named contract bytes stay stable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct TableStorage {
+    pub database: String,
+    pub table: String,
+    /// Physical document formats specified on unmanaged inputs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub json: BTreeMap<String, crate::model::DocumentStorage>,
+    /// The trusted explicit row key by physical column names.
+    #[serde(default)]
+    pub key: Option<Vec<String>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Storage {
-    Table {
-        database: String,
-        table: String,
-        /// Physical document formats specified on unmanaged inputs.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        json: BTreeMap<String, crate::model::DocumentStorage>,
-        /// The trusted explicit row key by physical column names.
-        #[serde(default)]
-        key: Option<Vec<String>>,
-    },
+    Table(TableStorage),
     Finite {
         rows: Vec<BTreeMap<String, Datum>>,
     },
@@ -379,9 +386,7 @@ pub(crate) enum Storage {
 impl Storage {
     pub(crate) fn table(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Table {
-                database, table, ..
-            } => Some((database, table)),
+            Self::Table(source) => Some((&source.database, &source.table)),
             Self::Finite { .. } => None,
         }
     }
@@ -515,7 +520,7 @@ impl Representation {
         column: &str,
     ) -> Result<Option<crate::model::DocumentStorage>> {
         use crate::model::{DocumentStorage, PhysicalType};
-        let Storage::Table { database, table, json, .. } = &self.storage else {
+        let Storage::Table(TableStorage { database, table, json, .. }) = &self.storage else {
             return Ok(None);
         };
         if !self.fill.unmanaged() {
@@ -1021,7 +1026,7 @@ impl Contract {
     pub(crate) fn kind(&self) -> BindingKind {
         match self {
             Self::Representation(Representation {
-                storage: Storage::Table { .. },
+                storage: Storage::Table(_),
                 ..
             }) => BindingKind::Table,
             Self::Representation(Representation {

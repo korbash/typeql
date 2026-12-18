@@ -277,7 +277,7 @@ mod tests {
         lua_boundary::{LogicalShape, ModuleOutput},
         refresh::{Address, Changes, Fill, SchemaPolicy},
         storage::{
-            bindings::{BindingCell, Representation, Storage},
+            bindings::{BindingCell, Representation, Storage, TableStorage},
             cell_operation::Operation,
             modules::ModuleRecord,
             CellId, CellInput, CellNameKey,
@@ -287,20 +287,32 @@ mod tests {
 
     #[test]
     fn omitted_fields_keep_their_slots_in_nested_contracts() {
-        for policy in [
-            None,
-            Some(SchemaPolicy::Compatible),
-            Some(SchemaPolicy::Stop),
+        use crate::model::DocumentStorage;
+        use crate::refresh::{Refresh, RefreshMode};
+
+        let key = Some(vec!["K".to_owned()]);
+        let formats = BTreeMap::from([
+            ("BODY".to_owned(), DocumentStorage::Variant),
+            ("META".to_owned(), DocumentStorage::Text),
+        ]);
+        let writer = Fill::Refresh(Refresh { mode: RefreshMode::Full, every: None });
+        let changes = |on_schema_change| Fill::Changes(Changes {
+            input: Address {
+                database: "db".into(),
+                table: "history".into(),
+            },
+            on_schema_change,
+        });
+        // Readers of managed slots infer their format, so their saved map
+        // is empty even for a product. In particular, keep the following key.
+        for (fill, key, json) in [
+            (Fill::Unmanaged, None, BTreeMap::new()),
+            (Fill::Unmanaged, key.clone(), BTreeMap::new()),
+            (writer, None, BTreeMap::new()),
+            (Fill::Unmanaged, key, formats),
+            (changes(SchemaPolicy::Compatible), None, BTreeMap::new()),
+            (changes(SchemaPolicy::Stop), None, BTreeMap::new()),
         ] {
-            let fill = policy.map_or(Fill::Unmanaged, |on_schema_change| {
-                Fill::Changes(Changes {
-                    input: Address {
-                        database: "db".into(),
-                        table: "history".into(),
-                    },
-                    on_schema_change,
-                })
-            });
             let rep = Representation {
                 domain: BindingCell(CellNameKey::object("shop", "Item")),
                 selection: BindingCell(CellNameKey::object("shop", "selection")),
@@ -310,12 +322,12 @@ mod tests {
                 max_lag: Some(5),
                 fill,
                 scope: Default::default(),
-                storage: Storage::Table {
+                storage: Storage::Table(TableStorage {
                     database: "db".into(),
                     table: "sales".into(),
-                    key: None,
-                    json: Default::default(),
-                },
+                    key: key.clone(),
+                    json: json.clone(),
+                }),
                 name: "shop.Items".into(),
                 unused: vec!["tag".into()],
                 row_inverse: vec![],
@@ -328,9 +340,9 @@ mod tests {
             let operation = Operation::ImplementationRepresentation {
                 binding: rep.name,
                 table: Some("sales".into()),
-                key: None,
+                key,
                 catalog_rows: None,
-                json: Default::default(),
+                json,
                 unused: rep.unused,
                 optional: false,
                 max_lag: rep.max_lag,

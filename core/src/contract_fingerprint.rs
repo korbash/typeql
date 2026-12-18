@@ -49,12 +49,12 @@ mod tests {
 
     #[test]
     fn published_row_checks_remain_recognizable() {
-        let storage = Storage::Table {
+        let storage = Storage::Table(crate::storage::bindings::TableStorage {
             database: "db".into(),
             table: "items".into(),
             key: Some(vec!["id".into()]),
             json: Default::default(),
-        };
+        });
         assert_eq!(
             crate::data_tests::fingerprint(&("row_key", "shop.Items", &storage)).unwrap(),
             "499cfd46351dfd1f8beba3ae32b3bcdddf165dacf06dc96abc46676cf3e91bfd"

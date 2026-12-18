@@ -11,7 +11,7 @@ use crate::{
     },
     sets::Node,
     storage::{
-        bindings::{Contract, Storage},
+        bindings::{Contract, Storage, TableStorage},
         cell_operation::Operation,
         CellId, CellInput, CellNameKey, ProjectName, Store,
     },
@@ -500,9 +500,9 @@ impl<'a> Bounds<'a> {
             }
             let rows = match table.storage {
                 Storage::Finite { rows } => Limit::known(rows.len() as u64),
-                Storage::Table {
+                Storage::Table(TableStorage {
                     database, table, ..
-                } => self.physical(&ObservationKey::Physical { database, table }, id),
+                }) => self.physical(&ObservationKey::Physical { database, table }, id),
             };
             self.facts.tighten(id, rows);
             catalog.tables.insert(binding, id);

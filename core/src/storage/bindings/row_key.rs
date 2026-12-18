@@ -785,7 +785,7 @@ impl Store {
         let domain_cell = source.domain.cell(self)?;
         let domain = self.require_result(&domain_cell)?;
         let (table, explicit) = match &source.storage {
-            Storage::Table { table, key, .. } => (Some(table.as_str()), key.as_deref()),
+            Storage::Table(source) => (Some(source.table.as_str()), source.key.as_deref()),
             Storage::Finite { .. } => (None, None),
         };
         let mut fetch = self.fetch();
