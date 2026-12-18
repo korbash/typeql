@@ -329,6 +329,13 @@ impl PullRequests for Fixture {
         Ok(self.proposed.borrow().get(&n).map(|p| p.0.clone()))
     }
     fn review(&self, p: &Proposal) -> Result<Review> {
+        if self.main.borrow().commit == "actual" && !self.merges.borrow().is_empty() {
+            return Ok(if p.merge.commit == "actual" {
+                Review::Merged
+            } else {
+                Review::MergedWithNewSha
+            });
+        }
         if self.merges.borrow().contains(p) {
             return Ok(Review::Merged);
         }
@@ -515,6 +522,26 @@ fn new_formula_rebuilds_every_target_and_a_rollback_keeps_new_inputs() {
         assert_eq!(binding.physical.database, format!("DB.READ_{}", n + 1));
         assert_eq!(binding.address.database, format!("DATA_{}", n + 1));
     }
+}
+
+#[test]
+fn github_final_commit_preserves_the_checked_snowflake_generation() {
+    let f = Fixture::new();
+    let ticket = f.next();
+    let checked = f.verified();
+    f.stop.set(Stop::AfterMerge);
+    f.step();
+    f.main.borrow_mut().commit = "actual".to_owned();
+    let bound = f.verified();
+    assert_eq!(bound.intent, checked.intent);
+    assert_eq!(bound.proposal.unwrap().merge.commit, "actual");
+    f.finish();
+    assert_eq!(f.merges.borrow().len(), 1);
+    assert_eq!(f.driver().report(ticket).unwrap().phase, Phase::Deployed);
+    let opened = f.load().unwrap().active;
+    assert_eq!(opened.manifest.commit, "actual");
+    assert_eq!(opened.build.commit, "actual");
+    assert_eq!(opened.generation, checked.intent.unwrap().generation);
 }
 
 #[test]

@@ -468,6 +468,37 @@ fn live_writer_is_not_cancelled_and_crash_before_dispatch_can_be_recovered() {
 }
 
 #[test]
+fn github_stop_survives_daemon_restart_before_listen_without_network() {
+    let f = Fixture::new();
+    let mut config = serde_json::to_value(&f.config).unwrap();
+    config["github"] = json!({
+        "repository":"owner/repo","repository_id":5,"app_id":6,"installation_id":7,"bot_id":8,
+        "private_key":f.project.join("absent.pem"), "project_tests":f.project.join("tests"),
+        "approvers":[12]
+    });
+    fs::write(&f.file, config.to_string()).unwrap();
+    let stop = json!({
+        "project":"store","repository_id":5,"app_id":6,"trusted":f.build,
+        "stopped":"a".repeat(40),"last":null,"pending":null,"admitted":{},"published":0
+    });
+    let path = f.project.join(".github.json");
+    fs::write(&path, stop.to_string()).unwrap();
+    for args in [
+        vec![],
+        vec!["--check"],
+        vec!["--once"],
+        vec!["--deploy-once"],
+    ] {
+        let out = f.server().args(args).output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains("unauthorized main update"), "{error}");
+        assert!(!error.contains("listening on"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), stop.to_string());
+    }
+}
+
+#[test]
 fn normal_start_cannot_recreate_a_missing_journal() {
     let f = Fixture::new();
     assert!(f

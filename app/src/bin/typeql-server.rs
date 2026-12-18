@@ -13,7 +13,7 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once]";
+    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--github-init SHA|--github-resume SHA]";
     if args == ["--sdk-revision"] {
         println!("{}", Workspace::BUILD_REVISION.unwrap_or_default());
         return Ok(());
@@ -34,6 +34,24 @@ async fn run() -> Result<()> {
     }
     Workspace::verify_executable()?;
     let config = Config::load(Path::new(file))?;
+    if let [op, sha] = options {
+        if matches!(op.as_str(), "--github-init" | "--github-resume") {
+            let (op, sha) = (op.clone(), sha.clone());
+            return tokio::task::spawn_blocking(move || {
+                server::deploy::github::operator(&config, &op, &sha)
+            })
+            .await
+            .map_err(|_| "GitHub operator command failed".to_string())?;
+        }
+    }
+    if options.first().is_some_and(|op| {
+        !matches!(
+            op.as_str(),
+            "--init" | "--status" | "--pr-status" | "--attest"
+        )
+    }) {
+        server::deploy::github::check(&config).await?;
+    }
     // The Snowflake test profile has its own operator path. Attestation is
     // independent of the profile and the daemon dispatches by profile itself.
     if config.profile == SchemaProfile::Snowflake
@@ -83,10 +101,11 @@ async fn run() -> Result<()> {
                 .ok()
                 .filter(|n| *n > 0)
                 .ok_or("expected a positive PR number")?;
-            println!(
-                "{}",
-                serde_json::json!({"ticket":server::deploy::enqueue(&config,number)?})
-            );
+            let ticket =
+                tokio::task::spawn_blocking(move || server::deploy::enqueue(&config, number))
+                    .await
+                    .map_err(|_| "deploy: enqueue failed".to_string())??;
+            println!("{}", serde_json::json!({"ticket":ticket}));
             Ok(())
         }
         [option, ticket] if option == "--pr-status" => {
@@ -103,9 +122,12 @@ async fn run() -> Result<()> {
             Ok(())
         }
         [option] if option == "--deploy-once" => {
+            let report = tokio::task::spawn_blocking(move || server::deploy::once(&config))
+                .await
+                .map_err(|_| "deploy: step failed".to_string())??;
             println!(
                 "{}",
-                serde_json::to_string(&server::deploy::once(&config)?).map_err(|e| e.to_string())?
+                serde_json::to_string(&report).map_err(|e| e.to_string())?
             );
             Ok(())
         }

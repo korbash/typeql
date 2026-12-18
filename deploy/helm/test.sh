@@ -424,6 +424,34 @@ else
     fail "renders an unencrypted key: $(cat "$work/sf-key.err")"
 fi
 
+cat >"$work/github.values.yaml" <<'EOF'
+server:
+  github:
+    repository: owner/shop
+    repository_id: 123
+    app_id: 456
+    installation_id: 789
+    bot_id: 101
+    private_key: /opt/github/app.pem
+    project_tests: /opt/github/tests
+    approvers: [102]
+EOF
+if render github -f "$fixtures/minimal.yaml" -f "$work/github.values.yaml"; then
+    config_of "$work/github.yaml" "$server-config" >"$work/github.json"
+    has "github: App settings" "$work/github.json" '"repository_id": 123'
+    has "github: reference the installed key" "$work/github.json" '"private_key": "/opt/github/app.pem"'
+    lacks "github: no legacy adapter" "$work/github.json" 'pull_requests'
+    grep -A1 'mountPath: /etc/typeql-server/main' "$work/github.yaml" >"$work/github-mount"
+    has "github: writable export on the service" "$work/github-mount" 'readOnly: false'
+else
+    fail "renders GitHub App settings: $(cat "$work/github.err")"
+fi
+if render duplicate-pr -f "$fixtures/minimal.yaml" -f "$work/github.values.yaml" --set server.pullRequests=/opt/queue/pr; then
+    fail "accepted two PR adapters"
+else
+    has "github: cannot mix adapters" "$work/duplicate-pr.err" 'mutually exclusive'
+fi
+
 if render sf-pr -f "$fixtures/snowflake.yaml" --set server.pullRequests=/opt/queue/trusted-pr; then
     config_of "$work/sf-pr.yaml" "$server-config" >"$work/sf-pr.json"
     has "sf-config: optional trusted PR adapter" "$work/sf-pr.json" '"pull_requests": "/opt/queue/trusted-pr"'

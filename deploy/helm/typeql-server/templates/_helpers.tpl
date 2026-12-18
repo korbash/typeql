@@ -31,7 +31,7 @@ journal claim; on the export claim it reuses the export volume.
 - name: export
   persistentVolumeClaim:
     claimName: {{ .Values.export.claim | quote }}
-    readOnly: true
+    readOnly: {{ or .init (not .Values.server.github) }}
 {{- if eq .Values.server.profile "snowflake" }}
 {{- if ne .Values.snowflake.owner.claim .Values.export.claim }}
 - name: owner
@@ -52,7 +52,7 @@ journal claim; on the export claim it reuses the export volume.
   mountPath: /var/lib/typeql-server
 - name: export
   mountPath: /etc/typeql-server/main
-  readOnly: true
+  readOnly: {{ or .init (not .Values.server.github) }}
 {{- if eq .Values.server.profile "snowflake" }}
 {{- $owner := .Values.snowflake.owner }}
 - name: {{ ternary "export" "owner" (eq $owner.claim .Values.export.claim) }}
@@ -152,6 +152,9 @@ the authority stays in the database, and data_tests is absent.
 {{- if $s.pullRequests -}}
 {{- $_ := set $config "pull_requests" $s.pullRequests -}}
 {{- end -}}
+{{- if $s.github -}}
+{{- $_ := set $config "github" $s.github -}}
+{{- end -}}
 {{- if gt (int64 $s.dataTestsEvery) 0 -}}
 {{- $_ := set $config "data_tests_every" (int64 $s.dataTestsEvery) -}}
 {{- end -}}
@@ -193,6 +196,19 @@ of the directories the chart owns.
 {{- end -}}
 {{- if eq $s.readScope.role $s.scope.role -}}
 {{- fail "server.readScope.role must differ from server.scope.role: the reader never shares the writer's role" -}}
+{{- end -}}
+{{- if $s.github -}}
+{{- if $s.pullRequests -}}
+{{- fail "server.github and server.pullRequests are mutually exclusive" -}}
+{{- end -}}
+{{- if and $snowflake (eq .Values.snowflake.owner.claim .Values.export.claim) -}}
+{{- fail "server.github requires an export claim separate from the Snowflake owner" -}}
+{{- end -}}
+{{- range $setting := list $s.github.project_tests $s.github.private_key -}}
+{{- if or (ne $setting (clean $setting)) (hasPrefix "/etc/typeql-server/" $setting) (hasPrefix "/var/lib/typeql-server/" $setting) (hasPrefix "/var/lib/typeql-raw/" $setting) (hasPrefix "/tmp/" $setting) -}}
+{{- fail "server.github requires the key and project tests outside writable paths" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if $s.pullRequests -}}
 {{- $path := clean $s.pullRequests -}}

@@ -27,7 +27,9 @@ Chart запускает одну реплику StatefulSet. Контейнер
   `writer`, `reader` и `runs_schema` у каждого слота свои. Без `runsSchema`
   в конфигурацию записывается `null`.
 
-`data_tests` в этом профиле нет. `pull_requests` задаётся через
+`data_tests` в этом профиле нет. Для [GitHub App](typeql-server-github.md)
+задайте `server.github` и отдельный том экспорта без `owner.json`.
+Внешний адаптер `pull_requests` задаётся через
 `server.pullRequests`, как для SQLite.
 
 | Переменная | Источник |
@@ -63,7 +65,7 @@ Chart запускает одну реплику StatefulSet. Контейнер
    | Значение | Каталог в поде | Содержимое и доступ |
    |---|---|---|
    | `persistence.claim` | `/var/lib/typeql-server` | Рабочие файлы моделей, запись сервером |
-   | `export.claim` | `/etc/typeql-server/main` | Аттестация `main.json` и деревья по отпечатку, только чтение |
+   | `export.claim` | `/etc/typeql-server/main` | Аттестация `main.json` и деревья по отпечатку. Доступ на запись нужен только сервису с `server.github` |
    | `snowflake.owner.claim` | `/etc/typeql-server/owner` | `owner.json`, только чтение |
 
    Для `owner.json` используйте отдельный PVC либо каталог

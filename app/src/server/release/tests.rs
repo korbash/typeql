@@ -128,6 +128,38 @@ impl Drop for Installation {
 }
 
 #[test]
+fn github_confirmation_changes_only_the_closed_candidates_commit() {
+    let i = Installation::new();
+    let first = i.first();
+    let mut next = first.clone();
+    next.expected = Some(first.release.clone());
+    next.release = "second".to_string();
+    next.build.commit = "testmerge".to_string();
+    next.reused = true;
+    let checked = evidence(&i.config, &next);
+    let mut actual = next.build.clone();
+    actual.commit = "merged".to_string();
+    i.journal
+        .transaction(|tx| {
+            store::record(tx, &next)?;
+            store::verification(tx, &next.release, 0, &checked)?;
+            let mut wrong = actual.clone();
+            wrong.tree = "other".into();
+            assert!(confirm_merge(tx, &next.release, &next.build, &wrong).is_err());
+            confirm_merge(tx, &next.release, &next.build, &actual)?;
+            assert_eq!(store::load(tx, &next.release)?.unwrap().build, actual);
+            let opened = store::verified(tx, &next.release)?;
+            assert_eq!(opened.build, actual);
+            assert_eq!(opened.manifest.commit, "merged");
+            assert_eq!(opened.snapshot, checked.snapshot);
+            assert_eq!(opened.run_id, checked.run_id);
+            assert!(confirm_merge(tx, &next.release, &next.build, &actual).is_err());
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn the_complete_export_is_pinned_before_starting_the_owner() {
     let i = Installation::new();
     let source = i.root.join("export");

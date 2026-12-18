@@ -187,6 +187,22 @@
           "description": "Absolute path of the data-tests executor for SQLite; the image includes /opt/typeql/sdk/bin/typeql-data-tests-sqlite. Empty for the Snowflake test profile.",
           "type": "string"
         },
+        "github": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repository","repository_id","app_id","installation_id","bot_id","private_key","project_tests","approvers"],
+          "properties": {
+            "repository": {"type":"string","pattern":"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"},
+            "repository_id":{"type":"integer","minimum":1},
+            "app_id":{"type":"integer","minimum":1},
+            "installation_id":{"type":"integer","minimum":1},
+            "bot_id":{"type":"integer","minimum":1},
+            "private_key":{"type":"string","pattern":"^/[^\\p{Cc}]+$"},
+            "project_tests":{"type":"string","pattern":"^/[^\\p{Cc}]+$"},
+            "approvers":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"integer","minimum":1}},
+            "allow_self":{"type":"boolean"}
+          }
+        },
         "pullRequests": {
           "description": "Optional absolute path to the consumer's trusted PR adapter.",
           "type": "string",

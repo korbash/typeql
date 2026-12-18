@@ -170,6 +170,21 @@ Key rules:
   parsing, Lua execution and type/plan complexity are budgeted separately. Preserve
   historical 2k/20k performance fixtures alongside new measurement scenarios.
 
+# Server-managed project repositories
+
+The shared `main` of a consumer project connected to TypeQL Server is PR-only.
+Work on a topic branch and open a pull request targeting `main`. Only the
+configured bot may merge it after approval and server checks. Never push,
+force-push, edit files on remote `main`, click Merge, enable another auto-merge
+or advance the shared ref with a script, API, mirror or a local bookmark sync.
+This includes documentation, automation and emergency fixes. An unexpected
+update stops the server and requires explicit operator recovery. Follow the
+[GitHub App procedure](docs/typeql-server-github.md). Include this rule in
+the managed project's contributor and agent instructions.
+
+The SDK's own local integration queue below remains separate. It does not
+publish a consumer project or permit a direct write to any remote `main`.
+
 # Jujutsu workspace ownership
 
 ## Shared MCP and identity

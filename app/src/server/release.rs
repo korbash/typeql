@@ -25,6 +25,7 @@ mod project;
 mod store;
 pub use project::{attest, model, read_manifest, request, tree_digest};
 pub use store::active;
+pub(crate) use store::confirm_merge;
 pub(crate) use store::copy_generation;
 
 type Result<T> = std::result::Result<T, String>;

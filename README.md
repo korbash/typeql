@@ -24,6 +24,10 @@ After a `202` response, the loader can save `Location` and exit without
 polling. Only `200 published` confirms publication.
 [TypeQL Server](docs/typeql-server.md) validates each delivery, records it
 in `BATCHES` and manages releases from `main`.
+In a server-managed project, **all changes to shared `main` go through a
+pull request and the TypeQL bot**. Direct pushes and manual merges stop
+the GitHub-connected server. See [GitHub App setup and recovery](docs/typeql-server-github.md).
+
 [Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-прежнем-автономном-режиме)
 is limited to the standalone SDK, migration and local tests. The Snowflake
 profile is for tests only until [acceptance S6](docs/typeql-server-plan.md#s6-установка-и-сквозная-приёмка).

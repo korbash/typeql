@@ -505,7 +505,7 @@ pub(crate) async fn run(service: Arc<Service>) {
         let server = service.clone();
         let result = tokio::task::spawn_blocking(move || {
             let tasks = server.pass(None);
-            if server.config.pull_requests.is_some() && server.deploy(&["--deploy-once"]).is_err() {
+            if server.config.deployments() && server.deploy(&["--deploy-once"]).is_err() {
                 eprintln!("typeql-server: Snowflake deployment queue unavailable");
             }
             tasks

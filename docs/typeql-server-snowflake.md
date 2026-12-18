@@ -113,8 +113,8 @@ CREATE TABLE TQ_SERVER_RELEASES (
 | `--open-first` | Выполняет первую выдачу релиза читателям |
 | `--status` | Выводит JSON с позицией журнала, поколением, сборкой, закреплёнными входами, релизом, незавершённой операцией, расписанием, последним запуском и отменой |
 | `--once`, `--refresh <цель>` | Один проход планировщика или явное обновление цели открытого релиза |
-| `--enqueue-pr`, `--pr-status`, `--deploy-once` | Работа с [очередью PR](typeql-server-deploy.md) при заданном `pull_requests` |
-| Без команды | HTTP-сервис и цикл планировщика, при заданном `pull_requests` также очередь PR |
+| `--enqueue-pr`, `--pr-status`, `--deploy-once` | Работа с [очередью PR](typeql-server-deploy.md) через `pull_requests` или [GitHub App](typeql-server-github.md) |
+| Без команды | HTTP-сервис и цикл планировщика, при заданном `pull_requests` или `github` также очередь PR |
 
 Проверки данных сервер выполняет сам, без исполнителя `data_tests`.
 Интервал `data_tests_every` в секундах включает их по расписанию

@@ -412,7 +412,7 @@ impl Control {
                     config.clone(),
                     crate::release::Active,
                 ));
-                if config.pull_requests.is_some() {
+                if config.deployments() {
                     tokio::spawn(super::deploy::run(config.clone()));
                 }
             }
@@ -435,6 +435,7 @@ impl Control {
 
 pub async fn serve(config: Config, publisher: impl BatchPublisher) -> Result<()> {
     let tokens = credentials(&config)?;
+    super::deploy::github::check(&config).await?;
     let control = Control::start(&config).await?;
     let listener = TcpListener::bind(config.listen)
         .await
@@ -444,6 +445,11 @@ pub async fn serve(config: Config, publisher: impl BatchPublisher) -> Result<()>
         listener.local_addr().map_err(|e| e.to_string())?
     );
     control.spawn(&config);
+    if config.github.is_some() {
+        tokio::spawn(super::deploy::github::discover(config.clone()));
+    }
+    let guard = super::deploy::github::guard(config.clone());
+    tokio::pin!(guard);
     // The queue starts and resumes its operations in the background. Its first
     // stage neither delays nor decides HTTP readiness.
     let publisher = Arc::new(publisher);
@@ -482,6 +488,7 @@ pub async fn serve(config: Config, publisher: impl BatchPublisher) -> Result<()>
     loop {
         tokio::select! {
             _ = &mut shutdown => break,
+            result = &mut guard => return result,
             Some(_) = connections.join_next() => {},
             accepted = listener.accept() => {
                 let (stream, _) = accepted.map_err(|e| format!("server: cannot accept connection: {e}"))?;

@@ -72,6 +72,8 @@ pub struct Config {
     pub data_tests_every: Option<u64>,
     #[serde(default)]
     pub pull_requests: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<super::deploy::github::Settings>,
     /// Owner-provisioned schemas. The first entry belongs to bootstrap.
     #[serde(default)]
     pub snowflake: Option<Vec<super::deploy::snowflake::Layout>>,
@@ -87,6 +89,10 @@ fn valid(s: &str) -> bool {
 }
 
 impl Config {
+    pub fn deployments(&self) -> bool {
+        self.github.is_some() || self.pull_requests.is_some()
+    }
+
     /// Service children receive only the environment of their executor.
     /// Always exclude names bound to HTTP credentials, even on collisions.
     pub fn configure_adapter(&self, command: &mut std::process::Command) {
@@ -139,6 +145,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(settings) = &self.github {
+            settings.validate(self)?;
+        }
         if [
             &self.project,
             &self.scope.connection,

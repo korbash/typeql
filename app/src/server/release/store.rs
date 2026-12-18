@@ -129,6 +129,37 @@ pub(super) fn verification(
     Ok(())
 }
 
+// GitHub creates the final commit at merge time. Retain the checked
+// generation and evidence. Only a closed, verified candidate can change.
+pub(crate) fn confirm_merge(tx: &Transaction, id: &str, old: &Build, actual: &Build) -> Result<()> {
+    let mut candidate = load(tx, id)?.ok_or("deploy: missing closed candidate")?;
+    let mut opened = verified(tx, id)?;
+    if candidate.build != *old
+        || opened.build != *old
+        || opened.manifest.commit != old.commit
+        || candidate.expected.is_none()
+        || opened.manifest.release != id
+    {
+        return Err("deploy: wrong candidate at commit confirmation".into());
+    }
+    candidate.build.commit.clone_from(&actual.commit);
+    opened.build.commit.clone_from(&actual.commit);
+    opened.manifest.commit.clone_from(&actual.commit);
+    if candidate.build != *actual
+        || tx
+            .execute(
+                "UPDATE tq_server_candidates SET candidate=?2, verified=?3 WHERE release=?1
+         AND NOT EXISTS(SELECT 1 FROM tq_server_releases WHERE release=?1)",
+                params![id, json(&candidate)?, json(&opened)?],
+            )
+            .map_err(error)?
+            != 1
+    {
+        return Err("deploy: cannot change an open release".into());
+    }
+    Ok(())
+}
+
 pub(super) fn publish(tx: &Transaction, candidate: &Candidate, opened: &Opened) -> Result<()> {
     let manifest = &opened.manifest;
     tx.execute(

@@ -207,6 +207,7 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         // an earlier diagnostic by writing through the pre-open fence.
         if report.phase == Phase::Verified
             && view.queue.reports[i].phase == Phase::Verified
+            && report.proposal == view.queue.reports[i].proposal
             && report.diagnostic.is_none()
         {
             return Ok(Some(report));
@@ -240,6 +241,29 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         let proposal = report.proposal.clone().ok_or("deploy: missing proposal")?;
         let review = self.repository.review(&proposal)?;
         let main = self.repository.main()?;
+        if review == Review::MergedWithNewSha {
+            let intent = report
+                .intent
+                .as_ref()
+                .ok_or("deploy: missing verified intent")?;
+            let pending = next.pending.as_mut().ok_or("deploy: missing candidate")?;
+            pending.candidate.check(view, &proposal)?;
+            let opened = pending
+                .verified
+                .as_ref()
+                .ok_or("deploy: missing verification")?;
+            pending.candidate.confirm(&intent.inputs, opened)?;
+            if intent != &pending.intent(opened, &intent.inputs) {
+                return Err("deploy: inconsistent merge intent".into());
+            }
+            let bound = super::confirmed(&proposal, &main)?;
+            pending.candidate = pending.candidate.with_commit(&main.commit);
+            let opened = pending.verified.as_mut().expect("verified above");
+            opened.build = main;
+            opened.manifest = pending.candidate.spec.manifest.clone();
+            report.proposal = Some(bound);
+            return Ok(());
+        }
         if review == Review::Merged {
             let intent = report
                 .intent
@@ -424,14 +448,25 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         if review == Review::Current {
             self.repository.merge_if_current(proposal)?;
         }
-        if self.repository.review(proposal)? != Review::Merged
-            || self.repository.main()? != proposal.merge
-        {
+        let result = self.repository.review(proposal)?;
+        if result == Review::MergedWithNewSha {
+            return Ok(());
+        }
+        if result != Review::Merged || self.repository.main()? != proposal.merge {
             return Err("deploy: actual commit or tree not confirmed".into());
         }
         self.storage.open(view, candidate, opened, &view.queue)?;
         // Read both systems again on the next step, even after success.
         Ok(())
+    }
+}
+
+impl Candidate {
+    pub(crate) fn with_commit(&self, commit: &str) -> Self {
+        let mut bound = self.clone();
+        bound.proposal.merge.commit = commit.to_owned();
+        bound.spec.manifest.commit = commit.to_owned();
+        bound
     }
 }
 

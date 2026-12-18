@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod adapter;
+pub mod github;
 pub use adapter::{enqueue, once, report, run};
 
 mod log;
@@ -32,6 +33,10 @@ pub enum Review {
     /// Definitely not merged, and no outstanding write can still succeed.
     Changed,
     Merged,
+    /// Only the built-in GitHub client can attest the actual merge SHA
+    /// against a recorded intent, merge actor, parents and identical tree.
+    #[serde(skip)]
+    MergedWithNewSha,
 }
 
 /// Trusted consumer integration. An uncertain observation, including an
@@ -42,7 +47,9 @@ pub trait PullRequests: ConsumerRepository {
     fn approved(&self, number: u64) -> Result<Option<Proposal>>;
     /// Authoritative status of this exact proposal, including its parents.
     fn review(&self, proposal: &Proposal) -> Result<Review>;
-    /// Atomically require the base, head, approval and exact merge commit.
+    /// Require the reviewed base, head and tree. The external adapter must
+    /// perform an exact commit CAS. GitHub only offers a head CAS, so the
+    /// built-in client separately verifies the result before publication.
     fn merge_if_current(&self, proposal: &Proposal) -> Result<()>;
     /// Run the project's tests in isolation, without writer privileges.
     /// Return the successful run identifier for this exact merge.
@@ -225,6 +232,23 @@ impl<R: PullRequests> Queue<'_, R> {
         let main = self.repository.main()?;
         let active = self.journal.transaction(|tx| driver.active(tx))?;
 
+        if review == Review::MergedWithNewSha {
+            let intent = report
+                .intent
+                .as_ref()
+                .ok_or("deploy: missing verified intent")?;
+            if active.release != previous {
+                return Err("deploy: predecessor changed before commit confirmation".into());
+            }
+            let next = confirmed(&proposal, &main)?;
+            // Change the candidate and the queue head together. The normal
+            // switch will recheck the complete snapshot on the next step.
+            report.proposal = Some(next);
+            item.record_with(self.journal, report, |tx| {
+                crate::release::confirm_merge(tx, &intent.release, &proposal.merge, &main)
+            })?;
+            return Ok(());
+        }
         if review == Review::Merged {
             let intent = report
                 .intent
@@ -290,6 +314,7 @@ impl<R: PullRequests> Queue<'_, R> {
         }
         let intent = report.intent.as_ref().ok_or("deploy: missing intent")?;
         let mut guard_entered = false;
+        const REBIND: &str = "deploy: confirming merge SHA";
         let switched = driver.switch(&proposal.merge, intent, |tx| {
             item.require_front(tx)?;
             if driver.active(tx)?.release != previous {
@@ -312,16 +337,24 @@ impl<R: PullRequests> Queue<'_, R> {
             match self.repository.review(&proposal)? {
                 Review::Current => self.repository.merge_if_current(&proposal)?,
                 Review::Merged => (),
+                Review::MergedWithNewSha => return Err(REBIND.into()),
                 Review::Changed => return Err("deploy: approval changed before merge".into()),
             }
-            if self.repository.review(&proposal)? != Review::Merged
-                || self.repository.main()? != proposal.merge
-            {
+            let result = self.repository.review(&proposal)?;
+            if result == Review::MergedWithNewSha {
+                return Err(REBIND.into());
+            }
+            if result != Review::Merged || self.repository.main()? != proposal.merge {
                 return Err("deploy: actual commit or tree not confirmed".into());
             }
             Ok(())
         });
         if let Err(error) = switched {
+            if guard_entered && error == REBIND {
+                // Roll back the attempted open. Confirm the new commit on
+                // the next step without emitting a spurious failure status.
+                return Ok(());
+            }
             if !guard_entered && error.starts_with("stale:") {
                 report.phase = Phase::Preparing;
                 report.diagnostic = Some(error);
@@ -333,6 +366,19 @@ impl<R: PullRequests> Queue<'_, R> {
         // main and the new pointer. This is also the lost-ack path.
         Ok(())
     }
+}
+
+fn confirmed(proposal: &Proposal, main: &Build) -> Result<Proposal> {
+    main.validate()?;
+    let mut next = proposal.clone();
+    next.merge.commit.clone_from(&main.commit);
+    if next.merge != *main
+        || main.commit == proposal.base.commit
+        || main.commit == proposal.merge.commit
+    {
+        return Err("deploy: actual merge differs from checked tree, SDK or build".into());
+    }
+    Ok(next)
 }
 
 struct Active {

@@ -118,8 +118,17 @@ impl Item {
         Ok(())
     }
     pub fn record(&mut self, journal: &Journal, report: &Report) -> Result<()> {
+        self.record_with(journal, report, |_| Ok(()))
+    }
+    pub fn record_with(
+        &mut self,
+        journal: &Journal,
+        report: &Report,
+        update: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
         self.event = journal.transaction(|tx| {
             self.require_front(tx)?;
+            update(tx)?;
             insert(tx, self.ticket, report)
         })?;
         self.report = report.clone();

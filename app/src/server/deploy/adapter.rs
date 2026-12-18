@@ -114,13 +114,16 @@ fn reason(error: &str) -> &'static str {
 pub(super) struct Adapter<'a> {
     program: std::path::PathBuf,
     config: &'a Config,
+    github: Option<super::github::GitHub<'a>>,
 }
 
 impl<'a> Adapter<'a> {
     pub(super) fn new(config: &'a Config) -> Result<Self> {
         let program = config
-            .pull_requests
-            .as_deref()
+            .github
+            .as_ref()
+            .map(|settings| settings.project_tests.as_path())
+            .or(config.pull_requests.as_deref())
             .filter(|p| p.is_absolute())
             .ok_or("deploy: missing trusted pull_requests executable")?
             .canonicalize()
@@ -142,7 +145,16 @@ impl<'a> Adapter<'a> {
         {
             return Err("deploy adapter: executable cannot come from an exported tree".into());
         }
-        Ok(Self { program, config })
+        let github = config
+            .github
+            .as_ref()
+            .map(|s| super::github::GitHub::new(config, s))
+            .transpose()?;
+        Ok(Self {
+            program,
+            config,
+            github,
+        })
     }
     fn call(&self, operation: Operation<'_>) -> Result<Response> {
         let timeout = if matches!(operation, Operation::ProjectTests { .. }) {
@@ -252,6 +264,9 @@ async fn exchange(program: &Path, bytes: &[u8], timeout: Duration) -> Result<Vec
 
 impl ConsumerRepository for Adapter<'_> {
     fn main(&self) -> Result<Build> {
+        if let Some(repo) = &self.github {
+            return repo.main();
+        }
         let Response::Main { build } = self.call(Operation::Main {})? else {
             return Err(INVALID.into());
         };
@@ -265,6 +280,9 @@ impl ConsumerRepository for Adapter<'_> {
 
 impl PullRequests for Adapter<'_> {
     fn approved(&self, number: u64) -> Result<Option<Proposal>> {
+        if let Some(repo) = &self.github {
+            return repo.approved(number);
+        }
         if number == 0 || i64::try_from(number).is_err() {
             return Err("deploy: invalid PR number".into());
         }
@@ -281,12 +299,18 @@ impl PullRequests for Adapter<'_> {
         }
     }
     fn review(&self, proposal: &Proposal) -> Result<Review> {
+        if let Some(repo) = &self.github {
+            return repo.review(proposal);
+        }
         match self.call(Operation::Review { proposal })? {
             Response::Review { state } => Ok(state),
             _ => Err(INVALID.into()),
         }
     }
     fn merge_if_current(&self, proposal: &Proposal) -> Result<()> {
+        if let Some(repo) = &self.github {
+            return repo.merge_if_current(proposal);
+        }
         match self.call(Operation::MergeIfCurrent { proposal })? {
             Response::MergeIfCurrent { commit } if commit == proposal.merge.commit => Ok(()),
             _ => Err(INVALID.into()),
@@ -313,6 +337,9 @@ impl PullRequests for Adapter<'_> {
         }
     }
     fn publish(&self, event: i64, report: &Report) -> Result<()> {
+        if let Some(repo) = &self.github {
+            return repo.publish(event, report);
+        }
         let request = Operation::Publish {
             event,
             number: report.number,
@@ -351,7 +378,7 @@ pub fn once(config: &Config) -> Result<Option<Report>> {
 }
 
 pub async fn run(config: Config) {
-    if config.pull_requests.is_none() {
+    if !config.deployments() {
         return;
     }
     loop {

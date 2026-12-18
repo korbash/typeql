@@ -88,6 +88,18 @@ server:
   # Optional consumer-supplied executable for the trusted PR queue.
   # Mount the adapter and its configuration outside the exported project.
   pullRequests: ""
+  # Alternative built-in GitHub App. See docs/typeql-server-github.md.
+  # Uses a dedicated writable export claim. Supply the key and trusted
+  # project_tests program by read-only mounts, never as inline values.
+  # github:
+  #   repository: owner/shop
+  #   repository_id: 123
+  #   app_id: 456
+  #   installation_id: 789
+  #   bot_id: 101
+  #   private_key: /opt/github/app.pem
+  #   project_tests: /opt/github/tests
+  #   approvers: [102]
 
 # Settings for the executors. The server starts the refresh executor with a
 # cleared environment and forwards only these names, so the schema admits

@@ -108,7 +108,7 @@ impl<B: Bridge> Server<B> {
     }
 
     /// Operator interface only. Reader and loader HTTP never select a PR.
-    pub(super) fn deploy(&self, options: &[&str]) -> Result<Value> {
+    pub(crate) fn deploy(&self, options: &[&str]) -> Result<Value> {
         let _guard = self.lock()?;
         let repository = snowflake::adapter(&self.config)?;
         let driver = Driver {
@@ -183,6 +183,9 @@ impl<B: Bridge> Storage for Server<B> {
                 Change::Abandon(&reserved)
             }
             _ if old == new => Change::Save,
+            (Some(old), Some(new)) if old.with_commit(&new.proposal.merge.commit) == *new => {
+                Change::Save
+            }
             _ => return Err(MOVED.into()),
         };
         record.queue = next.clone();
