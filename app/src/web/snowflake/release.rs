@@ -251,6 +251,7 @@ mod tests {
             release: "initial".into(),
             commit: "base".into(),
             bindings: vec![ReadBinding {
+                readers: Default::default(),
                 name: "dwh.SALES".into(),
                 address: Address {
                     database: "DB.DATA_1".into(),

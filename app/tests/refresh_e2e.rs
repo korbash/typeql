@@ -18,6 +18,7 @@ mod numeric;
 mod portability;
 mod producer;
 mod recovery;
+mod reader_contracts;
 mod release;
 mod revisioned;
 mod schema_policy;

@@ -90,6 +90,66 @@ pub(crate) fn checks(store: &Store, relation: &TestRelation<'_>) -> Result<Vec<F
     checks_on(store, relation, RowSource::Independent)
 }
 
+/// Check promises made by readers against the unmasked, nullable carrier.
+/// A successful observation never becomes an assumption for planning.
+pub(in crate::sql) fn reader_violations(
+    store: &Store,
+    contract: &crate::sql::refresh_integrity::ReaderContract<'_>,
+    column: impl Fn(&str) -> Result<Sql>,
+) -> Result<Vec<(Sql, Sql)>> {
+    let table = &contract.table;
+    let label = &table.representation.name;
+    let mut failures = Vec::new();
+    let null = Type::builtin(BuiltinKind::Null);
+    let mut cells = cells_for(store)?;
+    let (mut rows, untrusted) = rows_with_carriers(&mut cells, table, RowSource::Incoming)?;
+    let mut tests = Vec::new();
+    for name in &contract.narrower {
+        let required = &table.columns[name];
+        let value = column(name)?;
+        if required.disjoint(&null)? {
+            failures.push((
+                value.is_null(false),
+                Sql::text(format!("{label}: missing {name}")),
+            ));
+        }
+        if let Some(test) = history::refinement(&mut rows, &untrusted, name, required)? {
+            tests.push((name, test));
+        }
+    }
+    if !tests.is_empty() {
+        let sql = row_scalars(
+            store,
+            &rows.cells.local,
+            rows.read,
+            &untrusted,
+            tests.iter().map(|(_, test)| *test),
+            &column,
+        )?;
+        for (name, test) in tests {
+            let invalid = Sql::unary(Unary::Not, sql[&test].clone(), true);
+            failures.push((
+                Sql::predicates(true, true, [column(name)?.is_null(true), invalid]),
+                Sql::text(format!(
+                    "{label}: expected {} for {name}",
+                    table.columns[name].qualified()?
+                )),
+            ));
+        }
+    }
+    for (check, bad) in contract
+        .conditions
+        .iter()
+        .zip(lower(store, &contract.conditions, column)?)
+    {
+        failures.push((
+            bad,
+            Sql::text(format!("{label}: condition violated for {}", check.column)),
+        ));
+    }
+    Ok(failures)
+}
+
 #[derive(Clone, Copy)]
 enum Projection {
     Direct,

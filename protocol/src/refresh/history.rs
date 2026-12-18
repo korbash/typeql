@@ -436,7 +436,9 @@ impl RefreshPlan {
             new.preserves_history(old),
             "incompatible history definition or dropped branch",
         )?;
-        let changed = old.history != new.history || old.catalogs != new.catalogs;
+        let changed = old.history != new.history
+            || old.catalogs != new.catalogs
+            || old.contract != new.contract;
         let mut copies = BTreeMap::new();
         let mut added = BTreeSet::new();
         for slot in &new.slots {

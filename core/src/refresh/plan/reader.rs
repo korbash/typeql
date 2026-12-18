@@ -21,9 +21,20 @@ mod generations;
 fn read_definition(
     population: &str,
     equations: &BTreeMap<String, String>,
+    readers: &BTreeMap<String, String>,
     max_lag: Option<u64>,
 ) -> Result<String> {
-    digest(&("read_v1", population, equations, max_lag))
+    if readers.is_empty() {
+        digest(&("read_v1", population, equations, max_lag))
+    } else {
+        digest(&(
+            "read_with_aliases_v1",
+            population,
+            equations,
+            readers,
+            max_lag,
+        ))
+    }
 }
 
 impl Table {
@@ -95,7 +106,7 @@ impl Table {
                 digest(&(eq.target, eq.expression, eq.result.identity(), carriers))?,
             );
         }
-        let definition = read_definition(&population, &equations, rep.max_lag)?;
+        let definition = read_definition(&population, &equations, &BTreeMap::new(), rep.max_lag)?;
         Ok(ReadBinding {
             name: rep.name.clone(),
             address: self.address.clone(),
@@ -104,6 +115,7 @@ impl Table {
             population,
             definition,
             equations,
+            readers: BTreeMap::new(),
             max_lag: rep.max_lag,
         })
     }
@@ -147,27 +159,42 @@ impl PublishedModel {
         self.with_reader(|store| {
             let tables = Tables::collect(store, None, profile)?;
             let mut bindings = Vec::new();
+            let mut readers = BTreeMap::<String, BTreeMap<String, String>>::new();
             for table in tables.publications() {
                 crate::interrupt::check()?;
                 let local = table.read_binding(store)?;
                 if !local.managed {
                     if let Some(writer) = tables.physical_writer(&local.address) {
-                        let owner = writer.read_binding(store)?;
-                        if let Some(reason) = mismatch(&local, &owner, None).or_else(|| {
-                            (!changed_equations(&local, &owner).is_empty())
-                                .then_some("read equation or carrier changed")
-                        }) {
-                            return Err(format!(
-                                "unsafe read alias {} at {}: {reason}",
-                                local.name,
-                                local.address.scan()
-                            )
-                            .into());
+                        let mut conflicts = Vec::new();
+                        table.checked_read_columns(
+                            store,
+                            writer,
+                            None,
+                            profile.as_str(),
+                            &mut conflicts,
+                        )?;
+                        if !conflicts.is_empty() {
+                            return Err(CoreError::UnavailableReference(conflicts.join("\n")));
                         }
+                        readers
+                            .entry(writer.representation.name.clone())
+                            .or_default()
+                            .insert(local.name, local.definition);
                         continue;
                     }
                 }
                 bindings.push(local);
+            }
+            for binding in &mut bindings {
+                if let Some(certified) = readers.remove(&binding.name) {
+                    binding.definition = read_definition(
+                        &binding.population,
+                        &binding.equations,
+                        &certified,
+                        binding.max_lag,
+                    )?;
+                    binding.readers = certified;
+                }
             }
             Ok((store.saved_build()?, bindings))
         })
@@ -238,6 +265,22 @@ impl ReadPin {
             crate::interrupt::check()?;
             let local = table.read_binding(store)?;
             let address = key(&local.address);
+            // Only a declaration sealed into the opened release may use a
+            // different population or carrier promise at a managed address.
+            // No relocation, partial matching, or local alias by name alone.
+            if let Some(&b) = deployed.get(&address) {
+                if !local.managed
+                    && b.managed
+                    && b.readers.get(&local.name) == Some(&local.definition)
+                    && max_lag.is_none_or(|limit| b.max_lag.is_some_and(|lag| lag <= limit))
+                    && b.definition
+                        == read_definition(&b.population, &b.equations, &b.readers, b.max_lag)?
+                {
+                    pin.allowed
+                        .insert(local.name, (local.address, b.physical.clone()));
+                    continue;
+                }
+            }
             let (deployed, mut reason) = match deployed.get(&address) {
                 Some(&b) => (Some(b), mismatch(&local, b, max_lag)),
                 None => match generations.relocated(&local, &address) {

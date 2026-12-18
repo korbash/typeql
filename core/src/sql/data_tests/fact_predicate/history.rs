@@ -177,7 +177,7 @@ struct Promise<'a> {
     membership: Option<CellId>,
 }
 
-fn refinement(
+pub(super) fn refinement(
     rows: &mut TestRows<'_, '_>,
     untrusted: &Untrusted,
     name: &str,

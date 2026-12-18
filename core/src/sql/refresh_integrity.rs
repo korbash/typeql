@@ -15,6 +15,62 @@ use typeql_protocol::refresh::{Address, Job, JobRole, SingleRow, Stage};
 
 mod history;
 
+pub(crate) struct ReaderContract<'a> {
+    pub table: TestRelation<'a>,
+    pub names: std::collections::BTreeMap<String, String>,
+    pub narrower: BTreeSet<String>,
+    pub conditions: Vec<super::fact_predicate::FactCheck>,
+}
+
+/// One counterexample query across all readers of a writer. Check only
+/// after-images, except when certifying an existing archive on migration.
+pub(crate) fn readers(
+    store: &Store,
+    readers: &[ReaderContract<'_>],
+    definition: &typeql_protocol::refresh::Definition,
+    dialect: &str,
+    retained: bool,
+) -> Result<Option<Job>> {
+    let sql = Dialect::try_from(dialect)?;
+    relation::with_interning(|| {
+        let mut failures = Vec::new();
+        for reader in readers {
+            crate::interrupt::check()?;
+            failures.extend(super::fact_predicate::reader_violations(
+                store,
+                reader,
+                |name| {
+                    let physical = reader.names.get(name).ok_or("missing reader input")?;
+                    Ok(Sql::column(
+                        "d",
+                        physical,
+                        P::logical(&reader.table.columns[name])?,
+                        true,
+                    ))
+                },
+            )?);
+        }
+        if failures.is_empty() {
+            return Ok(None);
+        }
+        let (id, source) = if retained {
+            ("retained_read_contracts", Stage::Old)
+        } else {
+            ("read_contracts", Stage::Changed(&definition.address))
+        };
+        let mut query = Select::new(vec![
+            Sql::native_case(None, failures.clone(), None).aliased("violation")
+        ]);
+        query.from = Some(From::aliased(RelationRef::Table(sql.stage(source)), "d"));
+        query.clauses.push(Clause::Where(vec![Sql::predicates(
+            false,
+            true,
+            failures.into_iter().map(|(bad, _)| bad),
+        )]));
+        Ok(Some(check(id.into(), &vec![], query.query(), sql)?))
+    })
+}
+
 pub(crate) enum HistoryScope<'a> {
     Archive(&'a mut BTreeSet<String>),
     Delivery(&'a std::collections::BTreeMap<u64, std::collections::BTreeMap<String, bool>>),

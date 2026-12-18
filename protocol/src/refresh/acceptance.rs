@@ -766,7 +766,9 @@ impl RefreshPlan {
         }
     }
 
-    pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
+    /// Validate the publication binding before a transactional executor
+    /// knows the row counts. This alone never authorizes a receipt.
+    pub fn validate_receipt_binding(&self, receipt: &RefreshReceipt) -> Result<(), String> {
         self.validate()?;
         let d = self
             .request
@@ -816,7 +818,6 @@ impl RefreshPlan {
             "receipt input positions, ancestry or breaking marker mismatch",
         )?;
         let counts = &receipt.counters;
-        self.definition.validate_counts(counts)?;
         let history = self.definition.history.is_some();
         let before = if reset && !history {
             0
@@ -829,17 +830,38 @@ impl RefreshPlan {
             .flat_map(|i| &i.batches)
             .try_fold(0_u64, |sum, b| sum.checked_add(b.rows));
         require(
-            counts.rows_before == before
-                && operations == Some(counts.operations)
-                && (!matches!(self.action, Action::Initial | Action::Full | Action::Reset)
-                    || history
-                    || counts.written == counts.rows_after)
-                && (self.action != Action::Verify || (counts.written == 0 && counts.deleted == 0)),
+            counts.rows_before == before && operations == Some(counts.operations),
             "inconsistent refresh operation or prior row count",
         )?;
         require(
             receipt.results.len() == self.jobs.len(),
             "incomplete refresh job results",
+        )?;
+        require(
+            self.jobs
+                .iter()
+                .zip(&receipt.results)
+                .all(|(job, result)| job.id == result.id),
+            "mismatched refresh job result",
+        )
+    }
+
+    pub fn accept(&self, receipt: &RefreshReceipt) -> Result<(), String> {
+        self.validate_receipt_binding(receipt)?;
+        let d = self
+            .request
+            .discovery
+            .as_ref()
+            .ok_or("missing receipt discovery")?;
+        let counts = &receipt.counters;
+        self.definition.validate_counts(counts)?;
+        let history = self.definition.history.is_some();
+        require(
+            (!matches!(self.action, Action::Initial | Action::Full | Action::Reset)
+                || history
+                || counts.written == counts.rows_after)
+                && (self.action != Action::Verify || (counts.written == 0 && counts.deleted == 0)),
+            "inconsistent refresh operation or prior row count",
         )?;
         if history {
             receipt.validate_history_evidence()?;
@@ -858,7 +880,6 @@ impl RefreshPlan {
         }
         let mut uncovered = counts.updated;
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
-            require(job.id == result.id, "mismatched refresh job result")?;
             match &job.role {
                 JobRole::Check => {
                     require(result.rows == 0, "cannot publish failed refresh checks")?

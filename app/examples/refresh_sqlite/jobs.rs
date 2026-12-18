@@ -29,6 +29,7 @@ pub(super) fn execute_jobs(
         .map_or(d, |r| &r.definition);
     let mut results = Vec::new();
     let mut have_pairs = None;
+    let mut after_patch = false;
     for job in &plan.jobs {
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
@@ -53,6 +54,13 @@ pub(super) fn execute_jobs(
                 0
             }
             JobRole::Check | JobRole::PairCheck(_) => {
+                if after_patch {
+                    let changed = quote(&Stage::Changed(&d.address).name());
+                    let projection =
+                        slots(d, |name| format!("{} AS {}", names(name).1, quote(name)));
+                    db.execute_batch(&format!("CREATE TEMP VIEW {changed} AS SELECT {projection} FROM temp._tq_delta WHERE is_present"))?;
+                    after_patch = false;
+                }
                 check_row(db, &job.id, sql, &d.key, d.history.as_ref())?;
                 0
             }
@@ -63,6 +71,7 @@ pub(super) fn execute_jobs(
             JobRole::Patch { batch } => {
                 let rows = materialize(db, "_tq_stage", sql)?;
                 stage(db, plan, old, *batch)?;
+                after_patch = batch.is_none();
                 rows
             }
         };

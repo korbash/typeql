@@ -36,6 +36,10 @@ pub struct ReadBinding {
     pub definition: String,
     pub population: String,
     pub equations: BTreeMap<String, String>,
+    /// Exact additional reading declarations verified in this release.
+    /// An older manifest grants no additional equations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub readers: BTreeMap<String, String>,
     pub max_lag: Option<u64>,
 }
 
@@ -166,6 +170,13 @@ impl ReadManifest {
             }
             if b.name.is_empty() || b.definition.is_empty() || b.population.is_empty() {
                 return Err("incomplete release binding".into());
+            }
+            if (!b.managed && !b.readers.is_empty())
+                || b.readers
+                    .iter()
+                    .any(|(name, hash)| name.is_empty() || name == &b.name || hash.is_empty())
+            {
+                return Err("invalid release reader".into());
             }
             let source = key(&b.address);
             let pinned = key(&b.physical);

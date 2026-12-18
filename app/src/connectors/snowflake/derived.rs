@@ -101,10 +101,6 @@ fn unique(relation: &str, keys: &str) -> String {
     format!("NOT EXISTS (SELECT COUNT(*) FROM {relation}{group} HAVING COUNT(*) > 1)")
 }
 
-fn count(relation: &str) -> String {
-    format!("(SELECT COUNT(*) FROM {relation})")
-}
-
 /// Resolve columns against the layout actually available at the lower cut.
 /// An added copy can use a retained equation. An unrelated addition cannot
 /// masquerade as an observation of NULL at that cut.
@@ -341,7 +337,7 @@ fn prepare_patch(p: &mut Program, d: &Definition, sql: &str) -> Result<()> {
         "INSERT INTO {PATCH} SELECT {columns} FROM (SELECT {} FROM ({sql}) s) staged",
         projection.join(", ")
     ));
-    p.job(count(PATCH));
+    p.job("SQLROWCOUNT");
     Ok(())
 }
 
@@ -434,18 +430,7 @@ fn publish(
     ));
     p.dml(log_sql(d, publication, PATCH, Some(&changed)));
     p.dml(merge_sql(d));
-    let rows = |where_: &str| format!("(SELECT COUNT(*) FROM {PATCH} p WHERE {where_})");
-    p.counts(
-        rows("NOT WAS_PRESENT AND IS_PRESENT"),
-        rows(&format!("WAS_PRESENT AND IS_PRESENT AND ({changed})")),
-        rows("WAS_PRESENT AND NOT IS_PRESENT"),
-        rows("IS_PRESENT"),
-        format!(
-            "{before}+{}-{}",
-            rows("NOT WAS_PRESENT AND IS_PRESENT"),
-            rows("WAS_PRESENT AND NOT IS_PRESENT")
-        ),
-    );
+    p.patch_counts(PATCH, &changed, before);
 }
 
 pub(super) fn build(
@@ -493,7 +478,17 @@ pub(super) fn build(
     for job in &plan.jobs {
         let sql = job.sql.trim().trim_end_matches(';');
         match &job.role {
-            JobRole::Check => p.check(&d.target, &job.id, sql),
+            JobRole::Check => {
+                if prepared {
+                    // The compiler checks the complete after-images of
+                    // surviving rows, including unchanged slots.
+                    let projection = list(&d.slots, |s| {
+                        format!("{} AS {}", names(&s.name)[1], quote(&s.name))
+                    });
+                    p.ddl(format!("CREATE TEMPORARY VIEW {} AS SELECT {projection} FROM {PATCH} WHERE IS_PRESENT", stage(Stage::Changed(&d.address))));
+                }
+                p.check(&d.target, &job.id, sql)
+            }
             JobRole::Candidates { slot } if !d.key.is_empty() => {
                 let name = stage(Stage::Candidates(slot.as_deref()));
                 let keys = list(&d.key, |k| quote(k));
@@ -501,8 +496,8 @@ pub(super) fn build(
                 fields.retain(|name, _| d.key.contains(name));
                 temporary(p, &name, &fields);
                 p.dml(format!("INSERT INTO {name} ({keys}) {sql}"));
+                p.job("SQLROWCOUNT");
                 p.require(unique(&name, &keys));
-                p.job(count(&name));
             }
             JobRole::Patch { batch: None } if !prepared && plan.action != Action::Verify => {
                 prepare_patch(p, d, sql)?;
@@ -521,13 +516,7 @@ pub(super) fn build(
             before,
         );
     } else if plan.action == Action::Verify {
-        p.counts(
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            before.to_string(),
-        );
+        p.unchanged(before);
     } else {
         return Err("missing Snowflake derived patch".into());
     }

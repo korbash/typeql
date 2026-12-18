@@ -31,7 +31,10 @@ type Result<T> = std::result::Result<T, CoreError>;
 /// ingestion. They have no adapter positions or mutable execution state.
 pub(crate) fn history_definition(store: &Store, name: &str, dialect: &str) -> Result<Definition> {
     let tables = Tables::load_for(store, name, dialect)?;
-    let definition = tables.target(name)?.resolve_for(store, dialect)?.definition;
+    let definition = tables
+        .target(name)?
+        .resolve_for(store, dialect, &tables)?
+        .definition;
     if definition.history.is_none() {
         return Err(format!("{name} has no accepted history").into());
     }
@@ -59,7 +62,7 @@ impl PublishedModel {
                 store,
                 tables: &tables,
                 table,
-                target: table.resolve_for(store, &request.dialect)?,
+                target: table.resolve_for(store, &request.dialect, &tables)?,
                 base_only,
             };
             planner.build(request)
@@ -244,6 +247,12 @@ impl Planner<'_> {
     }
 
     fn explain(&self, plan: &mut RefreshPlan, inputs: &Inputs) -> Result<()> {
+        if let Some(check) = &self.target.reader_check {
+            plan.diagnostics.push(format!(
+                "validate read contracts on published rows ({})",
+                definition::digest(check)?
+            ));
+        }
         plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
         // The image is maintained by this writer. Its projected slots are
@@ -328,7 +337,11 @@ impl Planner<'_> {
 
     fn jobs(&self, plan: &mut RefreshPlan, inputs: &Inputs, state: &Discovery) -> Result<()> {
         let Fill::Changes(_) = &self.table.representation.fill else {
-            return self.derived(plan, state, inputs);
+            self.derived(plan, state, inputs)?;
+            if plan.action.executable() && plan.action != Action::Verify {
+                plan.jobs.extend(self.target.reader_check.iter().cloned());
+            }
+            return Ok(());
         };
         if plan.action == Action::Verify {
             return Ok(());
@@ -352,6 +365,16 @@ impl Planner<'_> {
             .is_some_and(|r| r.definition != plan.definition);
         if changed {
             plan.jobs.extend(refresh_input::validate_history(&schema)?);
+            if self.target.reader_check.is_some() {
+                let readers = self.tables.reader_contracts(self.store, self.table)?;
+                plan.jobs.extend(refresh_integrity::readers(
+                    self.store,
+                    &readers,
+                    &plan.definition,
+                    &plan.request.dialect,
+                    true,
+                )?);
+            }
         }
         let history = state.history.as_ref().ok_or("missing history input")?;
         // Charge the bound metadata (including the predecessor's results)

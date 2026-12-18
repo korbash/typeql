@@ -84,9 +84,9 @@ impl Tables {
         }
         let table = self.writer(&scan)?;
         let mut expected = match table.representation.fill {
-            Fill::Changes(_) => table.resolve_for(store, dialect)?.definition,
+            Fill::Changes(_) => table.resolve_for(store, dialect, self)?.definition,
             Fill::Refresh(_) => {
-                let mut expected = table.resolve(store)?.definition;
+                let mut expected = table.resolve_for(store, dialect, self)?.definition;
                 expected.catalogs = Tables::catalogs(store, applied.definition.catalogs.keys())?;
                 expected
             }

@@ -14,8 +14,8 @@ impl std::error::Error for Interrupted {}
 pub(super) const MANAGED: &str =
     "refresh: server-managed Snowflake scope, writes require TypeQL Server";
 
-/// The administrative grant checked before the first DML of
-/// both the trial and the commit. A refusal rolls back and is reported.
+/// The administrative grant checked before the first DML.
+/// A refusal rolls back and is reported.
 pub(super) struct Guard {
     condition: String,
     refusal: &'static str,
@@ -166,29 +166,11 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     }
     if plan.action == Action::Verify && plan.jobs.is_empty() {
         let n = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
-        p.counts(
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            "0".into(),
-            n.to_string(),
-        );
+        p.unchanged(n);
     } else {
         derived::build(db, &mut p, plan, &publication)?;
     }
-    let trial = p.render_for_runs(&runs, &plan.plan_id, plan.jobs.len(), None)?;
-    let response = db.query(&trial)?;
-    check_failure(&response)?;
-    let invalid = "refresh: invalid Snowflake accounting response";
-    let [row] = response.as_slice() else {
-        return Err(invalid.into());
-    };
-    let [Some(values)] = row.as_slice() else {
-        return Err(invalid.into());
-    };
-    let mut values: Vec<u64> = serde_json::from_str(values).map_err(|_| invalid)?;
-    let ms = values.pop().ok_or(invalid)?;
-    render_commit(db, plan, started, ms, p, publication, values)
+    render_commit(db, plan, started, p, publication, None)
 }
 pub(super) fn history_transaction(
     db: &Db,
@@ -241,16 +223,15 @@ pub(super) fn history_transaction(
         .checked_add(bound.previous.as_ref().map_or(0, |r| r.counters.rows_after))
         .ok_or("history overflow")?;
     values.extend([total, 0, 0, total, after]);
-    render_commit(db, plan, started, started, p, publication, values)
+    render_commit(db, plan, started, p, publication, Some(values))
 }
 fn render_commit(
     db: &Db,
     plan: &RefreshPlan,
     started: u64,
-    ms: u64,
     mut p: Program,
     publication: Position,
-    values: Vec<u64>,
+    expected: Option<Vec<u64>>,
 ) -> Result<String> {
     let bound = plan.request.discovery.as_ref().ok_or("missing cut")?;
     let d = &plan.definition;
@@ -269,10 +250,17 @@ fn render_commit(
     } else {
         inputs::state_hash(d, &publication)?
     };
-    let receipt = receipt(plan, bound, publication, &values, started, ms)?;
-    plan.accept(&receipt)?;
+    let values = expected.unwrap_or_else(|| vec![0; plan.jobs.len() + 5]);
+    let receipt = receipt(plan, bound, publication, &values, started, started)?;
+    let counters = if d.history.is_some() {
+        plan.accept(&receipt)?;
+        program::Accounting::History(&values[..plan.jobs.len()])
+    } else {
+        plan.validate_receipt_binding(&receipt)?;
+        program::Accounting::Derived(plan, receipt.counters.rows_before)
+    };
     // Preserve all opaque protocol strings and full-width integers as JSON
-    // text. Only the timestamps must be computed inside the final transaction.
+    // text. Insert numeric counters and timestamps inside the transaction.
     let payload = receipt_expression(&receipt, started)?;
     let archive = format!(
         "INSERT INTO {runs}
@@ -286,16 +274,12 @@ WHERE :tq_ms >= {started}",
         plan.action != Action::Verify
     );
     let commit = program::Commit {
-        counters: if d.history.is_some() {
-            &values[..plan.jobs.len()]
-        } else {
-            &values
-        },
+        counters,
         archive: &archive,
         deadline: deadline(plan, bound)?,
     };
     db.limit_start(&mut p)?;
-    Ok(p.render_for_runs(&runs, &plan.plan_id, plan.jobs.len(), Some(commit))?)
+    Ok(p.render_for_runs(&runs, &plan.plan_id, plan.jobs.len(), commit)?)
 }
 
 fn deadline(plan: &RefreshPlan, bound: &Discovery) -> Result<Option<u64>> {
@@ -407,20 +391,48 @@ fn receipt(
 
 fn receipt_expression(receipt: &RefreshReceipt, started: u64) -> Result<String> {
     let mut data = serde_json::to_value(receipt)?;
-    let time = uuid::Uuid::new_v4().to_string();
-    let elapsed = uuid::Uuid::new_v4().to_string();
-    data["completed_at"] = time.clone().into();
-    data["counters"]["duration_ms"] = elapsed.clone().into();
-    let mut sql = lit(&serde_json::to_string(&data)?);
-    for (marker, expr) in [
-        (time, "FLOOR(:tq_ms/1000)".into()),
-        (elapsed, format!(":tq_ms-{started}")),
-    ] {
-        let quoted = format!("\"{marker}\"");
-        if sql.matches(&quoted).count() != 1 {
+    let token = uuid::Uuid::new_v4().to_string();
+    let mut expressions = Vec::new();
+    let mut bind = |expr: String| {
+        let marker = format!("{token}{}", expressions.len());
+        expressions.push(expr);
+        serde_json::Value::String(marker)
+    };
+    data["completed_at"] = bind("FLOOR(:tq_ms/1000)".into());
+    data["counters"]["duration_ms"] = bind(format!(":tq_ms-{started}"));
+    if receipt.definition.history.is_none() {
+        let n = receipt.results.len();
+        for i in 0..n {
+            data["results"][i]["rows"] = bind(format!(":tq_rows{i}"));
+        }
+        for (i, key) in ["inserted", "updated", "deleted", "written", "rows_after"]
+            .iter()
+            .enumerate()
+        {
+            data["counters"][*key] = bind(format!(":tq_rows{}", n + i));
+        }
+    }
+    // Split the serialized template once, regardless of the number of slots.
+    // Quote every opaque fragment, including strings that look like SQL.
+    let template = serde_json::to_string(&data)?;
+    let prefix = format!("\"{token}");
+    let mut parts = template.split(&prefix);
+    let mut sql = lit(parts.next().unwrap());
+    let mut seen = vec![false; expressions.len()];
+    for part in parts {
+        let (index, tail) = part.split_once('"').ok_or("invalid receipt marker")?;
+        let i = index.parse::<usize>()?;
+        if i >= seen.len() || std::mem::replace(&mut seen[i], true) {
             return Err("refresh: invalid receipt template".into());
         }
-        sql = sql.replace(&quoted, &format!("' || TO_VARCHAR({expr}) || '"));
+        sql.push_str(&format!(
+            " || TO_VARCHAR({}) || {}",
+            expressions[i],
+            lit(tail)
+        ));
+    }
+    if seen.contains(&false) {
+        return Err("refresh: missing receipt marker".into());
     }
     Ok(sql)
 }

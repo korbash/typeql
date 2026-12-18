@@ -230,6 +230,15 @@ impl Planner<'_> {
         };
         // On the current fact of rows that hold the record serving its
         // stage (the image's own rows), the measure is read on the rows.
+        // A pointwise application rebinds the current fact. The enclosing
+        // row can still hold a different image or a recovered storage key.
+        // Only an explicit receiver supersedes that binding.
+        if group.is_some() && receiver.is_none() {
+            if let Some(key) = self.rows(rows).symbolic_population.clone() {
+                let fact = self.fact_of(&key, rows)?;
+                return self.aggregate_at(function, Some(fact), rows, None);
+            }
+        }
         if receiver.is_none_or(|cell| matches!(cell.result.value, Plan::Set { .. })) {
             if let Some(served) = self.own_served(function, rows)? {
                 return Ok(served);

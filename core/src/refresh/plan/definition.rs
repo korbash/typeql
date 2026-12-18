@@ -34,6 +34,7 @@ pub(super) struct Table {
 
 pub(super) struct Target {
     pub definition: Definition,
+    pub reader_check: Option<typeql_protocol::refresh::Job>,
     pub root: CellId,
     pub columns: Vec<Column>,
     pub expressions: Vec<(String, CellId, PhysicalType)>,
@@ -45,6 +46,7 @@ pub(super) struct Tables {
     /// Map only writers. Read-only publications keep their individual
     /// binding names, even if they are aliases of the same physical scan.
     writers: BTreeMap<String, String>,
+    readers: BTreeMap<String, Vec<String>>,
     pub(super) potential_aliases: Vec<(Address, Address)>,
 }
 
@@ -129,6 +131,7 @@ impl Tables {
         let mut histories = Vec::new();
         let mut scans = Vec::new();
         let mut writers = BTreeMap::new();
+        let mut readers = BTreeMap::<String, Vec<String>>::new();
         for (name, table) in &tables {
             scans.push(&table.address);
             if let Fill::Changes(changes) = &table.representation.fill {
@@ -138,6 +141,10 @@ impl Tables {
                 }
             }
             if table.representation.fill.unmanaged() {
+                readers
+                    .entry(profile.key(&table.address))
+                    .or_default()
+                    .push(name.clone());
                 continue;
             }
             let key = profile.key(&table.address);
@@ -157,6 +164,7 @@ impl Tables {
             potential_aliases,
             tables,
             writers,
+            readers,
             profile,
         })
     }
@@ -199,6 +207,64 @@ impl Tables {
         self.writers
             .get(&self.profile.key(alias))
             .and_then(|owner| self.tables.get(owner))
+    }
+
+    pub(super) fn reader_contracts<'a>(
+        &'a self,
+        store: &Store,
+        writer: &Table,
+    ) -> Result<Vec<crate::sql::refresh_integrity::ReaderContract<'a>>> {
+        use crate::sql::refresh_integrity::ReaderContract;
+        let mut contracts = Vec::new();
+        let mut columns = BTreeMap::new();
+        for name in self
+            .readers
+            .get(&self.profile.key(&writer.address))
+            .into_iter()
+            .flatten()
+        {
+            let alias = &self.tables[name];
+            crate::interrupt::check()?;
+            if columns.is_empty() {
+                for (name, cell) in bindings::physical_columns(store, &writer.representation)? {
+                    columns.insert(
+                        self.profile.identifier(&name),
+                        (name, bindings::declared_type(store, &cell)?),
+                    );
+                }
+            }
+            let table =
+                crate::data_tests::TestRelation::new(store, &alias.binding, &alias.representation)?;
+            let mut names = BTreeMap::new();
+            let mut narrower = BTreeSet::new();
+            for (name, required) in &table.columns {
+                if alias.representation.unused.contains(name) {
+                    continue;
+                }
+                // A missing or incompatible column blocks its own reads
+                // and preflight. It cannot stop unrelated writer jobs.
+                let Some((physical, stored)) = columns.get(&self.profile.identifier(name)) else {
+                    continue;
+                };
+                if !fits_carrier(stored, required)? {
+                    continue;
+                }
+                names.insert(name.clone(), physical.clone());
+                if !stored.subtype(required)? {
+                    narrower.insert(name.clone());
+                }
+            }
+            let conditions = crate::sql::fact_predicate::checks(store, &table)?;
+            if !narrower.is_empty() || !conditions.is_empty() {
+                contracts.push(ReaderContract {
+                    table,
+                    names,
+                    narrower,
+                    conditions,
+                });
+            }
+        }
+        Ok(contracts)
     }
 
     /// One physical scan can combine several publications. A change to a
@@ -351,8 +417,19 @@ fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
     ))
 }
 
+fn fits_carrier(stored: &Type, required: &Type) -> Result<bool> {
+    let from = PhysicalType::logical(stored)?;
+    let to = PhysicalType::logical(required)?;
+    Ok(from == to || (from.conversion(to) == Conversion::Exact && stored.subtype(required)?))
+}
+
 impl Table {
-    pub(super) fn resolve_for(&self, store: &Store, dialect: &str) -> Result<Target> {
+    pub(super) fn resolve_for(
+        &self,
+        store: &Store,
+        dialect: &str,
+        tables: &Tables,
+    ) -> Result<Target> {
         use crate::sql::refresh_write::Dialect;
 
         let mut target = self.resolve(store)?;
@@ -362,6 +439,20 @@ impl Table {
             && definition.slots.iter().any(Slot::has_numeric_classes)
         {
             definition.refresh_semantics = Some(RefreshSemantics::V2);
+        }
+        let readers = tables.reader_contracts(store, self)?;
+        if !readers.is_empty() {
+            // A previous publication certifies only the predicates checked
+            // by that writer. Never lend its evidence to a new reader.
+            let contracts = readers
+                .iter()
+                .map(|r| input_fingerprint(store, r.table.representation))
+                .collect::<Result<Vec<_>>>()?;
+            definition.contract =
+                digest(&("reader contracts v1", &definition.contract, contracts))?;
+            target.reader_check = crate::sql::refresh_integrity::readers(
+                store, &readers, definition, dialect, false,
+            )?;
         }
         Ok(target)
     }
@@ -407,10 +498,9 @@ impl Table {
                 continue;
             };
             let stored = bindings::declared_type(store, source)?;
-            if !stored.subtype(&required)?
-                || PhysicalType::logical(&stored)?.conversion(PhysicalType::logical(&required)?)
-                    != Conversion::Exact
-            {
+            // Only promises on the same carrier can be discharged on
+            // actual rows. Never introduce an implicit cast or parse.
+            if !fits_carrier(&stored, &required)? {
                 conflicts.push(format!(
                     "refresh: incompatible column {}.{name} for read alias {} (expected {}, writer {} provides {})",
                     address(&writer.address),
@@ -702,6 +792,7 @@ impl Table {
         };
         Ok(Target {
             definition,
+            reader_check: None,
             root,
             columns,
             expressions,

@@ -337,6 +337,15 @@ fn derived(
             },
             "refresh semantics changed, use --full to compare an independent result with the published target",
         );
+    } else if previous.definition.contract != new.contract {
+        plan.select(
+            if plan.mode == Mode::Full {
+                Action::Full
+            } else {
+                Action::FullRequired
+            },
+            "read contracts changed, use --full to validate all output rows before publication",
+        );
     } else if coverage_changed || advanced && !comparable {
         plan.select(
             if plan.mode == Mode::Full {

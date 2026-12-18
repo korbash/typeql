@@ -59,10 +59,8 @@ fn session(closed: bool, saved: bool, blocks: Rc<RefCell<Vec<String>>>) -> Db {
             }
             if sql.starts_with("EXECUTE IMMEDIATE ") {
                 blocks.borrow_mut().push(sql.to_owned());
-                if sql.contains("COMMIT;") {
-                    return Err("lost commit response".into());
-                }
-                return Ok(vec![row(&["[0,0,0,0,0,0,50000]"])]);
+                assert!(sql.contains("COMMIT;"));
+                return Err("lost commit response".into());
             }
             panic!("unexpected statement: {sql}");
         }),
@@ -223,7 +221,7 @@ fn recovery_never_falls_back_to_another_generations_run() {
 }
 
 #[test]
-fn trial_commit_and_post_commit_replay_share_the_selected_archive() {
+fn one_derived_merge_and_post_commit_replay_share_the_selected_archive() {
     let blocks = Rc::new(RefCell::new(Vec::new()));
     let db = session(true, false, blocks.clone());
     let (mut plan, _) = inputs::tests::publication();
@@ -237,15 +235,16 @@ fn trial_commit_and_post_commit_replay_share_the_selected_archive() {
     let error = run(db, AdapterRequest::Execute(plan)).unwrap_err();
     assert!(error.is::<execute::Interrupted>(), "{error}");
     let blocks = blocks.borrow();
-    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks.len(), 1);
     for block in blocks.iter() {
         assert!(block.contains(&format!("FROM {CLOSED} WHERE PLAN_ID=")));
-        // Trial and commit must guard the same head, including aliases
-        // of the physical address, in the selected generation.
+        // Guard the head including aliases of the physical address.
         assert!(block.contains(&format!("FROM {CLOSED} WHERE (TARGET=")));
         assert!(block.contains(" OR ADDRESS="));
         assert!(!block.contains("FROM _TQ_RUNS"));
     }
-    assert!(!blocks[0].contains(&format!("INSERT INTO {CLOSED}")));
-    assert!(blocks[1].contains(&format!("INSERT INTO {CLOSED}")));
+    assert!(blocks[0].contains(&format!("INSERT INTO {CLOSED}")));
+    assert_eq!(blocks[0].matches("MERGE INTO").count(), 1);
+    assert!(blocks[0].contains("TO_VARCHAR(:tq_rows0)"));
+    assert!(!blocks[0].contains("RETURN TO_JSON(ARRAY_CONSTRUCT"));
 }

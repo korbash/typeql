@@ -224,6 +224,10 @@ end
     let preview: Value = serde_json::from_slice(&fixture.success(&args).stdout).unwrap();
     assert!(preview["request"]["targets"]["inventory.cache"].is_object());
     fs::write(&path, format!("{source}{aliases}")).unwrap();
+    fixture.success(&args);
+    // A different physical carrier still needs an explicit conversion.
+    let wrong = aliases.replace("tq.Integer)", "tq.String)");
+    fs::write(&path, format!("{source}{wrong}")).unwrap();
     let error = fixture.run(&args);
     assert!(!error.status.success());
     let errors = String::from_utf8_lossy(&error.stderr);
@@ -235,7 +239,7 @@ end
                     .any(|line| line.contains(&format!("inventory.{alias}"))
                         && line.contains(field)
                         && line.contains("inventory.cache")
-                        && line.contains("expected Integer")
+                        && line.contains("expected String")
                         && line.to_lowercase().contains("null")),
                 "{errors}"
             );
@@ -298,7 +302,7 @@ n.Measured.level = n.Measured.raw_level:as_type(tq.Integer)
         "--scope",
         "scope.json",
     ];
-    // A row selector on the alias cannot narrow the physical contract.
+    // A row selector does not exempt rejected rows from the physical contract.
     let strict = source
         .split("db.readings")
         .next()
@@ -314,15 +318,7 @@ db.readings = t
         ),
     )
     .unwrap();
-    let error = fixture.run(&args);
-    assert!(!error.status.success());
-    let errors = String::from_utf8_lossy(&error.stderr);
-    assert!(
-        errors.contains("inventory.readings")
-            && errors.contains("LEVEL")
-            && errors.contains("expected Integer"),
-        "{errors}"
-    );
+    fixture.success(&args);
 
     fs::write(&path, source).unwrap();
     fs::write(
@@ -949,3 +945,4 @@ return Item
 
 mod paid_coverage;
 mod reference_keys;
+mod receiver;

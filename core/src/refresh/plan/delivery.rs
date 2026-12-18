@@ -29,7 +29,7 @@ impl PublishedModel {
                 store,
                 tables: &tables,
                 table,
-                target: table.resolve_for(store, &request.dialect)?,
+                target: table.resolve_for(store, &request.dialect, &tables)?,
                 base_only: false,
             };
             // Recompute the sealed proposal on this very reader. Its
@@ -86,7 +86,10 @@ impl Planner<'_> {
                     .branches,
             ),
         )?;
-        for mut check in checks {
+        for mut check in checks
+            .into_iter()
+            .chain(self.target.reader_check.iter().cloned())
+        {
             check.id = format!("batch_{}_{}", draft.batch_id, check.id);
             jobs.push(check);
         }

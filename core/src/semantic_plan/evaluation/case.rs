@@ -1674,6 +1674,17 @@ impl Evaluator {
             }
             crate::interrupt::count_work(crate::interrupt::WorkKind::MatchingTests);
             let vertex = fetch.cell(&cell)?;
+            // Both the read and its publication can wrap the predicate.
+            // Follow only unguarded applications on the same fact. A lookup
+            // or a rejected membership guard cannot supply this evidence.
+            if matches!(vertex.formula.operation, Operation::Member(_) | Operation::Formula { .. }) {
+                if let Some(body) = super::super::application::direct_set_metric(&vertex.result.value, fetch)? {
+                    pending.push(body);
+                    if matches!(vertex.formula.operation, Operation::Formula { .. }) {
+                        continue;
+                    }
+                }
+            }
             if matched {
                 if let Some(possible) = push_conjuncts(&vertex.formula, &mut pending) {
                     if !possible {

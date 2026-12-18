@@ -1,7 +1,7 @@
 //! Write right of TypeQL Server refreshes. A grant names one operation, its
 //! sealed bound plan and the pinned writer generation. The standard Execute
 //! compares the exact stored state before its
-//! first write, in the trial and in the commit. Any later transition of the
+//! first write in the publication transaction. Any later transition of the
 //! state therefore revokes the grant, including a release switch.
 use super::state::{self, transition, Operation, State};
 use super::*;
@@ -88,8 +88,8 @@ pub(super) fn begin(
     })
 }
 
-/// Run the standard Execute of the bound plan under the grant. Its trial
-/// and its commit check the grant before any write.
+/// Run the standard Execute of the bound plan under the grant, checked
+/// in the same transaction before any write.
 /// A revoked, switched or superseded grant and a late worker write nothing.
 pub fn refresh(
     scope: &AccessScope,

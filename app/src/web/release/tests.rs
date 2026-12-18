@@ -145,6 +145,37 @@ fn scope() -> AccessScope {
 }
 
 #[test]
+fn release_attests_only_the_exact_reader_at_a_managed_address() {
+    let source = format!(
+        r#"{EVENTS}{TOTALS}
+shop.Row = tq.dimension()
+local Row = shop.Row
+Row:declare("id",tq.Integer,{{inverse=true}})
+Row:declare("score",tq.Number)
+local t = Row:materialized_as{{database="dwh",table="TOTALS",max_lag=tq.minutes(1)}}
+t.ID=Row.id
+t.TOTAL=Row.score
+dwh.ALIAS=t
+local Buyers = Row
+"#
+    );
+    let branch = Branch::new(&source);
+    let manifest = branch.manifest(FIRST);
+    assert!(branch.compile(&manifest, Some(60)).unwrap()["sql"]
+        .as_str()
+        .unwrap()
+        .contains("TOTALS"));
+    let revised = Branch::new(&source.replace("tq.Number)", "tq.NonZeroNumber)"));
+    assert!(revised.compile(&manifest, None).is_err());
+    assert!(branch.compile(&manifest, Some(59)).is_err());
+    let mut unsealed = manifest.clone();
+    for b in &mut unsealed.bindings {
+        b.readers.clear();
+    }
+    assert!(branch.compile(&unsealed, None).is_err());
+}
+
+#[test]
 fn filters_aliases_and_future_tables_before_search_including_the_release_lag() {
     let source = format!("{EVENTS}{TOTALS}");
     let branch = Branch::new(&source);

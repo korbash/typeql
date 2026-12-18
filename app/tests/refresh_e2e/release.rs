@@ -220,8 +220,8 @@ dwh.READ = alias
 "#
         )
     };
-    // The sample contains no NULL amounts. It still cannot guarantee a
-    // non-null physical slot to another publication.
+    // Neither an unchecked previous version nor a different physical
+    // carrier may satisfy a new publication.
     for ty in ["tq.Number", "tq.String | nil"] {
         c.revise(&alias(ty));
         blocked(&c, None);
@@ -229,6 +229,9 @@ dwh.READ = alias
     c.revise(&alias("tq.Number | nil"));
     let ready = verified(&c, None, 4);
     assert_eq!(verified(&c, Some(&ready), 4), ready);
+    c.revise(&alias("tq.Number"));
+    c.run("DEALS", &["--full"]);
+    verified(&c, None, 4);
 }
 
 #[test]

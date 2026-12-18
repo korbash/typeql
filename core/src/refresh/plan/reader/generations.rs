@@ -16,6 +16,7 @@ fn same_publication(a: &ReadBinding, b: &ReadBinding) -> bool {
         && a.definition == b.definition
         && a.population == b.population
         && a.equations == b.equations
+        && a.readers == b.readers
         && a.max_lag == b.max_lag
 }
 
@@ -67,6 +68,7 @@ impl<'a> Published<'a> {
                         != super::read_definition(
                             &binding.population,
                             &binding.equations,
+                            &binding.readers,
                             binding.max_lag,
                         )?
                     {

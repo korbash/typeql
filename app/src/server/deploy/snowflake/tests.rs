@@ -109,6 +109,7 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
             });
         }
         manifest.bindings.push(ReadBinding {
+            readers: Default::default(),
             name: name.into(),
             definition: fingerprint(&def),
             population: "items".into(),

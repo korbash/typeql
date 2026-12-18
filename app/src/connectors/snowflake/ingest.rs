@@ -84,6 +84,16 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     if discovery
         .previous
         .as_ref()
+        .is_some_and(|r| r.definition != *d)
+    {
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {} AS SELECT * FROM {target}",
+            quote(&Stage::Old.name())
+        ));
+    }
+    if discovery
+        .previous
+        .as_ref()
         .is_some_and(|r| r.definition.contract != d.contract)
     {
         let image = table(&d.address.key_image());
@@ -108,10 +118,6 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     {
         return Err("refresh: verification cannot change Snowflake history".into());
     }
-    p.ddl(format!(
-        "CREATE TEMPORARY TABLE {} LIKE {target}",
-        quote(&Stage::Changed(&d.address).name())
-    ));
     for batch in &registry.batches {
         prepare(p, d, contract, &registry.formats, batch, generation)?;
         record(p, d, batch, generation);
@@ -120,11 +126,14 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
     if !registry.batches.is_empty() {
         prepare_candidates(p, d, contract)?;
     }
+    let mut previous_patch = false;
     for job in &plan.jobs {
         match job.role {
             JobRole::PairCandidates => {
                 let name = quote(&Stage::PairCandidates.name());
-                p.dml(format!("DELETE FROM {name}"));
+                if previous_patch {
+                    p.dml(format!("DELETE FROM {name}"));
+                }
                 p.dml(format!("INSERT INTO {name} {}", job.sql));
                 p.dml("tq_has_pairs := (SQLROWCOUNT > 0)");
                 p.job("0");
@@ -132,7 +141,8 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
             JobRole::PairCheck(scope) => p.pair_check(scope, &job.sql),
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
-                append(p, d, publication, id, &job.sql, &columns)?;
+                append(p, d, publication, id, &job.sql, &columns, previous_patch)?;
+                previous_patch = true;
                 extend_image(p, plan, contract);
             }
             _ => return Err("unexpected job in a history plan".into()),
@@ -238,8 +248,10 @@ fn append(
     id: u64,
     sql: &str,
     columns: &str,
+    reuse: bool,
 ) -> Result<()> {
-    let patch = quote(&format!("_tq_history_patch_{id}"));
+    let patch = quote("_tq_history_patch");
+    let changed = quote(&Stage::Changed(&d.address).name());
     let mut layout = vec!["VALID BOOLEAN".to_owned()];
     let mut valid = vec![
         "NOT \"was_present\"".to_owned(),
@@ -257,10 +269,20 @@ fn append(
         fields.push(format!("{new} AS {}", quote(&s.name)));
         values.push(new);
     }
-    p.ddl(format!(
-        "CREATE TEMPORARY TABLE {patch} ({})",
-        layout.join(", ")
-    ));
+    // Checks and the maximum-revision index consume exactly the images
+    // appended by this job. Reuse that projection until the next patch.
+    if reuse {
+        p.dml(format!("DELETE FROM {patch}"));
+    } else {
+        p.ddl(format!(
+            "CREATE TEMPORARY TABLE {patch} ({})",
+            layout.join(", ")
+        ));
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {changed} AS SELECT {} FROM {patch}",
+            fields.join(", ")
+        ));
+    }
     p.dml(format!(
         "INSERT INTO {patch} SELECT {}, {} FROM ({sql})",
         valid.join(" AND "),
@@ -274,22 +296,39 @@ fn append(
     p.require(format!(
         "(SELECT COUNT(*) = 0 FROM {patch} WHERE NOT COALESCE(VALID, FALSE))"
     ));
-    let source = format!("(SELECT {} FROM {patch})", fields.join(", "));
-    p.dml(derived::insert_log(d, publication, &source));
+    p.dml(derived::insert_log(d, publication, &changed));
     p.dml(format!(
-        "INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, :tq_written_at FROM {source}",
+        "INSERT INTO {} ({columns}, UPDATED_AT) SELECT {columns}, :tq_written_at FROM {changed}",
         table(&d.address)
     ));
-    let changed = quote(&Stage::Changed(&d.address).name());
-
-    p.dml(format!("DELETE FROM {changed}"));
-    p.dml(format!("INSERT INTO {changed} ({columns},UPDATED_AT) SELECT {columns},:tq_written_at FROM {source}"));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_batches_share_a_patch_without_copying_changed_rows() {
+        let (_, receipt) = super::super::inputs::tests::publication();
+        let d = &receipt.definition;
+        let mut p = Program::default();
+        append(&mut p, d, &receipt.publication, 1, "SELECT 1", "ID", false).unwrap();
+        let single = p.server_transaction().unwrap();
+        let changed = quote(&Stage::Changed(&d.address).name());
+        assert!(single.contains(&format!("CREATE TEMPORARY VIEW {changed}")));
+        assert!(!single.contains("DELETE FROM"));
+        assert!(!single.contains(&format!("INSERT INTO {changed}")));
+        append(&mut p, d, &receipt.publication, 2, "SELECT 2", "ID", true).unwrap();
+        let both = p.server_transaction().unwrap();
+        assert_eq!(both.matches("CREATE TEMPORARY TABLE").count(), 1);
+        assert_eq!(both.matches("DELETE FROM").count(), 1);
+        assert_eq!(
+            both.matches(&format!("INSERT INTO {} ", table(&d.address)))
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn managed_lookups_exclude_archive_payload() {

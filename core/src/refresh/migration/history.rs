@@ -47,7 +47,8 @@ pub(super) fn compare(
             Err(reason) => migration.incompatible.push(reason),
         }
     }
-    migration.transitions = before != after || old.catalogs != new.catalogs;
+    migration.transitions =
+        before != after || old.catalogs != new.catalogs || old.contract != new.contract;
     if migration.transitions {
         plan.diagnostics.push(
             "validate all retained revisions, including superseded states, against the new branch declarations and references before publication".into(),

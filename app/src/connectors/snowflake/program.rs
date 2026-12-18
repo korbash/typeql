@@ -53,11 +53,86 @@ pub(super) struct Program {
     ddl: Vec<String>,
     body: String,
     jobs: usize,
-    totals: Option<[String; 5]>,
+    totals: bool,
+}
+
+use typeql_protocol::refresh::{Action, JobRole, RefreshPlan, SingleRow};
+
+pub(super) enum Accounting<'a> {
+    History(&'a [u64]),
+    Derived(&'a RefreshPlan, u64),
+}
+
+/// Transaction-side counterpart of RefreshPlan::accept for derived jobs.
+/// Only unsigned counters from this block enter the archived receipt. The
+/// consumer verifies the exact receipt again on replay.
+fn accounting(plan: &RefreshPlan, before: u64) -> Result<String, &'static str> {
+    let n = plan.jobs.len();
+    let [ins, upd, del, written, after] = std::array::from_fn(|i| format!("tq_rows{}", n + i));
+    let mut checks: Vec<_> = (0..n + 5)
+        .map(|i| format!("tq_rows{i} BETWEEN 0 AND {}", u64::MAX))
+        .collect();
+    checks.extend([
+        format!("{del} <= {before}"),
+        format!("{after} = {before} - {del} + {ins}"),
+        format!("{upd} <= {before} - {del}"),
+        format!("{written} <= {after}"),
+        format!("{upd} + {ins} <= {written}"),
+    ]);
+    if plan.definition.key.is_empty() {
+        checks.push(format!("{before} <= 1 AND ({ins}=0 OR {del}=0)"));
+        checks.push(if plan.definition.single_row == Some(SingleRow::Required) {
+            format!("{after}=1")
+        } else {
+            format!("{after}<=1")
+        });
+    }
+    checks.push(match plan.action {
+        Action::Verify => format!("{written}=0 AND {del}=0"),
+        Action::Incremental if plan.migration.added.is_empty() => format!("{written}={ins}+{upd}"),
+        Action::Initial | Action::Reset | Action::Full | Action::Incremental => {
+            format!("{written}={after}")
+        }
+        _ => return Err("invalid derived action"),
+    });
+    let changes = format!("({ins}+{del})");
+    let mut capacity = vec!["0".to_owned()];
+    for (i, job) in plan.jobs.iter().enumerate() {
+        let rows = format!("tq_rows{i}");
+        match &job.role {
+            JobRole::Check => checks.push(format!("{rows}=0")),
+            JobRole::Patch { batch: None } => checks.push(format!("{rows}={written}+{del}")),
+            JobRole::Candidates { slot: None } => {
+                let op = if plan.migration.membership { "=" } else { "<=" };
+                checks.push(format!(
+                    "{rows} >= {changes} AND {rows} {op} {before}+{ins}"
+                ));
+            }
+            JobRole::Candidates { slot: Some(slot) } => {
+                checks.push(format!("{changes} <= {}", u64::MAX));
+                if plan.migration.backfill.contains(slot) {
+                    checks.push(format!("{rows}={after}"));
+                    if !plan.migration.added.contains(slot) {
+                        capacity.push(format!("({rows}-{ins})"));
+                    }
+                } else if plan.migration.membership {
+                    capacity.push(rows);
+                } else {
+                    checks.push(format!("{rows} >= {changes}"));
+                    capacity.push(format!("({rows}-{changes})"));
+                }
+            }
+            _ => return Err("invalid derived job"),
+        }
+    }
+    if plan.action == Action::Incremental && !plan.definition.key.is_empty() {
+        checks.push(format!("{upd} <= {}", capacity.join("+")));
+    }
+    Ok(checks.join(" AND "))
 }
 
 pub(super) struct Commit<'a> {
-    pub(super) counters: &'a [u64],
+    pub(super) counters: Accounting<'a>,
     pub(super) archive: &'a str,
     pub(super) deadline: Option<u64>,
 }
@@ -154,17 +229,27 @@ END IF;",
         self.job("0");
     }
 
-    pub(super) fn counts(
-        &mut self,
-        inserted: String,
-        updated: String,
-        deleted: String,
-        written: String,
-        rows_after: String,
-    ) {
-        self.totals = Some([inserted, updated, deleted, written, rows_after]);
+    pub(super) fn unchanged(&mut self, before: u64) {
+        self.totals = true;
+        for (i, total) in [0, 0, 0, 0, before].into_iter().enumerate() {
+            self.dml(format!("tq_rows{} := {total}", self.jobs + i));
+        }
     }
 
+    /// One scan over staged after-images, independent of target size.
+    pub(super) fn patch_counts(&mut self, patch: &str, changed: &str, before: u64) {
+        self.totals = true;
+        let [ins, upd, del, written, after] =
+            std::array::from_fn(|i| format!("tq_rows{}", self.jobs + i));
+        self.dml(format!(
+            "SELECT COUNT(CASE WHEN NOT WAS_PRESENT AND IS_PRESENT THEN 1 END),
+            COUNT(CASE WHEN WAS_PRESENT AND IS_PRESENT AND ({changed}) THEN 1 END),
+            COUNT(CASE WHEN WAS_PRESENT AND NOT IS_PRESENT THEN 1 END),
+            COUNT(CASE WHEN IS_PRESENT THEN 1 END)
+            INTO :{ins}, :{upd}, :{del}, :{written} FROM {patch} p"
+        ));
+        self.dml(format!("{after} := {before} + {ins} - {del}"));
+    }
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
     fn begin(&self, n: usize) -> Result<String, &'static str> {
@@ -235,34 +320,17 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         Self::finish(sql)
     }
 
-    #[cfg(test)]
-    pub(super) fn render(
-        &self,
-        plan_id: &str,
-        jobs: usize,
-        commit: Option<Commit<'_>>,
-    ) -> Result<String, &'static str> {
-        self.render_for_runs("_TQ_RUNS", plan_id, jobs, commit)
-    }
-
     pub(super) fn render_for_runs(
         &self,
         runs: &str,
         plan_id: &str,
         jobs: usize,
-        commit: Option<Commit<'_>>,
+        commit: Commit<'_>,
     ) -> Result<String, &'static str> {
         if self.jobs != jobs {
             return Err("refresh: incomplete job accounting");
         }
-        // For history the checked patch sizes already determine every
-        // counter. Only a derived trial supplies separate write totals.
-        let totals: &[String] = match (&self.totals, &commit) {
-            (Some(t), _) => t,
-            (None, Some(_)) => &[],
-            _ => return Err("refresh: missing write counters"),
-        };
-        let n = jobs + totals.len();
+        let n = jobs + if self.totals { 5 } else { 0 };
         let mut sql = self.begin(n)?;
         // A refresh can append several deliveries in separate statements.
         // All rows written by this one publication have the same timestamp.
@@ -275,38 +343,29 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         )
         .unwrap();
         sql.push_str(&self.body);
-        for (i, expr) in totals.iter().enumerate() {
-            writeln!(sql, "tq_rows{} := ({expr});", jobs + i).unwrap();
-        }
-        sql.push_str("tq_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());\n");
-        if let Some(commit) = commit {
-            if commit.counters.len() != n {
-                return Err("refresh: invalid publication counter count");
+        match commit.counters {
+            Accounting::History(counters) if !self.totals && counters.len() == jobs => {
+                for (i, expected) in counters.iter().enumerate() {
+                    writeln!(sql,"IF (COALESCE(tq_rows{i}, -1) <> {expected}) THEN RAISE tq_rejected; END IF;").unwrap();
+                }
             }
-            for (i, expected) in commit.counters.iter().enumerate() {
+            Accounting::Derived(plan, before) if self.totals && plan.jobs.len() == jobs => {
+                let guard = accounting(plan, before)?;
                 writeln!(
                     sql,
-                    "IF (COALESCE(tq_rows{i}, -1) <> {expected}) THEN RAISE tq_rejected; END IF;"
+                    "IF (NOT COALESCE(({guard}), FALSE)) THEN RAISE tq_rejected; END IF;"
                 )
                 .unwrap();
             }
-            writeln!(sql, "{};", commit.archive).unwrap();
-            sql.push_str("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN RAISE tq_rejected; END IF;\n");
-            if let Some(limit) = commit.deadline {
-                writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN RAISE tq_rejected; END IF;").unwrap();
-            }
-            sql.push_str("COMMIT;\nRETURN 'committed';\n");
-        } else {
-            let counts = (0..n)
-                .map(|i| format!("tq_rows{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                sql,
-                "ROLLBACK;\nRETURN TO_JSON(ARRAY_CONSTRUCT({counts}, tq_ms));"
-            )
-            .unwrap();
+            _ => return Err("refresh: invalid publication counter count"),
         }
+        sql.push_str("tq_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());\n");
+        writeln!(sql, "{};", commit.archive).unwrap();
+        sql.push_str("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN RAISE tq_rejected; END IF;\n");
+        if let Some(limit) = commit.deadline {
+            writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN RAISE tq_rejected; END IF;").unwrap();
+        }
+        sql.push_str("COMMIT;\nRETURN 'committed';\n");
         Ok(Self::finish(sql))
     }
 
@@ -346,51 +405,72 @@ mod tests {
         let mut p = Program::default();
         p.check("raw.D", "conflict", "SELECT 7 AS ID, 20 AS REV");
         p.job("SQLROWCOUNT");
-        assert!(p.render("id", 2, None).is_err());
         for counts in [&[0, 1][..], &[0], &[0, 1, 1, 0, 0, 1, 1]] {
-            let result = p.render(
+            let result = p.render_for_runs(
+                "runs",
                 "id",
                 2,
-                Some(Commit {
-                    counters: counts,
+                Commit {
+                    counters: Accounting::History(counts),
                     archive: "INSERT INTO runs SELECT 1",
                     deadline: Some(200),
-                }),
+                },
             );
             assert_eq!(result.is_ok(), counts.len() == 2);
         }
     }
 
     #[test]
+    fn derived_guard_agrees_with_protocol_on_initial_accounting() {
+        let (plan, mut receipt) = super::super::inputs::tests::publication();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let guard = accounting(&plan, 0).unwrap();
+        let sql=format!("SELECT {guard} FROM (SELECT ?1 tq_rows0, ?2 tq_rows1, ?3 tq_rows2, ?4 tq_rows3, ?5 tq_rows4, ?6 tq_rows5)");
+        let mut query = db.prepare(&sql).unwrap();
+        for mask in 0..729u64 {
+            let [patch, ins, upd, del, written, after] =
+                std::array::from_fn(|i| (mask / 3u64.pow(i as u32)) % 3);
+            receipt.results[0].rows = patch;
+            receipt.counters.inserted = ins;
+            receipt.counters.updated = upd;
+            receipt.counters.deleted = del;
+            receipt.counters.written = written;
+            receipt.counters.rows_after = after;
+            let accepted: bool = query
+                .query_row([patch, ins, upd, del, written, after], |r| r.get(0))
+                .unwrap();
+            assert_eq!(accepted, plan.accept(&receipt).is_ok(), "{mask}");
+        }
+    }
+
+    #[test]
     fn staging_and_counter_accounting_are_checked_before_execution() {
+        let (plan, _) = super::super::inputs::tests::publication();
         let mut p = Program::default();
         p.ddl("CREATE TEMPORARY TABLE stage (N NUMBER)");
         p.require("SELECT COUNT(*)=0 FROM stage");
         p.dml("INSERT INTO stage SELECT 1");
         p.job("SQLROWCOUNT");
-        p.counts(
-            "1".into(),
-            "0".into(),
-            "0".into(),
-            "1".into(),
-            "(SELECT COUNT(*) FROM stage)".into(),
-        );
-        assert!(p.render("id", 1, None).is_ok());
-        assert!(p.render("id", 2, None).is_err());
-        for n in 5..=7 {
-            let result = p.render(
+        let render = |p: &Program, n| {
+            p.render_for_runs(
+                "runs",
                 "id",
-                1,
-                Some(Commit {
-                    counters: &vec![1; n],
+                n,
+                Commit {
+                    counters: Accounting::Derived(&plan, 0),
                     archive: "INSERT INTO runs SELECT 1",
                     deadline: None,
-                }),
-            );
-            assert_eq!(result.is_ok(), n == 6);
-        }
+                },
+            )
+        };
+        assert!(render(&p, 1).is_err());
+        p.patch_counts("stage", "TRUE", 0);
+        let sql = render(&p, 1).unwrap();
+        assert_eq!(sql.matches("INSERT INTO stage").count(), 1);
+        assert!(sql.contains("INTO :tq_rows1, :tq_rows2, :tq_rows3, :tq_rows4"));
+        assert!(render(&p, 2).is_err());
         p.ddl("CREATE TABLE unsafe (N NUMBER)");
-        assert!(p.render("id", 1, None).is_err());
+        assert!(render(&p, 1).is_err());
         assert!(p.server_transaction().is_err());
     }
 }

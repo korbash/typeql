@@ -49,6 +49,7 @@ fn manifest(id: &str) -> ReadManifest {
         release: id.into(),
         commit: format!("trusted '{id}'"),
         bindings: vec![ReadBinding {
+            readers: Default::default(),
             name: "dwh.Sales".into(),
             address: Address {
                 database: "DATA_1".into(),
