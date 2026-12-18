@@ -76,7 +76,7 @@ impl Run {
     }
 }
 
-fn runs(db: &Db, predicate: &str, lookup: Option<&RecoveryRequest>) -> Result<Vec<Run>> {
+pub(super) fn runs(db: &Db, predicate: &str, lookup: Option<&RecoveryRequest>) -> Result<Vec<Run>> {
     db.query(&format!(
         "SELECT RUN_SEQ, TARGET, ADDRESS, GENERATION, VERSION, PLAN_ID, PLAN, RECEIPT,
                 WRITTEN::INTEGER, STATE_HASH

@@ -442,10 +442,20 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         if let Some(search) = &compiled.query.search {
             typeql_protocol::contract::validate("SearchReport", &saved::wire(search)?)?;
         }
+        // The CLI plans against declarations. Neither a freshness promise
+        // nor a statistics slice pins the data that will execute this SQL.
+        let inputs = serde_json::json!({
+            "version": null, "common_snapshot": false, "max_lag_seconds": options.max_lag,
+        });
         if options.output == SqlOutput::Json {
-            println!("{}", saved::wire(compiled)?);
+            let mut output = saved::wire(compiled)?;
+            output["input_snapshot"] = inputs;
+            println!("{output}");
         } else {
             println!("{}", compiled.query.sql);
+            if options.output == SqlOutput::Explain || options.explain_cost {
+                explain_sql(&serde_json::json!({"input_snapshot":inputs}))?;
+            }
             if options.output == SqlOutput::Explain {
                 for choice in &compiled.query.materializations {
                     explain_sql(choice)?;

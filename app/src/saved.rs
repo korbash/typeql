@@ -283,6 +283,17 @@ pub(crate) enum SavedReply {
 }
 
 impl SavedRequest {
+    /// Only whole-model inventories use the multi-frame reply protocol.
+    pub(crate) fn workspace_method(&self) -> &'static str {
+        match self {
+            Self::DataTests
+            | Self::StatisticsManifest { .. }
+            | Self::VerificationManifest { .. }
+            | Self::RefreshRelease { .. } => "execute_catalog",
+            _ => "execute_saved",
+        }
+    }
+
     pub fn original_manifest(&mut self) -> Option<&mut OriginalManifest> {
         match self {
             Self::CompileWithCost { statistics: Some(input), .. } => input.original.as_mut(),

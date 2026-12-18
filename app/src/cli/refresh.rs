@@ -20,7 +20,8 @@ pub(crate) mod release;
 
 pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect sqlite|snowflake] [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
     usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
-     usage: typeql refresh --verify-release [--expect ID] [--dialect sqlite|snowflake] --run EXEC --scope FILE";
+     usage: typeql refresh --verify-release [--expect ID] [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
+     usage: typeql refresh --preflight [--dialect sqlite|snowflake] --scope FILE";
 
 #[derive(Debug)]
 struct Options<'a> {
@@ -164,6 +165,9 @@ struct Report {
 }
 
 pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
+    if args.first().is_some_and(|s| s == "--preflight") {
+        return release::preflight(workspace, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "--verify-release") {
         return release::run(workspace, &args[1..]);
     }

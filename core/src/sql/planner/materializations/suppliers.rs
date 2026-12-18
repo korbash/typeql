@@ -31,7 +31,28 @@ pub(super) fn select(
     mut choose: impl FnMut(ChoiceKey, &[usize]) -> Core<usize>,
 ) -> Core<Decision> {
     // A proven partition is a record with one read and no other suppliers.
-    let enumerator = enumerators[choose(ChoiceKey::Enumerator(binding.into()), enumerators)?];
+    // Try a covering enumerator before separating enumeration from the
+    // values. Retain every alternative and stable order within each group.
+    // A timed-out second branch must not lose the one-read incumbent.
+    let mut ranked = Vec::with_capacity(enumerators.len());
+    for &index in enumerators {
+        let mut covers = true;
+        for want in &demand.wants {
+            planning_charge(1)?;
+            let recipes = &requests.recipes[want];
+            if !recipes.is_empty() && recipes.binary_search(&index).is_err() {
+                covers = false;
+                break;
+            }
+        }
+        ranked.push((index, covers));
+    }
+    ranked.sort_by_key(|(_, covers)| !covers);
+    let ordered = ranked
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let enumerator = ordered[choose(ChoiceKey::Enumerator(binding.into()), &ordered)?];
     let mut reads = BTreeSet::from([enumerator]);
     let mut fields = BTreeMap::new();
     let mut cells = BTreeMap::new();
@@ -139,6 +160,13 @@ mod tests {
             })
             .unwrap();
             let x = decision.fields["x"];
+            if seen.is_empty() {
+                assert_eq!(
+                    decision.reads,
+                    vec![2],
+                    "first trial must cover the whole request"
+                );
+            }
             let y = decision.cells[&stored].unwrap();
             assert_eq!(decision.cells[&computed], None);
             let reads = BTreeSet::from([decision.enumerator, x, y]);

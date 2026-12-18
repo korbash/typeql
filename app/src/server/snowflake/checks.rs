@@ -29,6 +29,7 @@ struct Evidence {
 
 #[derive(Serialize)]
 struct Observation<'a> {
+    issues: &'a [String],
     revision: u64,
     candidate: bool,
     build: &'a Build,
@@ -56,6 +57,7 @@ impl<B: Bridge> Server<B> {
         cut: &Cut<'_, B::Model>,
         revision: u64,
         runs: Option<&str>,
+        phase: &mut &'static str,
     ) -> Result<Option<Evidence>> {
         let request = cut.request;
         let snapshot = cut.snapshot;
@@ -70,16 +72,17 @@ impl<B: Bridge> Server<B> {
         }
         // A release may legitimately contain lagging heads. Full data
         // tests require the versions those heads actually consumed.
-        if !self
+        // Reading the registries already verifies the full archive on
+        // both sides. A separate empty pass over the same cut is redundant.
+        *phase = "history inputs and dependent versions";
+        let Some(registries) = self
             .bridge
-            .check_current(snapshot, request, runs, revision)?
-        {
+            .history_inputs(snapshot, revision, runs, request)?
+        else {
             return Ok(None);
-        }
+        };
         let slice = fingerprint(snapshot);
-        let registries = self
-            .bridge
-            .history_inputs(snapshot, revision, runs, request)?;
+        *phase = "verification manifest";
         let manifest = self
             .bridge
             .statistics(cut.model, &slice, registries.clone())?;
@@ -91,10 +94,13 @@ impl<B: Bridge> Server<B> {
                 "server: verification manifest does not describe the selected slice".into(),
             );
         }
+        *phase = "execution of pinned data checks";
         let mut run = self
             .bridge
             .data_tests(&manifest, revision, snapshot, runs, request)?;
+        *phase = "acceptance of check results";
         let acceptance = data_test_runner::accept(&manifest, &mut run)?;
+        *phase = "final verification of release and slice";
         if self.bridge.release(cut.model, cut.build, None)? != *request
             || self.bridge.inspect(request, runs)? != *snapshot
         {
@@ -121,13 +127,32 @@ impl<B: Bridge> Server<B> {
         }
         let writer = record.writer(cut.generation)?;
         let runs = api::layout(&self.config, writer)?.runs_schema.as_deref();
-        let (evidence, outcome) = match self.evidence(&cut, *revision, runs) {
+        let mut phase = "initial verification of release and slice";
+        let (evidence, outcome, issues) = match self.evidence(&cut, *revision, runs, &mut phase) {
             Ok(Some(evidence)) => {
                 let outcome = CheckOutcome::from_report(&evidence.acceptance);
-                (Some(evidence), outcome)
+                let issues =
+                    scheduler::check_issues(&evidence.baseline.manifest, &evidence.acceptance);
+                (Some(evidence), outcome, issues)
             }
-            Ok(None) => (None, CheckOutcome::NoEvidence),
-            Err(_) => (None, CheckOutcome::Error),
+            Ok(None) => (
+                None,
+                CheckOutcome::NoEvidence,
+                vec!["dependent input versions differ".into()],
+            ),
+            // Never retain driver text, credentials, rows or SQL.
+            Err(error) => {
+                let category = if error.starts_with("stale:") {
+                    "stale"
+                } else {
+                    "failed"
+                };
+                (
+                    None,
+                    CheckOutcome::Error,
+                    vec![format!("{phase}: {category}")],
+                )
+            }
         };
         let report = CheckReport {
             build_id: cut.build.build_id.clone(),
@@ -139,6 +164,7 @@ impl<B: Bridge> Server<B> {
         };
         let finished_at = scheduler::now()?;
         let body = serde_json::to_string(&Observation {
+            issues: &issues,
             revision: *revision,
             candidate: cut.candidate,
             build: cut.build,
@@ -170,6 +196,26 @@ impl<B: Bridge> Server<B> {
             .checked_add(1)
             .ok_or("server: verification revision overflow")?;
         Ok(checked)
+    }
+}
+
+impl<B: api::Store> Server<B> {
+    /// Only --status reads failure details. Do not copy the archive into
+    /// the controller journal or a loader/HTTP response.
+    pub(super) fn check_issues(&self, checked: &Checked) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Details {
+            #[serde(default)]
+            issues: Vec<String>,
+        }
+        let body = self
+            .bridge
+            .check_record(&checked.archive)?
+            .filter(|s| fingerprint(s) == checked.digest)
+            .ok_or("server: missing or changed private verification archive")?;
+        serde_json::from_str::<Details>(&body)
+            .map(|details| details.issues)
+            .map_err(|_| "server: invalid verification details".into())
     }
 
     pub(super) fn confirm_check(&self, record: &Record, opened: &Opened) -> Result<()> {

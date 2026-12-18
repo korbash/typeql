@@ -445,25 +445,35 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
         assert_eq!(reply["rows"], deleted + live);
         Ok(reply)
     };
-    // A loader acknowledgement does not authorize an open or a cutover.
-    // Wait specifically for the scheduler's committed intake receipt.
-    let journal = Connection::open_with_flags(&i.config.journal, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(error)?;
-    let intake = |batch: u64| {
-        wait_for("the history receipt", || {
-            journal
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tq_server_operations
-                WHERE json_extract(receipt,'$.definition.target')='dwh.USER_HISTORY'
-                AND json_extract(receipt,'$.positions[0].version')=?)",
-                    [batch],
-                    |r| r.get::<_, bool>(0),
+    // Publication commits the history head directly. The scheduler skips
+    // ingest and its operation journal cannot attest a loader receipt.
+    let intake = |batch: u64| -> Result<String> {
+        i.journal.transaction(|tx| {
+            let db = Connection::open_with_flags(
+                generation(&i.config, &pinned_generation(tx)?)?,
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(error)?;
+            let body: String = db
+                .query_one(
+                    "SELECT receipt FROM _tq_heads JOIN _tq_runs USING(plan_id)
+                 WHERE address='USER_HISTORY'",
+                    [],
+                    |r| r.get(0),
                 )
-                .unwrap()
+                .map_err(error)?;
+            let receipt: typeql_protocol::refresh::RefreshReceipt =
+                serde_json::from_str(&body).map_err(error)?;
+            assert_eq!(receipt.scope, i.config.scope);
+            assert_eq!(receipt.definition.target, "dwh.USER_HISTORY");
+            assert_eq!(receipt.positions.len(), 1);
+            assert_eq!(receipt.positions[0].address.scan(), "raw.USERS");
+            assert_eq!(receipt.positions[0].version, batch);
+            Ok(receipt.plan_id)
         })
     };
     let snapshot = publish(1)?;
-    intake(1);
+    intake(1)?;
     assert_eq!(i.journal.transaction(active)?, None);
     let first = Releases {
         config: &i.config,
@@ -548,7 +558,7 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
     )
     .map_err(error)?;
     let delta = publish(2)?;
-    intake(2);
+    intake(2)?;
     let failed = step(Phase::Rejected)?;
     assert_eq!(failed, queue.report(rejected)?);
     assert!(
@@ -605,8 +615,10 @@ fn publish_and_deploy_with_two_branches() -> Result<()> {
     // compatible current table or the full history can still supply it.
     old.check(&client, &current, "Grace", 92, None)?;
     feature.check(&client, &current, "Grace", 93, Some("USER_HISTORY"))?;
+    let before_replay = intake(2)?;
     assert_eq!(publish(1)?, snapshot);
     assert_eq!(publish(2)?, delta);
+    assert_eq!(intake(2)?, before_replay);
     assert_eq!(
         raw.query_one("SELECT count(*) FROM _tq_published", [], |r| r
             .get::<_, usize>(0))

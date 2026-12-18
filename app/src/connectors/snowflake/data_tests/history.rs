@@ -19,6 +19,7 @@ pub(super) fn read(
         .map(|h| PROFILE.resolved_key(&h.definition.address, &db.database))
         .collect::<BTreeSet<_>>();
     let mut inputs = BTreeMap::new();
+    let mut prefixes = registry::Prefixes::new(db);
     for head in snapshot
         .heads
         .iter()
@@ -43,7 +44,7 @@ pub(super) fn read(
         for (address, (source, accepted)) in &generations {
             let mut prior = d.clone();
             prior.input = Some(address.clone());
-            let prefix = registry::prefix(db, &prior, source)?;
+            let prefix = prefixes.read(&prior, source)?;
             prefix.validate_prefix(&prior, source, PROFILE)?;
             let summaries = prefix.summaries(&source.address)?;
             if accepted.len() != summaries.len()
@@ -145,6 +146,63 @@ mod tests {
     use super::super::inputs;
     use super::*;
     use typeql_protocol::refresh::{HistoryBatch, HistoryPart, SchemaColumn};
+
+    #[test]
+    fn shared_registry_layout_is_checked_once_per_cut_but_each_prefix_is_read() {
+        use std::{cell::Cell, rc::Rc};
+        let (_, receipt) = inputs::tests::publication();
+        let calls = Rc::new(Cell::new((0usize, 0usize)));
+        let observed = calls.clone();
+        let db = Db::mock(
+            receipt.scope,
+            Box::new(move |sql| {
+                let (layouts, headers) = observed.get();
+                if !sql.starts_with("DESCRIBE TABLE ") {
+                    assert!(sql.contains("BATCH_ID") && sql.contains("SOURCE="), "{sql}");
+                    observed.set((layouts, headers + 1));
+                    return Ok(vec![]);
+                }
+                observed.set((layouts + 1, headers));
+                let fields = if sql.contains("BATCHES") {
+                    [
+                        ("BATCH_ID", "INTEGER"),
+                        ("BREAKING", "BOOLEAN"),
+                        ("PUBLISHED_AT", "TIMESTAMP_TZ"),
+                        ("ROWS", "INTEGER"),
+                        ("CONTENT_HASH", "VARCHAR"),
+                    ]
+                } else {
+                    [
+                        ("SCHEMA_VERSION", "INTEGER"),
+                        ("VERSION", "INTEGER"),
+                        ("INPUT_TABLE", "VARCHAR"),
+                        ("LAYOUT", "VARCHAR"),
+                        ("COLUMNS", "VARCHAR"),
+                    ]
+                };
+                Ok(fields
+                    .into_iter()
+                    .chain([("SOURCE", "VARCHAR")])
+                    .map(|(name, ty)| {
+                        [name, ty, "COLUMN", "N"]
+                            .map(|s| Some(s.to_owned()))
+                            .to_vec()
+                    })
+                    .collect())
+            }),
+        );
+        for size in [1, 6, 246] {
+            calls.set((0, 0));
+            let mut prefixes = registry::Prefixes::new(&db);
+            for i in 0..size {
+                let mut position = receipt.publication.clone();
+                position.address.table = format!("METER_{i}");
+                // Empty headers may never certify the requested position.
+                assert!(prefixes.read(&receipt.definition, &position).is_err());
+            }
+            assert_eq!(calls.get(), (2, size));
+        }
+    }
 
     #[test]
     fn actual_hashes_include_empty_parts_and_exclude_the_unpublished_tail() {

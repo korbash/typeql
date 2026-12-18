@@ -434,7 +434,11 @@ impl ModelBuilder {
     ) -> Result<SavedReply, RequestFailure> {
         if let Some(remote) = &self.remote {
             let send = |request: &SavedRequest| -> Result<SavedReply, RequestFailure> {
-                let reply = remote.call_until("execute_saved", saved::wire(request)?, &cancel)?;
+                let reply = remote.call_until(
+                    request.workspace_method(),
+                    saved::wire(request)?,
+                    &cancel,
+                )?;
                 serde_json::from_value(reply).map_err(|error| error.to_string().into())
             };
             // On a mismatch the owner requests the original before planning.

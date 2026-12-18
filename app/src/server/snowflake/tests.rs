@@ -56,6 +56,18 @@ impl Memory {
 }
 
 impl Store for Memory {
+    fn ingest_heads(&self, runs: Option<&str>, targets: &[&str]) -> Result<Vec<RefreshReceipt>> {
+        assert_eq!(runs, Some("ARCHIVE"));
+        assert_eq!(targets, ["shop.Events"]);
+        let db = self.0.lock().unwrap();
+        Ok(vec![db
+            .archive
+            .as_ref()
+            .ok_or("missing receipt")?
+            .1
+            .clone()])
+    }
+
     fn status(&self) -> Result<(u64, Option<Status>)> {
         let mut db = self.0.lock().unwrap();
         db.status_reads += 1;
@@ -324,6 +336,10 @@ impl Fixture {
     }
 
     fn open(&self) -> Result<()> {
+        self.open_head(receipt(&self.plan()))
+    }
+
+    fn open_head(&self, head: RefreshReceipt) -> Result<()> {
         let server = self.server();
         let (revision, mut next) = server.initialized()?;
         let manifest = self.manifest();
@@ -332,7 +348,7 @@ impl Fixture {
             request_id: "request".into(),
             scope: self.config.scope.clone(),
             pin: "pin".into(),
-            heads: vec![receipt(&self.plan())],
+            heads: vec![head],
             publications: vec![],
         };
         next.active = Some(Opened {
@@ -465,6 +481,42 @@ fn reject_status_that_matches_the_journal_text_only() {
         assert!(f.server().initialized().is_err());
         assert!(f.server().reconcile().is_err());
     }
+}
+
+#[test]
+fn operator_reloads_ingest_from_the_active_archive_even_when_the_journal_did_not_advance() {
+    let f = Fixture::new();
+    let mut owner = f.owner();
+    owner[0]["bindings"][0]["history_registry"] = json!(true);
+    f.write_owner(owner);
+    let plan = f.plan();
+    let mut head = receipt(&plan);
+    head.definition.mode = typeql_protocol::refresh::Mode::Ingest;
+    head.definition.input = Some(f.input(None).address);
+    head.definition.history = Some(
+        serde_json::from_value(json!({
+            "identity":"events","key":"EVENT_ID","revision":"R","version":"V","generation":"G",
+            "batch_id":"B","branches":{"0":{},"1":{}},"branch_formulas":{"0":{},"1":{}}
+        }))
+        .unwrap(),
+    );
+    f.open_head(head.clone()).unwrap();
+    f.db.change(|db| db.archive = Some((plan.clone(), head.clone())));
+    let first = f.server().status().unwrap();
+    assert_eq!(first["tasks"][0]["plan_id"], head.plan_id);
+    head.plan_id = "d".repeat(64);
+    head.completed_at += 50;
+    head.publication.version = 2;
+    f.db.change(|db| db.archive = Some((plan.clone(), head.clone())));
+    for _ in 0..2 {
+        let current = f.server().status().unwrap();
+        assert_eq!(current["revision"], first["revision"]);
+        assert_eq!(current["tasks"][0]["plan_id"], head.plan_id);
+        assert_eq!(current["tasks"][0]["completed_at"], head.completed_at);
+    }
+    head.definition.contract = "different".into();
+    f.db.change(|db| db.archive = Some((plan, head)));
+    assert!(f.server().status().is_err());
 }
 
 #[test]

@@ -105,6 +105,153 @@ for i = 1, 128 do n[prefix .. i] = tq.Number end
     assert_eq!(names.iter().filter(|n| n[0] == "wide").count(), 128);
 }
 
+#[test]
+fn owner_streams_both_data_catalogs_and_keeps_address_filtering_exact() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("scope.json"),
+        r#"{"connection":"local","role":"reader","policy":"all"}"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lua/demo/model.lua"),
+        r#"
+local n = tq.namespace("wide")
+local data = tq.namespace("inputs")
+tq.use(n)
+tq.set_default_namespace(n)
+local prefix = string.rep("a", 56000)
+for i = 1, 24 do
+    local name = "Probe_" .. i .. "_"
+    local D = tq.dimension()
+    n[name] = D
+    D:declare("id", tq.Integer, {inverse = true})
+    D:declare("value", tq.String)
+    local t = D:materialized_as{database="main", table=name .. prefix}
+    t.ID = D.id
+    t.VAL = D.value
+    data[name .. prefix] = t
+end
+"#,
+    )
+    .unwrap();
+    let get = |args: &[&str]| {
+        let out = fixture.success(args);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let large = |catalog: &Value| {
+        let size = serde_json::to_vec(catalog).unwrap().len();
+        assert!(
+            size > typeql_protocol::protocol::MAX_MESSAGE_BYTES,
+            "{size}"
+        );
+    };
+    let all = get(&["data-tests"]);
+    large(&all);
+    let filter = "Probe_12_";
+    let expected: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"].as_str().unwrap().contains(filter))
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(all.as_array().unwrap().len(), 24 * expected.len());
+    assert_eq!(get(&["data-tests", filter]), json!(expected));
+    drop(all);
+    let batch = get(&["data-tests", "--batch", "--scope", "scope.json"]);
+    large(&batch);
+    let checks = batch["checks"].as_array().unwrap();
+    let ids = checks
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), checks.len());
+    assert!(checks.len() >= 24);
+    assert!(batch["jobs"].as_array().unwrap().len() >= 24);
+}
+
+#[test]
+fn offline_release_checks_every_read_contract_before_a_runner_is_needed() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("scope.json"),
+        r#"{"connection":"local","role":"reader","policy":"all"}"#,
+    )
+    .unwrap();
+    let source = r#"
+local n = tq.namespace("devices")
+local db = tq.namespace("inventory")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Sensor = tq.dimension()
+n.Sensor:declare("id", tq.Integer, {inverse=true})
+n.Sensor:declare("low", tq.Integer | nil)
+n.Sensor:declare("high", tq.Integer | nil)
+for _,kind in ipairs{"input", "cache"} do
+    local t = n.Sensor:materialized_as{database="LAB.TEST", table=kind,
+        refresh=kind == "cache" and {mode="full"} or nil}
+    t.ID=n.Sensor.id
+    t.LOW=n.Sensor.low
+    t.HIGH=n.Sensor.high
+    db[kind]=t
+end
+"#;
+    let aliases = r#"
+for _,name in ipairs{"First", "Second"} do
+    local D=tq.dimension()
+    n[name]=D
+    D:declare("id", tq.Integer, {inverse=true})
+    D:declare("low", tq.Integer)
+    D:declare("high", tq.Integer)
+    local t=D:materialized_as{database="LAB.TEST", table="cache"}
+    t.ID=D.id
+    t.LOW=D.low
+    t.HIGH=D.high
+    db[name]=t
+end
+"#;
+    let args = [
+        "refresh",
+        "--preflight",
+        "--dialect",
+        "snowflake",
+        "--scope",
+        "scope.json",
+    ];
+    let path = fixture.0.join("lua/demo/model.lua");
+    fs::write(&path, source).unwrap();
+    let preview: Value = serde_json::from_slice(&fixture.success(&args).stdout).unwrap();
+    assert!(preview["request"]["targets"]["inventory.cache"].is_object());
+    fs::write(&path, format!("{source}{aliases}")).unwrap();
+    let error = fixture.run(&args);
+    assert!(!error.status.success());
+    let errors = String::from_utf8_lossy(&error.stderr);
+    for alias in ["First", "Second"] {
+        for field in ["LOW", "HIGH"] {
+            assert!(
+                errors
+                    .lines()
+                    .any(|line| line.contains(&format!("inventory.{alias}"))
+                        && line.contains(field)
+                        && line.contains("inventory.cache")
+                        && line.contains("expected Integer")
+                        && line.to_lowercase().contains("null")),
+                "{errors}"
+            );
+        }
+    }
+    fs::write(
+        &path,
+        format!(
+            "{source}{}",
+            aliases.replace("tq.Integer)", "tq.Integer | nil)")
+        ),
+    )
+    .unwrap();
+    fixture.success(&args);
+}
+
 fn explorer_is_running(url: &str, pid: &Value) -> bool {
     // A different workspace can bind the same port as soon as this owner exits.
     reqwest::blocking::get(format!("{url}/api/health"))
@@ -645,6 +792,8 @@ return Item
             "--slice",
             slice,
         ]);
+        assert_eq!(query["input_snapshot"]["common_snapshot"], false);
+        assert!(query["input_snapshot"]["version"].is_null());
         query["search"]["cost"]["operations"]
             .as_array()
             .unwrap()

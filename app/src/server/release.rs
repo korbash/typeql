@@ -254,14 +254,16 @@ impl<R: ConsumerRepository + ?Sized> Releases<'_, R> {
         // Opening will take both locks and recheck this complete snapshot.
         drop(reservation);
         self.journal.transaction(|tx| {
+            let issues = prepared.issues();
             let report = prepared.save(tx)?;
             if report.build_id != candidate.build.build_id
                 || report.slice_id != slice_id
                 || !report.outcome.permits_release()
             {
                 return Ok(Err(format!(
-                    "release: required data checks failed ({:?})",
-                    report.outcome
+                    "release: required data checks failed ({:?})\n{}",
+                    report.outcome,
+                    issues.join("\n")
                 )));
             }
             let Some(run_id) = report.run_id.filter(|id| !id.is_empty()) else {

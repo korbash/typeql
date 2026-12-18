@@ -232,6 +232,28 @@ fn ordinary_replaced_between_stage_and_inspect_prevents_sql_even_at_the_same_cou
 }
 
 #[test]
+fn a_late_derived_head_alone_prevents_a_common_cut() {
+    let (db, mut snapshot, _) = fixture(42, vec![]);
+    let base = &mut snapshot.heads[0];
+    base.positions.clear();
+    base.ancestors.clear();
+    base.publication.version = 2;
+    let mut derived = base.clone();
+    derived.publication.address.table = "SUMMARY".into();
+    derived.definition.address = derived.publication.address.clone();
+    derived.definition.target = "report.Summary".into();
+    derived.positions = vec![base.publication.clone()];
+    derived.positions[0].version = 1;
+    snapshot.heads.push(derived);
+    let current = |s: &ReleaseSnapshot| inputs::positions_current(&db, s, &Default::default());
+    assert!(!current(&snapshot));
+    snapshot.heads[1].positions[0].version = 2;
+    assert!(current(&snapshot));
+    snapshot.heads[1].positions[0].generation = "old-generation".into();
+    assert!(!current(&snapshot));
+}
+
+#[test]
 fn lagging_current_is_unverifiable_after_either_a_delete_or_a_late_revision() {
     let (db, mut snapshot, _) = fixture(42, vec![]);
     let raw = Address {

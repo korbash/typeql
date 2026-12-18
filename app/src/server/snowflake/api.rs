@@ -84,6 +84,7 @@ pub(crate) enum Reply {
 }
 
 pub(crate) trait Store: Send + Sync {
+    fn ingest_heads(&self, runs: Option<&str>, targets: &[&str]) -> Result<Vec<RefreshReceipt>>;
     fn status(&self) -> Result<(u64, Option<Status>)>;
     fn check_record(&self, id: &str) -> Result<Option<String>>;
     fn upper_bounds(&self, revision: u64) -> Result<BTreeMap<String, u64>>;
@@ -148,6 +149,10 @@ pub(crate) trait Store: Send + Sync {
 }
 
 impl Store for Live {
+    fn ingest_heads(&self, runs: Option<&str>, targets: &[&str]) -> Result<Vec<RefreshReceipt>> {
+        snowflake::ingest_heads(&self.config.scope, runs, targets)
+    }
+
     fn status(&self) -> Result<(u64, Option<Status>)> {
         publish::status(&self.config.scope, &self.config.project)
     }

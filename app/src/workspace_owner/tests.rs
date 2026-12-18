@@ -2,11 +2,13 @@ use super::*;
 
 #[test]
 fn publication_reply_requires_a_terminator_even_after_valid_json() {
-    for method in ["check", "rebuild", "report"] {
+    for method in ["check", "rebuild", "report", "execute_catalog"] {
         let (reader, mut writer) = Stream::pair().unwrap();
         protocol::write_body(&mut writer, br#"{"result":{}}"#).unwrap();
         drop(writer);
-        assert!(read_reply(&reader, method).unwrap_err().contains("disconnected"));
+        assert!(read_reply(&reader, method)
+            .unwrap_err()
+            .contains("disconnected"));
     }
 }
 

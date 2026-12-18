@@ -448,7 +448,38 @@ impl<B: Store> Server<B> {
                 json!({"profile":"snowflake","mode":"test","revision":revision,"initialized":false}),
             );
         };
+        let mut record = record;
+        let ingest = record
+            .active
+            .iter()
+            .flat_map(|opened| &opened.snapshot.heads)
+            .map(|head| &head.definition)
+            .filter(|d| d.history.is_some() && d.input.is_some())
+            .map(|d| (d.target.clone(), d.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if !ingest.is_empty() {
+            let writer = record.writer(&record.generation)?;
+            let names = ingest.keys().map(String::as_str).collect::<Vec<_>>();
+            let heads = self
+                .bridge
+                .ingest_heads(writer.runs_schema.as_deref(), &names)?;
+            if self.load()?.0 != revision {
+                return Err(MOVED.into());
+            }
+            record.observe_ingest(ingest, heads)?;
+        }
         let mut summary = record.schedule()?;
+        for (key, checked) in [
+            ("checks", &record.checks),
+            ("candidate_checks", &record.candidate_check),
+        ] {
+            if let Some(check) = checked
+                .as_ref()
+                .filter(|c| !c.report.outcome.permits_release())
+            {
+                summary[key]["issues"] = json!(self.check_issues(check)?);
+            }
+        }
         let metadata = json!({
             "profile":"snowflake","mode":"test","revision":revision,"initialized":true,
             "generation":record.generation,"pinned":record.pinned.as_ref().map(|b|&b.build_id),

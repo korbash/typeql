@@ -13,6 +13,7 @@ pub mod registry;
 
 pub use db::query;
 use db::Db;
+pub(crate) use inputs::ingest_heads;
 use program::{lit, quote, Program};
 use typeql_protocol::refresh::*;
 

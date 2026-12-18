@@ -10,6 +10,27 @@ use archive::Archive;
 pub(super) use archive::{prior_input, replay};
 pub(super) use state::state_hash;
 
+/// One statement for all active ingest targets. Only the local operator
+/// uses this observation. It is never a proof for a write or release.
+pub(crate) fn ingest_heads(
+    scope: &AccessScope,
+    runs_schema: Option<&str>,
+    targets: &[&str],
+) -> std::result::Result<Vec<RefreshReceipt>, String> {
+    let db = Db::open_for_generation(scope, runs_schema)
+        .map_err(|_| "server: cannot open active Snowflake run archive")?;
+    let names = targets
+        .iter()
+        .map(|name| lit(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let predicate =
+        format!("TARGET IN ({names}) QUALIFY RUN_SEQ = MAX(RUN_SEQ) OVER (PARTITION BY TARGET)");
+    archive::runs(&db, &predicate, None)
+        .map(|runs| runs.into_iter().map(|run| run.receipt).collect())
+        .map_err(|_| "server: cannot confirm Snowflake ingest heads".into())
+}
+
 fn key(db: &Db, a: &Address) -> String {
     SchemaProfile::Snowflake.resolved_key(a, &db.database)
 }

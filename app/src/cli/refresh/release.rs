@@ -67,6 +67,57 @@ pub(crate) fn saved(
     Ok(*request)
 }
 
+/// Offline inventory only. History witnesses may still depend on the
+/// supplier's pinned registry, so this cannot issue a release ID.
+pub(super) fn preflight(workspace: Workspace, args: &[String]) -> Result<i32> {
+    let (mut file, mut profile) = (None, None);
+    let mut args = args.iter().map(String::as_str);
+    while let Some(flag) = args.next() {
+        match flag {
+            "--scope" if file.is_none() => file = Some(Path::new(value(&mut args, flag)?)),
+            "--dialect" if profile.is_none() => profile = Some(value(&mut args, flag)?),
+            _ => return Err(REFRESH_USAGE.into()),
+        }
+    }
+    let file = file.ok_or(REFRESH_USAGE)?;
+    let scope = read_scope(file)?;
+    let dialect = super::dialect(profile)?.as_str();
+    let model = ModelBuilder::shared(workspace)?;
+    let request = saved(&model, &scope, dialect, None)?;
+    let SavedReply::StatisticsManifest(manifest) = model.execute_saved(
+        SavedRequest::StatisticsManifest {
+            scope: scope.clone(),
+            slice: None,
+            registries: vec![],
+        },
+        || false,
+    )?
+    else {
+        return Err("unexpected statistics manifest response".into());
+    };
+    if saved(&model, &scope, dialect, None)? != request || read_scope(file)? != scope {
+        return Err("stale: saved build or scope changed during preflight".into());
+    }
+    let missing: Vec<_> = manifest
+        .checks
+        .iter()
+        .filter(|check| {
+            matches!(
+                check.evidence,
+                typeql_core::statistics::Evidence::NoEvidence { .. }
+            )
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "request": request, "checks": manifest.checks.len(), "jobs": manifest.jobs.len(),
+            "no_evidence": missing,
+        })
+    );
+    Ok(0)
+}
+
 #[derive(serde::Serialize)]
 struct Head {
     target: String,

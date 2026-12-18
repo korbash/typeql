@@ -92,7 +92,7 @@ fn write(stream: &Stream, value: &Value) -> Result<(), String> {
 // document as bounded byte frames, terminated by an empty frame. A dropped
 // connection before that terminator is never a successful partial report.
 fn publication_reply(method: &str) -> bool {
-    matches!(method, "check" | "rebuild" | "report")
+    matches!(method, "check" | "rebuild" | "report" | "execute_catalog")
 }
 
 struct ReportFrames<'a>(&'a Stream);
@@ -330,7 +330,8 @@ impl Client {
         local_transport::verify(&stream, self.pid)?;
         stream
             .set_read_timeout(match method {
-                "check" | "rebuild" | "rebuild_errors" | "wait" | "execute_saved" => None,
+                "check" | "rebuild" | "rebuild_errors" | "wait" | "execute_saved"
+                | "execute_catalog" => None,
                 _ => Some(Duration::from_secs(30)),
             })
             .map_err(|e| e.to_string())?;
@@ -688,9 +689,13 @@ fn handle(
     let answer =
         crate::saved::catch_request_panic("Owner request", || -> Result<Value, RequestFailure> {
             match method {
-                "execute_saved" => {
-                    let request = serde_json::from_value(params.clone())
-                        .map_err(|error| error.to_string())?;
+                "execute_saved" | "execute_catalog" => {
+                    let request: crate::saved::SavedRequest =
+                        serde_json::from_value(params.clone())
+                            .map_err(|error| error.to_string())?;
+                    if method != request.workspace_method() {
+                        return Err(RequestFailure::invalid("Incorrect saved request framing"));
+                    }
                     let peer = PeerWatch::start(&stream, &model)?;
                     Ok(crate::saved::wire(
                         model.execute_saved(request, || peer.gone())?,

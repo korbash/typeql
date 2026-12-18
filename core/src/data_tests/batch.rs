@@ -368,6 +368,28 @@ impl Batch {
         Ok(())
     }
 
+    /// A keyed recomputation can also prove a scalar equation whose own
+    /// row lacks the operands. Keep both check identities and execute the
+    /// comparison once. Never replace an executable same-row comparison.
+    pub(super) fn prove_equation(&mut self, witness: &str, equation: &str) {
+        let Some(comparison) = self.comparisons.get_mut(&format!("cross-{witness}")) else {
+            return;
+        };
+        let Some(index) = self.checks.iter().position(|c| {
+            c.id == equation
+                && c.kind == CheckKind::Equation
+                && matches!(c.evidence, Evidence::NoEvidence { .. })
+        }) else {
+            return;
+        };
+        let mut check = self.checks.swap_remove(index);
+        let source = &comparison.diagnostics[0];
+        check.guarantee.clone_from(&source.guarantee);
+        check.declarations.clone_from(&source.declarations);
+        check.unit = source.unit;
+        comparison.diagnostics.push(check);
+    }
+
     fn finish_comparisons(&mut self) {
         for (id, mut comparison) in std::mem::take(&mut self.comparisons) {
             if let Some((first, rest)) = comparison.diagnostics.split_first_mut() {

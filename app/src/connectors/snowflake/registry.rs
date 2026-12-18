@@ -142,18 +142,37 @@ fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Res
     Ok(rows)
 }
 
-/// Data tests need the complete prefix at the release cut, never the
-/// bounded next interval that a writer would consume.
-pub(super) fn prefix(db: &Db, target: &Definition, position: &Position) -> Result<HistoryRegistry> {
-    formats::check_registries(db)?;
-    read_batches(
-        db,
-        &db.registry,
-        &position.address,
-        &target.address,
-        0,
-        Some(position.version),
-    )
+/// One registry pair is shared by every family in a pinned verification.
+/// Only the shared layout is reusable. Every source still needs its own
+/// headers, branch layouts, exact prefix and content digests.
+pub(super) struct Prefixes<'a> {
+    db: &'a Db,
+    checked: bool,
+}
+
+impl<'a> Prefixes<'a> {
+    pub(super) fn new(db: &'a Db) -> Self {
+        Self { db, checked: false }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        target: &Definition,
+        position: &Position,
+    ) -> Result<HistoryRegistry> {
+        if !self.checked {
+            formats::check_registries(self.db)?;
+            self.checked = true;
+        }
+        read_batches(
+            self.db,
+            &self.db.registry,
+            &position.address,
+            &target.address,
+            0,
+            Some(position.version),
+        )
+    }
 }
 
 pub(super) fn part_counts(db: &Db, format: &HistorySchema, through: u64) -> Result<Vec<Row>> {

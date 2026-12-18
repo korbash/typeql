@@ -79,6 +79,32 @@ fn init(tx: &Transaction<'_>) -> Result<()> {
     .map_err(|e| e.to_string())
 }
 
+/// Operator-facing diagnoses use compiler-owned subjects. SQL and adapter
+/// errors remain private, even when a check has failed.
+pub(crate) fn check_issues(
+    manifest: &typeql_core::statistics::StatisticsManifest,
+    report: &AcceptanceReport,
+) -> Vec<String> {
+    let mut issues = Vec::new();
+    for check in &manifest.checks {
+        let reason = match report.checks.get(&check.id) {
+            Some(CheckResult::Pass { .. }) => continue,
+            Some(CheckResult::Fail { violations }) => format!("{violations} violations"),
+            Some(CheckResult::NoEvidence { .. }) => match &check.evidence {
+                typeql_core::statistics::Evidence::NoEvidence { reason } => reason.clone(),
+                _ => "no independent evidence for this slice".into(),
+            },
+            Some(CheckResult::Error { .. }) => "check execution failed".into(),
+            None => "no accepted result".into(),
+        };
+        issues.push(format!(
+            "{:?} {} {} — {reason}",
+            check.kind, check.id, check.guarantee
+        ));
+    }
+    issues
+}
+
 struct Measurement {
     baseline: FullVerification,
     acceptance: AcceptanceReport,
@@ -201,6 +227,13 @@ pub struct PreparedVerification {
 }
 
 impl PreparedVerification {
+    pub(crate) fn issues(&self) -> Vec<String> {
+        self.measurement.as_ref().map_or_else(
+            || vec!["verification did not produce an accepted measurement".into()],
+            |m| check_issues(&m.baseline.manifest, &m.acceptance),
+        )
+    }
+
     pub fn save(self, tx: &Transaction<'_>) -> Result<CheckReport> {
         init(tx)?;
         self.record(tx, true)

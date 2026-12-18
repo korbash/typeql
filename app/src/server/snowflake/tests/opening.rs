@@ -133,30 +133,18 @@ impl Bridge for Memory {
         }
         Ok(inputs)
     }
-    fn check_current(
-        &self,
-        snapshot: &ReleaseSnapshot,
-        request: &ReleaseRequest,
-        runs: Option<&str>,
-        revision: u64,
-    ) -> Result<bool> {
-        request.accept(snapshot)?;
-        assert_eq!(runs, Some("ARCHIVE"));
-        let db = self.0.lock().unwrap();
-        assert_eq!(db.revision, revision);
-        Ok(!db.lagging)
-    }
     fn history_inputs(
         &self,
         snapshot: &ReleaseSnapshot,
         revision: u64,
         runs: Option<&str>,
         request: &ReleaseRequest,
-    ) -> Result<Vec<HistoryInput>> {
+    ) -> Result<Option<Vec<HistoryInput>>> {
         request.accept(snapshot)?;
         assert_eq!(runs, Some("ARCHIVE"));
-        assert_eq!(self.0.lock().unwrap().revision, revision);
-        Ok(vec![])
+        let db = self.0.lock().unwrap();
+        assert_eq!(db.revision, revision);
+        Ok((!db.lagging).then(Vec::new))
     }
     fn statistics(
         &self,
@@ -272,6 +260,42 @@ fn idle_tick_reads_one_cut_and_readiness_does_not_wait_for_a_refresh() {
 }
 
 #[test]
+fn ingest_status_overlays_the_archive_after_restart_without_changing_the_opening_record() {
+    let f = prepared();
+    let opened = f.server().open_first().unwrap();
+    let original = &opened.snapshot.heads[0];
+    let mut next = original.clone();
+    next.plan_id = "2".repeat(64);
+    next.completed_at += 23;
+    next.publication.version = 2;
+    let expected = || {
+        [(
+            original.definition.target.clone(),
+            original.definition.clone(),
+        )]
+        .into()
+    };
+    for _ in 0..2 {
+        let (_, mut record) = f.server().initialized().unwrap();
+        assert_eq!(
+            record.schedule().unwrap()["tasks"][0]["plan_id"],
+            original.plan_id
+        );
+        record
+            .observe_ingest(expected(), vec![next.clone()])
+            .unwrap();
+        let task = &record.schedule().unwrap()["tasks"][0];
+        assert_eq!(task["plan_id"], next.plan_id);
+        assert_eq!(task["completed_at"], next.completed_at);
+        assert!(task["deadline"].is_null());
+        assert!(record.observe_ingest(expected(), vec![]).is_err());
+        assert!(record
+            .observe_ingest(expected(), vec![next.clone(), next.clone()])
+            .is_err());
+    }
+}
+
+#[test]
 fn first_open_survives_lost_replies_and_checks_private_evidence_on_restart() {
     let f = prepared();
     let opened = f.server().open_first().unwrap();
@@ -320,6 +344,14 @@ fn changed_cut_or_failed_checks_never_open_the_reader() {
             db.violations = u64::from(move_on.is_none());
         });
         assert!(f.server().open_first().is_err());
+        let status = f.server().status().unwrap();
+        if move_on != Some(4) {
+            assert!(!status["candidate_checks"]["issues"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+        }
+        assert!(status["candidate_checks"].get("evidence").is_none());
         f.db.change(|db| {
             assert_eq!((db.writes, db.evidence.len()), (1, 1));
             assert!(db.reader.is_none());

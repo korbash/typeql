@@ -28,6 +28,129 @@ dwh.USERS_HISTORY=h
 
 "#;
 
+/// Exercise one changing family with increasingly wide saved catalogs.
+/// TYPEQL_PROFILE_FAMILIES=1,6,246 enables the larger local measurements.
+#[test]
+fn current_increment_keeps_updates_deletes_and_a_new_key() {
+    use std::time::Instant;
+    let sizes = std::env::var("TYPEQL_PROFILE_FAMILIES").unwrap_or_else(|_| "1".into());
+    for size in sizes.split(',').map(|s| s.parse::<usize>().unwrap()) {
+        let family = |i| {
+            format!(
+                r#"
+local db=tq.namespace("dwh")
+local i={i}
+    local n=tq.namespace("instruments_"..i)
+    tq.set_default_namespace(n)
+    tq.use(n)
+    local f=tq.history{{id=tq.Integer,revision=tq.Integer}}
+    local v=f(1)
+    v:declare("level",tq.Integer)
+    n.H=tq.one_of{{v,f("deleted")}}
+    local H=n.H
+    local table="GAUGE_"..i
+    local h=H:materialized_as{{database="dwh",table=table.."_HISTORY",changes={{input={{database="raw",table=table}}}}}}
+    h.id=H.id
+    h.revision=H.revision
+    h.V=H.version
+    h.G=H.batch.generation
+    h.B=H.batch.id
+    h.LEVEL=H.level
+    db[table.."_HISTORY"]=h
+    n.Current=H:current()
+    local C=n.Current
+    local t=C:materialized_as{{database="dwh",table=table,refresh={{mode="incremental"}}}}
+    t.ID=C.id
+    t.LEVEL=C.level
+    db[table]=t
+"#
+            )
+        };
+        let case = Case::new(&family(1));
+        let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+        for i in 2..=size {
+            fs::write(dir.join(format!("gauges_{i}.lua")), family(i)).unwrap();
+        }
+        case.family("GAUGE_1", ", LEVEL INTEGER NOT NULL");
+        let preview = case.invoke_refresh("--preflight", &[], None);
+        // The offline command has no adapter. Reject --run even if valid.
+        assert!(!preview.status.success());
+        let start = Instant::now();
+        let out = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .current_dir(dir)
+            .args(["refresh", "--preflight", "--scope", "scope.json"])
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+            .env_remove("TYPEQL_ROOT")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let preflight: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            preflight["request"]["targets"].as_object().unwrap().len(),
+            size * 2
+        );
+        eprintln!(
+            "families={size} offline_ms={} checks={} jobs={} bytes={}",
+            start.elapsed().as_millis(),
+            preflight["checks"],
+            preflight["jobs"],
+            out.stdout.len()
+        );
+        case.raw
+            .execute_batch(
+                "WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<64)
+            INSERT INTO GAUGE_1(_batch_id,id,LEVEL) SELECT 1,id,10*id FROM seq",
+            )
+            .unwrap();
+        for batch in [1, 2] {
+            if batch == 2 {
+                case.raw
+                    .execute_batch(
+                        "INSERT INTO GAUGE_1(_batch_id,id,LEVEL) VALUES(2,2,42),(2,65,650)",
+                    )
+                    .unwrap();
+                case.delete("GAUGE_1", 2, 1);
+            }
+            case.draft("GAUGE_1", batch, false);
+            for target in ["GAUGE_1_HISTORY", "GAUGE_1"] {
+                let start = Instant::now();
+                let run = case.run(target, &[]);
+                let counters = &run.receipt.counters;
+                eprintln!("families={size} batch={batch} target={target} action={:?} elapsed_ms={} jobs={} before={} after={} written={}",
+                    run.plan.action,start.elapsed().as_millis(),run.receipt.results.len(),counters.rows_before,counters.rows_after,counters.written);
+                assert_eq!(
+                    run.position(if target == "GAUGE_1" {
+                        "GAUGE_1_HISTORY"
+                    } else {
+                        "GAUGE_1"
+                    }),
+                    batch
+                );
+            }
+        }
+        let mut stmt = case
+            .dwh
+            .prepare("SELECT ID,LEVEL FROM GAUGE_1 ORDER BY ID")
+            .unwrap();
+        let actual = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            actual,
+            (2..=65)
+                .map(|id| (id, if id == 2 { 42 } else { id * 10 }))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 fn head(case: &Case) -> Value {
     // Verify does not advance _tq_publications. Its actual receipt and
     // the complete bound plan live in _tq_runs.

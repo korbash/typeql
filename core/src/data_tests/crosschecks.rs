@@ -236,13 +236,28 @@ impl Claim<'_> {
                 }
             }
         }
+        let equation = match self.subject {
+            Subject::Field(slot)
+                if self.kind == CheckKind::StoredFormula
+                && summary.is_some() && matches!(slot.term, Term::Case { .. })
+                // Agreement with another stored copy cannot prove the
+                // equation. Require a witness that rebuilds the expression.
+                && !partners.iter().any(|t| t.rows.equations.iter().any(|s| s.term == slot.term)) =>
+            {
+                Some(
+                    slot.check(store, &self.actual.rows, CheckKind::Equation, "")?
+                        .id,
+                )
+            }
+            _ => None,
+        };
         batch.comparison(
             batch::Plan::Pinned,
             direct_subset,
             inputs,
             summary,
             Check {
-                id,
+                id: id.clone(),
                 kind: self.kind,
                 declarations,
                 guarantee,
@@ -250,7 +265,11 @@ impl Claim<'_> {
                 unit,
                 evidence,
             },
-        )
+        )?;
+        if let Some(equation) = equation {
+            batch.prove_equation(&id, &equation);
+        }
+        Ok(())
     }
 
     fn missing(&self, store: &Store, batch: &mut Batch, reason: &str) -> Result<()> {

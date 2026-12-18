@@ -1,6 +1,7 @@
 //! Server-owned refresh loop. The registry and committed heads are the work
 //! queue. A wakeup is only a hint, and the status view never drives planning.
 mod checks;
+pub(super) use checks::check_issues;
 mod refresh;
 mod status;
 #[cfg(test)]

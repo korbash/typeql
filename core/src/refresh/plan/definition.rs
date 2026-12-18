@@ -375,6 +375,7 @@ impl Table {
         writer: &Table,
         demand: Option<&BTreeSet<String>>,
         dialect: &str,
+        conflicts: &mut Vec<String>,
     ) -> Result<BTreeMap<String, CellId>> {
         let read = &self.representation;
         let physical = bindings::physical_columns(store, read)?
@@ -394,24 +395,30 @@ impl Table {
             if read.unused.contains(name) || demand.is_some_and(|names| !names.contains(name)) {
                 continue;
             }
+            let required = bindings::declared_type(store, cell)?;
             let Some(source) = columns.get(&identifier(name)) else {
-                return Err(CoreError::UnavailableReference(format!(
-                    "refresh: read alias {} needs missing column {}.{name}",
+                conflicts.push(format!(
+                    "refresh: read alias {} needs missing column {}.{name} from writer {} (expected {})",
                     read.name,
-                    address(&writer.address)
-                )));
+                    address(&writer.address),
+                    writer.representation.name,
+                    required.qualified()?
+                ));
+                continue;
             };
             let stored = bindings::declared_type(store, source)?;
-            let required = bindings::declared_type(store, cell)?;
             if !stored.subtype(&required)?
                 || PhysicalType::logical(&stored)?.conversion(PhysicalType::logical(&required)?)
                     != Conversion::Exact
             {
-                return Err(CoreError::UnavailableReference(format!(
-                    "refresh: incompatible column {}.{name} for read alias {}",
+                conflicts.push(format!(
+                    "refresh: incompatible column {}.{name} for read alias {} (expected {}, writer {} provides {})",
                     address(&writer.address),
-                    read.name
-                )));
+                    read.name,
+                    required.qualified()?,
+                    writer.representation.name,
+                    stored.qualified()?
+                ));
             }
         }
         Ok(physical)
@@ -491,7 +498,12 @@ impl Table {
             // Record both sides plus the typed column declarations. In
             // particular, swapping A and B changes the interpretation even
             // when the consumer sees the very same physical snapshot.
-            let physical = self.checked_read_columns(store, writer, demand, dialect)?;
+            let mut conflicts = Vec::new();
+            let physical =
+                self.checked_read_columns(store, writer, demand, dialect, &mut conflicts)?;
+            if !conflicts.is_empty() {
+                return Err(CoreError::UnavailableReference(conflicts.join("\n")));
+            }
             for eq in rep.equations(store)? {
                 let columns = eq.columns.into_iter().collect::<Vec<_>>();
                 let carriers = columns

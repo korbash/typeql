@@ -477,6 +477,82 @@ fn the_receipt_counter_changes_the_winner_and_revalidates_both_alternatives() {
 }
 
 #[test]
+fn covering_read_survives_unknown_counts_and_freshness_rejects_a_lagging_copy() {
+    let mut p = Project::new();
+    p.write(
+        "gauges.lua",
+        Some(
+            r#"
+local n=tq.namespace("lab")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Gauge=tq.dimension()
+local g=n.Gauge
+g:declare("id",tq.Integer,{inverse=true})
+g:declare("scale",tq.Integer | nil)
+local keys=g:materialized_as{database="dwh",table="A_KEYS"}
+keys.ID=g.id
+n.AKeys=keys
+local cache=g:materialized_as{database="dwh",table="B_CACHE",max_lag=tq.minutes(30)}
+cache.ID=g.id
+cache.SCALE=g.scale
+n.BCache=cache
+local live=g:materialized_as{database="dwh",table="C_LIVE",max_lag=tq.minutes(1)}
+live.ID=g.id
+live.SCALE=g.scale
+n.CLive=live
+return g
+"#,
+        ),
+    );
+    let model = Model::new(&mut p);
+    let stats = StatisticsSnapshot::default();
+    let ordinary = model.read("gauges.lua", None, None).unwrap();
+    let costed = model.compile("gauges.lua", &stats, None).unwrap();
+    let fresh = model.compile("gauges.lua", &stats, Some(1)).unwrap();
+    for plan in [&ordinary, &costed, &fresh] {
+        assert!(!plan.query.sql.contains("JOIN"), "{}", plan.query.sql);
+        assert!(!plan.query.sql.contains("A_KEYS"));
+    }
+    assert_eq!(costed.query.search.as_ref().unwrap().cost.reads, 1);
+    assert!(fresh.query.sql.contains("C_LIVE"));
+    assert!(!fresh.query.sql.contains("B_CACHE"));
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+        CREATE TABLE dwh.A_KEYS(ID INTEGER);
+        CREATE TABLE dwh.B_CACHE(ID INTEGER,SCALE INTEGER);
+        CREATE TABLE dwh.C_LIVE(ID INTEGER,SCALE INTEGER);
+        INSERT INTO dwh.A_KEYS VALUES(1);
+        INSERT INTO dwh.B_CACHE VALUES(1,NULL);
+        INSERT INTO dwh.C_LIVE VALUES(1,NULL);",
+    )
+    .unwrap();
+    let read = |plan: &CompiledProjection| {
+        let mut rows = db
+            .prepare(&sql(plan))
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>("id")?, r.get::<_, Option<i64>>("scale")?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        rows.sort();
+        rows
+    };
+    assert_eq!(read(&ordinary), [(1, None)]);
+    assert_eq!(read(&ordinary), read(&costed));
+    db.execute_batch("INSERT INTO dwh.C_LIVE VALUES(2,7)")
+        .unwrap();
+    assert_eq!(read(&fresh), [(1, None), (2, Some(7))]);
+    db.execute_batch("INSERT INTO dwh.B_CACHE VALUES(2,7)")
+        .unwrap();
+    assert_eq!(read(&ordinary), read(&fresh));
+    assert_eq!(read(&costed), read(&fresh));
+}
+
+#[test]
 fn no_budget_reports_incomplete_before_the_first_plan_even_after_a_different_success() {
     let mut p = shop(MODEL);
     let model = Model::new(&mut p);

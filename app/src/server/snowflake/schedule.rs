@@ -71,6 +71,36 @@ impl Observation {
 }
 
 impl Record {
+    /// HTTP delivery advances the run archive independently of the
+    /// scheduler. Overlay these observations only for the status reply.
+    pub(super) fn observe_ingest(
+        &mut self,
+        mut expected: BTreeMap<String, typeql_protocol::refresh::Definition>,
+        receipts: Vec<typeql_protocol::refresh::RefreshReceipt>,
+    ) -> Result<()> {
+        let now = scheduler::now()?;
+        for r in receipts {
+            let target = &r.definition.target;
+            if expected.remove(target).as_ref() != Some(&r.definition) {
+                return Err("server: ambiguous or changed Snowflake ingest head".into());
+            }
+            self.tasks.insert(
+                target.clone(),
+                Observation {
+                    observed_at: now,
+                    plan_id: Some(r.plan_id),
+                    completed_at: Some(r.completed_at),
+                    deadline: None,
+                    error: None,
+                },
+            );
+        }
+        if !expected.is_empty() {
+            return Err("server: missing Snowflake ingest head".into());
+        }
+        Ok(())
+    }
+
     /// Keep observations in the opening CAS itself. The first idle pass
     /// must not advance the journal position just to rediscover these heads.
     pub(super) fn opening_tasks(&mut self, opened: &super::Opened, tasks: &[Task]) -> Result<()> {

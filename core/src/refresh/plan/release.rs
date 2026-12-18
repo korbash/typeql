@@ -27,16 +27,21 @@ impl PublishedModel {
                     targets.insert(table.representation.name.clone(), a.clone());
                 }
             }
+            let mut conflicts = Vec::new();
             for alias in tables
                 .publications()
                 .filter(|t| matches!(t.representation.fill, Fill::Unmanaged))
             {
                 if let Some(writer) = tables.physical_writer(&alias.address) {
                     // Any published column may be selected by future queries.
-                    alias.checked_read_columns(store, writer, None, &dialect)?;
+                    alias.checked_read_columns(store, writer, None, &dialect, &mut conflicts)?;
                 } else {
                     ordinary.insert(alias.address.clone());
                 }
+            }
+            if !conflicts.is_empty() {
+                conflicts.sort();
+                return Err(crate::CoreError::UnavailableReference(conflicts.join("\n")));
             }
             let request = ReleaseRequest {
                 version: VERSION,

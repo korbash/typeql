@@ -1578,13 +1578,13 @@ impl Deriver<'_, '_> {
         }
         // Only a direct declaration exposes the same term as its body.
         // Restricted declarations retain their membership guard.
-        if let Term::Other { cell: body, .. } = &wanted {
+        if let Term::Other { cell: body, .. } | Term::Case { cell: body, .. } = &wanted {
             if body != cell {
                 return self.rewrite_at(body, values, build, memo, depth + 1);
             }
         }
         let rebuilt = match &formula.operation {
-            Operation::Binary { .. } | Operation::Unary(_) => true,
+            Operation::Binary { .. } | Operation::Unary(_) | Operation::Case => true,
             Operation::Call { method, .. } => matches!(
                 method.evaluator(),
                 crate::operations::Evaluation::Basic(_) | crate::operations::Evaluation::Membership
@@ -1595,8 +1595,16 @@ impl Deriver<'_, '_> {
             return Ok(None);
         }
         let mut inputs = Vec::new();
-        for input in &formula.inputs {
+        for (index, input) in formula.inputs.iter().enumerate() {
             inputs.push(match input {
+                // The receiver binds the expression to this occurrence of
+                // the row. All guards, values and the default still have to
+                // be reconstructible from the same allowed inputs.
+                CellInput::Cell(_)
+                    if index == 0 && matches!(formula.operation, Operation::Case) =>
+                {
+                    CellInput::Cell(build.read())
+                }
                 CellInput::Cell(input) => {
                     match self.rewrite_at(input, values, build, memo, depth + 1)? {
                         Some(rewritten) => CellInput::Cell(rewritten),

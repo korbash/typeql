@@ -58,20 +58,13 @@ pub(crate) trait Bridge: Store {
     ) -> Result<StatisticsManifest>;
 
     fn inputs(&self, build: &Build, release: Option<&str>) -> Result<Vec<Input>>;
-    fn check_current(
-        &self,
-        snapshot: &ReleaseSnapshot,
-        request: &ReleaseRequest,
-        runs: Option<&str>,
-        revision: u64,
-    ) -> Result<bool>;
     fn history_inputs(
         &self,
         snapshot: &ReleaseSnapshot,
         revision: u64,
         runs: Option<&str>,
         request: &ReleaseRequest,
-    ) -> Result<Vec<HistoryInput>>;
+    ) -> Result<Option<Vec<HistoryInput>>>;
     fn data_tests(
         &self,
         manifest: &StatisticsManifest,
@@ -191,23 +184,13 @@ impl Bridge for Live {
         crate::server::batches::snowflake_inputs(&self.config, build, release)
     }
 
-    fn check_current(
-        &self,
-        snapshot: &ReleaseSnapshot,
-        request: &ReleaseRequest,
-        runs: Option<&str>,
-        revision: u64,
-    ) -> Result<bool> {
-        data_tests::check_current(snapshot, request, runs, revision)
-    }
-
     fn history_inputs(
         &self,
         snapshot: &ReleaseSnapshot,
         revision: u64,
         runs: Option<&str>,
         request: &ReleaseRequest,
-    ) -> Result<Vec<HistoryInput>> {
+    ) -> Result<Option<Vec<HistoryInput>>> {
         data_tests::history_inputs(snapshot, revision, runs, request)
     }
 

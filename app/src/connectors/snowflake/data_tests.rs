@@ -11,32 +11,18 @@ mod jobs;
 mod tests;
 
 /// A lagging but valid release is missing evidence, not a failed SQL check.
-pub(crate) fn check_current(
-    snapshot: &ReleaseSnapshot,
-    request: &ReleaseRequest,
-    runs_schema: Option<&str>,
-    expected_rev: u64,
-) -> Result<bool, String> {
-    let db = Db::open_for_generation(&snapshot.scope, runs_schema)
-        .map_err(|_| "data tests: cannot open Snowflake scope")?;
-    pinned(&db, request, snapshot, expected_rev, |_, _| Ok(()))
-        .map(|result| result.is_some())
-        .map_err(|_| "data tests: cannot verify Snowflake input positions".into())
-}
-
 pub(crate) fn history_inputs(
     snapshot: &ReleaseSnapshot,
     expected_rev: u64,
     runs_schema: Option<&str>,
     request: &ReleaseRequest,
-) -> Result<Vec<HistoryInput>, String> {
+) -> Result<Option<Vec<HistoryInput>>, String> {
     let db = Db::open_for_generation(&snapshot.scope, runs_schema)
         .map_err(|_| "data tests: cannot open Snowflake scope")?;
     pinned(&db, request, snapshot, expected_rev, |archives, _| {
         history::read(&db, snapshot, archives)
     })
-    .map_err(|_| "data tests: cannot verify Snowflake delivery prefix on this cut")?
-    .ok_or_else(|| "data tests: missing common Snowflake input cut".into())
+    .map_err(|_| "data tests: cannot verify Snowflake delivery prefix on this cut".into())
 }
 
 pub(crate) fn execute(

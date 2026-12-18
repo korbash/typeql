@@ -15,6 +15,189 @@ mod data_tests;
 #[path = "../../../../examples/support/history_hash.rs"]
 mod history_hash;
 
+#[test]
+fn current_case_is_checked_against_independent_readings_in_priority_order() {
+    use crate::server::scheduler::CheckOutcome;
+    let mut project = Project::new();
+    project.write(
+        "readings.lua",
+        Some(
+            r#"
+local n = tq.namespace("probe")
+local db = tq.namespace("lab")
+tq.use(n)
+tq.set_default_namespace(n)
+local family = tq.history{id=tq.Integer, revision=tq.Integer}
+local V = family(1)
+V:declare("primary", tq.Integer | nil)
+V:declare("backup", tq.Integer | nil)
+n.Log = tq.one_of{V, family("deleted")}
+local H = n.Log
+local t = H:materialized_as{database="dwh", table="LOG",
+    changes={input={database="raw",table="READINGS"}}}
+t.id=H.id
+t.revision=H.revision
+t.V=H.version
+t.G=H.batch.generation
+t.B=H.batch.id
+t.P=H.primary
+t.Q=H.backup
+db.Log=t
+n.Live=H:current()
+local D=n.Live
+local s=D:materialized_as{database="dwh",table="LIVE",refresh={mode="incremental"}}
+s.K=D.id
+s.P=D.primary
+s.Q=D.backup
+db.Live=s
+local out=D:materialized_as{database="dwh",table="PICK",refresh={mode="full"}}
+local p,q=D.primary,D.backup
+local first=p:is_not():and_(p:ne(0))
+local second=q:is_not():and_(q:ne(0))
+out.K=D.id
+out.READING=D:case{{first,p},{second,q}}
+out.SENSOR=D:case{{first,"main"},{second,"aux"}}
+db.Pick=out
+"#,
+        ),
+    );
+    let model = accepted(&mut project);
+    let scope = AccessScope {
+        connection: "sqlite".into(),
+        role: "writer".into(),
+        policy: "all".into(),
+    };
+    let raw = project.root.join("readings.db");
+    let managed = project.root.join("lab.db");
+    let supplier = Connection::open(&raw).unwrap();
+    supplier.execute_batch("CREATE TABLE DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
+        CREATE TABLE V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,P INTEGER,Q INTEGER);
+        INSERT INTO V1 VALUES(1,1,1,7,9),(1,2,1,0,4),(1,3,1,NULL,-5),(1,4,1,NULL,NULL),(1,5,1,0,0);").unwrap();
+    let mut part = history_hash::Part::default();
+    let mut stmt = supplier
+        .prepare("SELECT P,Q,_batch_id,id,revision FROM V1")
+        .unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        part.push(&history_hash::row(
+            "IIIII",
+            (0..5).map(|i| row.get_ref_unwrap(i)),
+        ));
+    }
+    let empty = history_hash::Part::default().digest();
+    let digest = part.digest();
+    let layout = |v| {
+        let mut format = json!({"version":v,"address":{"database":"raw","table":if v == 0 {"DELETED"} else {"V1"}},
+            "columns":{"id":"id"},"layout":{
+                "_batch_id":{"ty":"INTEGER","nullable":false},
+                "id":{"ty":"INTEGER","nullable":false},
+                "revision":{"ty":"INTEGER","nullable":false}}});
+        if v == 1 {
+            for key in ["P", "Q"] {
+                format["columns"][key] = json!(key);
+                format["layout"][key] = json!({"ty":"INTEGER","nullable":true});
+            }
+        }
+        format
+    };
+    let input: HistoryInput = serde_json::from_value(json!({
+        "profile":"sqlite","source":{"address":{"database":"raw","table":"READINGS"},"generation":"g","version":1},
+        "registry":{"formats":{"10":layout(0),"11":layout(1)},"previous":{},"confirmations":[],
+            "batches":[{"batch_id":1,"breaking":false,"published_at":1,"published_at_nanos":1,
+                "parts":[{"version":0,"schema_version":10,"rows":0,"content_hash":empty},
+                         {"version":1,"schema_version":11,"rows":5,"content_hash":digest}]}]},
+        "observed":{"1":{"0":empty,"1":digest}}
+    })).unwrap();
+    let db = Connection::open(&managed).unwrap();
+    db.execute_batch("CREATE TABLE _tq_heads(address,plan_id);
+        CREATE TABLE _tq_runs(plan_id,receipt);
+        CREATE TABLE LOG(id INTEGER NOT NULL, revision INTEGER NOT NULL, V INTEGER, G TEXT, B INTEGER, P INTEGER, Q INTEGER) STRICT;
+        CREATE TABLE LOG__typeql_batches(GENERATION TEXT,BATCH_ID INTEGER,PUBLISHED_AT TEXT,BREAKING INTEGER);
+        INSERT INTO LOG__typeql_batches VALUES('g',1,'1970-01-01T00:00:01.000000001Z',0);
+        CREATE TABLE LIVE(K INTEGER NOT NULL, P INTEGER, Q INTEGER) STRICT;
+        INSERT INTO LIVE VALUES(1,7,9),(2,0,4),(3,NULL,-5),(4,NULL,NULL),(5,0,0);
+        INSERT INTO LOG SELECT K,1,1,'g',1,P,Q FROM LIVE;
+        CREATE TABLE PICK(K INTEGER NOT NULL, READING INTEGER, SENSOR TEXT) STRICT;
+        INSERT INTO PICK VALUES(1,7,'main'),(2,4,'aux'),(3,-5,'aux'),(4,NULL,NULL),(5,NULL,NULL);").unwrap();
+    for (slice, change, expected) in [
+        ("clean", "", CheckOutcome::Passed),
+        (
+            "wrong-value",
+            "UPDATE PICK SET READING=9 WHERE K=1",
+            CheckOutcome::Violation,
+        ),
+        (
+            "wrong-label",
+            "UPDATE PICK SET SENSOR='main' WHERE K=3",
+            CheckOutcome::Violation,
+        ),
+        (
+            "wrong-null",
+            "UPDATE PICK SET READING=0 WHERE K=4",
+            CheckOutcome::Violation,
+        ),
+        (
+            "missing-label",
+            "UPDATE PICK SET SENSOR=NULL WHERE K=1",
+            CheckOutcome::Violation,
+        ),
+    ] {
+        db.execute_batch(change).unwrap();
+        let m = interrupt::with_engine_work(|| {
+            model.history_statistics_manifest(
+                scope.clone(),
+                Some(slice.into()),
+                std::slice::from_ref(&input),
+            )
+        })
+        .unwrap();
+        let run = data_tests::server(m.clone(), &managed, Some(&raw), &scope, slice).unwrap();
+        let report = m.accept(
+            &run,
+            &AcceptanceContext {
+                scope: scope.clone(),
+                slice: m.slice.clone(),
+                now: run.observed_at,
+                max_age: None,
+            },
+        );
+        let failed = m
+            .checks
+            .iter()
+            .filter_map(|c| {
+                let result = report.checks.get(&c.id);
+                (!matches!(result, Some(CheckResult::Pass { .. }))).then_some((
+                    c.kind,
+                    &c.guarantee,
+                    result,
+                ))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            CheckOutcome::from_report(&report),
+            expected,
+            "{slice} {:?} {:?} {failed:#?}",
+            report.rejection,
+            report.jobs
+        );
+        if expected == CheckOutcome::Violation {
+            for kind in [CheckKind::Equation, CheckKind::StoredFormula] {
+                assert!(
+                    failed.iter().any(|(k, _, result)| *k == kind
+                        && matches!(result, Some(CheckResult::Fail { .. }))),
+                    "{failed:?}"
+                );
+            }
+        }
+        db.execute_batch(
+            "UPDATE PICK SET READING=7,SENSOR='main' WHERE K=1;
+                          UPDATE PICK SET SENSOR='aux' WHERE K=3;
+                          UPDATE PICK SET READING=NULL WHERE K=4;",
+        )
+        .unwrap();
+    }
+}
+
 fn input(raw: &Connection, source: &str) -> HistoryInput {
     // The supplier's recorded digest is fixed independently of the read.
     let (column, ty, published) = match source {
