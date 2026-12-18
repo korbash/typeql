@@ -1353,7 +1353,8 @@ impl Planner<'_> {
                 Column {
                     name: name.clone(),
                     kind: result.storage_kind()?,
-                    nullable,
+                    // Rows outside the table inverse need not satisfy its promises.
+                    nullable: nullable || !source.row_inverse.is_empty(),
                     physical_type: Some(physical),
                     physical: Some(name),
                     stored_key,

@@ -35,6 +35,29 @@ impl From<StorageKind> for LogicalScalar<'_> {
     }
 }
 
+/// An incoming scalar, before the table's row predicate and refinements.
+/// Keep the physical integer class. Structured and nominal representations
+/// use their own decoding rules.
+pub(crate) fn row_carrier(declared: &Type) -> Result<Option<Type>> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let clean = declared.without_null(&null)?;
+    if clean.nominal_roots().is_some() || clean.has_product_type() || clean.is_unit_carrier() {
+        return Ok(None);
+    }
+    let base = match ScalarKind::logical(declared)? {
+        ScalarKind::Text => Type::builtin(BuiltinKind::String),
+        ScalarKind::Int => Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer),
+        ScalarKind::Decimal | ScalarKind::Double => Type::builtin(BuiltinKind::Number),
+        ScalarKind::Bool => Type::builtin(BuiltinKind::Bool),
+        ScalarKind::Variant => return Ok(None),
+        _ => match clean.finite_literals() {
+            Some(parts) => parts.into_iter().try_fold(Type::empty(), |set, (ty, _)| set.union(&ty))?,
+            None => clean,
+        },
+    };
+    Ok(Some(base.union(&null)?))
+}
+
 impl ScalarKind {
     /// A single value of this type can be carried as either an integer or
     /// a real number. Their native text conversions need not coincide.

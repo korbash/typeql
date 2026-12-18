@@ -9,6 +9,8 @@ use crate::formula::{Branch, ExpressionKind, Metadata};
 use crate::semantic_plan::subject::{push_conjuncts, term, Term};
 
 mod conditional_fields;
+mod outcomes;
+pub(super) use outcomes::CaseResult;
 mod history;
 pub(super) use conditional_fields::property_at_read;
 

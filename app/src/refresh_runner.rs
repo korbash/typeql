@@ -112,6 +112,12 @@ fn exchange<'a>(
     })?;
     // Never echo raw replies, parser errors or driver logs.
     match serde_json::from_slice(&bytes) {
+        Ok(AdapterResponse::Error(message))
+            if matches!(request, AdapterRequest::Execute(_))
+                && message.starts_with(crate::connectors::snowflake::UNCERTAIN) =>
+        {
+            Err(Failure::Interrupted(public_error(message)))
+        }
         Ok(AdapterResponse::Error(message)) => Err(Failure::Rejected(public_error(message))),
         Ok(_) if !status.success() => Err(Failure::Rejected(format!(
             "refresh adapter exited with {status}"

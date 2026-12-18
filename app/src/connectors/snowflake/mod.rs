@@ -244,8 +244,9 @@ fn run(db: Db, request: AdapterRequest) -> Result<AdapterResponse> {
     }
 }
 
-/// A lost commit reply is the one case where the CLI must invoke Recover.
-/// Return an unsuccessful process status with no JSON in that case.
+/// The runner treats this bounded diagnostic as an interrupted Execute.
+/// Only an exact archive lookup may then recover a receipt.
+pub(crate) const UNCERTAIN: &str = "refresh: Snowflake publication outcome unknown ";
 pub fn respond(request: AdapterRequest) -> std::result::Result<AdapterResponse, &'static str> {
     let db = validate(&request).and_then(Db::open);
     response(db.and_then(|db| run(db, request)))
@@ -270,7 +271,13 @@ fn response(result: Result<AdapterResponse>) -> std::result::Result<AdapterRespo
     match result {
         Ok(response) => Ok(response),
         Err(error) if error.is::<execute::Interrupted>() => {
-            Err("Snowflake publication response lost")
+            match error
+                .downcast_ref::<execute::Interrupted>()
+                .and_then(|e| e.0.as_ref())
+            {
+                Some(detail) => Ok(AdapterResponse::Error(format!("{UNCERTAIN}{detail}"))),
+                None => Err("Snowflake publication response lost"),
+            }
         }
         Err(error) => {
             let message = error.to_string();

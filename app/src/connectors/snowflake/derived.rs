@@ -243,7 +243,7 @@ fn prior_input(db: &Db, p: &mut Program, i: &Interval) -> Result<()> {
         "INSERT INTO {first} {}",
         earliest(d, from, &i.to, &fields)
     ));
-    p.require(unique(&first, &list(&d.key, |k| key(k))));
+    p.contract(unique(&first, &list(&d.key, |k| key(k))));
     // Infer only the projected column types before the transaction.
     for (name, query) in [(before, baseline), (keys, changed)] {
         p.ddl(format!(
@@ -414,8 +414,8 @@ fn publish(
     full: bool,
     before: u64,
 ) {
-    p.require(unique(PATCH, &list(&d.key, |k| key(k))));
-    p.require(format!("NOT EXISTS ({})", invalid_patch(d, old, full)));
+    p.contract(unique(PATCH, &list(&d.key, |k| key(k))));
+    p.contract(format!("NOT EXISTS ({})", invalid_patch(d, old, full)));
     let changed = d
         .slots
         .iter()
@@ -497,7 +497,7 @@ pub(super) fn build(
                 temporary(p, &name, &fields);
                 p.dml(format!("INSERT INTO {name} ({keys}) {sql}"));
                 p.job("SQLROWCOUNT");
-                p.require(unique(&name, &keys));
+                p.contract(unique(&name, &keys));
             }
             JobRole::Patch { batch: None } if !prepared && plan.action != Action::Verify => {
                 prepare_patch(p, d, sql)?;

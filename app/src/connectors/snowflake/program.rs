@@ -49,7 +49,8 @@ pub(super) fn one_query(sql: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct Program {
-    pub(super) start_by_ms: Option<u64>,
+    /// Server-clock bounds on entering the block and authorizing COMMIT.
+    pub(super) window_ms: Option<(u64, u64)>,
     ddl: Vec<String>,
     body: String,
     jobs: usize,
@@ -158,6 +159,13 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         .unwrap();
     }
 
+    pub(super) fn contract(&mut self, expr: impl Into<String>) {
+        self.guard(
+            &expr.into(),
+            "check: stage=validation reason=contract_violation",
+        );
+    }
+
     /// Leave with a reportable refusal instead of an exception. The message
     /// must start with a prefix that `execute::check_failure` reports.
     pub(super) fn guard(&mut self, expr: &str, message: &str) {
@@ -259,6 +267,11 @@ tq_ms NUMBER;
             writeln!(sql, "tq_rows{i} NUMBER;").unwrap();
         }
         sql.push_str("BEGIN\n");
+        // Staging is part of execution, not transit. A late submission
+        // must not even begin staging, and no transaction is open here.
+        if let Some((start, _)) = self.window_ms {
+            writeln!(sql, "IF (DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) > {start}) THEN RETURN 'refresh: stage=admission reason=start_window_expired'; END IF;").unwrap();
+        }
         for ddl in &self.ddl {
             if ![
                 "CREATE TEMPORARY TABLE ",
@@ -272,10 +285,10 @@ tq_ms NUMBER;
             }
             writeln!(sql, "{ddl};").unwrap();
         }
-        sql.push_str("BEGIN TRANSACTION;\n");
-        if let Some(latest) = self.start_by_ms {
-            writeln!(sql,"IF (DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) > {latest}) THEN RAISE tq_rejected; END IF;").unwrap();
+        if let Some((_, limit)) = self.window_ms.filter(|_| !self.ddl.is_empty()) {
+            writeln!(sql, "IF (DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) > {limit}) THEN RETURN 'refresh: stage=staging reason=execution_window_expired'; END IF;").unwrap();
         }
+        sql.push_str("BEGIN TRANSACTION;\n");
         Ok(sql)
     }
 
@@ -308,8 +321,7 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
 
     fn commit(&self, mut sql: String) -> String {
         sql.push_str(&self.body);
-        sql.push_str("COMMIT;\nRETURN 'committed';\n");
-        Self::finish(sql)
+        self.finish(sql)
     }
 
     pub(super) fn render_for_runs(
@@ -355,13 +367,17 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         writeln!(sql, "{};", commit.archive).unwrap();
         sql.push_str("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN RAISE tq_rejected; END IF;\n");
         if let Some(limit) = commit.deadline {
-            writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN RAISE tq_rejected; END IF;").unwrap();
+            writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN ROLLBACK; RETURN 'stale: stage=commit reason=freshness_expired'; END IF;").unwrap();
         }
-        sql.push_str("COMMIT;\nRETURN 'committed';\n");
-        Ok(Self::finish(sql))
+        Ok(self.finish(sql))
     }
 
-    fn finish(mut sql: String) -> String {
+    fn finish(&self, mut sql: String) -> String {
+        // Never extend the interval during which a lost reply fences a writer.
+        if let Some((_, limit)) = self.window_ms {
+            writeln!(sql, "IF (DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) > {limit}) THEN ROLLBACK; RETURN 'refresh: stage=commit reason=execution_window_expired'; END IF;").unwrap();
+        }
+        sql.push_str("COMMIT;\nRETURN 'committed';\n");
         sql.push_str("EXCEPTION WHEN OTHER THEN ROLLBACK; RAISE;\nEND;");
         // Quote the whole anonymous block. A dollar-quoted delimiter could
         // appear in generated literals or metadata such as an archived plan.
@@ -392,6 +408,27 @@ mod tests {
         assert_eq!(lit("a'b\\c"), "'a''b\\\\c'");
         assert_eq!(quote("a\"z"), "\"a\"\"z\"");
     }
+    #[test]
+    fn admission_precedes_wide_staging_and_the_commit_deadline_still_fences_writes() {
+        let mut p = Program::default();
+        p.window_ms = Some((10_500, 70_500));
+        for n in 0..96 {
+            p.ddl(format!("CREATE TEMPORARY TABLE work_{n} (x INT)"));
+        }
+        p.contract("TRUE");
+        p.dml("INSERT INTO work_95 VALUES (1)");
+        let block = p.server_transaction().unwrap();
+        let pos = |text| block.find(text).unwrap();
+        assert!(pos("> 10500") < pos("CREATE TEMPORARY TABLE work_0"));
+        assert!(pos("start_window_expired") < pos("CREATE TEMPORARY TABLE work_0"));
+        assert!(pos("CREATE TEMPORARY TABLE work_95") < pos("stage=staging"));
+        assert!(pos("stage=staging") < pos("BEGIN TRANSACTION"));
+        assert!(pos("contract_violation") < pos("INSERT INTO work_95"));
+        assert!(pos("INSERT INTO work_95") < pos("stage=commit"));
+        assert!(pos("stage=commit") < pos("COMMIT;"));
+        assert_eq!(block.matches("> 70500").count(), 2);
+    }
+
     #[test]
     fn history_uses_only_job_counts_and_cannot_run_a_trial() {
         let mut p = Program::default();

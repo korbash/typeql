@@ -416,15 +416,12 @@ fn rows_with_carriers<'c, 's>(
         // Ingestion checks the physical class separately for every raw value.
         // Keep its integer carrier, but no narrower promise. Independent
         // tests must still admit fractional inputs.
-        let carrier = if matches!(source, RowSource::Incoming)
-            && PhysicalType::logical(declared)? == PhysicalType::Int
-        {
-            store
-                .sdk_types()
-                .require("Integer")?
-                .union(&Type::builtin(BuiltinKind::Null))?
-        } else {
-            untrusted_type(declared)?.0
+        let carrier = match source {
+            RowSource::Incoming => match crate::scalar::row_carrier(declared)? {
+                Some(ty) => ty,
+                None => untrusted_type(declared)?.0,
+            },
+            RowSource::Independent => untrusted_type(declared)?.0,
         };
         untrusted.columns.insert(column.clone(), carrier);
     }

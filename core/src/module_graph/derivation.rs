@@ -964,6 +964,7 @@ impl Graph {
             graph: self,
             read: population,
             selection: population,
+            before_inverse: false,
             row: None,
             slots: BTreeMap::new(),
             substituted: BTreeMap::new(),
@@ -1268,6 +1269,7 @@ impl Graph {
             graph: self,
             read,
             selection,
+            before_inverse: !part.source.row_inverse.is_empty(),
             row,
             slots,
             substituted: BTreeMap::new(),
@@ -1308,6 +1310,11 @@ impl Graph {
                 }
                 None => {}
             }
+        }
+        if build.before_inverse {
+            // The same expression can now use promises valid only on facts.
+            build.before_inverse = false;
+            build.substituted.clear();
         }
         let mut fields = Vec::new();
         let mut evaluator = cell_evaluator()?;
@@ -1464,6 +1471,7 @@ impl Graph {
             graph: self,
             read,
             selection,
+            before_inverse: false,
             row,
             slots,
             substituted: BTreeMap::new(),
@@ -1583,6 +1591,8 @@ struct RecipeBuild<'g> {
     graph: &'g Graph,
     read: CellId,
     selection: CellId,
+    /// A table inverse decides *which* physical rows have the declared types.
+    before_inverse: bool,
     /// The `row.COL` cells of `t:row`.
     row: Option<CellId>,
     /// The expressions of the full bindings by slot label.
@@ -1663,7 +1673,28 @@ impl RowExpression for RecipeBuild<'_> {
     }
 
     fn physical_column(&mut self, name: &str) -> Result<CellId> {
-        self.graph.read_column(self.read, self.selection, self.row, name)
+        let column = self.graph.read_column(self.read, self.selection, self.row, name)?;
+        if !self.before_inverse {
+            return Ok(column);
+        }
+        // The inverse reads the nullable physical carrier. In particular
+        // membership in a promised singleton must still inspect this row.
+        let store = &crate::context::current().store;
+        let result = store.require_result(&column)?;
+        let declared = crate::semantic_plan::evaluation::set_type(&result)?;
+        let Some(carrier) = crate::scalar::row_carrier(&declared)? else {
+            return Ok(column);
+        };
+        let dtype = super::type_cell_for(&carrier, &mut complete)?;
+        let raw = complete(CellFormula {
+            operation: Operation::RowColumn(name.into()),
+            inputs: vec![CellInput::Cell(self.read), CellInput::Cell(dtype)],
+        })?;
+        let row = complete(CellFormula {
+            operation: Operation::Composition(vec![name.into()]),
+            inputs: vec![CellInput::Cell(raw)],
+        })?;
+        self.graph.read_column(self.read, self.selection, Some(row), name)
     }
 }
 
@@ -1774,7 +1805,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
         // One path for every slot (semantics §5.3): its expression over the
         // read, typed by its formula.
         let Some(expression) = self.slots.get(column).copied() else {
-            return self.graph.read_column(self.read, self.selection, self.row, column);
+            return self.physical_column(column);
         };
         let store = &crate::context::current().store;
         let untyped_column = store
@@ -1783,7 +1814,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
         let mut value = self.over_read(store, expression)?;
         // A column the short form names without `t:row` has the formula's
         // type already; otherwise the slot types the value by its formula.
-        if !untyped_column {
+        if !self.before_inverse && !untyped_column {
             value = complete(CellFormula {
                 operation: Operation::ImplementationSlot(column.into()),
                 inputs: [self.read, self.selection, value].into_iter().map(CellInput::Cell).collect(),

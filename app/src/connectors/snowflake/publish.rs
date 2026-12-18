@@ -381,11 +381,14 @@ fn submit(
         ));
     }
     append(&mut p, &record)?;
-    let sql = execute::history_transaction(db, &bound, stamp, p)?;
+    let sql = execute::history_transaction(db, &bound, stamp, p, None)?;
     let response = db.query(&sql);
     if let Ok(rows) = &response {
         if let [row] = rows.as_slice() {
             if let [Some(message)] = row.as_slice() {
+                if message.starts_with("refresh: stage=") || message.starts_with("stale: stage=") {
+                    return Err(PublishError::Rejected.into());
+                }
                 if message.starts_with("check: ") {
                     return Err(check_error(req, message).into());
                 }

@@ -3,10 +3,14 @@ use super::*;
 use std::collections::BTreeSet;
 
 #[derive(Debug)]
-pub(super) struct Interrupted;
+pub(super) struct Interrupted(pub(super) Option<String>);
 impl std::fmt::Display for Interrupted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Snowflake publication response lost")
+        f.write_str("Snowflake publication response lost")?;
+        if let Some(detail) = &self.0 {
+            write!(f, " ({detail})")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for Interrupted {}
@@ -80,30 +84,57 @@ pub(super) fn publish(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<Refr
 }
 
 fn commit_and_read(db: &Db, plan: &RefreshPlan, sql: &str) -> Result<RefreshReceipt> {
-    let response = db.query(sql);
-    if let Ok(Some(receipt)) = replay(db, plan) {
+    let response = db.query_with_id(sql);
+    let readback = replay(db, plan);
+    if let Ok(Some(receipt)) = readback {
         return Ok(receipt);
     }
-    if let Ok(rows) = response {
-        check_failure(&rows)?;
-    }
-    Err(Interrupted.into())
+    // A failed readback cannot erase an original refusal, nor prove
+    // rollback after a transport failure. Keep the outcome uncertain.
+    let safe = |error: &(dyn std::error::Error + 'static)| {
+        error
+            .downcast_ref::<crate::web::snowflake::RefreshFailure>()
+            .map(ToString::to_string)
+    };
+    let detail = match response {
+        Ok((rows, id)) => {
+            check_failure_with_id(&rows, id.as_deref())?;
+            readback
+                .err()
+                .and_then(|error| safe(error.as_ref()))
+                .map(|detail| format!("readback {detail}"))
+                .or_else(|| id.map(|id| format!("stage=readback query_id={id}")))
+        }
+        Err(error) => safe(error.as_ref()),
+    };
+    Err(Interrupted(detail).into())
 }
 
+#[cfg(test)]
 fn check_failure(rows: &db::Rows) -> Result<()> {
+    check_failure_with_id(rows, None)
+}
+
+fn check_failure_with_id(rows: &db::Rows, query_id: Option<&str>) -> Result<()> {
     if let [row] = rows.as_slice() {
         if let [Some(example)] = row.as_slice() {
             if ["check: ", "stale: ", "refresh: "]
                 .iter()
                 .any(|prefix| example.starts_with(prefix))
             {
+                // Fixed grant refusal strings are also machine-readable.
+                let suffix = query_id
+                    .filter(|_| example.starts_with("check: ") || example.contains("stage="))
+                    .map(|id| format!(" query_id={id}"))
+                    .unwrap_or_default();
                 let mut sample = String::new();
                 for c in example.chars().filter(|c| !c.is_control()) {
-                    if sample.len() + c.len_utf8() > 1024 {
+                    if sample.len() + c.len_utf8() + suffix.len() > 1024 {
                         break;
                     }
                     sample.push(c);
                 }
+                sample.push_str(&suffix);
                 return Err(sample.into());
             }
         }
@@ -151,18 +182,7 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
         }
     }
     if d.history.is_some() {
-        if let Some(history) = &bound.history {
-            for b in &history.batches {
-                p.dml(format!(
-                    "DELETE FROM {} WHERE SOURCE={} AND BATCH_ID={}",
-                    table(&registry::drafts(db)),
-                    lit(&bound.intervals[0].to.address.scan()),
-                    b.batch_id
-                ));
-                p.affected(1);
-            }
-        }
-        return history_transaction(db, plan, started, p);
+        return history_transaction(db, plan, started, p, Some(&registry::drafts(db)));
     }
     if plan.action == Action::Verify && plan.jobs.is_empty() {
         let n = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
@@ -177,6 +197,7 @@ pub(super) fn history_transaction(
     plan: &RefreshPlan,
     started: u64,
     mut p: Program,
+    drafts: Option<&Address>,
 ) -> Result<String> {
     let bound = plan
         .request
@@ -199,6 +220,20 @@ pub(super) fn history_transaction(
         let rows = batch.parts.iter().map(|p| p.rows).sum::<u64>();
         let hash = lit(&batch.content_hash());
         let breaking = batch.breaking;
+        // Hold the shared draft registry only for the final publication.
+        // Consume exactly the header whose immutable input we just checked.
+        // A changed, missing or duplicated draft rolls back the whole block.
+        if let Some(drafts) = drafts {
+            let drafts = table(drafts);
+            let key = format!("SOURCE={source} AND BATCH_ID={id}");
+            p.dml(format!(
+                r#"DELETE FROM {drafts} WHERE {key}
+                AND BREAKING={breaking} AND DATE_PART(EPOCH_NANOSECOND, PUBLISHED_AT)={instant}
+                AND "ROWS"={rows} AND CONTENT_HASH={hash}
+                AND (SELECT COUNT(*) FROM {drafts} WHERE {key})=1"#
+            ));
+            p.dml("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN ROLLBACK; RETURN 'stale: stage=registry reason=draft_changed'; END IF");
+        }
         p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS",CONTENT_HASH) SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows},{hash}"#));
         p.affected(1);
     }
@@ -538,6 +573,25 @@ mod tests {
             .condition
             .ends_with("WHERE TABLE_SCHEMA='CONTROL' AND TABLE_NAME='_TQ_SERVER'"));
         assert_eq!(guard.refusal, MANAGED);
+    }
+
+    #[test]
+    fn an_explicit_admission_rejection_is_distinct_from_an_uncertain_reply() {
+        let id = "77777777-1111-2222-3333-444444444444";
+        let reason = "refresh: stage=admission reason=start_window_expired";
+        let rows = vec![vec![Some(reason.to_owned())]];
+        let error = check_failure_with_id(&rows, Some(id)).unwrap_err();
+        assert!(!error.is::<Interrupted>());
+        assert_eq!(error.to_string(), format!("{reason} query_id={id}"));
+        let error = Interrupted(Some(format!(
+            "stage=poll reason=cancelled code=604 query_id={id}"
+        )));
+        let reply = super::super::response(Err(error.into())).unwrap();
+        let AdapterResponse::Error(message) = reply else {
+            panic!("no interruption detail")
+        };
+        assert!(message.starts_with(super::super::UNCERTAIN));
+        assert!(message.contains(id));
     }
 
     #[test]

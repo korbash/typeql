@@ -92,6 +92,117 @@ S.explicit = ref.explicit
 }
 
 #[test]
+fn singleton_inverses_filter_the_physical_row_even_without_a_projected_tag() {
+    let f = Fixture::new();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE pulses(k INTEGER, channel TEXT);
+        INSERT INTO pulses VALUES(3,'blue'), (5,NULL), (9,'red'), (12,'green'), (15,'red');",
+    )
+    .unwrap();
+    let source = r#"
+local n = tq.namespace("radio")
+local d = tq.namespace("sensors")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Red = tq.dimension()
+n.Blue = tq.dimension()
+local function bind(D, name, color)
+    D:declare("seq", tq.Integer, {inverse=true})
+    D:declare("color", tq.value(tq.String, color))
+    local t = D:materialized_as{database="main", table="pulses", key={"k"}}
+    t.k = D.seq
+    t.channel = D.color
+    t:with_inverse(function(r) return r:filter(r.channel:OP(color)) end)
+    d[name] = t
+end
+bind(n.Red, "red", "red")
+bind(n.Blue, "blue", "blue")
+n.Both = tq.one_of{n.Red, n.Blue}
+local B = n.Both
+B.serial = B:case{{B:is(n.Red), n.Red.seq}, {B:is(n.Blue), n.Blue.seq}}
+"#;
+    for op in ["is", "eq"] {
+        for (domain, fields, name, expected) in [
+            ("Red", r#""seq""#, "seq", vec![9, 15]),
+            ("Red", r#""seq","color""#, "seq", vec![9, 15]),
+            ("Both", r#""serial""#, "serial", vec![3, 9, 15]),
+        ] {
+            let code = format!(
+                "{}\nreturn n.{domain}:with_namespace(n:only{{{fields}}})",
+                source.replace(":OP(", &format!(":{op}("))
+            );
+            fs::write(f.0.join("report.lua"), code).unwrap();
+            let out: Value =
+                serde_json::from_slice(&f.success(&["sql", "report.lua", "--json"]).stdout)
+                    .unwrap();
+            let sql = out["sql"].as_str().unwrap();
+            let mut ids = db
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |r| {
+                    if fields.contains("color") {
+                        assert_eq!(r.get::<_, String>("color")?, "red");
+                    }
+                    r.get::<_, i64>(name)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            ids.sort_unstable();
+            assert_eq!(ids, expected, "{op} {sql}");
+        }
+    }
+}
+
+#[test]
+fn only_common_nested_case_requirements_survive_an_exhaustive_choice() {
+    let f = Fixture::new();
+    fs::write(
+        f.0.join("lua/demo/model.lua"),
+        r#"
+local n = tq.namespace("radio")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Packet = tq.dimension()
+local P = n.Packet
+P:declare("band", tq.value(tq.Integer, 3) | tq.value(tq.Integer, 8))
+P:declare("strength", tq.Integer | nil)
+P:declare("station", tq.String | nil)
+local low = P:case{{P.strength:is(), "weak"}}
+local high = P:case{{P.station:is(), "unknown"}, {P.strength:is(), "weak"}}
+P.fault = P:case{{P.band:eq(3), low}, {P.band:eq(8), high}}
+P.state = P:case{{P.fault:is_not(), -9}, default=P.band}
+P.loose = P:case{{P.fault:is_not(), 6}, default=P.band}
+P.partial = P:case{{P.band:eq(8), high}}
+n.Clear = P:filter(P.fault:is())
+n.Valid = P:filter(P.state:gt(0))
+n.Any = P:filter(P.loose:gt(0))
+n.Partial = P:filter(P.partial:is())
+"#,
+    )
+    .unwrap();
+    let field = |name, column: &str| {
+        let out: Value =
+            serde_json::from_slice(&f.success(&["inspect", name, "--json"]).stdout).unwrap();
+        out["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == column)
+            .unwrap()["type"]["name"]
+            .clone()
+    };
+    for name in ["radio.Clear", "radio.Valid"] {
+        assert_eq!(field(name, "strength"), "Integer", "{name}");
+        assert_eq!(field(name, "station"), field("radio.Packet", "station"));
+    }
+    for name in ["radio.Partial", "radio.Any"] {
+        assert_eq!(field(name, "strength"), field("radio.Packet", "strength"));
+    }
+}
+
+#[test]
 fn ordered_case_results_prove_only_conditions_shared_by_every_possible_path() {
     let f = Fixture::new();
     fs::write(

@@ -4,7 +4,7 @@
 //! a literal. Ranges are knowledge about rows, not types: the type algebra
 //! does not see them. The premises of a set are a property of its cell,
 //! computed once and kept beside it like the static test of a predicate.
-use super::case::{Fetch, Implication, Outcome, PredicateBound};
+use super::case::{CaseResult, Fetch, Implication, Outcome, PredicateBound};
 use super::*;
 use crate::datum::Datum;
 use crate::sets::Node;
@@ -232,77 +232,6 @@ pub(crate) enum Refinement {
     Unreachable,
 }
 
-/// A restriction on the result of an ordered CASE, on the same fact.
-enum CaseResult {
-    Values(Type),
-    Range(Interval),
-}
-
-impl CaseResult {
-    fn possible(&self, arm: &CellInput, fetch: &mut Fetch<'_>) -> Result<bool> {
-        crate::interrupt::check()?;
-        let CellInput::Cell(id) = arm else { return Ok(true) };
-        let value = fetch.cell(id)?;
-        // A metric applied outside its domain can also return NULL.
-        // Leave nonliteral arms possible without an applicability proof.
-        let StaticType::Literal(dtype) = &value.result.r#type else { return Ok(true) };
-        match self {
-            Self::Values(allowed) => Ok(!dtype.disjoint(allowed)?),
-            Self::Range(range) => {
-                let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-                Ok(dtype != &null && range.contains(dtype) != Some(false))
-            }
-        }
-    }
-
-    /// The possible paths share a prefix of rejected conditions. Only
-    /// a unique remaining arm also proves its own condition. The default
-    /// (including an implicit NULL) is a path with no positive test.
-    fn implications(
-        &self,
-        subject: CellId,
-        fetch: &mut Fetch<'_>,
-        pending: &mut Vec<(CellId, bool)>,
-    ) -> Result<()> {
-        let case = super::case::property_at_read(subject, fetch)?;
-        if !matches!(case.formula.operation, Operation::Case) {
-            return Ok(());
-        }
-        let [CellInput::Cell(receiver), pairs @ .., default] = case.formula.inputs.as_slice()
-        else { return Ok(()) };
-        let mut first = None;
-        let mut unique = true;
-        for (index, pair) in pairs.chunks_exact(2).enumerate() {
-            if self.possible(&pair[1], fetch)? {
-                if first.is_some() {
-                    unique = false;
-                    break;
-                }
-                first = Some(index);
-            }
-        }
-        if unique && self.possible(default, fetch)? {
-            if first.is_none() {
-                first = Some(pairs.len() / 2);
-            }
-            unique = false;
-        }
-        let Some(index) = first else { return Ok(()) };
-        let population = source::for_cell(receiver, fetch)?;
-        for (i, pair) in pairs.chunks_exact(2).take(index + usize::from(unique)).enumerate() {
-            crate::interrupt::check()?;
-            let CellInput::Cell(condition) = &pair[0] else { continue };
-            // A rejected guard may have been inapplicable to this fact.
-            if matches!(fetch.cell(condition)?.result.value, Value::Metric(_))
-                && source::for_cell(condition, fetch)?.covers(&population)?
-            {
-                pending.push((*condition, i == index));
-            }
-        }
-        Ok(())
-    }
-}
-
 impl Evaluator {
     /// Retype only the same-fact inputs. A CASE decision additionally
     /// constrains direct reads, never the input population of a window
@@ -398,7 +327,7 @@ impl Evaluator {
             })?;
             impossible |= residual == crate::semantic_plan::domains::Decision::Disproved;
             for (subject, result) in restrictions.drain(..) {
-                result.implications(subject, fetch, &mut pending)?;
+                result.implications(self, subject, fetch, &mut pending)?;
             }
         }
         for id in present {

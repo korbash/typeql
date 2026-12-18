@@ -92,7 +92,7 @@ fn short_metadata(sql: &str) -> bool {
 
 fn statement_path(handle: Option<&str>) -> ApiResult<String> {
     let handle = handle
-        .filter(|h| super::matches(r"(?i)^[a-f0-9-]{36}$", h))
+        .filter(|h| valid_query_id(h))
         .ok_or_else(|| ApiError::new(502, "Snowflake вернул некорректный идентификатор запроса"))?;
     Ok(format!("/api/v2/statements/{handle}"))
 }
@@ -104,6 +104,75 @@ fn reported_timeout(message: &str) -> Option<u64> {
         .starts_with(" second")
         .then(|| rest[..digits].parse().ok())
         .flatten()
+}
+/// Only bounded, validated metadata may cross the refresh process boundary.
+/// The API's human-readable message may contain the query or private data.
+#[derive(Debug)]
+pub(crate) struct RefreshFailure(String);
+
+impl std::fmt::Display for RefreshFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RefreshFailure {}
+
+#[derive(Default)]
+struct RefreshTrace {
+    stage: &'static str,
+    query_id: Option<String>,
+    failure: Option<(u16, Option<u32>)>,
+}
+
+impl RefreshTrace {
+    fn record(&mut self, status: u16, data: &Value) {
+        if [400, 408, 422].contains(&status) {
+            let code = match &data["code"] {
+                Value::String(s) if s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit()) => {
+                    s.parse().ok()
+                }
+                value => value.as_u64().filter(|n| *n <= 999999).map(|n| n as u32),
+            };
+            self.failure = Some((status, code));
+            self.query_id = data["queryId"]
+                .as_str()
+                .filter(|s| valid_query_id(s))
+                .map(str::to_owned);
+        }
+    }
+
+    fn error(&self, status: u16) -> RefreshFailure {
+        let reason = match self.failure {
+            Some((_, Some(604))) => "cancelled",
+            Some((408, _)) | Some((_, Some(630))) => "statement_timeout",
+            Some(_) => "statement_rejected",
+            None => match status {
+                499 => "cancelled",
+                504 => "wait_timeout",
+                401 | 403 => "access_denied",
+                _ if self.stage == "decode" => "invalid_result",
+                _ => "api_unavailable",
+            },
+        };
+        let mut message = format!(
+            "refresh: Snowflake SQL API stage={} reason={reason}",
+            self.stage
+        );
+        if let Some((http, code)) = self.failure {
+            message.push_str(&format!(" http={http}"));
+            if let Some(code) = code {
+                message.push_str(&format!(" code={code}"));
+            }
+        }
+        if let Some(id) = &self.query_id {
+            message.push_str(&format!(" query_id={id}"));
+        }
+        RefreshFailure(message)
+    }
+}
+
+fn valid_query_id(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
 }
 fn query_id(handle: &Option<String>) -> Option<&str> {
     handle
@@ -467,16 +536,25 @@ impl Snowflake {
             .await
     }
 
-    /// Only the consumer's refresh executor uses this path. Keep the SQL API
-    /// wire representation (including decimal strings and SQL NULL) intact.
-    pub(crate) async fn refresh_statement(
+    #[cfg(test)]
+    async fn refresh_statement(
         &self,
         sql: &str,
         counters: Option<&[String]>,
-    ) -> ApiResult<Vec<Vec<Option<String>>>> {
-        // The SQL API can answer a POST directly or return 202 even when
-        // async is omitted. Its synchronous window (45s) can exceed the
-        // request timeout, so keep a retry available for a lost response.
+    ) -> Result<Vec<Vec<Option<String>>>, RefreshFailure> {
+        self.refresh_with_id(sql, counters)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    /// Keep a typed diagnostic separate from the query text, credentials
+    /// and the raw data returned to the refresh executor.
+    pub(crate) async fn refresh_with_id(
+        &self,
+        sql: &str,
+        counters: Option<&[String]>,
+    ) -> Result<(Vec<Vec<Option<String>>>, Option<String>), RefreshFailure> {
+        let mut trace = RefreshTrace::default();
         let direct = self.options.attempts > 1 && counters.is_none() && short_metadata(sql);
         let rows = self
             .checked_statement(
@@ -486,10 +564,12 @@ impl Snowflake {
                 CancellationToken::new(),
                 counters,
                 direct,
+                &mut trace,
             )
-            .await?;
-        serde_json::from_value(rows)
-            .map_err(|_| ApiError::new(502, "invalid Snowflake SQL API metadata"))
+            .await
+            .map_err(|error| trace.error(error.status))?;
+        let rows = serde_json::from_value(rows).map_err(|_| trace.error(502))?;
+        Ok((rows, trace.query_id))
     }
 
     async fn statement(
@@ -499,8 +579,16 @@ impl Snowflake {
         preview: Option<usize>,
         cancel: CancellationToken,
     ) -> ApiResult<Value> {
-        self.checked_statement(query, bindings, preview, cancel, None, false)
-            .await
+        self.checked_statement(
+            query,
+            bindings,
+            preview,
+            cancel,
+            None,
+            false,
+            &mut RefreshTrace::default(),
+        )
+        .await
     }
 
     async fn checked_statement(
@@ -511,6 +599,7 @@ impl Snowflake {
         cancel: CancellationToken,
         counters: Option<&[String]>,
         direct: bool,
+        trace: &mut RefreshTrace,
     ) -> ApiResult<Value> {
         let database = &self.config.database;
         let row_bound = preview.map_or(usize::MAX, |limit| limit + 1);
@@ -559,16 +648,19 @@ impl Snowflake {
             }
             let mode = if direct { "" } else { "async=true&" };
             let path = format!("/api/v2/statements?{mode}requestId={}", uuid::Uuid::new_v4());
+            trace.stage = "submit";
             let response = self.request(&path, Some(body), &operation, self.options.attempts).await?;
             // A failure answer is final: the statement is not running and needs no /cancel.
-            let answer = |response, handle: &mut Option<String>, finished: &mut bool| {
+            let answer = |response: (u16, Value), handle: &mut Option<String>, finished: &mut bool, trace: &mut RefreshTrace| {
+                trace.record(response.0, &response.1);
                 let result = self.answer(response, handle);
                 *finished |= result.is_err();
                 result
             };
-            let mut response = answer(response, &mut handle, &mut finished)?;
+            let mut response = answer(response, &mut handle, &mut finished, trace)?;
             let mut fetch_block = block;
             while response.0 == 202 || fetch_block {
+                trace.stage = if response.0 == 202 { "poll" } else { "block_result" };
                 if response.0 != 202 {
                     let Some([first, last]) = response.1["statementHandles"].as_array().map(Vec::as_slice) else {
                         return Err(ApiError::new(502, "missing Snowflake statement handles"));
@@ -585,9 +677,10 @@ impl Snowflake {
                 }
                 let path = statement_path(handle.as_deref())?;
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
-                response = answer(next, &mut handle, &mut finished)?;
+                response = answer(next, &mut handle, &mut finished, trace)?;
             }
             finished = true;
+            trace.stage = "decode";
             let metadata = response.1["resultSetMetaData"].clone();
             let columns = metadata["rowType"].as_array()
                 .ok_or_else(|| ApiError::new(502, "Snowflake вернул ответ без описания таблицы"))?;
@@ -607,19 +700,22 @@ impl Snowflake {
             let mut rows = Vec::new();
             // Large cells may cause the initial response to omit partition zero.
             if response.1["code"] == "391908" {
+                trace.stage = "partition";
                 let path = format!("{}?partition=0", statement_path(handle.as_deref())?);
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
-                response = answer(next, &mut handle, &mut finished)?;
+                response = answer(next, &mut handle, &mut finished, trace)?;
             }
             append_rows(&mut rows, &response.1, columns.len(), row_bound)?;
             let partitions = metadata["partitionInfo"].as_array().map_or(1, Vec::len);
             for partition in 1..partitions {
                 if rows.len() >= count.min(row_bound) { break; }
+                trace.stage = "partition";
                 let path = format!("{}?partition={partition}", statement_path(handle.as_deref())?);
                 let next = self.request(&path, None, &operation, self.options.attempts).await?;
-                let next = answer(next, &mut handle, &mut finished)?;
+                let next = answer(next, &mut handle, &mut finished, trace)?;
                 append_rows(&mut rows, &next.1, columns.len(), row_bound)?;
             }
+            trace.stage = "decode";
             operation.check()?;
             if rows.len() < count.min(row_bound) || (preview.is_none() && rows.len() != count) {
                 return Err(ApiError::new(502, "Snowflake вернул неполный результат"));
@@ -646,6 +742,7 @@ impl Snowflake {
         }
         if preview.is_none() {
             if let Some(id) = query_id(&handle) {
+                trace.query_id.get_or_insert_with(|| id.to_owned());
                 eprintln!("typeql-refresh-snowflake: query_id={id}");
             }
         }
@@ -864,6 +961,58 @@ mod tests {
         json!({"statementHandle":HANDLE, "resultSetMetaData":{
             "numRows":1, "rowType":[{"name":"REV","type":"fixed","scale":0}]
         }, "data":[["42"]]})
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_the_poll_id_and_numeric_failure_without_the_message() {
+        let mock = Mock::new(|i, _| {
+            if i == 0 {
+                (202, json!({"statementHandle": HANDLE}), Duration::ZERO)
+            } else {
+                (
+                    422,
+                    json!({"code":"000604", "message":"private query text"}),
+                    Duration::ZERO,
+                )
+            }
+        })
+        .await;
+        let error = mock
+            .backend()
+            .refresh_statement("SELECT 1", None)
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("stage=poll reason=cancelled"), "{text}");
+        assert!(text.contains("code=604"));
+        assert!(text.contains(HANDLE));
+        assert!(!text.contains("private"));
+        assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn refresh_failure_allowlist_excludes_payload_and_untrusted_codes() {
+        let mut trace = RefreshTrace {
+            stage: "submit",
+            ..Default::default()
+        };
+        assert!(trace.error(502).to_string().contains("api_unavailable"));
+        assert!(trace.error(504).to_string().contains("wait_timeout"));
+        trace.record(
+            422,
+            &json!({"queryId":"private", "code":"callback=private"}),
+        );
+        let error = trace.error(422).to_string();
+        assert!(
+            error.ends_with("reason=statement_rejected http=422"),
+            "{error}"
+        );
+        trace.record(408, &json!({"code":"000630", "queryId":HANDLE}));
+        let error = trace.error(504).to_string();
+        assert!(
+            error.contains("statement_timeout") && error.contains(HANDLE),
+            "{error}"
+        );
     }
 
     #[tokio::test]

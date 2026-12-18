@@ -9,7 +9,7 @@ use crate::web::{
 use std::env;
 
 pub(super) type Rows = Vec<Vec<Option<String>>>;
-type Transport = Box<dyn Fn(&str, Option<&[String]>) -> Result<Rows>>;
+type Transport = Box<dyn Fn(&str, Option<&[String]>) -> Result<(Rows, Option<String>)>>;
 
 fn variable(key: &str) -> Result<String> {
     env::var(key)
@@ -70,8 +70,8 @@ fn transport(config: SnowflakeConfig) -> Result<(Transport, u64)> {
     Ok((
         Box::new(move |sql, counters| {
             runtime
-                .block_on(client.refresh_statement(sql, counters))
-                .map_err(|_| "refresh: Snowflake SQL API statement failed".into())
+                .block_on(client.refresh_with_id(sql, counters))
+                .map_err(Into::into)
         }),
         limits.statement_timeout_seconds.value,
     ))
@@ -80,7 +80,7 @@ fn transport(config: SnowflakeConfig) -> Result<(Transport, u64)> {
 /// For the opt-in SDK acceptance fixture. Never reachable from the adapter
 /// request enum or Explorer. The harness prepares and inspects its own schema.
 pub fn query(sql: &str) -> std::result::Result<Vec<Vec<Option<String>>>, String> {
-    let run = || -> Result<Rows> { transport(config()?)?.0(sql, None) };
+    let run = || -> Result<Rows> { transport(config()?)?.0(sql, None).map(|(rows, _)| rows) };
     run().map_err(|e| e.to_string())
 }
 
@@ -118,7 +118,7 @@ impl Db {
             },
             source_lag: None,
             timeout_seconds: 120,
-            run: Box::new(move |sql, _| run(sql)),
+            run: Box::new(move |sql, _| run(sql).map(|rows| (rows, None))),
         }
     }
 
@@ -229,12 +229,16 @@ impl Db {
         self.archive_pin(fingerprint(&(&self.database, &self.schema, contents)))
     }
 
-    pub(super) fn query(&self, sql: &str) -> Result<Rows> {
+    pub(super) fn query_with_id(&self, sql: &str) -> Result<(Rows, Option<String>)> {
         (self.run)(sql, None)
     }
 
+    pub(super) fn query(&self, sql: &str) -> Result<Rows> {
+        self.query_with_id(sql).map(|(rows, _)| rows)
+    }
+
     pub(super) fn summary(&self, sql: &str, counters: &[String]) -> Result<Rows> {
-        (self.run)(sql, Some(counters))
+        (self.run)(sql, Some(counters)).map(|(rows, _)| rows)
     }
 
     pub(super) fn context(&self) -> Result<()> {
@@ -306,7 +310,16 @@ impl Db {
     // A submission delayed in transit may start at most ten seconds
     // after our server-clock sample. Allow five seconds for cancellation.
     pub(super) fn limit_start(&self, p: &mut Program) -> Result<()> {
-        p.start_by_ms = Some(self.now_ms()? + START_SECONDS * 1000);
+        let start = self
+            .now_ms()?
+            .checked_add(START_SECONDS * 1000)
+            .ok_or("invalid start window")?;
+        let limit = self
+            .timeout_seconds
+            .checked_mul(1000)
+            .and_then(|ms| start.checked_add(ms))
+            .ok_or("invalid publication deadline")?;
+        p.window_ms = Some((start, limit));
         Ok(())
     }
     pub(super) fn uncertainty_seconds(&self) -> u64 {

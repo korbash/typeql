@@ -121,7 +121,7 @@ fn prepare(
             "INSERT INTO {raw} SELECT * FROM {source} WHERE \"_batch_id\" = {id}"
         ));
         let digest = registry::digest_sql(&raw, &schema.layout)?;
-        p.require(format!(
+        p.contract(format!(
             "(SELECT N = {} AND DIGEST = {} FROM ({digest}))",
             part.rows,
             lit(&part.content_hash)
@@ -220,11 +220,11 @@ fn append(
         values.join(", ")
     ));
     p.job("SQLROWCOUNT");
-    p.require(format!(
+    p.contract(format!(
         "(SELECT COUNT(*) FROM {patch}) = (SELECT COUNT(*) FROM {})",
         quote(&Stage::Delivery(id).name())
     ));
-    p.require(format!(
+    p.contract(format!(
         "(SELECT COUNT(*) = 0 FROM {patch} WHERE NOT COALESCE(VALID, FALSE))"
     ));
     p.dml(derived::insert_log(d, publication, &changed));
