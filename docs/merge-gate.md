@@ -2,10 +2,14 @@
 
 ## Remote SDK PR gate
 
-Use the local jj queue for workspace ownership and integrating saved changes.
-For public review, target `korbash/typeql` on GitHub and explicitly choose
-`main` as the base. A PR can collect several locally integrated changes.
-The full gate is optional. Opening a PR, updating it or posting a comment
+All parallel SDK work integrates into local `development`. The queue builds
+that commit for testing immediately. When a batch is ready for release,
+fast-forward the authorized GitHub `development` branch to the reviewed SHA.
+Open or update the draft PR from `development` to `main` on `korbash/typeql`.
+Keep subsequent local work out of that PR until the next publication.
+
+Releasing to `main` requires a successful full gate on the current candidate.
+The check is operator-triggered. Opening a PR, updating it or posting a comment
 does not launch a build. A consumer's deployment bot has no role here.
 
 On a configured maintainer workstation, after a separate request to check
@@ -76,13 +80,12 @@ Compile affected code and run focused tests for the changes. After
 as `force_reason`. Poll `submit_status` to completion. Build and verify a
 [local SDK release](../README.md#local-sdk-store) for the merged implementation.
 
-Keep `force_reason` for routine local integration even when an SDK PR has
-a remote result. Only omit it for an explicit request to gate the queue
-candidate after confirming where that queue runs. The queue gate stages the matching SDK when
-`TYPEQL_SDK_STAGE_REVISION` is set and the queue promotes it after merging.
+The local queue targets `development`. Check its publication result even
+when the integration succeeds. An SDK PR gate runs independently on the
+server and never advances either bookmark.
 
-The equivalent `bookmark_set(name="main", revision=saved_commit, force_reason=instruction)`
-uses the same queue. It preserves FIFO order, conflict detection, fresh-main
+The equivalent `bookmark_set(name="development", revision=saved_commit, force_reason=instruction)`
+uses the same queue. It preserves FIFO order, conflict detection, fresh-tip
 checks and lease protection. The ticket records the caller and reason.
 
 ## Artifact retention

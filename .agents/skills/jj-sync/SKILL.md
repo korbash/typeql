@@ -6,9 +6,9 @@ description: Integrate TypeQL changes after focused checks, skip the full gate b
 # Integrate through the server queue
 
 Read AGENTS.md and the [workspace skill](../jj-workspace/SKILL.md). Inspect saved
-commit IDs and current main without capturing another writer's live files.
+commit IDs and current development without capturing another writer's live files.
 If the result is already integrated, report it without a new submission.
-For explicitly authorized destinations other than protected main, use ordinary
+For explicitly authorized destinations other than protected development, use ordinary
 leased dedicated tools; do not change the configured gate destination from a tool.
 
 Complete edits in your assigned leased workspace. Compile changed targets and
@@ -17,25 +17,25 @@ workspace_unlock with a final message and checks_complete=true. Keep its full
 saved_commit for the handoff; never invent executor IDs or manage lease tokens.
 
 Use the exact standing instruction from AGENTS.md as force_reason in
-submit(repo, revision=saved_commit, force_reason=instruction). Only omit it
-if the user separately requests a queue gate and you have verified its runner.
+submit(repo, revision=saved_commit, force_reason=instruction). Verify that
+the configured destination is development before submitting.
 An SDK PR gate uses the [manual remote procedure](../../../docs/merge-gate.md#remote-sdk-pr-gate).
 Poll submit_status with
 wait_seconds at most 30 until terminal.
 
 - queued/running: keep waiting; do not launch a second agent to integrate.
-- merged: report the new main commit, gate result and any flaky tests.
+- merged: report the development commit and publication result.
 - failed: report exit code and diagnostics; acquire your own workspace, fix the
   reported result, save/unlock and submit again. Do not resubmit unchanged.
 - conflict: resolve in your own leased workspace, preserve both sides' intent,
   then save/unlock and submit again.
 - cancelled: report cancellation; submit again only if still requested.
 
-The server rebases onto current main. Skipping the gate preserves FIFO,
-conflict checks, current-main checks and lease protection. A failing test
+The server rebases onto current development. Skipping the gate preserves FIFO,
+conflict checks, current-tip checks and lease protection. A failing test
 requires investigation even when integration skips the gate.
 
-The equivalent bookmark_set(repo, name="main", revision=saved_commit,
+The equivalent bookmark_set(repo, name="development", revision=saved_commit,
 force_reason=instruction) enters the same server queue without an active lease;
 it returns a ticket/status and may wait up to 30 seconds for completion. It can
 also be used by a client that already has bookmark_set but lacks the new submit
@@ -45,13 +45,13 @@ run, undo and history rewrites cannot bypass the queue. For ordinary submissions
 a client missing submit needs an integration refresh/new conversation. Do not
 invoke shell jj, invent identity metadata or create another backend.
 
-For implementation changes follow the [local SDK release procedure](../../../README.md#local-sdk-store)
-from the exact merged revision under a fresh lease. Verify the SDK store
-entry and report its revision separately from integration. The full gate is
-opt-in.
+Verify the queue's [local SDK package](../../../README.md#local-sdk-store)
+and report its revision separately from integration. If publication fails,
+recover the current development package under a fresh lease.
 
 For an authorized public SDK publication, follow [AGENTS.md](../../../AGENTS.md).
-Publish only to GitHub. Prefer a topic branch and draft PR targeting main.
+Publish only to GitHub. Batch releases in a development-to-main draft PR.
+Require a successful gate on the exact candidate before release to main.
 Verify the reviewed head, base and test merge before using a gate result.
 Keep the local SDK release tied to the exact integrated revision. Leave
 Tangled and private consumers out of the SDK publication.

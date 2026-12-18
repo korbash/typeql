@@ -3,8 +3,8 @@
 A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
 The public SDK lives on [GitHub](https://github.com/korbash/typeql/tree/main).
-Target `main` explicitly for SDK pull requests. Maintainers can request a
-[remote gate for a reviewed PR](docs/merge-gate.md#remote-sdk-pr-gate).
+Develop and test on `development`. Release batches go through a
+[remotely checked PR from development to main](docs/merge-gate.md#remote-sdk-pr-gate).
 
 [Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
@@ -550,10 +550,12 @@ TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
 For routine development compile the changed targets, test the affected behavior
 and [integrate without the full gate](docs/merge-gate.md#integrating-a-saved-change).
-Run the gate only on a separate request. Build one local SDK release for
-the resulting implementation. Documentation alone needs no binary rebuild.
+The local queue integrates parallel work into `development` and builds the
+SDK for that commit. These binaries are available for early testing. Only
+release PRs need the separately requested full gate on the server.
 
-The queue can report a missing staged package after a direct integration.
+Check the publication result in addition to the queue ticket. If the hook
+fails, recover the latest integrated development build as follows.
 Use a clean leased workspace at the exact merged revision returned by
 `submit_status`. Set `REVISION` to that full commit ID. Verify that the
 workspace base matches it and the source diff is empty. Prepare current
@@ -570,7 +572,7 @@ typeql_dev build
 typeql_dev sdk stage "$REVISION"
 ```
 
-Recheck the local `main` bookmark before promotion. If a newer implementation
+Recheck the local `development` bookmark before promotion. If a newer implementation
 has already landed, build that revision in its own clean copy. Never roll
 the store back over a newer release. For the current revision, finish with
 
@@ -588,31 +590,18 @@ The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 
 ```text
 install.sh            consumer installer (sh, cp, sha256sum; no Cargo or npm)
-main -> REVISION      last promoted revision
+main -> REVISION      compatibility link to the latest local development package
 consumers             typeql.lock files registered by install.sh
 .staging/REVISION/    built and verified, awaiting promotion
 REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
 ```
 
-The manual PR gate never promotes a test merge. For installations that also
-enable a gate inside the jj queue, the queue must stage the exact candidate
-in `JJ_MCP_GATE_COMMIT`. The following example explicitly runs on the queue host.
-Use it only for an intentionally local queue gate.
-
-```json
-{
-  "command": "TYPEQL_SDK_STAGE_REVISION=\"$JJ_MCP_GATE_COMMIT\" cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate",
-  "publish_command": "cargo run --manifest-path tools/typeql-dev/Cargo.toml -- sdk promote \"$JJ_MCP_MERGED_COMMIT\""
-}
-```
-
-An empty or unset value stages nothing. After all gate steps pass, the gate packages the artifacts it
-has just built (it checks that `bin/` equals the release build and that the
-Angular assets are current) into `.staging/REVISION` through a temporary
-directory and a rename. After the queue moves `main` to that commit it runs
-`typeql-dev sdk promote REVISION`, which verifies the staged entry, renames it
-into place, points `main` at it and prunes. A revision directory therefore
-always names a commit that reached `main`.
+The development queue's publication hook sets `TYPEQL_SDK_STAGE_REVISION`
+from `JJ_MCP_MERGED_COMMIT`. It builds the release executables and Zed extension,
+checks the Angular assets, then stages, promotes and verifies the package.
+The store's `main` link is a local installer convention. It can point to
+a development commit before the release PR reaches GitHub `main`. Pin an
+exact revision when testing. The PR gate never promotes a test merge.
 
 The release executables embed the SHA-256 of `checksums.json` for their
 revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.
