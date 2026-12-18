@@ -52,7 +52,7 @@ reserved; inspect its process before ending it.
 ## Finish
 
 Compile affected targets and test likely regressions. Review documentation
-and validate changed skills. Run the full gate only on separate user request.
+and validate changed skills. Run a local full gate only on separate user request.
 Then call `jj.workspace_unlock`:
 
 ```json
@@ -62,9 +62,9 @@ Then call `jj.workspace_unlock`:
 Report the saved result and checks. Unlock saves and releases; it does not merge
 or publish. Call submit(repo, revision=saved_commit, force_reason=instruction)
 with the exact standing instruction from AGENTS.md. Confirm the configured
-destination is development. A requested
-[remote PR gate](../../../docs/merge-gate.md#remote-sdk-pr-gate) runs separately
-on the reviewed GitHub test merge. Keep the ticket and poll
+destination is development. The [remote PR gate](../../../docs/merge-gate.md#remote-sdk-pr-gate)
+runs automatically on the owner's GitHub test merge, including drafts.
+Ready PRs can merge on success. Keep the ticket and poll
 submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
 integration into development. On failed/conflict, acquire your own workspace, continue
 from the reported result, fix it and submit a new saved result. Do not retry a

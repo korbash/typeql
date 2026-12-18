@@ -19,7 +19,7 @@ saved_commit for the handoff; never invent executor IDs or manage lease tokens.
 Use the exact standing instruction from AGENTS.md as force_reason in
 submit(repo, revision=saved_commit, force_reason=instruction). Verify that
 the configured destination is development before submitting.
-An SDK PR gate uses the [manual remote procedure](../../../docs/merge-gate.md#remote-sdk-pr-gate).
+An SDK PR gate uses the [automatic remote procedure](../../../docs/merge-gate.md#remote-sdk-pr-gate).
 Poll submit_status with
 wait_seconds at most 30 until terminal.
 
@@ -51,7 +51,9 @@ under a fresh lease. Report its revision separately from integration.
 For an authorized public SDK publication, follow [AGENTS.md](../../../AGENTS.md).
 Publish only to GitHub. Batch releases in a development-to-main draft PR.
 Require a successful gate on the exact candidate before release to main.
-Verify the reviewed head, base and test merge before using a gate result.
+The SP controller checks the current head, base and test merge. Marking an
+owner PR ready authorizes automatic merge on success. Keep it in draft
+until release is authorized.
 Keep the local SDK release tied to the exact integrated revision. Leave
 Tangled and private consumers out of the SDK publication.
 

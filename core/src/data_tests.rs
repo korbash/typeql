@@ -308,7 +308,7 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
         ReadAs::Opaque if clean.product_layout(&null)?.is_some() => {
             // A product can also contain a nominal key, Unit or a choice
             // of unrelated carriers. They have no fixed document codec.
-            return match crate::sql::document::validate_layout(&clean) {
+            return match crate::scalar::validate_document_layout(&clean) {
                 Ok(()) => Ok(Ok(true)),
                 Err(cause) if cause.invalidates_data_test() => Err(cause),
                 Err(_) => Ok(Err(format!(

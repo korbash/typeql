@@ -284,21 +284,6 @@ pub(super) fn same(
     compare(Path::new(left, formats[0]), Path::new(right, formats[1]), dtype)
 }
 
-/// Mixed physical kinds and identities requiring another storage
-/// implementation have no implicit document encoding.
-pub(crate) fn validate_layout(dtype: &Type) -> Result<()> {
-    let null = Type::builtin(BuiltinKind::Null);
-    let fields = dtype
-        .product_layout(&null)?
-        .ok_or("expected a fixed product layout")?;
-    for field in fields.iter() {
-        if P::logical(&field.dtype)? == P::Variant {
-            validate_layout(&field.dtype)?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn fixed(layout: &StoredKey) -> bool {
     match layout {
         StoredKey::Scalar(ty) => *ty != P::Variant,

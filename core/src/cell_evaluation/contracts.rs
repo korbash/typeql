@@ -292,7 +292,7 @@ pub(super) fn representation(
     for column in json.keys() {
         let dtype = types.get(column)
             .ok_or_else(|| format!("materialized_as json: missing product column {column}"))?;
-        crate::sql::document::validate_layout(dtype)
+        crate::scalar::validate_document_layout(dtype)
             .map_err(|why| format!("materialized_as json.{column}: {why}"))?;
     }
     // One rule for every slot (semantics §5.3): its expression reads

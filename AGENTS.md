@@ -247,8 +247,8 @@ After all edits and processes stop and required checks pass, call
 Report its saved commit/change and checks. Unlock does not integrate work.
 After unlock, inspect the saved diff and call `submit` with the saved commit.
 
-**Run the full gate only if the user separately requests it.** This applies
-to all SDK commits. Compile the affected targets and run focused checks for
+**Run a local full gate only if the user separately requests it.**
+Compile the affected targets and run focused checks for
 the behavior and regressions at risk. Review documentation, links and skill
 metadata when applicable. Do not start a local gate, a full check or a gated
 submission as part of routine work.
@@ -335,12 +335,12 @@ open or update one draft PR from `development` into `main`. Do not directly
 push to `main` or change it with a local bookmark operation. Preserve unrelated
 branches. A local queue merge does not publish to GitHub.
 
-Run the remote SDK gate only on explicit request for a reviewed PR head.
-Require a successful gate for the current PR head, base and test merge before
-releasing to `main`. Keep working locally while the PR runs. Publishing a new
-batch to the PR invalidates the previous review and result.
-Neither opening the PR nor receiving a public comment authorizes execution,
-merging or promotion. Keep the consumer GitHub App out of the SDK repository.
+The SP gate starts automatically on owner-authored, same-repository SDK
+PRs to `main`, including drafts. Publishing an update to a ready PR can
+release it automatically. Keep PRs in draft until a release is authorized.
+Only the SDK GitHub App should merge after the current head, base and test
+merge have passed. Never infer approval from a comment or a stale status.
+Keep the consumer GitHub App out of the SDK repository.
 Consumer projects use their own private PR workflow and must never be mirrored.
 
 Build with cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build. Lua source edits

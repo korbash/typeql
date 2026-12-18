@@ -8,36 +8,32 @@ fast-forward the authorized GitHub `development` branch to the reviewed SHA.
 Open or update the draft PR from `development` to `main` on `korbash/typeql`.
 Keep subsequent local work out of that PR until the next publication.
 
-Releasing to `main` requires a successful full gate on the current candidate.
-The check is operator-triggered. Opening a PR, updating it or posting a comment
-does not launch a build. A consumer's deployment bot has no role here.
+The SDK GitHub App receives signed HTTPS webhooks. Its controller on SP
+also rescans open PRs periodically to recover from missed deliveries.
+It accepts PRs by the repository owner (`korbash`, verified by account ID)
+from the same repository into `main`. Forks, other authors and comments
+cannot request execution. The consumer project App has no role here.
 
-On a configured maintainer workstation, after a separate request to check
-the reviewed revision, run the operator command outside the source tree.
-It uses the maintainer's GitHub CLI and SSH access. The launcher and
-cluster settings are maintained separately from this public SDK.
+1. Open a draft for testing. The controller checks both parents of GitHub's
+   test merge and runs `typeql-dev gate` in a disposable Kubernetes Job.
+   The Job downloads the public archive by SHA. It has no application key,
+   GitHub token, database credentials or Kubernetes service account token.
+2. Follow `TypeQL / SP gate` on the head commit. A failed gate leaves the
+   PR open. Publish the fix to the same branch. An updated head or base
+   requires another check. Repeated deliveries reuse the same Job while
+   its result is retained.
+3. **Mark ready only when release is authorized.** The controller verifies
+   a successful Job for that PR and test merge, rechecks the owner, head,
+   base, ready state and mergeability, then requests a GitHub merge commit
+   with the expected head SHA. A draft can pass without merging. Pushing
+   to a ready PR can release the new batch as soon as its gate passes.
+4. The Job verifies a staged package and discards it. See the
+   [SDK store procedure](../README.md#local-sdk-store) for the actual
+   integrated revision. A model continues using its own `typeql.lock`.
 
-```sh
-typeql-pr-gate "$PR_NUMBER" "$REVIEWED_HEAD_SHA"
-```
-
-1. Provide the full 40-character head SHA. The launcher accepts an open,
-   mergeable PR from the same repository. It validates both parents of
-   GitHub's test merge in order, first the current base and then the reviewed
-   head. If GitHub is still calculating mergeability, retry once it is ready.
-2. The launcher sends that test merge to a disposable Kubernetes Job managed
-   by Helm. It runs the existing `typeql-dev gate` with a time limit and an
-   isolated workspace. The Job receives no GitHub credentials, application
-   key, database credentials or Kubernetes service account token.
-3. Check `TypeQL / manual gate` on the head commit. Success requires a
-   verified SDK archive and an unchanged PR when the run finishes. Compare
-   the recorded base and merge with the current PR before using the result.
-   A later change of base can leave an older green status on the same head.
-   A changed candidate needs fresh review and a separate run if requested.
-4. The test package is discarded. The command cannot merge the PR or
-   promote the test revision. Follow the [SDK store procedure](../README.md#local-sdk-store)
-   for the actual integrated revision. A different GitHub merge SHA must be
-   reconciled with local history before treating the two tips as equivalent.
+`TypeQL / manual gate` is an independent operator diagnostic. Its status
+does not authorize an automatic merge. Routine SDK work needs no SSH
+connection to SP.
 
 ## Local verification
 

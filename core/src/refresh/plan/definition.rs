@@ -435,7 +435,7 @@ fn fits_carrier(stored: &Type, required: &Type) -> Result<bool> {
     // Text stays text in storage, receipts and hashes. The reader must
     // still prove the full product contract on the original selected rows.
     if from == PhysicalType::Text && to == PhysicalType::Variant && required.has_product_type() {
-        return match crate::sql::document::validate_layout(required) {
+        return match crate::scalar::validate_document_layout(required) {
             Ok(()) => Ok(true),
             Err(cause) if cause.invalidates_data_test() => Err(cause),
             Err(_) => Ok(false),
@@ -771,7 +771,7 @@ impl Table {
             if physical.ty == PhysicalType::Variant && layout.is_ok() {
                 if row_key.parts.iter().any(|p| &p.column == name) {
                     layout = Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
-                } else if let Err(error) = crate::sql::document::validate_layout(&physical.dtype) {
+                } else if let Err(error) = crate::scalar::validate_document_layout(&physical.dtype) {
                     if error.invalidates_data_test() {
                         return Err(error);
                     }

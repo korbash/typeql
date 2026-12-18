@@ -35,6 +35,21 @@ impl From<StorageKind> for LogicalScalar<'_> {
     }
 }
 
+/// Mixed physical kinds and identities requiring another storage
+/// implementation have no implicit document encoding.
+pub(crate) fn validate_document_layout(dtype: &Type) -> Result<()> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let fields = dtype
+        .product_layout(&null)?
+        .ok_or("expected a fixed product layout")?;
+    for field in fields.iter() {
+        if ScalarKind::logical(&field.dtype)? == ScalarKind::Variant {
+            validate_document_layout(&field.dtype)?;
+        }
+    }
+    Ok(())
+}
+
 /// An incoming scalar, before the table's row predicate and refinements.
 /// Keep the physical integer class. Structured and nominal representations
 /// use their own decoding rules.
