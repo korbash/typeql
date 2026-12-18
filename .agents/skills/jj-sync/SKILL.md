@@ -1,6 +1,6 @@
 ---
 name: jj-sync
-description: Integrate TypeQL changes after focused checks, skip the full gate by default and verify the local SDK release. Use the shared jj MCP queue.
+description: Integrate TypeQL changes into development with focused checks through the shared jj MCP queue. Build local packages only on request.
 ---
 
 # Integrate through the server queue
@@ -24,7 +24,7 @@ Poll submit_status with
 wait_seconds at most 30 until terminal.
 
 - queued/running: keep waiting; do not launch a second agent to integrate.
-- merged: report the development commit and publication result.
+- merged: report the development commit. Integration alone does not publish binaries.
 - failed: report exit code and diagnostics; acquire your own workspace, fix the
   reported result, save/unlock and submit again. Do not resubmit unchanged.
 - conflict: resolve in your own leased workspace, preserve both sides' intent,
@@ -45,9 +45,8 @@ run, undo and history rewrites cannot bypass the queue. For ordinary submissions
 a client missing submit needs an integration refresh/new conversation. Do not
 invoke shell jj, invent identity metadata or create another backend.
 
-Verify the queue's [local SDK package](../../../README.md#local-sdk-store)
-and report its revision separately from integration. If publication fails,
-recover the current development package under a fresh lease.
+Only on explicit request, build and verify a [local SDK package](../../../README.md#local-sdk-store)
+under a fresh lease. Report its revision separately from integration.
 
 For an authorized public SDK publication, follow [AGENTS.md](../../../AGENTS.md).
 Publish only to GitHub. Batch releases in a development-to-main draft PR.

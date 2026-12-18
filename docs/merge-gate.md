@@ -2,8 +2,8 @@
 
 ## Remote SDK PR gate
 
-All parallel SDK work integrates into local `development`. The queue builds
-that commit for testing immediately. When a batch is ready for release,
+All parallel SDK work integrates into local `development`. Request a local
+build at any time for early testing. When a batch is ready for release,
 fast-forward the authorized GitHub `development` branch to the reviewed SHA.
 Open or update the draft PR from `development` to `main` on `korbash/typeql`.
 Keep subsequent local work out of that PR until the next publication.
@@ -78,10 +78,9 @@ Compile affected code and run focused tests for the changes. After
 `workspace_unlock`, review the diff and submit the saved commit with the
 [standing user instruction](../AGENTS.md#before-editing-and-through-completion)
 as `force_reason`. Poll `submit_status` to completion. Build and verify a
-[local SDK release](../README.md#local-sdk-store) for the merged implementation.
+[local SDK release](../README.md#local-sdk-store) only on explicit request.
 
-The local queue targets `development`. Check its publication result even
-when the integration succeeds. An SDK PR gate runs independently on the
+The local queue targets `development`. An SDK PR gate runs independently on the
 server and never advances either bookmark.
 
 The equivalent `bookmark_set(name="development", revision=saved_commit, force_reason=instruction)`

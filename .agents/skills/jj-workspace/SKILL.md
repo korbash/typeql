@@ -76,8 +76,8 @@ ordinary merge request. Only the release PR may advance main after the gate.
 If tools are missing, report the client integration problem;
 do not create another backend or bypass ownership.
 
-Verify the queue's [development package](../../../README.md#local-sdk-store)
-for the exact merged commit. Rebuild only if needed. Other leases and
+Build and verify a [development package](../../../README.md#local-sdk-store)
+only on explicit request for a local build. Other leases and
 legacy quarantine remain protected. Resume interrupted workspace transitions
 only under the original executor identity after inspecting work and processes.
 Cleanup still requires proven integration and preserves local/ignored files;

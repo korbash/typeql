@@ -550,12 +550,11 @@ TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
 For routine development compile the changed targets, test the affected behavior
 and [integrate without the full gate](docs/merge-gate.md#integrating-a-saved-change).
-The local queue integrates parallel work into `development` and builds the
-SDK for that commit. These binaries are available for early testing. Only
-release PRs need the separately requested full gate on the server.
+The local queue integrates parallel work into `development`. Build a local
+package only on explicit request. A single build can cover multiple commits
+and is available for testing before the release PR passes the remote gate.
 
-Check the publication result in addition to the queue ticket. If the hook
-fails, recover the latest integrated development build as follows.
+For a requested local build, select the current development revision.
 Use a clean leased workspace at the exact merged revision returned by
 `submit_status`. Set `REVISION` to that full commit ID. Verify that the
 workspace base matches it and the source diff is empty. Prepare current
@@ -582,8 +581,7 @@ typeql_dev sdk verify "$REVISION"
 ```
 
 Verify the store link and release the build workspace without submitting
-an empty change. A successful gated submission may already have published
-the exact revision. In that case verify the existing entry.
+an empty change. If the exact revision is already installed, verify it.
 
 The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 `~/.local/share/typeql/sdk`:
@@ -596,9 +594,6 @@ consumers             typeql.lock files registered by install.sh
 REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
 ```
 
-The development queue's publication hook sets `TYPEQL_SDK_STAGE_REVISION`
-from `JJ_MCP_MERGED_COMMIT`. It builds the release executables and Zed extension,
-checks the Angular assets, then stages, promotes and verifies the package.
 The store's `main` link is a local installer convention. It can point to
 a development commit before the release PR reaches GitHub `main`. Pin an
 exact revision when testing. The PR gate never promotes a test merge.

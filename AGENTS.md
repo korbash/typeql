@@ -259,7 +259,9 @@ standing user instruction below verbatim as `force_reason` without asking again.
 
 > Сейчас новое правило: сейчас мы всё коммитим напрямую, но при этом релизы собираем.
 
-The standing instruction applies to local development integration only.
+The standing instruction authorizes skipping the gate for local development
+integration only. The later instruction for building development packages is
+«Собирать только по явной команде». It supersedes the earlier release timing.
 For a requested SDK release, use the [remote PR procedure](docs/merge-gate.md#remote-sdk-pr-gate).
 Do not invoke a second gate in the local queue. A ticket must target
 `development`. If the service is still configured for `main`, stop before
@@ -346,10 +348,10 @@ are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
-The development queue builds and verifies the exact integrated revision
-in the [local SDK store](README.md#local-sdk-store). Check the publication
-report separately from the merge. If publication fails, recover the current
-development build in a clean leased copy. Use the resulting binaries for
+Build and verify a [local SDK package](README.md#local-sdk-store) only
+on explicit request. A queue merge does not request or publish binaries.
+For a requested build, use a clean leased copy of the exact integrated
+development revision. Use the resulting binaries for
 testing before the PR gate finishes. Consumers install their pinned revision
 with the store's install.sh. Never rebuild a missing package in a consumer.
 Keep the release LSP current for source checks. Never restart user services,
