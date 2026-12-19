@@ -3,8 +3,8 @@
 use super::{statistics::value, Result};
 use crate::{
     model_builder::ModelBuilder,
+    refresh::{prepare, saved_plan},
     refresh_runner,
-    saved::{SavedReply, SavedRequest},
     workspace::Workspace,
 };
 use std::{
@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 use typeql_protocol::refresh::{
-    AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest, SchemaProfile,
+    AccessScope, RefreshPlan, RefreshReceipt, RefreshRequest, SchemaProfile,
 };
 
-pub(crate) mod release;
+mod release;
 
 pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--dialect sqlite|snowflake] [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
     usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID [--dialect sqlite|snowflake] --run EXEC --scope FILE\n\
@@ -110,51 +110,22 @@ fn read_scope(file: &Path) -> Result<AccessScope> {
     Ok(scope)
 }
 
-pub(crate) fn saved_plan(
+pub(crate) fn prepare_plan(
     model: &ModelBuilder,
-    request: &RefreshRequest,
-    base_only: bool,
+    request: RefreshRequest,
+    program: Option<&Path>,
+    elapsed: &mut Duration,
 ) -> Result<RefreshPlan> {
-    let operation = SavedRequest::RefreshPlan {
-        request: Box::new(request.clone()),
-        base_only,
-    };
-    let SavedReply::RefreshPlan(plan) = model.execute_saved(operation, || false)? else {
-        return Err("unexpected saved refresh response".into());
-    };
-    plan.validate()?;
-    if plan.request != *request || plan.compiler != typeql_core::ENGINE_HASH {
-        return Err("refresh plan does not match the saved request".into());
-    }
-    Ok(*plan)
-}
-
-// Retry a rejected managed cut only once, before any execution. The
-// independent proposal must discover all its pins afresh.
-pub(crate) fn prepare(
-    mut request: RefreshRequest,
-    discover: Option<impl Fn(&RefreshPlan) -> Result<Option<typeql_protocol::refresh::Discovery>>>,
-    mut plan: impl FnMut(&RefreshRequest, bool) -> Result<RefreshPlan>,
-) -> Result<RefreshPlan> {
-    let mut base_only = false;
-    loop {
-        request.discovery = None;
-        let candidate = plan(&request, base_only)?;
-        let Some(discover) = discover.as_ref().filter(|_| candidate.action.executable()) else {
-            return Ok(candidate);
-        };
-        let can_retry = !base_only && candidate.read_strategy == ReadStrategy::Managed;
-        if let Some(discovery) = discover(&candidate)? {
-            request.discovery = Some(discovery);
-            let bound = plan(&request, base_only)?;
-            if !can_retry || bound.input_issue.is_none() {
-                return Ok(bound);
-            }
-        } else if !can_retry {
-            return Err("unexpected refresh discovery refusal".into());
-        }
-        base_only = true;
-    }
+    prepare(
+        request,
+        program.map(|p| move |plan: &RefreshPlan| refresh_runner::discover(p, plan)),
+        |request, base_only| {
+            let start = Instant::now();
+            let result = saved_plan(model, request, base_only);
+            *elapsed += start.elapsed();
+            result
+        },
+    )
 }
 
 #[derive(serde::Serialize)]
@@ -191,16 +162,7 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
         (plan, Some(receipt))
     } else {
         let model = ModelBuilder::shared(workspace)?;
-        let plan = prepare(
-            request,
-            program.map(|p| move |plan: &RefreshPlan| refresh_runner::discover(p, plan)),
-            |request, base_only| {
-                let start = Instant::now();
-                let result = saved_plan(&model, request, base_only);
-                elapsed += start.elapsed();
-                result
-            },
-        )?;
+        let plan = prepare_plan(&model, request, program, &mut elapsed)?;
         let receipt = program
             .filter(|_| !options.preview && plan.action.executable())
             .map(|program| refresh_runner::execute(program, &plan))

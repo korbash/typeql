@@ -7,8 +7,8 @@ use super::{
     Journal, Result,
 };
 use crate::{
-    cli::refresh::saved_plan, connectors::snowflake::publish as adapter,
-    model_builder::ModelBuilder, release,
+    connectors::snowflake::publish as adapter, model_builder::ModelBuilder, refresh::saved_plan,
+    release,
 };
 use std::{
     collections::HashMap,

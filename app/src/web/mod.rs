@@ -1,11 +1,11 @@
-mod address;
+pub(crate) mod address;
 mod auth;
 mod code;
 pub mod execution;
 mod freshness;
 pub use freshness::frontend_is_current;
 mod in_flight;
-pub(crate) mod owned;
+mod owned;
 mod query;
 pub use query::bind_sql;
 mod query_backend;
@@ -25,7 +25,8 @@ use in_flight::Queue;
 use serde_json::{json, Value};
 use settings::Settings;
 pub(crate) use snowflake::Snowflake;
-pub use start::{explorer, start};
+pub(crate) use start::still_running;
+pub use start::{run_client, start, stop, wait_for_stop};
 use std::{
     convert::Infallible,
     path::Path,
@@ -67,6 +68,10 @@ impl std::fmt::Display for ApiError {
         write!(f, "{}", self.message)
     }
 }
+fn integer_cell(value: i64) -> Value {
+    if value.unsigned_abs() <= 9_007_199_254_740_991 { json!(value) } else { json!(value.to_string()) }
+}
+
 pub(crate) fn matches(pattern: &'static str, value: &str) -> bool {
     static PATTERNS: OnceLock<
         std::sync::Mutex<std::collections::HashMap<&'static str, regex::Regex>>,
@@ -99,6 +104,7 @@ pub(crate) fn decode(value: &str) -> ApiResult<String> {
 }
 struct App {
     settings: Settings,
+    model: Arc<crate::model_builder::ModelBuilder>,
     queue: Queue,
     backend: Arc<dyn QueryBackend>,
     databases: OnceLock<Value>,
@@ -127,12 +133,13 @@ impl App {
             crate::workspace::Workspace::load(&settings.root).map_err(ApiError::internal)?,
         )
         .map_err(ApiError::internal)?;
-        contexts.workspace.attach(model);
+        contexts.workspace.attach(model.clone());
         let queue = Queue::new(contexts);
         let revision = freshness::service_revision(&settings).map_err(ApiError::internal)?;
         Ok(Arc::new(Self {
             settings,
             queue,
+            model,
             backend,
             databases: OnceLock::new(),
             token,
@@ -142,11 +149,7 @@ impl App {
         }))
     }
     fn request_key(&self, key: impl serde::Serialize) -> ApiResult<String> {
-        let model = crate::model_builder::ModelBuilder::shared(
-            crate::workspace::Workspace::load(&self.settings.root).map_err(ApiError::internal)?,
-        )
-        .map_err(ApiError::internal)?;
-        Ok(json!([key, model.input_version().map_err(ApiError::internal)?]).to_string())
+        Ok(json!([key, self.model.input_version().map_err(ApiError::internal)?]).to_string())
     }
     async fn explore(&self, request: ExplorerRequest) -> ApiResult<Value> {
         let key = self.request_key(&request)?;
@@ -344,7 +347,17 @@ async fn route(
             };
             json!({"token":app.token,"defaultDatabaseId":database,"maxRows":app.settings.execution.max_rows()})
         }
-        (true, _, "/api/code/files") => code::list(&app.settings)?,
+        (true, _, "/api/explorer/catalog") => {
+            let key = app.request_key("explorer/catalog")?;
+            app.queue.run(key, |contexts| {
+                contexts.workspace.evaluate_saved(&contexts.settings.root, crate::saved::SavedRequest::ExplorerCatalog)
+                    .map_err(code::worker_error)?.wire().map_err(ApiError::internal)
+            }).await?
+        }
+        (true, _, "/api/code/files") => {
+            let settings = app.settings.clone();
+            tokio::task::spawn_blocking(move || code::list(&settings)).await.map_err(ApiError::internal)??
+        }
         (true, _, "/api/code/file") => {
             let settings = app.settings.clone();
             let value = query("path");
@@ -430,8 +443,8 @@ async fn route(
             } else {
                 let selector = address::validate(requested)?;
                 let target = if let Some(saved) = selector.get("saved") {
-                    DisplayTarget::Name {
-                        saved: typeql_protocol::protocol::SavedAddress::parse(saved)
+                    DisplayTarget::Declaration {
+                        declaration: typeql_protocol::protocol::SavedAddress::parse(saved)
                             .map_err(|error| ApiError::new(400, error))?,
                     }
                 } else {
@@ -458,7 +471,9 @@ async fn route(
             };
             if let Some(version) = preview["version"].as_u64() {
                 preview["generation"] = json!(version.to_string());
-                preview["title"] = selector["path"].clone();
+                preview["title"] = if let Some(saved) = selector.get("saved") {
+                    json!(format!("{}.{}", saved["namespace"].as_str().unwrap(), saved["name"].as_str().unwrap()))
+                } else { selector["path"].clone() };
                 let fields = preview.as_object_mut().unwrap();
                 // The saved SQL compiler returns a projection. The wire
                 // inspection field belongs to the separate Explorer document.
@@ -555,6 +570,7 @@ async fn route(
                 || path == "/code"
                 || matches(r"^/q/[a-f0-9]{64}$", path)
                 || matches(r"^/(m|e|c)/[^/]+$", path)
+                || matches(r"^/metric/[^/]+/[^/]+(/[^/]+)?$", path)
             {
                 "/index.html".into()
             } else {
@@ -641,9 +657,7 @@ pub(crate) async fn serve_owned(
     Ok(())
 }
 pub fn run(root: &Path) -> Result<i32, String> {
-    let workspace = crate::workspace::Workspace::load(root)?;
-    let client = crate::workspace_owner::Client::connect(&workspace)?;
-    let explorer = explorer(&client)?;
+    let explorer = start(root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -667,6 +681,5 @@ pub fn run(root: &Path) -> Result<i32, String> {
         }
         Ok::<(), String>(())
     })?;
-    drop(client);
     Ok(0)
 }

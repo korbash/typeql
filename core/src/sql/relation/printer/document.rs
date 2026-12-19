@@ -64,8 +64,7 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
                 WHEN 'object' THEN 'object' WHEN 'array' THEN 'array' ELSE 'null' END"),
             Op::Length => write!(out, "JSON_ARRAY_LENGTH({raw}, {path})"),
             Op::Read(P::Date) => write!(out, "CASE WHEN DATE({value}, '+0 days') = {value} THEN {value} END"),
-            Op::Read(P::Int) => write!(out, "CASE TYPEOF({value}) WHEN 'integer' THEN {value} \
-                WHEN 'real' THEN CASE WHEN ABS({value}) <= 9007199254740991 THEN CAST({value} AS INTEGER) END END"),
+            Op::Read(P::Int) => sqlite_integer(&raw, &path, out),
             // Match the fixed UTC and nanosecond text stored in SQLite.
             // Avoid rounding a fractional second in SQLite calendar functions.
             Op::Read(P::Timestamp) => write!(out, "CASE WHEN LENGTH({value}) = 30 \
@@ -100,6 +99,38 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
         Op::Read(P::Time) => write!(out, "TRY_TO_TIME(AS_VARCHAR({value}))"),
         _ => Err(fmt::Error),
     }
+}
+
+// JSON_EXTRACT rounds decimal and exponent tokens to binary64. Read
+// those tokens with -> instead, and move the decimal point in text. The
+// nonzero digits must fit in 19 places after removing trailing zeros.
+// SQLite clamps an overflowing integer cast, so also require a canonical
+// decimal round trip. Plain integers use the native signed i64 fast path.
+fn sqlite_integer(
+    raw: &impl fmt::Display,
+    path: &impl fmt::Display,
+    out: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let value = format_args!("JSON_EXTRACT({raw}, {path})");
+    write!(
+        out,
+        "CASE JSON_TYPE({raw}, {path}) \
+         WHEN 'integer' THEN CASE WHEN TYPEOF({value}) = 'integer' THEN {value} END \
+         WHEN 'real' THEN (\
+           WITH token(t) AS (SELECT LOWER({raw} -> {path})), \
+           parts AS (SELECT IIF(SUBSTR(t, 1, 1) = '-', '-', '') AS sign, \
+               LTRIM(SUBSTR(t, 1, INSTR(t || 'e', 'e') - 1), '-') AS mantissa, \
+               CAST(SUBSTR(t, INSTR(t || 'e', 'e') + 1) AS INTEGER) AS exponent FROM token), \
+           digits AS (SELECT sign, RTRIM(REPLACE(mantissa, '.', ''), '0') AS d, \
+               INSTR(mantissa || '.', '.') - 1 + exponent AS point FROM parts), \
+           scaled AS (SELECT sign, LTRIM(d, '0') AS significant, point - LENGTH(d) AS shift FROM digits), \
+           canonical AS (SELECT CASE WHEN significant = '' THEN '0' \
+               WHEN shift BETWEEN 0 AND 19 - LENGTH(significant) \
+               THEN sign || significant || SUBSTR('000000000000000000', 1, shift) END AS whole FROM scaled) \
+           SELECT CAST(whole AS INTEGER) FROM canonical \
+           WHERE CAST(CAST(whole AS INTEGER) AS TEXT) = whole COLLATE BINARY\
+         ) END"
+    )
 }
 
 // SQLite's CAST accepts numeric prefixes and maps non-numbers to zero.

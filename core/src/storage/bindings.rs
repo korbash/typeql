@@ -16,6 +16,7 @@ pub(crate) mod fact;
 pub(crate) mod history;
 mod lag;
 pub(crate) mod row_key;
+pub(crate) use lag::meets_lag;
 pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

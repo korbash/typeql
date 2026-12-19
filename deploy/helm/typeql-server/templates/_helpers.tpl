@@ -19,10 +19,9 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 
 {{/*
-Include every claim on both pods for topology-aware binding: the journal,
-the export and either the SQLite input or, for the Snowflake profile,
-the separate claim of owner.json. That file never shares the writable
-journal claim; on the export claim it reuses the export volume.
+Include every claim on both pods for topology-aware binding. The Snowflake
+owner files stay off the writable journal. When stored on the read-only
+export claim they reuse the export volume.
 */}}
 {{- define "typeql-server.volumes" -}}
 - name: journal
@@ -47,6 +46,8 @@ journal claim; on the export claim it reuses the export volume.
 {{- end }}
 {{- end -}}
 
+{{- define "typeql-server.ownerDir" -}}/etc/typeql-server/owner{{- end -}}
+
 {{- define "typeql-server.mounts" -}}
 - name: journal
   mountPath: /var/lib/typeql-server
@@ -56,7 +57,7 @@ journal claim; on the export claim it reuses the export volume.
 {{- if eq .Values.server.profile "snowflake" }}
 {{- $owner := .Values.snowflake.owner }}
 - name: {{ ternary "export" "owner" (eq $owner.claim .Values.export.claim) }}
-  mountPath: /etc/typeql-server/owner
+  mountPath: {{ include "typeql-server.ownerDir" . }}
   {{- with get $owner "directory" }}
   subPath: {{ . | quote }}
   {{- end }}
@@ -106,6 +107,10 @@ lies in the input schema. The connection comes only from existing Secrets.
 - name: TYPEQL_REFRESH_DELIVERY
   value: "coordinated"
 {{- if eq $sf.mode "production" }}
+- name: TYPEQL_SNOWFLAKE_OWNER
+  value: "{{ include "typeql-server.ownerDir" . }}/owner.json"
+- name: TYPEQL_SNOWFLAKE_VIEWS
+  value: "{{ include "typeql-server.ownerDir" . }}/readback.json"
 - name: TYPEQL_REFRESH_BATCHES
   value: {{ printf "%s.%s.BATCHES" $sf.input.database $sf.input.schema | quote }}
 - name: SNOWFLAKE_DATABASE
@@ -181,7 +186,7 @@ the authority stays in the database, and data_tests is absent.
 {{- $slots = append $slots $slot -}}
 {{- end -}}
 {{- end -}}
-{{- $_ := set $config "snowflake_owner" "/etc/typeql-server/owner/owner.json" -}}
+{{- $_ := set $config "snowflake_owner" (printf "%s/owner.json" (include "typeql-server.ownerDir" .)) -}}
 {{- $_ := set $config "snowflake" $slots -}}
 {{- if get $sf "publishQueue" -}}
 {{- $_ := set $config "snowflake_queue" true -}}
@@ -234,6 +239,10 @@ of the directories the chart owns.
 {{- $_ := set $env . "the server for each adapter process" -}}
 {{- end -}}
 {{- if $snowflake -}}
+{{- if eq .Values.snowflake.mode "production" -}}
+{{- $_ := set $env "TYPEQL_SNOWFLAKE_OWNER" "the Snowflake profile" -}}
+{{- $_ := set $env "TYPEQL_SNOWFLAKE_VIEWS" "the Snowflake profile" -}}
+{{- end -}}
 {{- range list "TYPEQL_SERVER_SNOWFLAKE" "TYPEQL_SERVER_LOADERS" "TYPEQL_REFRESH_SCOPE" "TYPEQL_REFRESH_WRITERS" "TYPEQL_REFRESH_DELIVERY" "TYPEQL_REFRESH_BATCHES" "SNOWFLAKE_ACCOUNT" "SNOWFLAKE_DATABASE" "SNOWFLAKE_SCHEMA" "SNOWFLAKE_ROLE" "SNOWFLAKE_USER" "SNOWFLAKE_WAREHOUSE" "SNOWFLAKE_PRIVATE_KEY" "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE" -}}
 {{- $_ := set $env . "the Snowflake profile" -}}
 {{- end -}}

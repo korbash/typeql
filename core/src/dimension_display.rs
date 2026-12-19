@@ -95,6 +95,39 @@ fn resolve_target(
             }
             Ok((candidate.cell, scope, None))
         }
+        DisplayTarget::Declaration { declaration } => {
+            declaration.validate().map_err(CoreError::Invalid)?;
+            let key = crate::read_model::saved_name_key(&declaration)?;
+            let candidate = store.cell_get_name(&key)?
+                .filter(|candidate| candidate.cell.to_string() == declaration.cell)
+                .ok_or("Сохранённое имя удалено или изменено. Откройте актуальное объявление.")?;
+            let path = &candidate.metadata.definition()
+                .ok_or("Нет файла объявления для показа данных")?.path;
+            scope = DisplayScope { path: Some(path.clone()), ..Default::default() };
+            let Some(domain) = key.domain() else {
+                return Ok((candidate.cell, scope, None));
+            };
+            // A metric is a column on its exact declaration receiver. Its
+            // domain key identifies a population recipe, not a row-source cell.
+            let formula = store.formula(&candidate.cell)?.ok_or("Missing metric formula")?;
+            let root = crate::semantic_plan::domains::Domain::declaration_cell(&formula)
+                .ok_or("Нет области объявления для показа метрики")?;
+            if store.cell_dimension_domain(&root)?.map(|d| d.key()).transpose()?.as_ref() != Some(domain) {
+                return Err("Область метрики изменилась".into());
+            }
+            scope.namespace = Some(declaration.namespace);
+            scope.views = Some(vec![crate::scope::View {
+                only: Some([declaration.name.clone()].into()),
+                ..Default::default()
+            }]);
+            let selected = select(store, &root, &scope)?;
+            let mut members = selected.members(store, Some(path), crate::AmbiguityContext::DimensionDisplay);
+            let member = members.next().transpose()?.ok_or("Метрика недоступна на области объявления")?;
+            if member.cell != &candidate.cell || members.next().is_some() {
+                return Err("Не удалось однозначно выбрать объявленную метрику".into());
+            }
+            Ok((root, scope, None))
+        }
         DisplayTarget::File { path } => {
             let (cell, returned) = returned_dimension(store, &path, &mut scope)?;
             Ok((cell, scope, Some(returned)))
@@ -417,7 +450,7 @@ fn compile_projection(
     )?;
     Ok(CompiledProjection {
         query,
-        version: display.version,
+        version: store.read_revision(),
         inspection: display,
     })
 }

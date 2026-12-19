@@ -634,6 +634,123 @@ mod tests {
     }
 
     #[test]
+    fn lookup_stages_retain_rows_and_cost() -> Result<()> {
+        use super::super::{finish_select, normalize_for, temporal_lookup, Dialect, Roles};
+        use crate::formula::{AsofFallback, Window};
+        use std::cell::RefCell;
+
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS dwh;
+             CREATE TABLE dwh.deals(__typeql_temporal_probe INTEGER, k INTEGER, keep BOOLEAN);
+             CREATE TABLE dwh.users(id INTEGER, amount INTEGER);
+             INSERT INTO dwh.users VALUES (2,20),(5,50);",
+        )
+        .unwrap();
+        for temporal in [false, true] {
+            // Deliberately reserve the probe's preferred name in the input.
+            let id = Sql::column("d", "__typeql_temporal_probe", PhysicalType::Int, false);
+            let key = Sql::column("d", "k", PhysicalType::Int, false);
+            let mut query = Select::new(vec![
+                id.clone(),
+                Sql::column("u", "__value", PhysicalType::Int, true),
+            ]);
+            query.from = Some(From::aliased(RelationRef::Table("dwh.deals".into()), "d"));
+            query.cost_origin = Origin::scan("dwh", "deals", false, None);
+            query.clauses.push(Clause::Where(vec![Sql::column(
+                "d", "keep", PhysicalType::Bool, false,
+            )]));
+            let mut users = Select::new(vec![
+                Sql::column("s", "id", PhysicalType::Int, false).aliased("__key"),
+                Sql::column("s", "amount", PhysicalType::Int, false).aliased("__value"),
+            ]);
+            users.from = Some(From::aliased(RelationRef::Table("dwh.users".into()), "s"));
+            users.cost_origin = Origin::scan("dwh", "users", true, None);
+            let ctes = RefCell::new(vec![("users".to_string(), users.query())]);
+            let append = |query: &Query, name: &str| {
+                let mut ctes = ctes.borrow_mut();
+                let alias = format!("{name}_{}", ctes.len());
+                ctes.push((alias.clone(), query.clone()));
+                RelationRef::Cte(alias)
+            };
+            let target = RelationRef::Cte("users".into());
+            let query = if temporal {
+                query.joins.push(JoinClause::Temporal {
+                    target: From::aliased(target, "u"),
+                    probe: key,
+                    fallback: AsofFallback::None,
+                });
+                finish_select(
+                    query,
+                    &mut append.clone(),
+                    &mut |input, target, keys, fallback, carrier| {
+                        Ok(temporal_lookup(
+                            input,
+                            target,
+                            keys,
+                            fallback,
+                            carrier,
+                            &mut append.clone(),
+                        ))
+                    },
+                )?
+            } else {
+                let lag = Sql::window(Some(Window::Lag), vec![key], vec![], vec![id], false);
+                query.joins.push(JoinClause::equal(target, "u", lag, "__key"));
+                query.query()
+            };
+            let ctes = ctes.into_inner();
+            let plan = normalize_for(&ctes, &query, &Roles::default(), &[], Dialect::Sqlite)?;
+            let cost = evaluate(&plan.reversed_ctes, &plan.output, &mut Data(None))?;
+            let sql = plan.print()?;
+            // Projecting an operand must not introduce another physical scan
+            // or turn a missing estimate into a known cost.
+            let (known, operations, unknown, max_bytes) = if temporal {
+                (300_000, 10, 3, 1_250)
+            } else {
+                (200_000, 6, 2, 550)
+            };
+            assert_eq!(cost.total, None);
+            assert!(!cost.overflow);
+            assert_eq!(cost.reads, 2);
+            assert_eq!(cost.known, known);
+            assert_eq!(cost.operations.len(), operations);
+            assert_eq!(cost.unknown.len(), unknown);
+            assert!(sql.len() <= max_bytes, "{sql}");
+            // Compare output across builds with --nocapture, allowing printer
+            // formatting to evolve independently of this regression.
+            eprintln!(
+                "temporal={temporal} bytes={} digest={}",
+                sql.len(),
+                CellId::digest(sql.as_bytes())
+            );
+            let read = || {
+                let mut statement = db.prepare(&sql).unwrap();
+                let mut rows = statement
+                    .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                rows.sort();
+                rows
+            };
+            assert!(read().is_empty());
+            db.execute_batch(
+                "INSERT INTO dwh.deals VALUES (0,5,0),(1,1,1),(2,2,1),(3,2,1),(4,4,1),(5,5,1);",
+            )
+            .unwrap();
+            let values = if temporal {
+                [None, Some(20), Some(20), Some(20), Some(50)]
+            } else {
+                [None, None, Some(20), Some(20), None]
+            };
+            assert_eq!(read(), (1..=5).zip(values).collect::<Vec<_>>());
+            db.execute("DELETE FROM dwh.deals", []).unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
     fn one_measurement_changes_the_winner_and_the_tie_goes_to_one_read() {
         let ctes = [
             ("users".to_string(), scan("users", false)),

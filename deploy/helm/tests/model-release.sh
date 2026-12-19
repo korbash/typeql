@@ -16,6 +16,7 @@ values() { bash "$here/model-release.sh" values "$tmp/catalog" "$1" "$2" "$head"
 values "$tmp/lock" 17 >"$tmp/selected"
 render() { helm template typeql "$here/typeql-server" -f "$here/tests/full.yaml" --set initialize=false -f "$tmp/selected" "$@"; }
 render --is-upgrade >"$tmp/objects"
+if grep -Eq 'TYPEQL_SNOWFLAKE_(OWNER|VIEWS)' "$tmp/objects"; then exit 1; fi
 grep -q 'helm.sh/hook: pre-upgrade' "$tmp/objects"
 grep -Fq '"--stage-pr", "17", "'$head'"' "$tmp/objects"
 [[ $(grep -cF "@$digest" "$tmp/objects") == 2 ]]
@@ -40,8 +41,41 @@ if render --is-upgrade --set server.pullRequests= >/dev/null 2>&1; then exit 1; 
 prod() {
     helm template typeql "$here/typeql-server" -f "$here/tests/snowflake-production.yaml" -f "$tmp/selected" --is-upgrade "$@"
 }
+# Validate each pod separately. A value present twice in one pod must not
+# mask a missing or misdirected path in the other pod.
+check_owner_paths() {
+    local kind
+    for kind in StatefulSet Job; do
+        awk -v kind="$kind" '
+            /^---/ {pod=0}
+            /^kind: / {pod=($2==kind)}
+            pod && $2=="name:" && $3=="TYPEQL_SNOWFLAKE_OWNER" {
+                if (getline <= 0 || $1!="value:" || $2!="\"/etc/typeql-server/owner/owner.json\"") exit 1
+                owner++
+            }
+            pod && $2=="name:" && $3=="TYPEQL_SNOWFLAKE_VIEWS" {
+                if (getline <= 0 || $1!="value:" || $2!="\"/etc/typeql-server/owner/readback.json\"") exit 1
+                views++
+            }
+            pod && $1=="mountPath:" && $2=="/etc/typeql-server/owner" {
+                if (getline <= 0 || $1!="readOnly:" || $2!="true") exit 1
+                mount++
+            }
+            END {if (owner!=1 || views!=1 || mount!=1) exit 1}
+        ' "$1" || { echo "Invalid Snowflake owner paths in $kind ($1)" >&2; return 1; }
+    done
+}
 if prod >/dev/null 2>&1; then exit 1; fi
 prod --set modelRelease.snowflake=true >"$tmp/prod-objects"
+check_owner_paths "$tmp/prod-objects"
+for key in TYPEQL_SNOWFLAKE_OWNER TYPEQL_SNOWFLAKE_VIEWS; do
+    # The values schema restricts env names. Loader tokens are checked by the template.
+    if prod --set modelRelease.snowflake=true --set "env[0].name=$key,env[0].value=spoof" >/dev/null 2>&1; then exit 1; fi
+    if prod --set modelRelease.snowflake=true --set "server.loaders[0].tokenEnv=$key" \
+            --set 'server.loaders[0].sources[0]=LANDING.INPUT.USERS,server.loaders[0].secret.name=typeql-input-token,server.loaders[0].secret.key=token' \
+            >/dev/null 2>"$tmp/refusal"; then exit 1; fi
+    grep -Fq "$key is already set by the Snowflake profile" "$tmp/refusal"
+done
 for value in production trusted RUNTIME TECH LANDING.INPUT.BATCHES; do
     [[ $(grep -Fc "value: \"$value\"" "$tmp/prod-objects") == 2 ]]
 done
@@ -80,6 +114,7 @@ bootstrap() {
 }
 if bootstrap >/dev/null 2>&1 || bootstrap -f "$tmp/selected" >/dev/null 2>&1; then exit 1; fi
 bootstrap -f "$tmp/selected" --set modelRelease.snowflake=true >"$tmp/bootstrap"
+check_owner_paths "$tmp/bootstrap"
 grep -q '"--init"' "$tmp/bootstrap"
 [[ $(grep -cF "value: \"$sdk\"" "$tmp/bootstrap") == 2 ]]
 [[ $(grep -cF 'value: "LANDING.INPUT.BATCHES"' "$tmp/bootstrap") == 2 ]]

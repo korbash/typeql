@@ -44,8 +44,7 @@ fn transfer_keeps_the_wal_history_and_refuses_a_second_pin() -> Result<()> {
     fs::write(&config.repository, serde_json::to_vec(&build)?)?;
     Journal::initialize(&config)?;
     let transfer = |settings: &Settings| -> server::Result<()> {
-        let journal = adopt::reserve(&config)?;
-        adopt::transfer(&journal, &config, settings, &build, &request, |snapshot| {
+        adopt::transfer_fixture(&config, settings, &build, &request, |snapshot| {
             assert_eq!(snapshot.heads.as_slice(), std::slice::from_ref(&receipt));
             for conn in [f.source().unwrap(), f.current().unwrap()] {
                 conn.busy_timeout(Duration::ZERO).unwrap();

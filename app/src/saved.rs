@@ -213,6 +213,7 @@ pub(crate) enum SavedRequest {
     Editor(EditorRead),
     Diagnostic { path: String },
     Check,
+    ExplorerCatalog,
     LookupObject { namespace: String, name: String },
     Inspect(InspectTarget),
     InspectModel(InspectSelector),
@@ -308,6 +309,7 @@ impl SavedRequest {
     pub(crate) fn workspace_method(&self) -> &'static str {
         match self {
             Self::DataTests
+            | Self::ExplorerCatalog
             | Self::StatisticsManifest { .. }
             | Self::VerificationManifest { .. }
             | Self::RefreshRelease { .. } => "execute_catalog",

@@ -3,7 +3,9 @@ TypeQL Server {{ include "typeql-server.fullname" . }} runs one writer; never sc
 
 {{ if eq .Values.snowflake.mode "production" -}}
 Snowflake production requires a compatible SDK and provisioned generations.
-Verify the owner manifest, accepted input batches and stable views before opening.
+Verify owner.json and the accepted input batches before opening. For physical
+results the schema owner must also confirm the direct views in readback.json
+on the same read-only mount. Helm does not switch Snowflake views.
 See docs/typeql-server-install.md in the TypeQL SDK.
 {{ else -}}
 Snowflake test profile: only for tests in a dedicated area.

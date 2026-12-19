@@ -2,9 +2,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use syn::visit::{self, Visit};
+
+#[path = "layers/application.rs"]
+mod application;
 
 #[path = "layers/query_context.rs"]
 mod query_context;
@@ -261,6 +264,7 @@ fn forbidden(module: &str, dependency: &str) -> bool {
 
 #[derive(Default)]
 struct Layers {
+    application_file: Option<PathBuf>,
     module: String,
     aliases: Aliases,
     violations: BTreeSet<String>,
@@ -269,7 +273,12 @@ struct Layers {
 impl Layers {
     fn check(&mut self, path: &[String]) {
         let target = resolve(&self.module, path, &self.aliases);
-        if forbidden(&self.module, &target) {
+        let denied = if self.application_file.is_some() {
+            within(&target, "cli")
+        } else {
+            forbidden(&self.module, &target)
+        };
+        if denied {
             self.violations
                 .insert(format!("{} -> {target}", self.module));
         }
@@ -350,7 +359,11 @@ impl Layers {
         if !file.exists() {
             file = base.join("mod.rs");
         }
-        let source = fs::read_to_string(&file)
+        self.load_file(&file);
+    }
+
+    fn load_file(&mut self, file: &Path) {
+        let source = fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()));
         let parsed = syn::parse_file(&source).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         self.items(&parsed.items);
@@ -391,6 +404,8 @@ impl<'ast> Visit<'ast> for Layers {
         self.module.push_str(&format!("::{}", item.ident));
         if let Some((_, items)) = &item.content {
             self.items(items);
+        } else if let Some(file) = &self.application_file {
+            self.application_module(application::child(file, item));
         } else {
             self.load();
         }

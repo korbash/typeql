@@ -1,6 +1,6 @@
 //! Count VM work across discovery, checks, the physical patch and receipt writes.
 use super::*;
-use crate::{cli::refresh::saved_plan, model_builder::ModelBuilder, workspace::Workspace};
+use crate::{model_builder::ModelBuilder, refresh::saved_plan, workspace::Workspace};
 use std::fs;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},

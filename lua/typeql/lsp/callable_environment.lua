@@ -87,17 +87,16 @@ function M.instantiate(target)
         copies[value]=value
         return value
       end
-      if defaults then
-        for key,entry in next,value do
-          -- A provider may customize its library copies before publishing.
-          -- Copy those values and retain fresh closures for environment APIs.
-          if type(entry)=='table' or not rawequal(entry,rawget(defaults,key)) then
-            result[clone(key)]=clone(entry)
-          end
+      -- Cloned entries may become keys. Their allocation order must not
+      -- inherit the provider VM's raw hash iteration, even for string keys.
+      for _,key in ipairs(sandbox.ordered_keys(value)) do
+        local entry=rawget(value,key)
+        -- Copy customizations but retain fresh closures for environment APIs.
+        if not defaults or type(entry)=='table' or not rawequal(entry,rawget(defaults,key)) then
+          result[clone(key)]=clone(entry)
         end
-        return result
       end
-      for key,entry in next,value do result[clone(key)]=clone(entry) end
+      if defaults then return result end
       return debug.setmetatable(result,clone(debug.getmetatable(value)))
     end
     local env,name=sandbox.stateful_default(value)

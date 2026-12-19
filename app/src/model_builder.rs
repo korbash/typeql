@@ -271,7 +271,7 @@ impl ModelBuilder {
         let _parse_work = shared.parse_work.enter();
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
-        let sources = workspace.source_stamps();
+        let sources = workspace.source_stamps()?;
         let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
         paths.extend(tracked_inputs(
             &workspace,
@@ -349,9 +349,15 @@ impl ModelBuilder {
             .unwrap()
             .insert(self.workspace.root.clone(), Arc::downgrade(self));
     }
-    fn observe_saved_sources(&self) {
+    fn scan_saved_sources(&self) -> Result<SourceStamps, RequestFailure> {
+        self.workspace
+            .source_stamps()
+            .map_err(|error| RequestFailure::new(saved::FailureReason::InputsChanged, error))
+    }
+
+    fn observe_saved_sources(&self) -> Result<(), RequestFailure> {
         let mut previous = self.source_stamps.lock().unwrap();
-        let current = self.workspace.source_stamps();
+        let current = self.scan_saved_sources()?;
         // The request barrier compares metadata only (§6.3). A failed stat
         // cannot confirm that a listed file is still the accepted version.
         let changed = changed_sources(&previous, &current, true);
@@ -363,6 +369,7 @@ impl ModelBuilder {
             status.changed_sources.extend(changed);
             *previous = current;
         }
+        Ok(())
     }
 
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), RequestFailure> {
@@ -374,7 +381,7 @@ impl ModelBuilder {
         {
             return Err(RequestFailure::cancelled());
         }
-        self.observe_saved_sources();
+        self.observe_saved_sources()?;
         let mut status = self.shared.status.lock().unwrap();
         let ticket = status.rebuild_ticket();
         let answer = status.rebuild_answers.entry(ticket).or_default().clone();
@@ -622,7 +629,7 @@ impl ModelBuilder {
             .ok_or("missing saved file controller")?;
         let tracked = tracked_inputs(&self.workspace, files.paths()?);
         let mut previous = self.source_stamps.lock().unwrap();
-        let current = self.workspace.source_stamps();
+        let current = self.scan_saved_sources()?;
         let changed = changed_sources(&previous, &current, has_file_identity);
         paths.extend(tracked.filter(|path| !current.contains_key(path)));
         paths.extend(changed.iter().cloned());
@@ -1023,6 +1030,67 @@ pub(crate) mod tests {
         assert!(second["pending"].as_object().unwrap().is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_discovery_blocks_requests_without_recording_deletions() {
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let before = model.check(|| false).unwrap();
+        let stamps = model.source_stamps.lock().unwrap().clone();
+        let hidden = fixture.root.with_extension("hidden");
+        std::fs::rename(&fixture.root, &hidden).unwrap();
+        let request = model.check(|| false);
+        let notification = model.did_change_files(Vec::new());
+        std::fs::rename(&hidden, &fixture.root).unwrap();
+
+        for error in [request.unwrap_err(), notification.unwrap_err()] {
+            assert_eq!(error.reason, saved::FailureReason::InputsChanged);
+            assert!(error.message.contains("incomplete saved source scan"));
+        }
+        assert_eq!(*model.source_stamps.lock().unwrap(), stamps);
+        let recovered = model.check(|| false).unwrap();
+        assert_eq!(recovered["revision"], before["revision"]);
+        assert!(recovered["pending"].as_object().unwrap().is_empty());
+        std::fs::write(fixture.root.join("project.lua"), "error('new revision')").unwrap();
+        let changed = model.check(|| false).unwrap();
+        assert!(changed["errors"].to_string().contains("new revision"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_inventory_observes_replacements_without_rereading_unchanged_files() {
+        use typeql_core::interrupt::{WorkCounters, WorkKind};
+
+        let work = WorkCounters::default();
+        let _scope = work.enter();
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let reads = || {
+            (
+                work.count(WorkKind::SavedHashReads),
+                work.count(WorkKind::SavedSourceReads),
+            )
+        };
+        let path = fixture.root.join("project.lua");
+        std::fs::write(&path, "error('before')").unwrap();
+        let before = model.check(|| false).unwrap();
+        assert!(before["errors"].to_string().contains("before"));
+        let prior = reads();
+        model.check(|| false).unwrap();
+        assert_eq!(reads(), prior);
+
+        let replacement = fixture.root.join("next.tmp");
+        std::fs::write(&replacement, "error('after!')").unwrap();
+        std::fs::File::open(&replacement)
+            .unwrap()
+            .set_modified(std::fs::metadata(&path).unwrap().modified().unwrap())
+            .unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        let after = model.check(|| false).unwrap();
+        assert!(after["errors"].to_string().contains("after!"));
+        assert_eq!(reads(), (prior.0 + 1, prior.1 + 1));
+    }
+
     #[test]
     fn unknown_stamps_cannot_establish_unchanged_sources() {
         let path = PathBuf::from("unknown.lua");
@@ -1053,7 +1121,7 @@ pub(crate) mod tests {
         assert_eq!(stamp.modified().unwrap(), edited.modified().unwrap());
         if cfg!(unix) {
             // Simulate the same metadata collision on hosts that also track ctime.
-            *model.source_stamps.lock().unwrap() = model.workspace.source_stamps();
+            *model.source_stamps.lock().unwrap() = model.workspace.source_stamps().unwrap();
             model.rediscover(vec![reported], false).unwrap();
         } else {
             model.did_change_files(vec![reported]).unwrap();

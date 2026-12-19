@@ -1,5 +1,5 @@
 //! Trusted deployment settings and the schema owner's private attestations.
-//! The reader receives only the immutable manifest and route from Snowflake.
+//! Readers match the pinned manifest against the read-only owner inventory.
 use super::{Config, Record, Result};
 use crate::{connectors::snowflake::publish::Generation, server::deploy::snowflake::Layout};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,10 @@ pub(super) struct Attestation {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Mapping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) result: Option<super::routing::Physical>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) binding: Option<String>,
     pub(super) writer: Address,
     pub(super) reader: Address,
     pub(super) history_registry: bool,
@@ -94,6 +98,7 @@ pub(super) struct Mapping {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::server) struct ViewProof {
+    pub(super) recipe: crate::connectors::snowflake::inline::Recipe,
     pub(super) definition: String,
     pub(super) reads: Vec<Address>,
     pub(super) check: Option<String>,
@@ -103,11 +108,18 @@ pub(in crate::server) struct ViewProof {
 
 impl ViewProof {
     fn verify(&self, plan: &typeql_protocol::refresh::RefreshPlan) -> Result<()> {
-        if self.definition != fingerprint(&plan.definition)
+        if !self.recipe.matches(plan)
+            || self.definition != fingerprint(&plan.definition)
             || self.query != plan.view_query.as_ref().map(fingerprint)
             || self.reads != plan.reads
             || self.check != plan.view_check.as_ref().map(fingerprint)
             || self.formats.is_empty() == plan.definition.history.is_some()
+            || self.formats.len() != self.recipe.formats.len()
+            || self
+                .recipe
+                .formats
+                .iter()
+                .any(|(id, f)| self.formats.get(id) != Some(&fingerprint(f)))
         {
             return Err("server: view differs from the owner projection".into());
         }
@@ -136,9 +148,14 @@ pub(super) fn verify_projections<'a>(
     config: &'a Config,
     release: &'a str,
 ) -> impl FnMut(&typeql_protocol::refresh::RefreshPlan) -> Result<()> + 'a {
+    let named = config
+        .snowflake
+        .iter()
+        .flatten()
+        .any(|l| l.slot() == Some(release));
     let mut proofs = None;
     move |plan| {
-        if !plan.definition.view {
+        if !named && !plan.definition.view {
             return Ok(());
         }
         if proofs.is_none() {
@@ -147,15 +164,29 @@ pub(super) fn verify_projections<'a>(
                 owner
                     .bindings
                     .into_iter()
-                    .filter_map(|m| m.view.map(|v| (m.writer, v)))
+                    .map(|m| (m.writer.clone(), m))
                     .collect::<BTreeMap<_, _>>(),
             );
         }
-        proofs
+        let mapping = proofs
             .as_ref()
             .and_then(|v| v.get(&plan.definition.address))
-            .ok_or(MISMATCH)?
-            .verify(plan)
+            .ok_or(MISMATCH)?;
+        if named && mapping.binding.is_none() {
+            return Err(MISMATCH.into());
+        }
+        match (&mapping.view, &mapping.result) {
+            (Some(proof), None) if plan.definition.view => proof.verify(plan),
+            (None, Some(result))
+                if !plan.definition.view
+                    && result.definition == plan.definition
+                    && result.compiler == typeql_core::ENGINE_HASH
+                    && result.reads == plan.reads =>
+            {
+                Ok(())
+            }
+            _ => Err(MISMATCH.into()),
+        }
     }
 }
 
@@ -186,13 +217,28 @@ pub(super) fn reusable_histories(
     new: &ReadManifest,
 ) -> Result<Vec<String>> {
     if old.sdk != new.sdk || old.scope != new.scope || old.profile != new.profile {
+        if new
+            .bindings
+            .iter()
+            .any(|b| b.managed && old.bindings.contains(b))
+        {
+            return Err(MISMATCH.into());
+        }
         return Ok(vec![]);
     }
     let entries = attestations(config)?;
     let previous = entries.get(&old.release).ok_or(MISMATCH)?;
     let next = entries.get(&new.release).ok_or(MISMATCH)?;
     let mut names = vec![];
+    let safe = super::routing::eligible(previous, next)?;
     for b in &new.bindings {
+        if b.managed && b.physical.table != next.layout.reader_table(&b.address.table)? {
+            if !old.bindings.contains(b) || !safe.contains(&b.address) {
+                return Err("server: cannot share changed results across releases".into());
+            }
+            names.push(b.name.clone());
+            continue;
+        }
         if !b.managed
             || !old.bindings.iter().any(|a| {
                 a.managed
@@ -276,7 +322,7 @@ pub(in crate::server) fn downstream_checks(
     Ok(checks)
 }
 
-fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {
+pub(super) fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {
     let owner = config.snowflake_owner.as_ref().ok_or(MISMATCH)?;
     let entries: Vec<Attestation> = serde_json::from_slice(
         &std::fs::read(owner).map_err(|_| "server: no Snowflake owner attestation")?,
@@ -347,9 +393,18 @@ pub(super) fn authorize(
         if !schema.contains(&schema.writer, &b.address)
             || d.address != b.address
             || !schema.contains(&schema.reader, &b.physical)
-            || b.physical.table != schema.reader_table(&d.address.table)?
+            || (b.physical.table != schema.reader_table(&d.address.table)?
+                && (!super::routing::shareable(&d)
+                    || !crate::connectors::snowflake::inline::physical_name(
+                        &b.physical.table,
+                        &d.address.table,
+                    )))
             || !owner.bindings.iter().any(|m| {
                 m.writer == d.address
+                    && m.result.as_ref().is_none_or(|r| r.definition == d)
+                    && m.binding
+                        .as_ref()
+                        .is_none_or(|v| v == &crate::connectors::snowflake::inline::binding_key(b))
                     && m.reader == b.physical
                     && m.history_registry == d.history.is_some()
                     && m.view.is_some() == d.view
@@ -409,8 +464,7 @@ impl Record {
     }
 }
 
-/// The owner provisions immutable reader views, including a history's
-/// companion registry, before opening. Only the server sees this file.
+/// Confirm the owner's slot inventory against the measured publication.
 pub(super) fn attest(
     config: &Config,
     generation: &Generation,
@@ -448,7 +502,15 @@ fn check(
     for b in &entry.bindings {
         if !schema.contains(&schema.writer, &b.writer)
             || !schema.contains(&schema.reader, &b.reader)
-            || schema.reader_table(&b.writer.table)? != b.reader.table
+            || (schema.reader_table(&b.writer.table)? != b.reader.table
+                && !(schema.slot().is_some()
+                    && b.result
+                        .as_ref()
+                        .is_some_and(|r| super::routing::shareable(&r.definition))
+                    && crate::connectors::snowflake::inline::physical_name(
+                        &b.reader.table,
+                        &b.writer.table,
+                    )))
             || bindings.insert(&b.writer, b).is_some()
         {
             return Err("server: invalid owner mapping".into());

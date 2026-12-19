@@ -1,5 +1,5 @@
 use super::{release, Build, Config, Database, Journal, ModelBuilder, Result, Runner};
-use crate::cli::refresh::{prepare, saved_plan};
+use crate::refresh::{prepare, saved_plan};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use typeql_protocol::refresh::{
@@ -67,7 +67,23 @@ pub struct Task {
     pub error: Option<String>,
 }
 
+pub(in crate::server) struct ReceiptStatus<'a> {
+    pub plan_id: Option<&'a str>,
+    pub completed_at: Option<u64>,
+    pub deadline: Option<u64>,
+}
+
 impl Task {
+    /// A failed discovery says nothing about the previous receipt.
+    /// A successful empty observation, however, supersedes it.
+    pub(in crate::server) fn observed_receipt(&self) -> Option<ReceiptStatus<'_>> {
+        (self.error.is_none() || self.plan_id.is_some()).then_some(ReceiptStatus {
+            plan_id: self.plan_id.as_deref(),
+            completed_at: self.completed_at,
+            deadline: self.deadline,
+        })
+    }
+
     fn new(target: &str) -> Self {
         Self {
             target: target.into(),

@@ -109,6 +109,25 @@ impl Opened {
         // Named slots never move a logical name. The complete chain above
         // is still checked, but no retired address is eligible for relocation.
         if self.route.named_tables {
+            // A retained address must survive unchanged through each
+            // opening. An older retired slot alone is never authorization.
+            let mut last: Option<&ReadManifest> = None;
+            for step in older.iter().chain([self]) {
+                for b in step.manifest.bindings.iter().filter(|b| b.managed) {
+                    let own = typeql_protocol::read_manifest::generation_table(
+                        &step.route.generation,
+                        &b.address.table,
+                    )
+                    .map_err(|_| invalid())?;
+                    if b.physical.table != own
+                        && !last
+                            .is_some_and(|p| p.sdk == step.manifest.sdk && p.bindings.contains(b))
+                    {
+                        return Err(invalid());
+                    }
+                }
+                last = Some(&step.manifest);
+            }
             return Ok(Vec::new());
         }
         Ok(older
@@ -312,6 +331,11 @@ mod tests {
         };
         let a = "a".repeat(32);
         let b = "b".repeat(32);
+        let mut kept = named(b.clone(), vec![a.clone()]);
+        kept.manifest.bindings[0].physical.table = format!("TQ_{a}__SALES");
+        assert!(kept.predecessors(vec![named(a.clone(), vec![])]).is_ok());
+        kept.manifest.bindings[0].population.push('x');
+        assert!(kept.predecessors(vec![named(a.clone(), vec![])]).is_err());
         let current = named(b, vec![a.clone()]);
         assert!(current.predecessors(vec![]).is_err());
         assert!(current

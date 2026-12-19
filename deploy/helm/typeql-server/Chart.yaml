@@ -2,5 +2,5 @@ apiVersion: v2
 name: typeql-server
 description: TypeQL Server with a single active writer and pinned model releases
 type: application
-version: 0.4.0
+version: 0.4.1
 kubeVersion: ">=1.29.0-0"

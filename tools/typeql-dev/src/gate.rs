@@ -360,7 +360,29 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
     // fixtures, editor snapshots, production suites) copy the release
     // typeql-lsp, so the release build must precede them; do not move it after
     // the app stage, and do not move it back to the start.
-    let mut rust_ok = step!("frontend", frontend(sdk));
+    // Existing build images may lack Helm. Report that gap explicitly instead
+    // of treating an unexecuted deployment suite as a pass.
+    let deploy_ok = if Command::new("bash")
+        .args([
+            "-c",
+            "command -v helm >/dev/null && command -v jq >/dev/null && command -v flock >/dev/null",
+        ])
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        step!(
+            "offline deployment",
+            run(Command::new("bash").current_dir(sdk).arg("deploy/test.sh"))
+        )
+    } else {
+        rows.push((
+            "offline deployment (needs bash, Helm, jq and flock)".into(),
+            std::time::Duration::ZERO,
+            "SKIP",
+        ));
+        true
+    };
+    let mut rust_ok = deploy_ok && step!("frontend", frontend(sdk));
     if rust_ok {
         for project in [
             "protocol",

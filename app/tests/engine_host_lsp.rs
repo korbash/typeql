@@ -365,11 +365,11 @@ fn failed_notifications_leave_lsp_requests_available() {
 }
 
 #[test]
-fn hover_links_the_owners_explorer_unless_autostart_is_disabled() {
+fn hover_links_the_explorer_unless_autostart_is_disabled() {
     for autostart in [true, false] {
         let mut lsp = Lsp::explorer(autostart);
         lsp.open(SOURCE);
-        // The owner's Explorer starts in the background; hovers never wait for it long.
+        // The Explorer client starts in the background; hovers never wait for it long.
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut id = 2;
         let text = loop {
@@ -385,11 +385,43 @@ fn hover_links_the_owners_explorer_unless_autostart_is_disabled() {
             id += 1;
             std::thread::sleep(Duration::from_millis(100));
         };
+        assert_eq!(text.contains("[Открыть в TypeQL]("), autostart);
+        assert_eq!(text.contains("[Весь проект]("), autostart);
         assert_eq!(
             text.contains("http://localhost:") && text.contains("?inspect=1#typeql-token="),
             autostart,
             "{text}"
         );
+        if autostart {
+            assert!(text.contains("/metric/demo/field#typeql-token="));
+            // The new client can have the same port, but must have a fresh token.
+            let web = |action| {
+                let output = std::process::Command::new(super::lsp_binary::lsp_test_binary())
+                    .current_dir(&lsp.root)
+                    .env("TYPEQL_SELECTED_LAUNCHER", "test")
+                    .env_remove("TYPEQL_ROOT")
+                    .env_remove("TYPEQL_STORE_FILE")
+                    .arg(action)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                output.stdout
+            };
+            web("--web-stop");
+            let fresh: Value = serde_json::from_slice(&web("--web-start")).unwrap();
+            let token = fresh["access_token"].as_str().unwrap();
+            assert!(!text.contains(token));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                id += 1;
+                let reply = lsp.hover_ready(id);
+                if reply["result"]["contents"]["value"].as_str().unwrap().contains(token) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "hover did not refresh the link");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         lsp.stop();
     }
 }

@@ -2,7 +2,7 @@
 //! archive determine work. A remembered error never moves a deadline.
 use super::{
     api::{Change, Store},
-    scheduler::{self, Task},
+    scheduler::{self, ReceiptStatus, Task},
     Record, Result, Server,
 };
 use serde::{Deserialize, Serialize};
@@ -21,24 +21,16 @@ pub(super) struct Observation {
 
 impl Observation {
     fn update(&self, task: &Task, now: u64) -> Self {
-        let missing = task.error.is_some() && task.plan_id.is_none();
+        let receipt = task.observed_receipt().unwrap_or(ReceiptStatus {
+            plan_id: self.plan_id.as_deref(),
+            completed_at: self.completed_at,
+            deadline: self.deadline,
+        });
         let mut next = Self {
             observed_at: self.observed_at,
-            plan_id: if missing {
-                self.plan_id.clone()
-            } else {
-                task.plan_id.clone()
-            },
-            completed_at: if missing {
-                self.completed_at
-            } else {
-                task.completed_at
-            },
-            deadline: if missing {
-                self.deadline
-            } else {
-                task.deadline
-            },
+            plan_id: receipt.plan_id.map(str::to_owned),
+            completed_at: receipt.completed_at,
+            deadline: receipt.deadline,
             error: task.error.as_deref().map(|message| {
                 // SQL and driver diagnostics never enter a stored status.
                 match message {
@@ -218,5 +210,27 @@ mod tests {
         assert_eq!(status["plan_id"], "committed");
         assert_eq!(status["overdue_seconds"], 22);
         assert_eq!(status["error"], "refresh_failed");
+        assert_eq!(next, next.update(&task, 43));
+
+        // A later failure after observing a new head must keep that head.
+        task.plan_id = Some("new".into());
+        task.completed_at = Some(45);
+        task.deadline = Some(55);
+        let fresh = next.update(&task, 46);
+        assert_eq!(fresh.plan_id, task.plan_id);
+        assert_eq!(fresh.completed_at, Some(45));
+        assert_eq!(fresh.deadline, Some(55));
+
+        task.error = None;
+        task.plan_id = None;
+        task.completed_at = None;
+        task.deadline = None;
+        assert_eq!(
+            fresh.update(&task, 47),
+            Observation {
+                observed_at: 47,
+                ..Observation::default()
+            }
+        );
     }
 }

@@ -72,6 +72,15 @@ fn main() {
             }
         }
     }
+    if arguments.get(1).map(String::as_str) == Some("--explorer-client") {
+        match typeql_lsp::workspace::Workspace::discover().and_then(typeql_lsp::web::run_client) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("typeql Explorer: {error}");
+                std::process::exit(1)
+            }
+        }
+    }
     if arguments.get(1).map(String::as_str) == Some("--workspace-owner") {
         let result =
             typeql_lsp::workspace::Workspace::discover().and_then(typeql_lsp::workspace_owner::run);
@@ -120,7 +129,7 @@ fn main() {
         return;
     }
     if arguments.get(1).is_some_and(|a| a == "--help") {
-        println!("typeql rebuild|check|sql|inspect|preview|schema|refresh|{}|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start", typeql_lsp::cli::DATA_TESTS_COMMAND);
+        println!("typeql rebuild|check|sql|inspect|preview|schema|refresh|{}|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start | --web-stop", typeql_lsp::cli::DATA_TESTS_COMMAND);
         println!("{}", typeql_lsp::cli::REFRESH_USAGE);
         println!("{}", typeql_lsp::cli::DATA_TESTS_USAGE);
         println!("{}", typeql_lsp::cli::SQL_USAGE);
@@ -193,7 +202,10 @@ fn main() {
         && arguments.get(2).map(String::as_str) == Some("stop")
     {
         typeql_lsp::workspace::Workspace::discover()
-            .and_then(|workspace| typeql_lsp::workspace_owner::stop(&workspace))
+            .and_then(|workspace| {
+                typeql_lsp::workspace_owner::stop(&workspace)?;
+                typeql_lsp::web::wait_for_stop(&workspace.root)
+            })
             .map(|_| 0)
     } else if arguments
         .get(1)
@@ -204,6 +216,8 @@ fn main() {
         run_lua(&arguments[2..])
     } else if arguments.get(1).map(String::as_str) == Some("--web") {
         project_root().and_then(|root| typeql_lsp::web::run(&root))
+    } else if arguments.get(1).map(String::as_str) == Some("--web-stop") {
+        project_root().and_then(|root| typeql_lsp::web::stop(&root))
     } else if arguments.get(1).map(String::as_str) == Some("--web-start") {
         project_root()
             .and_then(|root| typeql_lsp::web::start(&root))
@@ -215,7 +229,7 @@ fn main() {
     {
         run_stdio()
     } else {
-        Err("usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start".to_string())
+        Err("usage: typeql [--stdio] | --run SCRIPT [ARGS] | --web | --web-start | --web-stop".to_string())
     };
     match result {
         Ok(status) => std::process::exit(status),

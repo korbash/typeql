@@ -91,7 +91,12 @@ fn publication_accepts_history_and_replays_the_same_acknowledgement() -> Result<
     request.parts[1].expected_rows = 1;
     request.parts.remove(0);
     let mut broken = f.0.clone();
-    broken.fail = Some("before_commit".into());
+    broken.progress = |point| {
+        if point == Checkpoint::BeforeCommit {
+            return Err("interrupted".into());
+        }
+        Ok(())
+    };
     assert!(broken
         .publish_batch(&request, "build", &plan, ("install", "first"), |state| {
             bind(plan.clone(), state).map_err(|e| e.to_string())

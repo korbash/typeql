@@ -51,7 +51,7 @@ fn only_relation_paths_are_bound_and_receipts_keep_the_logical_sql() {
 }
 
 #[test]
-fn pointer_commit_changes_both_views_and_preserves_a_pinned_join() {
+fn sequential_public_replacements_preserve_a_pinned_join() {
     let a = "a".repeat(32);
     let b = "b".repeat(32);
     let first = named(&a);
@@ -60,20 +60,21 @@ fn pointer_commit_changes_both_views_and_preserves_a_pinned_join() {
     let old = first.routed(sql).unwrap().replace("\"DB\".", "");
     let next = second.routed(sql).unwrap().replace("\"DB\".", "");
     let connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch("ATTACH ':memory:' AS TECH;ATTACH ':memory:' AS MODELS; CREATE TABLE TECH.TQ_SERVER_ACTIVE(RELEASE TEXT)").unwrap();
+    connection
+        .execute_batch("ATTACH ':memory:' AS TECH;ATTACH ':memory:' AS MODELS")
+        .unwrap();
     for (number, id) in [(1, &a), (2, &b)] {
         for table in ["L", "R"] {
             let path = generation_table(id, table).unwrap();
             connection.execute_batch(&format!(r#"CREATE TABLE TECH."{path}"(v INTEGER); INSERT INTO TECH."{path}" VALUES ({number});"#)).unwrap();
         }
     }
-    // SQLite TEMP views can span attached databases. They exercise the
-    // same one-row selector as the owner's permanent Snowflake views.
+    let replace = |table: &str, slot: &str| {
+        let path = generation_table(slot, table).unwrap();
+        connection.execute_batch(&format!(r#"DROP VIEW IF EXISTS temp."{table}";CREATE TEMP VIEW "{table}" AS SELECT v FROM TECH."{path}""#)).unwrap()
+    };
     for table in ["L", "R"] {
-        connection.execute_batch(&format!(r#"CREATE TEMP VIEW "{table}" AS
-            SELECT v FROM TECH."TQ_{a}__{table}" WHERE EXISTS (SELECT 1 FROM TECH.TQ_SERVER_ACTIVE WHERE RELEASE='{a}')
-            UNION ALL
-            SELECT v FROM TECH."TQ_{b}__{table}" WHERE EXISTS (SELECT 1 FROM TECH.TQ_SERVER_ACTIVE WHERE RELEASE='{b}')"#)).unwrap();
+        replace(table, &a)
     }
     let public = sql.replace("\"MODELS\".", "");
     let pair = |s: &str| {
@@ -81,21 +82,12 @@ fn pointer_commit_changes_both_views_and_preserves_a_pinned_join() {
             .query_row(s, [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
             .unwrap()
     };
-    connection
-        .execute("INSERT INTO TECH.TQ_SERVER_ACTIVE VALUES (?1)", [&a])
-        .unwrap();
     assert_eq!(pair(&public), (1, 1));
-    connection
-        .execute_batch(&format!(
-            "BEGIN;UPDATE TECH.TQ_SERVER_ACTIVE SET RELEASE='{b}';ROLLBACK;"
-        ))
-        .unwrap();
-    assert_eq!(pair(&public), (1, 1));
-    connection
-        .execute_batch(&format!(
-            "BEGIN;UPDATE TECH.TQ_SERVER_ACTIVE SET RELEASE='{b}';COMMIT;"
-        ))
-        .unwrap();
+    replace("L", &b);
+    assert_eq!(pair(&public), (2, 1));
+    assert_eq!(pair(&old), (1, 1));
+    assert_eq!(pair(&next), (2, 2));
+    replace("R", &b);
     assert_eq!(pair(&public), (2, 2));
     assert_eq!(pair(&old), (1, 1));
     assert_eq!(pair(&next), (2, 2));

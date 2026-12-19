@@ -54,6 +54,15 @@ and browser tests run separately.
 
 ## Check order
 
+Run `make deploy-check` for the [offline deployment suite](../deploy/test.sh).
+It exercises install failures in a disposable store, checks OCI package
+metadata without Docker, and renders the Helm chart and verifies lock selection
+without a cluster. It requires Bash, GNU coreutils, find, grep, awk, cmp, jq,
+flock and Helm. Both gate and check run this suite before the frontend when
+Bash, Helm, jq and flock are available. Otherwise the summary reports SKIP.
+A skipped stage gives no evidence about the chart or installer. Use the
+standalone command when these checks are required.
+
 The [runner](../tools/typeql-dev/src/gate.rs) prepares stale Angular assets,
 then runs nextest for `protocol`, `core`, `tools/typeql-dev` and
 `tools/frontend-assets`. It builds matching release executables, the debug

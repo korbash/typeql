@@ -47,6 +47,13 @@ pub enum ObjectLookup {
     Missing,
 }
 
+#[derive(Serialize)]
+pub struct ExplorerEntry {
+    pub saved: typeql_protocol::protocol::SavedAddress,
+    pub receiver: Option<String>,
+    pub file: Option<String>,
+}
+
 pub type CellInventory = BTreeMap<String, BTreeMap<String, String>>;
 
 #[derive(Serialize)]
@@ -336,6 +343,46 @@ impl PublishedModel {
                 }
             })
             .collect())
+    }
+
+    /// One transient directory of displayable public declarations on this revision.
+    pub fn explorer_catalog(&self) -> Result<Vec<ExplorerEntry>, CoreError> {
+        let store = self.reader()?;
+        let mut entries = Vec::new();
+        let mut receivers = BTreeMap::<String, String>::new();
+        for (key, binding) in store.cell_names()? {
+            let Some((namespace, name)) = key.member() else { continue };
+            let Some(namespace) = namespace.public() else { continue };
+            let domain = key.domain().map(ToString::to_string);
+            if domain.is_none() {
+                let Some(receiver) = store.cell_dimension_domain(&binding.cell)? else { continue };
+                let label = format!("{namespace}.{name}");
+                receivers.entry(receiver.key()?.to_string())
+                    .and_modify(|previous| {
+                        if (label.len(), &label) < (previous.len(), previous) {
+                            *previous = label.clone();
+                        }
+                    })
+                    .or_insert(label);
+            }
+            let saved = typeql_protocol::protocol::SavedAddress {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+                cell: binding.cell.to_string(),
+                domain,
+            };
+            if saved.validate().is_ok() {
+                entries.push(ExplorerEntry {
+                    saved,
+                    receiver: None,
+                    file: binding.metadata.definition().map(|location| location.path.clone()),
+                });
+            }
+        }
+        for item in &mut entries {
+            item.receiver = item.saved.domain.as_ref().and_then(|domain| receivers.get(domain)).cloned();
+        }
+        Ok(entries)
     }
 
     pub fn cells(&self) -> Result<CellInventory, CoreError> {

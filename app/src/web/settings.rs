@@ -33,7 +33,7 @@ pub struct Settings {
 /// Files read after the project's typeql.json, lowest precedence first; the process
 /// environment (source `environment`) overrides all of them.
 pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
-/// Variables read by [`Settings`]; the Explorer request of a client carries them.
+/// Connection settings inherited by the standalone Explorer process.
 pub const ENVIRONMENT_VARIABLES: [&str; 18] = [
     "TYPEQL_READ_RAW_SQLITE",
     "TYPEQL_READ_SCOPE",

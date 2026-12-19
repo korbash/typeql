@@ -367,13 +367,15 @@ fn explorer_is_running(url: &str, pid: &Value) -> bool {
 }
 
 #[test]
-fn explorer_is_owned_and_stop_closes_http_and_all_client_sessions() {
+fn explorer_is_a_separate_client_and_stop_closes_http_and_all_client_sessions() {
     let fixture = Fixture::new();
     let first: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let second: Value = serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     assert_eq!(first, second);
     let url = first["url"].as_str().unwrap();
-    let pid = &fixture.info()["pid"];
+    let health = reqwest::blocking::get(format!("{url}/api/health")).unwrap().json::<Value>().unwrap();
+    let pid = &health["pid"];
+    assert_ne!(pid, &fixture.info()["pid"]);
     assert!(explorer_is_running(url, pid));
     let client = Client::connect(&Workspace::load(&fixture.0).unwrap()).unwrap();
     fixture.success(&["owner", "stop"]);
@@ -404,7 +406,7 @@ fn explorer_uses_the_requesting_client_environment_or_is_incompatible() {
         String::from_utf8(output.stderr).unwrap()
     };
     // The owner is launched without Explorer settings; the first Explorer
-    // request supplies its own.
+    // client supplies its own.
     assert!(run(&["rebuild"], &[]).status.success());
     let limited = [("SNOWFLAKE_MAX_ROWS", "55")];
     let first = run(&["--web-start"], &limited);
@@ -415,7 +417,7 @@ fn explorer_uses_the_requesting_client_environment_or_is_incompatible() {
     );
     let second = run(&["--web-start"], &limited);
     assert_eq!(first.stdout, second.stdout);
-    let incompatible = "typeql-lsp: В workspace запущен несовместимый Explorer. Выполните typeql owner stop перед обновлением конфигурации или SDK.\n";
+    let incompatible = "typeql-lsp: В workspace запущен несовместимый Explorer. Выполните typeql --web-stop перед обновлением конфигурации.\n";
     assert_eq!(stderr(run(&["--web-start"], &[])), incompatible);
     assert_eq!(
         stderr(run(
@@ -431,6 +433,10 @@ fn explorer_uses_the_requesting_client_environment_or_is_incompatible() {
         stderr(run(&["--web"], &[("SNOWFLAKE_MAX_ROWS", "0")])),
         "typeql-lsp: Некорректная настройка SNOWFLAKE_MAX_ROWS (environment): ожидается целое число от 1 до 100000\n"
     );
+    let owner = fixture.info()["pid"].clone();
+    fixture.success(&["--web-stop"]);
+    assert!(run(&["--web-start"], &[]).status.success());
+    assert_eq!(fixture.info()["pid"], owner);
     // doctor reports the values this client's Explorer uses.
     let doctor: Value = serde_json::from_slice(&run(&["doctor"], &limited).stdout).unwrap();
     assert_eq!(
@@ -525,10 +531,12 @@ fn unused_explorer_waits_for_explicit_owner_stop() {
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
     let url = explorer["url"].as_str().unwrap();
-    let pid = &fixture.info()["pid"];
+    let health = reqwest::blocking::get(format!("{url}/api/health")).unwrap().json::<Value>().unwrap();
+    let pid = &health["pid"];
     let metadata = fixture.0.join(".typeql/workspace-owner.json");
     assert!(metadata.exists());
     typeql_lsp::workspace_owner::stop(&Workspace::load(&fixture.0).unwrap()).unwrap();
+    typeql_lsp::web::wait_for_stop(&fixture.0).unwrap();
     assert!(!metadata.exists(), "explicit owner stop retained discovery");
     assert!(!explorer_is_running(url, pid));
 }
@@ -597,7 +605,7 @@ fn http_uses_saved_files_and_exposes_no_environment() {
     let offset = source.rfind("ns.Item.field").unwrap() + "ns.Item.".len();
     let prefix = &source[..offset];
     let position = json!({"line":prefix.matches('\n').count(),"character":prefix.rsplit('\n').next().unwrap().len()});
-    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","source":source,"position":position})).send().unwrap();
+    let response=http.post(format!("{url}/api/code/lsp")).header("x-typeql-token",token).json(&json!({"operation":"hover","path":"lua/demo/model.lua","sourceHash":typeql_lsp::web::settings::hash(source.as_bytes()),"position":position})).send().unwrap();
     let status = response.status();
     let body = response.text().unwrap();
     assert!(

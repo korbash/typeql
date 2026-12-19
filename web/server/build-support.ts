@@ -14,7 +14,7 @@ function fingerprint(root: string, paths: string[]): string {
   for (const path of paths) visit(resolve(root, path));
   const hash = createHash('sha256');
   const names = files.map(path => [relative(root, path).replaceAll('\\', '/'), path] as const);
-  names.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  names.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   for (const [name, path] of names) hash.update(name).update('\0').update(readFileSync(path)).update('\0');
   return hash.digest('hex');
 }

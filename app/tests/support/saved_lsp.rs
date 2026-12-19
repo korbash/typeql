@@ -33,7 +33,7 @@ impl Lsp {
     pub(super) fn configured(delay: f64, restricted: bool, dependency: bool) -> Self {
         Self::connect(Self::project(delay, dependency), restricted)
     }
-    /// A client whose environment leaves Explorer links to the workspace owner.
+    /// A client that discovers the local Explorer automatically.
     pub(super) fn explorer(autostart: bool) -> Self {
         Self::capabilities(Self::project(0.0, false), false, true, autostart)
     }

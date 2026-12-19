@@ -1516,6 +1516,73 @@ mod dialect_tests {
     }
 
     #[test]
+    fn sqlite_json_integer_checks_the_original_decimal_in_readers_and_selectors() {
+        use crate::semantic_plan::{identity::BuiltinKind, Type};
+        use crate::sets::Predicate;
+        use crate::sql::document::{invalid, selector};
+
+        let int = Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer);
+        let unit = Type::named_product(&[("n".into(), int)]).unwrap();
+        let data = Type::named_product(&[("unit".into(), unit)]).unwrap();
+        let body = Sql::column("s", "body", PhysicalType::Text, false);
+        let path = ["unit".into(), "n".into()];
+        let mut select = Select::new(vec![
+            invalid(body.clone(), &data, None).unwrap().aliased("bad"),
+            selector(body, &path, PhysicalType::Int, None)
+                .unwrap()
+                .aliased("n"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.events".into()), "s"));
+        select
+            .clauses
+            .push(Clause::Order(vec![order(col("s", "id"))]));
+        let sql = print_for(&[], &select.query(), Dialect::Sqlite).unwrap();
+        let db = sqlite();
+        db.execute_batch("CREATE TABLE events(id INTEGER PRIMARY KEY, body TEXT)")
+            .unwrap();
+        let cases = [
+            ("1.00000000000000001", None),
+            ("1e-500", None),
+            ("-1.00000000000000001", None),
+            ("1.5", None),
+            ("1", Some(1)),
+            ("1.0", Some(1)),
+            ("0.10E+1", Some(1)),
+            ("0.000123E+6", Some(123)),
+            ("-1200e-2", Some(-12)),
+            ("-0e-500", Some(0)),
+            ("9007199254740993.0", Some(9_007_199_254_740_993)),
+            ("9007199254740992.1", None),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("9223372036854775807.0", Some(i64::MAX)),
+            ("9223372036854775808", None),
+            ("9.223372036854775808e18", None),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("-92233720368547758080e-1", Some(i64::MIN)),
+            ("-9223372036854775808.01", None),
+            ("-9223372036854775809", None),
+            ("1e9999999999999999999999", None),
+            ("1e-9999999999999999999999", None),
+            (r#""1""#, None),
+            ("true", None),
+            ("null", None),
+        ];
+        for (token, _) in cases {
+            let raw = format!(r#"{{"unit":{{"n":{token}}}}}"#);
+            db.execute("INSERT INTO events(body) VALUES (?)", [raw])
+                .unwrap();
+        }
+        let mut stmt = db.prepare(&sql).unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        for (token, expected) in cases {
+            let row = rows.next().unwrap().unwrap();
+            let actual: (bool, Option<i64>) = (row.get(0).unwrap(), row.get(1).unwrap());
+            assert_eq!(actual, (expected.is_none(), expected), "{token}");
+        }
+        assert!(rows.next().unwrap().is_none());
+    }
+
+    #[test]
     fn sqlite_integer_membership_checks_the_number_without_rounding() {
         use rusqlite::types::Value::{Blob, Integer, Null, Real, Text};
 

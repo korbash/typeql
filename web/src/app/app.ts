@@ -3,12 +3,11 @@ import { namespaceHint } from './namespace-resolution';
 import { Component, inject, computed, signal, OnDestroy, effect, untracked, ViewChild, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { AgGridAngular } from 'ag-grid-angular';
-import { AllCommunityModule, ModuleRegistry, themeQuartz } from 'ag-grid-community';
-import type { ColDef, GetRowIdParams, SizeColumnsToFitGridStrategy, ValueFormatterParams } from 'ag-grid-community';
+import { ProjectCatalog } from './catalog';
+import { QueryResults } from './results';
+import { preference, remember, resolveMetric, type Entry } from '../../shared/project';
 import { Api } from './api';
-import type { Preview, Result, Parameter } from './api';
-import { ChartComponent } from './chart';
+import type { Preview, Result } from './api';
 import { InspectionCard, inspectionSource } from './inspection-card';
 import { RelationshipGraph } from './relationship-graph';
 import type { Definition, Inspection } from '../../shared/inspection';
@@ -18,33 +17,33 @@ import { ExplorerState, sourcePath } from './explorer-state';
 import { ExplorerSidebar } from './explorer-sidebar';
 import { ConfigurationForm } from './configuration-form';
 
-ModuleRegistry.registerModules([AllCommunityModule]);
-type ExplorerView = 'description'|'graph'|'types'|'code';
+type ExplorerView = 'description'|'graph'|'types'|'code'|'data';
 const locationView = (): ExplorerView => {
   const view=new URLSearchParams(location.search).get('view');
-  return location.pathname==='/code' ? 'code' : view==='graph'||view==='types'||view==='code' ? view : 'description';
+  if (location.pathname==='/code') return 'code';
+  if (view==='graph'||view==='types'||view==='code'||view==='data') return view;
+  return location.pathname.startsWith('/m/') && location.pathname.endsWith('.lua') ? 'data' : 'description';
 };
-const numeric = (type: string) => /Integer|Float|Decimal|Number|BigInteger/.test(type);
 
 @Component({
   selector: 'app-root', standalone: true,
-  imports: [NgTemplateOutlet, FormsModule, AgGridAngular, ChartComponent, InspectionCard, RelationshipGraph, ConfigurationForm, CodePanel, ExplorerSidebar],
+  imports: [NgTemplateOutlet, FormsModule, ProjectCatalog, QueryResults, InspectionCard, RelationshipGraph, ConfigurationForm, CodePanel, ExplorerSidebar],
   templateUrl: './app.html',
 })
 export class AppComponent implements OnDestroy {
   explorer = inject(ExplorerState);
   @ViewChild(RelationshipGraph) graph?: RelationshipGraph;
   readonly toolbarGraph = viewChild(RelationshipGraph);
-  sidebarWidth = signal(Number(localStorage.getItem('typeql.sidebar.width')) || 300);
-  sidebarCollapsed = signal(localStorage.getItem('typeql.sidebar.collapsed') === 'true');
+  sidebarWidth = signal(Math.max(220,Math.min(620,Number(preference('sidebar.width'))||300)));
+  sidebarCollapsed = signal(preference('sidebar.collapsed') === 'true' || window.innerWidth<700);
   // Navigation selects the view immediately; fetching its content is independent.
   selectedView = signal<ExplorerView>(locationView());
   readonly mode = computed(() => this.codeBrowser.visible() ? 'code' : this.selectedView());
   graphPrepared = signal<Inspection|null>(null);
   readonly preparing = computed(() => {
-    if(this.loading()) return true;
+    if(this.loading()) return this.mode()!=='data';
     // Descriptions can render while Explorer indices warm in the background.
-    if(this.mode()==='description')return false;
+    if(this.mode()==='description' || this.mode()==='data')return false;
     if(this.codeBrowser.filesLoading())return true;
     if(this.inspection() && (this.explorer.loading() || (!this.explorer.data() && !this.explorer.error()))) return true;
     if(this.mode()==='code') return this.codeBrowser.visible() && this.codeBrowser.loading();
@@ -71,7 +70,19 @@ export class AppComponent implements OnDestroy {
   namespaceHint = namespaceHint;
   sourceLabel(path:string) { return path.replace(/^lua\/[^/]+\//,''); }
   openDeclaration(def:Definition) { this.codeBrowser.open(def.path,def.line); }
-  changeMode(mode: 'description'|'graph'|'types'|'code') {
+  changeMode(mode: 'description'|'graph'|'types'|'code'|'data') {
+    if(mode===this.mode() && mode!=='code')return;
+    if(mode==='data') {
+      if(this.codeBrowser.visible() && this.codeBrowser.selected() && !this.inspection()) {
+        this.navigate(objectAddress({path:this.codeBrowser.selected()!.path})); return;
+      }
+      const selected=this.graphVisible()?this.explorer.selection()?.url:undefined;
+      const url=new URL(selected || location.href, location.origin);
+      for(const key of ['direction','depth','technical','inspect','file','line','column','returnView','formulaView']) url.searchParams.delete(key);
+      url.searchParams.set('view','data');
+      this.navigate(url.pathname+url.search); return;
+    }
+    if(this.mode()==='data' && mode==='description' && !this.inspection()) { this.home();return; }
     if(mode==='code' && (this.inspection() || !this.loading())) { if(this.graphVisible() && this.explorer.selection()?.definition) this.graph?.openCode(); else this.openSourceFile(); return; }
     if(mode==='description' && this.graphVisible()) {
       const selected=this.explorer.selection();
@@ -85,6 +96,7 @@ export class AppComponent implements OnDestroy {
     for(const key of ['file','line','column','returnView']) url.searchParams.delete(key);
     if(mode==='types' && this.graphKind()!=='types') url.searchParams.set('direction','both');
     url.searchParams.set('inspect','1');
+    if(this.mode()==='data') {this.navigate(url.pathname+url.search);return;}
     if(this.inspection() && (mode!=='description' || this.explorer.matchesLocation(url.href))) {history.pushState({},'',url.pathname+url.search);this.restoreSessionLocation(true);}
     else this.navigate(url.pathname+url.search);
   }
@@ -95,7 +107,7 @@ export class AppComponent implements OnDestroy {
     if(this.graphVisible()) for(const key of ['direction','depth','technical']) { const value=new URL(location.href).searchParams.get(key); if(value) url.searchParams.set(key,value); }
     this.navigate(url.pathname+url.search);
   }
-  collapseSidebar() { this.sidebarCollapsed.update(v => !v); localStorage.setItem('typeql.sidebar.collapsed', String(this.sidebarCollapsed())); }
+  collapseSidebar() { this.sidebarCollapsed.update(v => !v); remember('sidebar.collapsed', String(this.sidebarCollapsed())); }
   resizeSidebar(event: PointerEvent) {
     event.preventDefault(); const target=event.currentTarget as HTMLElement; target.setPointerCapture(event.pointerId);
     const move=(e:PointerEvent)=>this.setSidebarWidth(e.clientX);
@@ -103,7 +115,7 @@ export class AppComponent implements OnDestroy {
     target.addEventListener('pointermove',move);target.addEventListener('pointerup',end);target.addEventListener('pointercancel',end);
   }
   resizeSidebarKey(event: KeyboardEvent) { if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();this.setSidebarWidth(this.sidebarWidth()+(event.key==='ArrowLeft'?-20:20));} }
-  setSidebarWidth(width:number) { this.sidebarWidth.set(Math.max(220,Math.min(width,620,window.innerWidth-100)));localStorage.setItem('typeql.sidebar.width',String(this.sidebarWidth())); }
+  setSidebarWidth(width:number) { this.sidebarWidth.set(Math.max(220,Math.min(width,620,window.innerWidth-100)));remember('sidebar.width',String(this.sidebarWidth())); }
   codeBrowser = inject(CodeBrowser);
   // Stable /open identity for loading the graph. Use filteredInspection for current metadata.
   inspection = signal<Inspection | null>(null);
@@ -113,6 +125,8 @@ export class AppComponent implements OnDestroy {
   setGraphView(enabled: boolean) { this.changeMode(enabled ? 'graph' : 'description'); }
   objectUrl = signal('');
   inspectionPath = signal('');
+  catalog = signal<Entry[]|null>(null);
+  choices = signal(false);
   preview = signal<Preview | null>(null);
   result = signal<Result | null>(null);
   values: Record<string, string> = {};
@@ -122,90 +136,37 @@ export class AppComponent implements OnDestroy {
   loading = signal(true);
   running = signal(false);
   sqlVisible = signal(false);
-  view = signal<'table' | 'chart'>('table');
-  quickFilter = signal('');
-  rowEnd = signal<'first' | 'last'>('first');
-  rowCount = signal(50);
-  // Server execution limit (execution.max_rows); results never hold more rows.
-  maxRows = signal<number | null>(null);
-  chartX = 0;
-  chartY = 1;
-  chartType: 'bar' | 'line' = 'bar';
+  maxRows = signal(500);
   private controller?: AbortController;
   private generation = 0;
   private popstate = () => { if(this.restoreSessionLocation())return;this.selectedView.set(locationView()); if(this.graphVisible() && this.graph?.restoreLocation()) { this.codeBrowser.visible.set(false); return; } void this.openLocation(); };
   readonly title = computed(() => this.inspectionPath()
     ? this.inspection()?.name || this.inspectionPath().split('.').at(-1) || ''
     : this.preview()?.title.replace(/^(queries|dimensions|metrics|base|tables|types)\./, '') || 'Исследуйте dimensions и метрики');
-  readonly sql = computed(() => this.preview()?.sql || '');
+  readonly sql = computed(() => this.result()?.executedSql || this.preview()?.sql || '');
   readonly signature = computed(() => this.preview()?.configuration?.signature || (this.inspection()?.kind === 'function' ? this.inspection() : null));
   readonly sqlLines = computed(() => this.sql().split('\n'));
-  readonly visibleResult = computed(() => {
-    const result = this.result();
-    if (!result) return null;
-    const terms = this.quickFilter().trim().toLocaleUpperCase().split(/\s+/).filter(Boolean);
-    const matches = result.rows.filter(row => {
-      const text = row.map(value => value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)).join('\n').toLocaleUpperCase();
-      return terms.every(term => text.includes(term));
-    });
-    const rows = this.rowEnd() === 'last' ? matches.slice(-this.rowCount()) : matches.slice(0, this.rowCount());
-    return { ...result, rows, rowCount: rows.length };
-  });
-  setRowCount(value: number | null) {
-    this.rowCount.set(typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.min(this.maxRows() ?? Infinity, Math.floor(value))) : 50);
-  }
-  readonly columns = computed<ColDef[]>(() => (this.result()?.columns || []).map<ColDef>((column, index) => ({
-    field: 'c' + index, headerName: column.displayName, headerTooltip: column.type,
-    type: numeric(column.type) ? 'numericColumn' : undefined,
-    cellDataType: false,
-    valueFormatter: ({ value }: ValueFormatterParams) => value === null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''),
-    tooltipValueGetter: params => params.value === null ? 'NULL — значение отсутствует' : String(params.value ?? ''),
-  })));
-  readonly rows = computed(() => {
-    const result = this.result();
-    const indices = new Map(result?.rows.map((row, index) => [row, index] as const));
-    return (this.visibleResult()?.rows || []).map(row => {
-      const index = indices.get(row)!;
-      return {
-        ...Object.fromEntries(row.map((value, i) => ['c' + i, value])),
-        __identity: result?.rowIdentities?.[index] ?? String(index),
-      };
-    });
-  });
-  readonly rowId = ({data}: GetRowIdParams<{__identity: string}>) => data.__identity;
-  readonly measures = computed(() => (this.result()?.columns || []).map((column, index) => ({ ...column, index })).filter(c => numeric(c.type)));
-  readonly theme = themeQuartz.withParams({
-    accentColor: '#509ee3', backgroundColor: '#ffffff', foregroundColor: '#34465a',
-    headerBackgroundColor: '#f8fafc', headerTextColor: '#526479', borderColor: '#e4eaf0',
-    rowHoverColor: '#f1f7fd', fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    fontSize: 13, headerFontSize: 12, headerFontWeight: 600, rowHeight: 42, headerHeight: 44,
-    wrapperBorder: false, wrapperBorderRadius: 0, cellHorizontalPadding: 12,
-  });
-  readonly defaultColDef: ColDef = { sortable: true, resizable: true, minWidth: 29, width: 145, filter: false };
-
-  // Keep the original initial fit (at least 145px), but allow manual resizing down to 29px.
-  readonly autoSizeStrategy: SizeColumnsToFitGridStrategy = { type: 'fitGridWidth', defaultMinWidth: 145 };
-
   constructor(private api: Api) {
     effect(() => {
       const document = this.inspection(), context = this.objectUrl();
-      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else if(!/^\/(m|c)\//.test(location.pathname)) this.explorer.clear(); });
+      untracked(() => { if(document) void this.explorer.load(document,context).catch(()=>{}); else if(!/^\/(m|c|metric)\//.test(location.pathname)) this.explorer.clear(); });
     });
+    this.codeBrowser.onNavigate = url => this.navigate(url);
     this.codeBrowser.onOpen = file => {
       this.selectedView.set('code');
-      const url=new URL(location.href); if(!/^\/(m|c)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
+      const url=new URL(location.href); if(!/^\/(m|c|metric)\//.test(url.pathname)) url.pathname='/code'; if(url.searchParams.get('view')!=='code') url.searchParams.set('returnView',url.searchParams.get('view')||'description'); url.searchParams.set('view','code');
       if(file) { url.searchParams.set('file',file.path); url.searchParams.set('line',String(file.line)); url.searchParams.set('column',String(file.column)); }
       url.searchParams.set('inspect','1');
       if(url.href!==location.href) history.pushState({},'',url.pathname+url.search);
     };
-    this.codeBrowser.onClose = () => { const view=new URL(location.href).searchParams.get('returnView'); this.changeMode(view==='graph'||view==='types'?view:'description'); };
+    this.codeBrowser.onClose = () => { const view=new URL(location.href).searchParams.get('returnView'); this.changeMode(view==='graph'||view==='types'||view==='data'?view:'description'); };
     window.addEventListener('popstate', this.popstate);
     void this.initialize();
   }
   ngOnDestroy() { window.removeEventListener('popstate', this.popstate); this.controller?.abort(); clearTimeout(this.copyTimer); }
   async initialize() {
     try {
-      this.maxRows.set((await this.api.session()).maxRows);
+      this.maxRows.set((await this.api.session()).maxRows || 500);
       await this.openLocation();
     } catch (error) { this.error.set(this.message(error)); this.loading.set(false); }
   }
@@ -214,9 +175,10 @@ export class AppComponent implements OnDestroy {
     const document = this.filteredInspection() || this.preview()?.inspection;
     const source = document && inspectionSource(document, this.explorer.formulaView());
     const definition = document?.definition;
-    this.codeBrowser.open(source?.path || definition?.path, source?.focusLine || definition?.line || 1);
+    this.codeBrowser.open(source?.path || definition?.path || this.preview()?.selector.path, source?.focusLine || definition?.line || 1);
   }
   private restoreSessionLocation(force=false):boolean {
+    if(locationView()==='data' || this.selectedView()==='data')return false;
     if(!this.inspection() || !force && !this.explorer.matchesLocation())return false;
     const view=locationView();this.selectedView.set(view);
     this.graphKind.set(view==='types'?'types':'graph');this.graphRequested.set(view==='graph'||view==='types');
@@ -235,7 +197,7 @@ export class AppComponent implements OnDestroy {
       this.codeBrowser.open(params.get('file')||def?.path,Number(params.get('line'))||def?.line||1,Number(params.get('column'))||1,false);
     }
   }
-  navigate(url: string) { this.codeBrowser.visible.set(false); if(new URL(url,location.origin).href!==location.href) history.pushState({}, '', url); this.selectedView.set(locationView()); window.scrollTo(0, 0); if(this.graphVisible() && this.graph?.restoreLocation()) return; void this.openLocation(); }
+  navigate(url: string) { this.codeBrowser.visible.set(false); if(new URL(url,location.origin).href!==location.href) history.pushState({}, '', url); this.selectedView.set(locationView()); window.scrollTo(0, 0); if(this.mode()!=='data' && this.graphVisible() && this.graph?.restoreLocation()) return; void this.openLocation(); }
   async openLocation() {
     this.selectedView.set(locationView());
     if(location.pathname !== '/code') { this.codeBrowser.visible.set(false); this.codeBrowser.selected.set(null); }
@@ -243,35 +205,51 @@ export class AppComponent implements OnDestroy {
     this.graphKind.set(routeView==='types'?'types':'graph');
     this.graphRequested.set(routeView === 'graph' || routeView === 'types');
     const oldContext=location.pathname.startsWith('/q/');
-    const expression=location.pathname.startsWith('/c/');
+    const metric=location.pathname.startsWith('/metric/');
+    const expression=location.pathname.startsWith('/c/') || metric;
     const modelPath = location.pathname.match(/^\/m\/([^/]+)$/)?.[1];
     this.controller?.abort();
     const generation = ++this.generation;
     this.result.set(null); this.error.set(''); this.copied.set(false); this.running.set(false);
     this.inspection.set(null); this.explorer.clear(); this.inspectionError.set(''); this.inspectionPath.set('');
     this.objectUrl.set(expression ? location.pathname : '');
-    this.preview.set(null); this.values = {}; this.view.set('table'); this.sqlVisible.set(false);
+    this.preview.set(null); this.values = {}; this.sqlVisible.set(false);
+    this.catalog.set(null); this.choices.set(false);
     if (location.pathname === '/code') { const params=new URLSearchParams(location.search);this.codeBrowser.open(params.get('file')||params.get('path')||undefined,Number(params.get('line'))||1,1,false); }
     if(oldContext){this.error.set('Сохранённые ссылки больше не поддерживаются. Создайте актуальную ссылку в редакторе.');this.loading.set(false);return;}
-    if (!expression && !modelPath) { this.loading.set(false); return; }
+    if (!expression && !modelPath && location.pathname!=='/') { this.loading.set(false); return; }
     const controller = new AbortController(); this.controller = controller;
     this.loading.set(true);
     try {
-      const selector=selectorFromUrl(location.href);
+      let selector=selectorFromUrl(location.href);
+      if(metric || location.pathname==='/') {
+        if(!metric)void this.codeBrowser.refreshFiles();
+        const entries=await this.api.request<Entry[]>('/explorer/catalog',undefined,controller.signal);
+        if(generation!==this.generation)return;
+        if(!metric){ this.catalog.set(entries);return; }
+        const matches=resolveMetric(location.pathname,entries);
+        if(!matches.length)throw new Error('Метрика не найдена. Откройте каталог проекта.');
+        if(matches.length>1){
+          this.selectedView.set('description'); this.graphRequested.set(false);
+          this.choices.set(true); this.catalog.set(matches); return;
+        }
+        selector={saved:matches[0].saved};
+      }
       const title=selector.saved ? selector.saved.namespace+'.'+selector.saved.name : selector.path || '';
       this.inspectionPath.set(title);
       if(!selector.path?.endsWith('.lua')) {
-        const description=await this.explorer.open(location.pathname,controller.signal);
+        const description=await this.explorer.open(location.pathname,controller.signal,metric?selector.saved:undefined);
         if(generation!==this.generation)return;
-        this.objectUrl.set(objectAddress(selector));
+        this.objectUrl.set(metric?location.pathname:objectAddress(selector));
         this.inspection.set(description);
         setActiveGeneration(description.generation);
-        return;
-      }
-      const params=new URLSearchParams(location.search);
-      if(params.get('inspect')==='1' || ['graph','types','code'].includes(routeView || ''))return;
+        if(routeView!=='data' || !description.saved)return;
+        selector={saved:description.saved};
+      } else if(this.mode()!=='data')return;
       const compiled=await this.api.request<Preview>('/compile',{selector,arguments:selector.arguments},controller.signal);
       if(generation!==this.generation)return;
+      if(this.inspection()?.generation && this.inspection()!.generation!==compiled.generation)
+        throw new Error('Модель изменилась. Откройте данные заново.');
       this.preview.set(compiled);
       if(!compiled.parameters.length)await this.run();
     } catch (error) { if (generation === this.generation) this.error.set(this.message(error)); }
@@ -288,26 +266,26 @@ export class AppComponent implements OnDestroy {
     await this.openLocation();
   }
   home() { history.pushState({}, '', '/'); void this.openLocation(); }
-  async run() {
+  async run(limit?: number) {
     const preview = this.preview(); if (!preview || this.running()) return;
-    this.error.set(''); this.copied.set(false); this.result.set(null); this.running.set(true);
-    this.quickFilter.set('');
+    this.error.set(''); this.copied.set(false);
+    if(limit===undefined)this.result.set(null);
+    this.running.set(true);
     const controller = new AbortController(); this.controller = controller;
     try {
       const result = await this.api.request<Result>('/execute', {
-        parameters: this.values, selector:preview.selector, arguments:preview.configuration?.arguments, generation:preview.generation,
+        limit, parameters: this.values, selector:preview.selector, arguments:preview.configuration?.arguments, generation:preview.generation,
       }, controller.signal);
       if (controller.signal.aborted) return;
       this.result.set(result);
-      this.chartY = this.measures()[0]?.index ?? 0;
-      this.chartX = result.columns.findIndex((_, i) => i !== this.chartY);
-      if (this.chartX < 0) this.chartX = 0;
     } catch (error) {
-      if (!controller.signal.aborted) this.error.set(this.message(error));
+      if (!controller.signal.aborted) {
+        this.result.set(null);
+        this.error.set(this.message(error));
+      }
     } finally { if (this.controller === controller) this.running.set(false); }
   }
   cancel() { this.controller?.abort(); this.running.set(false);  }
-  parameterType(p: Parameter) { return p.value_type === 'Number' && p.encoding !== 'json_array' ? 'number' : 'text'; }
   async copySql() {
     try {
       await navigator.clipboard.writeText(this.sql());

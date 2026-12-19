@@ -10,6 +10,54 @@ use super::*;
 /// select of the SQLite test adapter; independent joins are not limited.
 const JOINS_PER_SELECT: usize = 32;
 
+/// Carry the columns needed above a lookup boundary alongside its computed
+/// probes. The caller chooses the scope and predicates before projecting.
+pub(super) struct LookupProjection {
+    carried: BTreeMap<ColumnRef, String>,
+    operands: BTreeMap<Sql, String>,
+}
+
+impl LookupProjection {
+    pub(super) fn new(read: Vec<ColumnRef>, operands: BTreeMap<Sql, String>) -> Self {
+        let reserved = operands.values().cloned().collect();
+        Self {
+            carried: carried_names(read, &reserved),
+            operands,
+        }
+    }
+
+    pub(super) fn mapper<'a>(&'a self, alias: &'a str) -> impl FnMut(&mut Sql) + 'a {
+        Sql::column_mapper(move |column| {
+            self.carried.get(column).map(|name| column.at(alias, name))
+        })
+    }
+
+    pub(super) fn stage(
+        self,
+        select: &mut Select,
+        preceding: Vec<JoinClause>,
+        conditions: Vec<Sql>,
+    ) -> Select {
+        let mut projection = self
+            .carried
+            .into_iter()
+            .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name))
+            .collect::<Vec<_>>();
+        projection.extend(
+            self.operands
+                .into_iter()
+                .map(|(value, name)| value.aliased(&name)),
+        );
+        let mut stage = Select::new(projection);
+        stage.from = select.from.take();
+        stage.joins = preceding;
+        if !conditions.is_empty() {
+            stage.clauses.push(Clause::Where(conditions));
+        }
+        stage
+    }
+}
+
 /// Project lookup operands before joining. If an operand reads a prior
 /// lookup, only the columns still used above that lookup cross the new
 /// relation boundary.
@@ -162,30 +210,9 @@ pub(in crate::sql) fn finish_select(
                 read.push(column.clone());
             }
         }));
-        let reserved = operands.values().cloned().collect::<HashSet<_>>();
-        let carried = carried_names(read, &reserved);
-        select.map_columns(|column| {
-            carried
-                .get(column)
-                .map(|name| column.at(&stage_alias, name))
-        });
-
-        let mut projection = carried
-            .into_iter()
-            .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name))
-            .collect::<Vec<_>>();
-        projection.extend(
-            operands
-                .into_iter()
-                .map(|(value, name)| value.aliased(&name)),
-        );
-        let mut stage = Select::new(projection);
-        stage.from = select.from.take();
-        stage.joins = preceding;
-        if !conditions.is_empty() {
-            stage.clauses.push(Clause::Where(conditions));
-        }
-        let stage = stage.query();
+        let projection = LookupProjection::new(read, operands);
+        select.expressions_mut(projection.mapper(&stage_alias));
+        let stage = projection.stage(&mut select, preceding, conditions).query();
         let input = cte(&stage, "lookup_keys");
         if let Some((target, fallback, carrier, probes)) = temporal {
             let mut keys = probes.iter().map(|(_, _, column)| column.clone()).collect::<Vec<_>>();

@@ -249,9 +249,7 @@ fn decode(value: &Value, column: &Value) -> Value {
         "fixed" => {
             let number = text.parse::<f64>().ok().filter(|n| n.is_finite());
             if column["scale"].as_u64().unwrap_or(0) == 0 {
-                number
-                    .filter(|n| n.fract() == 0.0 && n.abs() <= 9007199254740991.0)
-                    .map_or_else(|| value.clone(), |n| json!(n as i64))
+                text.parse::<i64>().map_or_else(|_| value.clone(), super::integer_cell)
             } else {
                 let digits = text
                     .trim_start_matches(['+', '-'])

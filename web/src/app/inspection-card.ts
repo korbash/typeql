@@ -1,3 +1,4 @@
+import { metricPath } from '../../shared/project';
 import { navigationAddress, objectAddress } from '../../shared/address';
 import type { ViewOptions } from '../../shared/explorer';
 import { namespaceHint } from './namespace-resolution';
@@ -23,6 +24,7 @@ export function inspectionSource(document: Inspection, view: ViewOptions['formul
         <div class="inspection-heading-row">
           <div class="inspection-identity"><span class="inspection-kind">{{ kindLabel() }}</span><h1>{{ title() || document().name }}</h1></div>
           <div class="inspection-heading-actions">
+            <ng-content select=".open-data" />
             <button class="inspection-open-file" (click)="openFile.emit()">Open File…</button>
           </div>
         </div>
@@ -37,7 +39,7 @@ export function inspectionSource(document: Inspection, view: ViewOptions['formul
       @if (document().description) { <p class="model-description">{{ document().description }}</p> }
       @if (parentUrl()) { <a class="inspection-parent" [href]="parentUrl()" (click)="follow($event, parentUrl())">↑ {{ parentName() }}</a> }
       <ng-content />
-      @if (document().saved) { <p>Логическое объявление. SQL и данные пока недоступны.</p> }
+
       @if (literalVariants().length) { <literal-variants [document]="document()" /> }
       @if (!relationshipsPending() && hasRelated()) {
         <section class="related-models" aria-label="Связанные dimensions и метрики">
@@ -258,6 +260,7 @@ export class InspectionCard {
   hasRelated() { return this.relatedGroups.some(group => !!this.document().related?.[group.key].length); }
   inspectOnly() { return new URLSearchParams(location.search).get('inspect') === '1'; }
   url(link: InspectionLink) {
+    if (link.saved?.domain && !this.objectUrl().startsWith('/c/')) return metricPath(link.saved);
     if (link.saved) return objectAddress({ saved: link.saved }) + '?inspect=1';
     return navigationAddress(link.path,this.objectUrl(),{inspect:this.inspectOnly()?'1':undefined,ref:link.path?undefined:link.reference});
   }

@@ -1323,6 +1323,7 @@ impl Store {
                 crate::inputs::open_input(Path::new(path), root).map_err(storage_error)?
             {
                 input.read_to_end(&mut bytes).map_err(storage_error)?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::SavedSourceReads);
                 if format!("{:x}", Sha256::digest(&bytes)) == expected {
                     return Ok(String::from_utf8(bytes).ok());
                 }
@@ -1552,6 +1553,7 @@ impl SavedFiles {
             Some(mut input) => {
                 let mut bytes = Vec::new();
                 input.read_to_end(&mut bytes).map_err(storage_error)?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::SavedHashReads);
                 Some(format!("{:x}", Sha256::digest(bytes)))
             }
             None => None,

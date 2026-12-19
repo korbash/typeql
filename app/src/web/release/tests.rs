@@ -435,7 +435,7 @@ async fn only_execution_requires_a_release_and_an_explicit_external_input() {
         .unwrap()
         .execute_batch(
             "CREATE TABLE EVENTS(ID INTEGER, BUYER INTEGER, AMOUNT REAL);
-        INSERT INTO EVENTS VALUES(3, 5, 12);",
+        INSERT INTO EVENTS VALUES(9007199254740993, 5, 12);",
         )
         .unwrap();
     let settings = Settings::with_environment(
@@ -501,6 +501,23 @@ async fn only_execution_requires_a_release_and_an_explicit_external_input() {
             .any(|v| v.as_f64() == Some(14.)),
         "{result}"
     );
+    // The short metric route resolves a name from this catalog and sends the
+    // exact declaration to both endpoints. Exercise real base and computed
+    // columns, including a key that cannot be represented by a JS number.
+    let entries: Vec<Value> = client.get(format!("{url}/explorer/catalog"))
+        .header("x-typeql-token", &token)
+        .send().await.unwrap().json().await.unwrap();
+    for (name, value) in [("id", json!("9007199254740993")), ("net", json!(14.0))] {
+        let entry = entries.iter().find(|e| e["saved"]["name"] == name).unwrap();
+        assert_eq!(entry["receiver"], "shop.Event", "{entry}");
+        let mut query = json!({"selector":{"saved":entry["saved"]},"parameters":{}});
+        let preview: Value = post("compile", &query).await.unwrap().json().await.unwrap();
+        assert!(preview["generation"].is_string(), "{preview}");
+        query["generation"] = preview["generation"].clone();
+        let data: Value = post("execute", &query).await.unwrap().json().await.unwrap();
+        assert_eq!(data["release"], FIRST, "{data}");
+        assert_eq!(data["rows"], json!([[value]]), "{data}");
+    }
     stop.cancel();
     server.await.unwrap().unwrap();
 }

@@ -251,6 +251,24 @@ B:require_storage()
                 true,
             ),
             (
+                Some(r#"{"station":"x","unit":{"n":1.00000000000000001}}"#),
+                "arrive",
+                None,
+                true,
+            ),
+            (
+                Some(r#"{"station":"x","unit":{"n":1e-500}}"#),
+                "arrive",
+                None,
+                true,
+            ),
+            (
+                Some(r#"{"station":"x","unit":{"n":1e-500}}"#),
+                "ignore",
+                None,
+                false,
+            ),
+            (
                 Some(r#"{"station":"x","unit":{"n":1},"rate":7}"#),
                 "arrive",
                 None,

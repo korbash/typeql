@@ -36,7 +36,10 @@ impl Db {
             return Ok(a.clone());
         };
         let key = SchemaProfile::Snowflake.resolved_key(a, &self.database);
-        if key == format!("{models}.{}", a.table) {
+        if key == format!("{models}.{}", a.table) || typeql_protocol::read_manifest::stream_key(a) {
+            if let Some(routes) = &self.inline {
+                return Ok(routes.physical(a)?);
+            }
             return Ok(Address {
                 database: format!("{}.{}", self.database, self.schema),
                 table: generation_table(id, &a.table)?,
@@ -55,6 +58,9 @@ impl Db {
         if self.named_slot().is_none() {
             return Ok(Cow::Borrowed(sql));
         }
+        if let Some(routes) = &self.inline {
+            return routes.expand(sql);
+        }
         route(sql, |a| self.physical(a))
     }
 }
@@ -62,6 +68,16 @@ impl Db {
 pub(super) fn route<'a>(
     sql: &'a str,
     physical: impl Fn(&Address) -> Result<Address>,
+) -> Result<Cow<'a, str>> {
+    substitute(sql, |a| {
+        let mapped = physical(a)?;
+        Ok((mapped != *a).then(|| table(&mapped)))
+    })
+}
+
+pub(super) fn substitute<'a>(
+    sql: &'a str,
+    mut physical: impl FnMut(&Address) -> Result<Option<String>>,
 ) -> Result<Cow<'a, str>> {
     let b = sql.as_bytes();
     let mut i = 0;
@@ -93,10 +109,9 @@ pub(super) fn route<'a>(
                             database: parts.join(".").replace("\"\"", "\""),
                             table: name,
                         };
-                        let mapped = physical(&address)?;
-                        if mapped != address {
+                        if let Some(mapped) = physical(&address)? {
                             out.push_str(&sql[last..start]);
-                            out.push_str(&table(&mapped));
+                            out.push_str(&mapped);
                             last = i;
                         }
                     }
@@ -145,7 +160,7 @@ pub(super) fn route<'a>(
     Ok(Cow::Owned(out))
 }
 
-fn end(b: &[u8], start: usize) -> Result<usize> {
+pub(super) fn end(b: &[u8], start: usize) -> Result<usize> {
     let delimiter = b[start];
     let mut i = start + 1;
     while i < b.len() {

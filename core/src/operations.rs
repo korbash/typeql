@@ -190,6 +190,7 @@ impl Methods<'_> {
                 WithNamespace,
                 RequireStorage,
                 MaterializedAs,
+                Changes,
                 Defined,
                 Is,
                 IsNot,
@@ -567,6 +568,8 @@ builtins! {
         Declare => "declare", Evaluation::Construction, Some(("metric", 3, 4)), Construction::adapter(ResultKind::Expression);
         WithNamespace => "with_namespace", Evaluation::Construction, Some(("receiver", 2, 2)), Construction::adapter(ResultKind::Receiver);
         RequireStorage => "require_storage", Evaluation::Construction, Some(("receiver", 1, 2)), Construction::adapter(ResultKind::Receiver);
+
+        Changes => "changes", Evaluation::Construction, Some(("source", 2, 2)), Construction::adapter(ResultKind::Expression);
         MaterializedAs => "materialized_as", Evaluation::Construction, Some(("source", 2, 2)), Construction::adapter(ResultKind::Expression);
         Contains => "contains", Basic(BasicMethod::Contains), Some(ScalarCall::Contains.arity());
         Coalesce => "coalesce", Basic(Direct(Operation::Coalesce)), None;

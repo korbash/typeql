@@ -15,6 +15,21 @@ pub fn encode(value: &str) -> String {
         .collect()
 }
 
+pub(crate) fn public_path(address: &typeql_protocol::protocol::SavedAddress) -> String {
+    if address.domain.is_some() {
+        format!(
+            "/metric/{}/{}",
+            encode(&address.namespace),
+            encode(&address.name)
+        )
+    } else {
+        format!(
+            "/m/{}",
+            encode(&format!("{}.{}", address.namespace, address.name))
+        )
+    }
+}
+
 pub fn validate(value: Value) -> ApiResult<Value> {
     let invalid = || ApiError::new(400, "Выберите актуальную модель или выражение");
     let fields = value.as_object().ok_or_else(invalid)?;
