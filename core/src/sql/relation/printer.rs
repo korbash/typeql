@@ -190,10 +190,7 @@ impl Render for JoinClause {
                     .expect("equality join has a named target");
                 let kind = if *inner { "INNER" } else { "LEFT" };
                 write!(out, "{kind} JOIN {} ON ", d.show(target))?;
-                for (position, key) in keys.iter().enumerate() {
-                    if position != 0 {
-                        out.write_str(" AND ")?;
-                    }
+                print_predicates(out, keys, true, &|out, key| {
                     let operator = if key.null_safe {
                         "IS NOT DISTINCT FROM"
                     } else {
@@ -205,13 +202,12 @@ impl Render for JoinClause {
                         d.show(&key.probe),
                         quote(alias),
                         quote(&key.column)
-                    )?;
-                }
-                Ok(())
+                    )
+                })
             }
             Self::On { target, condition } => {
                 write!(out, "INNER JOIN {} ON ", d.show(target))?;
-                print_list(d, out, condition, " AND ")
+                print_predicates(out, condition, true, &|out, part| part.render(d, out))
             }
             Self::Temporal { .. } => Err(fmt::Error),
         }
@@ -220,14 +216,20 @@ impl Render for JoinClause {
 
 impl Render for Clause {
     fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (label, parts, delimiter) = match self {
-            Self::Where(parts) => ("WHERE ", parts, " AND "),
+        match self {
+            Self::Where(parts) => {
+                out.write_str("WHERE ")?;
+                print_predicates(out, parts, true, &|out, part| part.render(d, out))
+            }
             Self::Group(keys) => {
                 out.write_str("GROUP BY ")?;
-                return print_group_keys(d, out, keys);
+                print_group_keys(d, out, keys)
             }
-            Self::Order(parts) => ("ORDER BY ", parts, ", "),
-            Self::Limit(limit) => return write!(out, "LIMIT {limit}"),
+            Self::Order(parts) => {
+                out.write_str("ORDER BY ")?;
+                print_list(d, out, parts, ", ")
+            }
+            Self::Limit(limit) => write!(out, "LIMIT {limit}"),
             Self::GroupingSets { keys, sizes } => {
                 out.write_str("GROUP BY GROUPING SETS (")?;
                 let mut offset = 0;
@@ -240,11 +242,9 @@ impl Render for Clause {
                     out.write_str(")")?;
                     offset += count;
                 }
-                return out.write_str(")");
+                out.write_str(")")
             }
-        };
-        out.write_str(label)?;
-        print_list(d, out, parts, delimiter)
+        }
     }
 }
 
@@ -515,7 +515,7 @@ impl NativeOp {
                 Ok(())
             }),
             Self::Predicates { and, wrapped } => wrap(out, wrapped, |out| {
-                print_list(d, out, args, if and { " AND " } else { " OR " })
+                print_predicates(out, args, and, &|out, part| part.render(d, out))
             }),
             Self::In { wrapped } => wrap(out, wrapped, |out| {
                 write!(out, "{} IN (", first())?;
@@ -594,6 +594,31 @@ impl NativeOp {
             Self::Cast(cast) => print_cast(d, cast, args, out),
         }
     }
+}
+
+/// SQL parsers associate a flat AND or OR chain to the left. Keep short
+/// lists readable and bound the depth of long ones without reordering terms.
+fn print_predicates<T>(
+    out: &mut fmt::Formatter<'_>,
+    parts: &[T],
+    and: bool,
+    render: &impl Fn(&mut fmt::Formatter<'_>, &T) -> fmt::Result,
+) -> fmt::Result {
+    const FLAT_TERMS: usize = 16;
+    let separator = if and { " AND " } else { " OR " };
+    if parts.len() > FLAT_TERMS {
+        let (left, right) = parts.split_at(parts.len() / 2);
+        wrap(out, true, |out| print_predicates(out, left, and, render))?;
+        out.write_str(separator)?;
+        return wrap(out, true, |out| print_predicates(out, right, and, render));
+    }
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 {
+            out.write_str(separator)?;
+        }
+        render(out, part)?;
+    }
+    Ok(())
 }
 
 fn print_list(
@@ -1106,6 +1131,63 @@ mod dialect_tests {
             },
             [value],
         )
+    }
+
+    #[test]
+    fn long_predicate_lists_preserve_three_valued_logic_without_linear_depth() {
+        let db = sqlite();
+        db.execute_batch(
+            "CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1), (1025), (1026), (NULL);",
+        )
+        .unwrap();
+        let x = col("src", "x");
+        let comparisons = |op| {
+            (1..=1025)
+                .map(|i| Sql::binary(op, x.clone(), Sql::int(i), false))
+                .collect::<Vec<_>>()
+        };
+        let mut select = Select::new(vec![
+            x.clone(),
+            Sql::predicates(false, true, comparisons(Operator::Equal)).aliased("any_match"),
+            Sql::predicates(true, true, comparisons(Operator::NotEqual)).aliased("no_match"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.t".into()), "src"));
+        select.clauses.push(Clause::Order(vec![order(x.clone())]));
+        // A flat chain exceeds SQLite's expression depth limit. The ANSI subset
+        // here also lets us execute the Snowflake printer's output locally.
+        for dialect in [Dialect::Sqlite, Dialect::Snowflake] {
+            let sql = print_for(&[], &select.clone().query(), dialect).unwrap();
+            let rows: Vec<(Option<i64>, Option<bool>, Option<bool>)> = db
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (Some(1), Some(true), Some(false)),
+                    (Some(1025), Some(true), Some(false)),
+                    (Some(1026), Some(false), Some(true)),
+                    (None, None, None),
+                ]
+            );
+            let mut filtered = Select::new(vec![x.clone()]);
+            filtered.from = select.from.clone();
+            filtered
+                .clauses
+                .push(Clause::Where(comparisons(Operator::NotEqual)));
+            let sql = print_for(&[], &filtered.query(), dialect).unwrap();
+            let rows = db
+                .prepare(&sql)
+                .unwrap()
+                .query_map([], |row| row.get::<_, i64>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(rows, [1026]);
+        }
     }
 
     #[test]
