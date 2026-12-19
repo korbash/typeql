@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {test,expect} from '@playwright/test';
 import {selectorFromUrl,objectAddress} from '../shared/address.ts';
 import {startQueryServer} from './query-server.ts';
+import {startServer} from '../server/testing/server.ts';
 test('independent SDK exposes its own model and Angular application',async({page,request})=>{
  const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
  const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
@@ -59,6 +60,70 @@ test('a published name opens graph and type views with tab storage blocked',asyn
   await expect(tab).toHaveAttribute('aria-selected','true');
   await expect(page.locator('relationship-graph')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
+ }
+});
+
+test('a saved union shows its formula, metric graph and subset graph without a database',async({page})=>{
+ const root=await mkdtemp(join(tmpdir(),'typeql-browser-union-'));
+ const library=fileURLToPath(new URL('../../',import.meta.url));
+ let app:Awaited<ReturnType<typeof startServer>>|undefined;
+ try {
+  await writeFile(join(root,'typeql.json'),JSON.stringify({library}));
+  // Keep the publication check around one_of by using no default metric namespace.
+  await writeFile(join(root,'stock.lua'),[
+   "local stock = tq.use('stock')",
+   'stock.First = tq.dimension()',
+   'stock.Second = tq.dimension()',
+   'local variants = {stock.First, stock.Second}',
+   'stock.All = tq.one_of(variants)',
+   'local All = stock.All:with_namespace(stock)',
+   'All.price = 42',
+  ].join('\n'));
+  app=await startServer(root);
+  const queries:string[]=[];
+  page.on('request',req=>{
+   const path=new URL(req.url()).pathname;
+   if(path==='/api/compile'||path==='/api/execute')queries.push(path);
+  });
+  await page.goto(app.url+'/m/stock.All#typeql-token='+app.token);
+  const formula=page.getByRole('region',{name:'Вычисление данных'});
+  const body=formula.locator('.formula-source');
+  for(const name of ['Краткая','Раскрытая']){
+   const mode=formula.getByRole('button',{name,exact:true});
+   if(name==='Раскрытая')await mode.click();
+   await expect(mode).toHaveAttribute('aria-pressed','true');
+   await expect(body).toContainText('tq.one_of');
+   await expect(body).toContainText('First');
+   await expect(body).toContainText('Second');
+  }
+  await formula.getByRole('button',{name:'Исходный код'}).click();
+  await expect(formula.locator('pre')).toContainText('stock.All = tq.one_of(variants)');
+  await page.getByRole('tab',{name:'Граф связей'}).click();
+  await expect(page.locator('.rg-metric-row').filter({hasText:'price'})).toBeVisible();
+  await page.getByRole('tab',{name:'Типы и подтипы'}).click();
+  const graph=page.getByRole('region',{name:'Граф типов и подтипов'});
+  await expect(graph.locator('[data-edge]')).toHaveCount(2);
+  await expect(graph.locator('.rg-node')).toHaveCount(3);
+  await expect(graph.locator('.rg-focused')).toContainText('All');
+  await expect(graph.getByRole('button',{name:/Фокус: .*Second$/})).toBeVisible();
+  await graph.getByRole('button',{name:/Фокус: .*First$/}).click();
+  await expect(graph.locator('.rg-focused')).toContainText('First');
+  expect(selectorFromUrl(page.url()).saved?.name).toBe('First');
+  await page.getByRole('tab',{name:'Описание'}).click();
+  await expect(page.getByRole('heading',{name:'First',exact:true})).toBeVisible();
+  await page.goto(app.url+'/m/stock.All?view=types');
+  await expect(graph.locator('[data-edge]')).toHaveCount(2);
+  await page.getByRole('tab',{name:'Описание'}).click();
+  const branches=page.locator('.related-model type-reference a');
+  await expect(branches).toHaveCount(2);
+  await branches.filter({hasText:'Second'}).click();
+  await expect(page.getByRole('heading',{name:'Second',exact:true})).toBeVisible();
+  expect(selectorFromUrl(page.url()).saved?.name).toBe('Second');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(queries).toEqual([]);
+ } finally {
+  try {await app?.close();}
+  finally {await rm(root,{recursive:true,force:true});}
  }
 });
 
