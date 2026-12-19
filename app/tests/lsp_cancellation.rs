@@ -2,7 +2,7 @@ use crate::executions::{wait_worker_running, worker_units};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::BufReader,
+    io::{BufReader, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc,
@@ -45,7 +45,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
     let (sender, replies) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         while let Some(reply) = read_message(&mut output).unwrap() {
-            if !reply["id"].is_number() {
+            if !reply["id"].is_number() && !reply["id"].is_string() {
                 continue;
             }
             if sender.send(reply).is_err() {
@@ -73,14 +73,13 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
         let started = wait_worker_running(&root, "module", Duration::from_secs(10));
         write_message(
             &mut input,
-            &json!({"id":3,"method":"typeql/explorer","params":params}),
+            &json!({"id":"a","method":"typeql/explorer","params":params}),
         )
         .unwrap();
-        write_message(
-            &mut input,
-            &json!({"method":"$/cancelRequest","params":{"id":3}}),
-        )
-        .unwrap();
+        // Keep the escaped spelling intact on the wire.
+        let cancel = r#"{"method":"$/cancelRequest","params":{"id":"\u0061"}}"#;
+        write!(input, "Content-Length: {}\r\n\r\n{cancel}", cancel.len()).unwrap();
+        input.flush().unwrap();
         write_message(
             &mut input,
             &json!({"method":"$/cancelRequest","params":{"id":2}}),
@@ -94,7 +93,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
             assert_eq!(reply["error"]["code"], -32800, "{reply}");
             cancelled.push(reply["id"].clone());
         }
-        assert!(cancelled.contains(&json!(2)) && cancelled.contains(&json!(3)));
+        assert!(cancelled.contains(&json!(2)) && cancelled.contains(&json!("a")));
         // Nobody waits for the rebuild any more: the owner interrupts its Lua
         // (semantics §3.3), long before the execution budget would end it.
         let deadline = Instant::now() + Duration::from_secs(3);

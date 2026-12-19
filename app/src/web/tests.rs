@@ -53,29 +53,41 @@ impl QueryBackend for BrowserQueryBackend {
 
     fn execute<'a>(
         &'a self,
-        database: String,
-        preview: Value,
-        _parameters: Value,
-        _limit: usize,
-        _cancel: CancellationToken,
+        _database: String,
+        mut preview: Value,
+        parameters: Value,
+        limit: usize,
+        cancel: CancellationToken,
     ) -> BackendFuture<'a> {
         Box::pin(async move {
-            let sql = preview["sql"]
-                .as_str()
-                .ok_or_else(|| ApiError::internal("Expected compiled SQL"))?;
-            let connection = rusqlite::Connection::open_in_memory().map_err(ApiError::internal)?;
-            // The browser fixture returns one unbound integer column using SQL common to
-            // Snowflake and SQLite. The HTTP server still compiles the actual saved file.
-            let total: i64 = connection
-                .query_row(sql, [], |row| row.get("total"))
-                .map_err(|error| ApiError::internal(format!("{error}\n{sql}")))?;
-            Ok(json!({
-                "columns": [{"name": "total", "displayName": "total", "type": "type/Number"}],
-                "rows": [[total]], "rowCount": 1, "truncated": false, "elapsedMs": 0,
-                "database": database, "executedSql": sql
-            }))
+            // The browser fixture uses expressions shared by both dialects.
+            // Run the generated statement unchanged through the real SQLite reader.
+            let db = rusqlite::Connection::open_in_memory().map_err(ApiError::internal)?;
+            preview["dialect"] = json!("sqlite");
+            release::sqlite::execute(db, preview, parameters, limit, cancel).await
         })
     }
+}
+
+#[tokio::test]
+async fn sqlite_preserves_exact_cells_and_only_marks_consistently_numeric_columns() {
+    let sql = "SELECT 9007199254740991 AS id, NULL AS amount, 1 AS mixed
+               UNION ALL SELECT 9007199254740992, 1, 'x'
+               UNION ALL SELECT 9007199254740993, 0.25, 2
+               UNION ALL SELECT -9007199254740993, 0, NULL
+               UNION ALL SELECT 'outside', 'outside', 'outside'";
+    let result = release::sqlite::execute(
+        rusqlite::Connection::open_in_memory().unwrap(),
+        json!({"dialect":"sqlite", "sql":sql, "parameters":[]}), json!({}), 4, CancellationToken::new()
+    ).await.unwrap();
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["columns"][0]["type"], "type/Integer");
+    assert_eq!(result["columns"][1]["type"], "type/Float");
+    assert_eq!(result["columns"][2]["type"], "type/*");
+    assert_eq!(result["rows"][0][0], 9007199254740991_i64);
+    assert_eq!(result["rows"][1][0], "9007199254740992");
+    assert_eq!(result["rows"][2][0], "9007199254740993");
+    assert_eq!(result["rows"][3][0], "-9007199254740993");
 }
 
 #[tokio::test]

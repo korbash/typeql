@@ -456,7 +456,7 @@ resolved project's `typeql.json` may declare `execution`: it is rejected in
 or inconsistent value is a configuration error naming the key and its source.
 `typeql doctor` prints every effective value with its source under `execution`,
 or the error under `execution.error` with exit status 1. A running Explorer is
-stale after a limit changes; stop it with `typeql owner stop`.
+stale after a limit changes. Stop it with `typeql --web-stop`.
 
 Snowflake's HTTP 408 and failure code 000630 are final: the statement was
 cancelled by its statement limit, or by a smaller warehouse or session limit,
@@ -488,13 +488,45 @@ Use `typeql test` in a project with a `spec/` suite. In this SDK run
 with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
 creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
-Editor hovers link saved declarations to the workspace's Explorer. The language
-server asks the workspace owner for it on the first hover, as `typeql
---web-start` does, and omits the link while Explorer is starting or
-unavailable. `TYPEQL_EXPLORER_URL` (with `TYPEQL_EXPLORER_TOKEN`) selects
-another Explorer; `TYPEQL_EXPLORER_AUTOSTART=0` disables the request. A link
-carries the access key in its `#typeql-token` fragment; a page opened without
-it, or after the owner restarted Explorer, explains which key is missing.
+### Local Explorer
+
+Run `typeql --web` and open the printed URL, or follow **Открыть в TypeQL**
+in a hover or completion. The LSP requests Explorer in the background on
+the first editor read. The link appears when startup finishes. The project
+catalog at `/` searches public dimensions, metrics and saved Lua files.
+The default origin is `http://localhost:4310`. Set `PORT` to choose a
+different starting port. If busy, Explorer tries the next nine ports.
+
+| Path | Opens |
+| --- | --- |
+| `/m/example.Item` | Current dimension |
+| `/metric/example/adjusted` | Current metric or a choice of declaration domains |
+| `/metric/shop/total/shop.Deal` | Metric on a particular named domain |
+| `/m/project.lua` | Returned dimension of a saved query file |
+| `/code` | Saved project sources |
+
+Append `?view=data` to a declaration URL to open **Данные**. A data view
+compiles the saved declaration in its file scope and runs parameter-free
+SQL immediately. A metric shows its own column on the exact declaration
+domain. A dimension shows its directly visible metrics. Opening a description
+or graph does not execute SQL. The generated SQL is available even if the
+connection fails. A successful result shows the statement used by the reader.
+Search, row windows, column visibility and chart settings operate on the
+loaded rows. Requesting more rows runs a new query subject to `execution.max_rows`.
+
+Use the short paths within an authenticated tab. The exact declaration link
+in LSP (`/c/…`) also pins the cell and rejects a replaced declaration. Explorer
+keeps the launch key in a URL fragment, removes it on entry and uses tab
+storage when available. Start a fresh session with `typeql --web-start` or
+a new editor link. Never share a URL containing `#typeql-token`.
+`TYPEQL_EXPLORER_URL` and `TYPEQL_EXPLORER_TOKEN` select another Explorer.
+`TYPEQL_EXPLORER_AUTOSTART=0` disables the LSP startup request.
+
+Explorer is a separate local client of the workspace owner. Only the client
+needs the database connection settings. To change them, run `typeql --web-stop`
+and reopen Explorer. The model owner and LSP stay available. Stopping the
+owner also closes its Explorer. Local discovery uses the private
+`.typeql/explorer.json` while the client is running.
 
 Inspection addresses a saved file's returned dimension or a namespace-qualified
 name. Use a returned filtered dimension to inspect a subset. The legacy

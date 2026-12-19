@@ -18,9 +18,8 @@ use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
-/// Keep adapter configuration and credentials in the client. Explorer
-/// already supplies its settings explicitly with each web request.
-const FORWARDED_ENVIRONMENT: &[&str] = &[
+/// The HTTP client inherits its database settings separately.
+pub(crate) const FORWARDED_ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -57,19 +56,7 @@ fn owner_launch_excludes_consumer_settings() {
         .all(|name| !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")));
 }
 
-/// The Explorer variables of this process, sent with every Explorer request.
-/// An owner never configures Explorer from its own launch environment, and a
-/// running Explorer configured differently is incompatible with the client.
-pub(crate) fn explorer_environment() -> Value {
-    Value::Object(
-        crate::web::settings::ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|name| Some(((*name).to_owned(), Value::String(std::env::var(name).ok()?))))
-            .collect(),
-    )
-}
-
-const PROTOCOL: u32 = 6;
+const PROTOCOL: u32 = 7;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -186,7 +173,7 @@ fn operation_result(mut value: Value) -> Result<Value, RequestFailure> {
         Ok(value.get_mut("result").map(Value::take).unwrap_or_default())
     }
 }
-fn private_file(path: &Path) -> Result<File, String> {
+pub(crate) fn private_file(path: &Path) -> Result<File, String> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -221,6 +208,7 @@ pub struct Client {
     _lifetime: Arc<Lifetime>,
 }
 impl Client {
+    pub(crate) fn pid(&self) -> u32 { self.pid }
     pub fn connect(workspace: &Workspace) -> Result<Self, String> {
         let directory = workspace.root.join(".typeql");
         local_transport::private_directory(&directory)?;
@@ -477,7 +465,6 @@ type Owners = Arc<Mutex<HashMap<String, Context>>>;
 struct Service {
     stop: std::sync::atomic::AtomicBool,
     connections: Mutex<HashMap<u64, Stream>>,
-    web: Mutex<Option<crate::web::owned::Service>>,
     #[cfg(test)]
     panic_in_request: std::sync::atomic::AtomicBool,
 }
@@ -619,7 +606,6 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
     for stream in service.connections.lock().unwrap().values() {
         let _ = stream.shutdown(Shutdown::Both);
     }
-    service.web.lock().unwrap().take();
     model.shutdown();
     for task in tasks {
         let _ = task.join();
@@ -723,25 +709,6 @@ fn handle(
                 "rebuild_errors" => {
                     let peer = PeerWatch::start(&stream, &model)?;
                     model.rebuild_errors(|| peer.gone())
-                }
-                "explorer" => {
-                    let mut web = service.web.lock().unwrap();
-                    crate::saved::catch_request_panic("Explorer startup", || {
-                        if web.as_ref().is_some_and(|service| service.is_finished()) {
-                            web.take();
-                        }
-                        let environment = explorer_request_environment(&params)?;
-                        if let Some(active) = web.as_ref() {
-                            active.ensure_current(&workspace.root, environment)?;
-                        } else {
-                            *web = Some(crate::web::owned::Service::start(
-                                &workspace.root,
-                                environment,
-                            )?);
-                        }
-                        let active = web.as_ref().unwrap();
-                        serde_json::to_value(&active.explorer).map_err(|e| e.to_string().into())
-                    })?
                 }
                 "connect" => {
                     #[cfg(unix)]
@@ -944,22 +911,3 @@ impl Drop for PeerWatch {
     }
 }
 
-fn explorer_request_environment(
-    params: &Value,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    params["environment"]
-        .as_object()
-        .ok_or("Explorer request has no client environment")?
-        .iter()
-        .filter(|(name, _)| crate::web::settings::ENVIRONMENT_VARIABLES.contains(&name.as_str()))
-        .map(|(name, value)| {
-            Ok((
-                name.clone(),
-                value
-                    .as_str()
-                    .ok_or("Explorer environment values must be strings")?
-                    .to_owned(),
-            ))
-        })
-        .collect()
-}

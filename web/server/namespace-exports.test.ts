@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
@@ -28,9 +29,12 @@ return Row
   assert.notEqual(line,-1,prefix);
   const character=prefix.length;
   const response=await fetch(app!.url+'/api/code/lsp',{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':app!.token},
-   body:JSON.stringify({operation:'completion',path:'project.lua',position:{line,character}})});
+   body:JSON.stringify({sourceHash:createHash('sha256').update(source).digest('hex'),operation:'completion',path:'project.lua',position:{line,character}})});
   assert.equal(response.status,200,await response.clone().text());
-  const output=await response.json() as {items:{label:string}[]};
+  const output=await response.json() as {items:{label:string,documentation?:{value:string}}[]};
+  const item=output.items.find(item=>item.label===(prefix.endsWith('core.')?'Row':'visible'));
+  const path=prefix.endsWith('core.')?'/m/core.Row':'/metric/core/visible';
+  assert.ok(item?.documentation?.value.includes(app!.url+path+'#typeql-token='+app!.token),path);
   return output.items.map(item=>item.label);
  };
  assert.deepEqual(await complete('local Row=core.'),['Row']);

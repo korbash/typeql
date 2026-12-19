@@ -9,7 +9,8 @@ test('independent SDK exposes its own model and Angular application',async({page
  const root=process.env.TYPEQL_TEST_PROJECT || fileURLToPath(new URL('../../',import.meta.url));
  const {token}=JSON.parse(await readFile(join(root,'.typeql/browser-test-'+(process.env.TYPEQL_E2E_PORT || '4311')+'.json'),'utf8'));
  const headers={'X-TypeQL-Token':token};
- const response=await request.post('/api/code/lsp',{headers,data:{operation:'hover',path:'project.lua',position:{line:4,character:9}}});
+ const {sourceHash}=await (await request.get('/api/code/file?path=project.lua',{headers})).json();
+ const response=await request.post('/api/code/lsp',{headers,data:{sourceHash,operation:'hover',path:'project.lua',position:{line:4,character:9}}});
  expect(response.ok()).toBeTruthy();
  const hover=await response.json();
  const link=hover.contents.value.match(/\[Исследовать объявление в вебе ↗\]\(([^)]+)\)/)?.[1];
@@ -28,6 +29,16 @@ test('independent SDK exposes its own model and Angular application',async({page
  const files=await (await request.get('/api/code/files',{headers})).json();
  // typeql.json selects examples as the independent project root.
  expect(files).toContain('project.lua');
+ await page.getByRole('button',{name:'TypeQL — главная'}).click();
+ await page.getByRole('searchbox',{name:'Поиск по проекту'}).fill('example.Item');
+ const item=page.locator('.catalog-row').filter({has:page.getByRole('link',{name:'example.Item',exact:true})});
+ await expect(item.locator('.entry-file')).toHaveText('project.lua');
+ await item.getByRole('link',{name:'example.Item',exact:true}).click();
+ await page.locator('.metric-name').filter({hasText:'adjusted'}).click();
+ await expect(page).toHaveURL(url=>url.pathname==='/metric/example/adjusted');
+ await page.reload();
+ await expect(page.getByRole('heading',{name:'adjusted',exact:true})).toBeVisible();
+ await expect(page.locator('.inspection-heading-actions .open-data')).toBeVisible();
 });
 
 test('a published name opens graph and type views with tab storage blocked',async({page})=>{
@@ -82,6 +93,23 @@ test('runs a saved file query and displays the returned rows',async({page})=>{
   expect(resultBody.rows).toEqual([[20]]);
   const result=page.locator('.result-card');
   await expect(result.getByRole('gridcell',{name:'20',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'TypeQL — главная'}).click();
+  await page.getByRole('searchbox',{name:'Поиск по проекту'}).fill('report.total');
+  await page.getByRole('link',{name:/^report.total/}).click();
+  await expect(page).toHaveURL(url=>url.pathname==='/metric/report/total');
+  await expect(page.locator('model-inspection')).toBeVisible();
+  await page.getByRole('tab',{name:'Данные'}).click();
+  await expect(result.getByRole('gridcell',{name:'20',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:/График/}).click();
+  await expect(page.locator('query-chart canvas')).toBeVisible();
+  await page.goBack();
+  await expect(page.locator('model-inspection')).toBeVisible();
+  const report=join(root,'report.lua');
+  await writeFile(report,(await readFile(report,'utf8')).replace('total=20','total=21'));
+  const stale=await page.request.post(app.url+'/api/execute',{
+   headers:{'X-TypeQL-Token':app.token},data:{selector,generation:preview.generation,parameters:{}}
+  });
+  expect(stale.status()).toBe(409);
  } finally {
   try {await app?.close();}
   finally {await rm(root,{recursive:true,force:true});}

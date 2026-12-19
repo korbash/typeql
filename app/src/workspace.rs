@@ -102,7 +102,7 @@ impl Workspace {
             || self.is_saved_input(path)
     }
 
-    fn project_path(&self, path: &Path) -> bool {
+    pub(crate) fn project_path(&self, path: &Path) -> bool {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return false;
         };

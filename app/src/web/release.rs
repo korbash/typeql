@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use typeql_protocol::{read_manifest::ReadManifest, refresh::SchemaProfile};
 
-mod sqlite;
+pub(super) mod sqlite;
 #[cfg(test)]
 mod tests;
 

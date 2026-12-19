@@ -1169,3 +1169,61 @@ app-root { display:flex; flex-direction:column; height:100dvh; overflow:hidden; 
   .topbar-graph-controls { flex-basis:100%; overflow-x:auto; padding:3px 0; }
   .topbar .rg-toolbar { width:max-content; }
 }
+
+/* Project directory and data workspace */
+.project-catalog { max-width:1100px; margin:clamp(0px,3vw,44px) auto }
+.project-catalog header,.data-title,.catalog-controls,.result-summary {
+  display:flex; align-items:center; gap:12px; flex-wrap:wrap
+}
+.project-catalog header,.data-title { justify-content:space-between; margin-bottom:22px }
+.project-catalog h1,.data-title h1 { margin:0; font-size:24px; font-weight:650; letter-spacing:-.02em; color:#263e54; overflow-wrap:anywhere }
+.project-catalog p { color:#60768a; margin:8px 0 0 }
+.catalog-controls { margin:16px 0; gap:5px }
+.catalog-controls input { flex:1; min-width:190px; margin-right:12px; padding:11px 14px }
+.catalog-refresh,.catalog-controls button,.open-data,.columns-menu summary,.result-summary button {
+  padding:8px 11px; border-radius:7px; color:#256ea8; font-size:13px; font-weight:550; text-decoration:none; cursor:pointer
+}
+.catalog-refresh,.columns-menu summary { background:white; border:1px solid #dfe7ef }
+.catalog-controls button { color:#506b82 }
+.catalog-controls button[aria-pressed=true],.open-data,.catalog-refresh:hover,.result-summary button:hover {
+  background:#e5f2fd; color:#196aa6
+}
+.catalog-table { border-radius:10px; background:white; border:1px solid #dfe7ef; overflow:hidden }
+.catalog-row { display:grid; grid-template-columns:90px minmax(0,1.5fr) minmax(0,1fr) auto; gap:14px; align-items:center; padding:13px 18px }
+.catalog-row + .catalog-row { border-top:1px solid #edf1f6 }
+.catalog-row:hover { background:#f6fbff }
+.catalog-row a:not(.open-data) { font-weight:600; color:#254867; text-decoration:none; overflow-wrap:anywhere }
+.catalog-row a:hover { text-decoration:underline }
+.catalog-row small,.entry-file,.data-title small { font-size:12px; color:#60778c; font-weight:400 }
+.entry-file { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; text-align:left }
+.entry-kind { font-size:12px; color:#216d77; font-weight:550 }
+.entry-kind.measure { color:#74519a }
+.data-actions { display:flex; flex-wrap:wrap; gap:8px }
+.data-title small { display:block; margin-bottom:5px }
+.query-toolbar { flex-wrap:wrap }
+.query-toolbar .execute-action { order:-1; padding:9px 16px; background:#237dbf; color:white; font-size:13px; font-weight:600; border-radius:7px }
+.query-toolbar .execute-action:hover { background:#166da8 }
+.query-card { margin-bottom:16px }
+/* Keep the final digits clear of overlay scrollbars on long results. */
+query-results .ag-cell.ag-column-last, query-results .ag-header-cell.ag-column-last { padding-right:30px }
+.result-card:has(.columns-menu[open]) { overflow:visible }
+.columns-menu { position:relative }
+.columns-menu>div { position:absolute; z-index:5; margin-top:5px; background:white; border:1px solid #dce5ed; border-radius:8px; padding:8px; min-width:150px; max-width:260px; max-height:260px; overflow:auto; box-shadow:0 6px 26px #1e426526 }
+.columns-menu label { display:flex; align-items:center; padding:7px 5px; gap:8px; font-size:13px; overflow-wrap:anywhere; cursor:pointer }
+.columns-menu label:hover { background:#f2f8fd }
+.result-summary { font-size:12px; padding:12px 16px; color:#557088; border-bottom:1px solid #e8edf3 }
+.result-summary button { padding:0 }
+.query-time { margin-left:auto }
+.sample-warning,.precision-note { color:#895214; background:#fff5e3; padding:5px 8px; border-radius:5px }
+.precision-note { margin:0; padding:10px 16px; font-size:12px }
+.result-toolbar .view-tabs button,.row-selection,.query-action { color:#526e86 }
+.result-toolbar .view-tabs .selected { color:#176cab }
+.result-placeholder { color:#58718a; font-size:14px }
+@media(max-width:850px) {
+  .catalog-row { grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:12px }
+  .catalog-row .open-data { grid-column:2; grid-row:1/3 }
+  .entry-file { display:none }
+  .catalog-controls input { flex-basis:100%; margin:0 0 6px }
+  .catalog-controls button { padding:7px }
+  .chart-settings { flex-wrap:wrap }
+}

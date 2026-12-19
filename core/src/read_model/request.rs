@@ -158,6 +158,8 @@ pub struct SavedOpen {
 pub enum DisplayTarget {
     File { path: String },
     Name { saved: SavedAddress },
+    /// The saved declaration in its own file scope (Explorer).
+    Declaration { declaration: SavedAddress },
 }
 
 #[derive(Default, Deserialize, Serialize)]
