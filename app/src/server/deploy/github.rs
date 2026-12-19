@@ -5,7 +5,10 @@ mod first;
 pub(in crate::server) use first::{bootstrap_build, open_pr};
 pub use first::{first_release, init_pr};
 mod export;
+mod stage;
 mod state;
+pub(in crate::server) use stage::queue_stage;
+pub(super) use stage::Stage;
 #[cfg(test)]
 mod tests;
 
@@ -433,22 +436,38 @@ impl<A: Remote> GitHub<'_, A> {
             .collect())
     }
 
-    fn next_release(&self) -> Result<Value> {
-        let base = self.main()?;
+    fn select_lock(
+        &self,
+        base: &str,
+        already_admitted: impl Fn(u64, u64) -> Result<bool>,
+    ) -> Result<Value> {
+        let mut invalid = None;
         for number in self.open_numbers()? {
             let Some(a) = self.admission(&self.pull(number)?)? else {
                 continue;
             };
-            if a.base != base.commit {
+            if a.base != base {
                 return Err("deploy: model base moved".into());
             }
-            if self.control(|s| Ok(s.admitted.get(&number) == Some(&a.request)))? {
+            if already_admitted(number, a.request)? {
                 continue;
             }
-            let lock = self.model_lock(&a.tree)?;
+            let Some(lock) = self.model_lock(&a.tree)? else {
+                let message = format!("deploy: missing or invalid typeql.lock in PR #{number}");
+                eprintln!("{message}");
+                invalid.get_or_insert(message);
+                continue;
+            };
             return Ok(json!({"number": number, "head": a.head, "lock": lock}));
         }
-        Ok(Value::Null)
+        invalid.map_or(Ok(Value::Null), Err)
+    }
+
+    fn next_release(&self) -> Result<Value> {
+        let base = self.main()?;
+        self.select_lock(&base.commit, |number, request| {
+            self.control(|s| Ok(s.admitted.get(&number) == Some(&request)))
+        })
     }
 
     fn discover(&self, mut enqueue: impl FnMut(u64) -> Result<()>) -> Result<()> {
@@ -497,33 +516,16 @@ pub fn next_release(config: &Config) -> Result<Value> {
     let repo = client(config)?;
     let pending = match config.profile {
         typeql_protocol::refresh::SchemaProfile::Sqlite => {
-            super::log::front(&super::Journal::open(config)?)?.is_some()
+            super::log::front(&super::Journal::open(config)?)?.map(|item| item.report)
         }
         typeql_protocol::refresh::SchemaProfile::Snowflake => {
             crate::server::snowflake::Service::new(config)?.pending_release()?
         }
     };
-    if pending {
-        return Err("deploy: finish the pending Helm release before selecting another".into());
+    if let Some(report) = pending {
+        return repo.resume_stage(&report);
     }
     repo.next_release()
-}
-
-// Record the admission only in the stage Job. Merely looking up a lock or
-// rejecting an unavailable image must never consume the approval.
-pub(in crate::server) fn mark_staged(config: &Config, number: u64, head: &str) -> Result<()> {
-    let repo = client(config)?;
-    let a = repo
-        .admission(&repo.pull(number)?)?
-        .filter(|a| a.head == head)
-        .ok_or("deploy: PR approval or head changed")?;
-    repo.control(|s| {
-        if a.base != s.main()?.commit {
-            return Err("deploy: base changed before staging".into());
-        }
-        s.admitted.insert(number, a.request);
-        Ok(())
-    })
 }
 
 /// Operator-only commands. No HTTP endpoint can initialize or reset trust.

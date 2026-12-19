@@ -117,6 +117,9 @@ pub enum Phase {
 pub struct Report {
     pub number: u64,
     pub phase: Phase,
+    /// Only while the managed GitHub ticket is waiting for its first step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<github::Stage>,
     pub proposal: Option<Proposal>,
     pub predecessor: Option<String>,
     pub initial_inputs: BTreeMap<String, u64>,
@@ -131,6 +134,7 @@ impl Report {
         Self {
             number,
             phase: Phase::Queued,
+            stage: None,
             proposal: None,
             predecessor: None,
             initial_inputs: BTreeMap::new(),
@@ -149,6 +153,11 @@ impl Report {
 
     fn terminal(&self) -> bool {
         matches!(self.phase, Phase::Rejected | Phase::Deployed)
+    }
+
+    fn accepts(&self, proposal: &Proposal, target: Option<&helm::Target<'_>>) -> bool {
+        target.is_none_or(|t| t.matches(proposal))
+            && self.stage.as_ref().is_none_or(|s| s.matches(proposal))
     }
 }
 
@@ -251,7 +260,7 @@ impl<R: PullRequests> Queue<'_, R> {
                 report.diagnostic = Some("pull request withdrawn".into());
                 return Ok(());
             };
-            if target.is_some_and(|target| !target.matches(&p)) {
+            if !report.accepts(&p, target) {
                 report.phase = Phase::Rejected;
                 report.diagnostic = Some("deploy: requested PR head or SDK changed".into());
                 return Ok(());
@@ -270,6 +279,7 @@ impl<R: PullRequests> Queue<'_, R> {
                 Ok((driver.active(tx)?, driver.inputs(tx)?))
             })?;
             report.proposal = Some(p);
+            report.stage = None;
             report.predecessor = Some(active.release);
             report.initial_inputs = inputs;
             report.phase = Phase::Preparing;

@@ -41,7 +41,7 @@ fn path_allowed(path: &str) -> bool {
         })
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     let mut sha = openssl::sha::Sha1::new();
     sha.update(format!("blob {}\0", bytes.len()).as_bytes());
     sha.update(bytes);
@@ -49,6 +49,15 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 const DISK: &str = "deploy adapter: GitHub export unavailable";
+
+fn verified_lock(bytes: &[u8]) -> Option<serde_json::Value> {
+    use crate::workspace::Workspace;
+    if bytes.len() > 16384 {
+        return None;
+    }
+    let value = Workspace::parse_lock(std::str::from_utf8(bytes).ok()?).ok()?;
+    (Workspace::sdk_lock(&value).ok()? == value).then_some(value)
+}
 
 // Match the external exporter's documented SDK relocation before TypeQL
 // fingerprints the project. The Git objects and blob cache remain byte-exact.
@@ -102,30 +111,35 @@ impl<A: Remote> GitHub<'_, A> {
 
     // Only the root lock blob is needed to choose the next server image.
     // The old server must not try to parse a project in the new syntax.
-    pub(super) fn model_lock(&self, tree: &str) -> Result<serde_json::Value> {
+    // None means bad project data. An unverified object or transport
+    // failure remains an error for the whole scan.
+    pub(super) fn model_lock(&self, tree: &str) -> Result<Option<serde_json::Value>> {
         let root: Tree = self.api.get(&format!("git/trees/{}", oid(tree)?))?;
-        let mut locks = root.tree.iter().filter(|e| e.path == "typeql.lock");
-        let entry = locks.next().ok_or("deploy: missing typeql.lock")?;
-        if root.truncated
-            || root.sha != tree
-            || locks.next().is_some()
-            || entry.kind != "blob"
-            || entry.mode != "100644"
-        {
+        if root.truncated || root.sha != tree {
             return Err(INVALID.into());
+        }
+        let mut locks = root.tree.iter().filter(|e| e.path == "typeql.lock");
+        let Some(entry) = locks.next() else {
+            return Ok(None);
+        };
+        if locks.next().is_some() || entry.kind != "blob" || entry.mode != "100644" {
+            return Ok(None);
         }
         let sha = oid(&entry.sha)?;
         let blob: Blob = self.api.get(&format!("git/blobs/{sha}"))?;
-        if blob.sha != sha || blob.encoding != "base64" || blob.content.len() > 32768 {
+        if blob.sha != sha || blob.encoding != "base64" {
             return Err(INVALID.into());
+        }
+        if blob.content.len() > 32768 {
+            return Ok(None);
         }
         let bytes = STANDARD
             .decode(blob.content.replace(['\r', '\n'], ""))
             .map_err(|_| INVALID)?;
-        if bytes.len() > 16384 || digest(&bytes) != sha {
+        if digest(&bytes) != sha {
             return Err(INVALID.into());
         }
-        serde_json::from_slice(&bytes).map_err(|_| "deploy: invalid typeql.lock".into())
+        Ok(verified_lock(&bytes))
     }
 
     fn populate(&self, tree: &str, tmp: &Path, dir: &Path) -> Result<()> {

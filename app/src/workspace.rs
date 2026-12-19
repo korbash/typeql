@@ -449,10 +449,14 @@ impl Workspace {
     }
 
     fn desired_lock(&self) -> Result<Option<serde_json::Value>, String> {
-        use sha2::{Digest, Sha256};
         let Some(sdk) = descriptor(&self.root.join("typeql.json"))?.sdk else {
             return Ok(None);
         };
+        Self::sdk_lock(&sdk).map(Some)
+    }
+
+    pub(crate) fn sdk_lock(sdk: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use sha2::{Digest, Sha256};
         // Fixed field order makes the digest independent of JSON formatting and key order.
         #[derive(serde::Serialize)]
         struct Requirement<'a> {
@@ -460,10 +464,16 @@ impl Workspace {
             revision: &'a str,
             version: &'a str,
         }
+        let field = |key: &str| {
+            sdk[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| format!("typeql.lock requires a nonempty {key}"))
+        };
         let requirement = Requirement {
-            source: sdk["source"].as_str().unwrap(),
-            revision: sdk["revision"].as_str().unwrap(),
-            version: sdk["version"].as_str().unwrap(),
+            source: field("source")?,
+            revision: field("revision")?,
+            version: field("version")?,
         };
         // The v1 SDK package store addresses a full lower-case SHA-1.
         if requirement.revision.len() != 40
@@ -477,13 +487,13 @@ impl Workspace {
             );
         }
         let bytes = serde_json::to_vec(&requirement).map_err(|e| e.to_string())?;
-        Ok(Some(serde_json::json!({
+        Ok(serde_json::json!({
             "lock_version": 1,
             "source": requirement.source,
             "revision": requirement.revision,
             "version": requirement.version,
             "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
-        })))
+        }))
     }
     fn verify_manifest_lock(&self) -> Result<Option<serde_json::Value>, String> {
         if let Some(expected) = self.desired_lock()? {
@@ -504,9 +514,13 @@ impl Workspace {
     fn read_lock(&self) -> Result<serde_json::Value, String> {
         let source = fs::read_to_string(self.root.join("typeql.lock"))
             .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        let actual: serde_json::Value = serde_json::from_str(&source)
+        Self::parse_lock(&source)
+    }
+
+    pub(crate) fn parse_lock(source: &str) -> Result<serde_json::Value, String> {
+        let actual: serde_json::Value = serde_json::from_str(source)
             .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        if !actual.is_object() || contract::first_duplicate_key(&source).is_some() {
+        if !actual.is_object() || contract::first_duplicate_key(source).is_some() {
             return Err(
                 "typeql.lock must be a single object with unique keys; run typeql lock".into(),
             );

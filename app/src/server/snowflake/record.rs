@@ -11,6 +11,32 @@ use typeql_protocol::refresh::RefreshPlan;
 
 const VERSION: u32 = 1;
 
+#[test]
+#[ignore = "manual timing of a control record with a synthetic PR history"]
+fn measure_completed_deployments() {
+    use std::{hint::black_box, time::Instant};
+    for count in [10, 1_000, 10_000] {
+        let mut record = Record::new("bench");
+        record.queue = Queue::completed_history(count);
+        let encoded = record.encode().unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let decoded = Record::parse(black_box(&encoded), "bench").unwrap();
+            assert!(decoded.queue.current().is_none());
+            let output = black_box(decoded.encode().unwrap());
+            samples.push(start.elapsed());
+            assert_eq!(encoded, output);
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "completed={count} bytes={} median_decode_front_encode_us={}",
+            encoded.len(),
+            samples[2].as_micros()
+        );
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
