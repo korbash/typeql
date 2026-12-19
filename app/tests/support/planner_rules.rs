@@ -4309,8 +4309,14 @@ return out
 "#
         );
         let sql = sql_of(&body);
+        let profile = sql_execution::profile(&sql);
+        assert_eq!(profile.occurrences("join:all"), 1, "{sql}");
+        assert_eq!(profile.occurrences("function:TRY_TO_DATE"), 1, "{sql}");
+        for i in 1..=count {
+            assert_eq!(profile.occurrences(&format!("string:two{i}")), 1, "{sql}");
+        }
         samples.push((count, sql_execution::expression_nodes(&sql)));
-        rows(&body, json!([{"id":1,"n":"one"},{"id":3,"n":"two"}]));
+        assert_sql_rows(&sql, json!([{"id":1,"n":"one"},{"id":3,"n":"two"}]));
     }
     assert_linear_expression_nodes(&samples);
 }

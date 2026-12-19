@@ -38,6 +38,36 @@ fn binding_label(binding: &BindingView) -> String {
     }
 }
 
+fn explorer_link(explorer: Option<&EditorExplorer>, path: &str, label: &str) -> String {
+    let Some(explorer) = explorer else {
+        return String::new();
+    };
+    let fragment = explorer
+        .access_token
+        .as_ref()
+        .map(|token| format!("#typeql-token={token}"))
+        .unwrap_or_default();
+    format!(
+        "[{label}]({}{path}{fragment})",
+        explorer.url.trim_end_matches('/')
+    )
+}
+
+fn declaration_links(explorer: Option<&EditorExplorer>, binding: &BindingView) -> String {
+    let Some(address) = binding.saved_address().filter(|_| explorer.is_some()) else {
+        return String::new();
+    };
+    let path = super::web::address::public_path(&address);
+    let exact = explorer_link(
+        explorer,
+        &format!("{}?inspect=1", address.url()),
+        "Исследовать объявление в вебе ↗",
+    );
+    let current = explorer_link(explorer, &path, "Открыть в TypeQL");
+    let home = explorer_link(explorer, "/", "Весь проект");
+    format!("\n\n{current} · {home}\n\n{exact}")
+}
+
 fn binding_text(binding: &BindingView) -> String {
     let mut text = format!(
         "\n\n**Binding:** {}",
@@ -179,7 +209,10 @@ pub(crate) fn render(
     {
         let mut items = Vec::new();
         match doc {
-            ExpressionView::Namespace { members, .. } if !method_access => {
+            ExpressionView::Namespace {
+                name: namespace,
+                members,
+            } if !method_access => {
                 for entry in members
                     .iter()
                     .filter(|entry| entry.name.starts_with(prefix))
@@ -191,7 +224,18 @@ pub(crate) fn render(
                         NamespaceMemberKind::Table => 22,
                     };
                     let name = &entry.name;
-                    items.push(json!({"label":name,"kind":kind,"detail":entry.type_label,"sortText":format!("1_{name}")}));
+                    let mut item = json!({"label":name,"kind":kind,"detail":entry.type_label,"sortText":format!("1_{name}")});
+                    if explorer.is_some()
+                        && matches!(entry.kind, NamespaceMemberKind::Dimension)
+                        && namespace != "typeql"
+                    {
+                        let path = format!(
+                            "/m/{}",
+                            crate::web::address::encode(&format!("{namespace}.{name}"))
+                        );
+                        item["documentation"] = json!({"kind":"markdown","value": explorer_link(explorer, &path, "Открыть в TypeQL")});
+                    }
+                    items.push(item);
                 }
             }
             ExpressionView::Table(table) if *method_access => {
@@ -231,10 +275,11 @@ pub(crate) fn render(
                             binding_label(&entry.binding)
                         );
                         let documentation = format!(
-                            "{}{}{}",
+                            "{}{}{}{}",
                             entry.description.as_deref().unwrap_or(""),
                             binding_text(&entry.binding),
-                            location
+                            location,
+                            declaration_links(explorer, &entry.binding)
                         );
                         items.push(json!({"label":name,"kind":5,"detail":detail,"sortText":format!("{sort}_{name}"),"documentation":{"kind":"markdown","value":documentation}}));
                     }
@@ -355,19 +400,7 @@ pub(crate) fn render(
     if let Some(declaration) = symbolic.and_then(|view| view.declaration.as_ref()) {
         let binding = &declaration.binding;
         text += &binding_text(binding);
-        if let Some(explorer) = explorer {
-            if let Some(address) = binding.saved_address() {
-                text += &format!(
-                    "\n\n[Исследовать объявление в вебе ↗]({}?inspect=1{})",
-                    explorer.url.trim_end_matches('/').to_owned() + &address.url(),
-                    explorer
-                        .access_token
-                        .as_ref()
-                        .map(|token| format!("#typeql-token={token}"))
-                        .unwrap_or_default()
-                );
-            }
-        }
+        text += &declaration_links(explorer, binding);
         if let Some(formula) = &declaration.formula {
             text += &format!("\n\n**TypeQL**\n\n    {}", formula.replace('\n', "\n    "));
         }

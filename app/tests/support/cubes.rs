@@ -507,7 +507,7 @@ return keys.Sales:with_namespace(keys:hide{'buyer'})
         );
     }
     let compiled = aggregate_sql(&model, "demo/model.lua");
-    assert_eq!(original, compiled);
+    assert_same_recompiled_query(original, &initial, &compiled, &reordered);
     let fixture = json!({"tables":cube_tables(),"queries":[{
         "name":"named ordinary group with a nominal buyer and a computed key",
         "sql":compiled["sql"],"parameters":compiled["parameters"],"expected":[

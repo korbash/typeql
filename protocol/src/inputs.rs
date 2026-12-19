@@ -281,6 +281,12 @@ impl Snapshot {
         Self::scan_with(root, library, &[], Some(self), None, None)
     }
 
+    /// Check one observed input at a command boundary. Reuse its Lua
+    /// fingerprint only after re-reading the bytes and matching the digest.
+    pub fn rescan_file(&self, path: &Path) -> Result<File, String> {
+        File::read_cancellable(path, Some(&self.root), None, self.files.get(path))
+    }
+
     fn scan_with(
         root: &Path,
         library: Option<&Path>,
@@ -532,6 +538,10 @@ mod tests {
         let work = crate::lua::ParseWork::default();
         let changed = {
             let _scope = work.enter();
+            let model = root.join("lua/model.lua");
+            let verified = first.rescan_file(&model).unwrap();
+            assert_eq!(verified.hash.as_deref(), first.hash(&model));
+            assert_eq!(work.token_requests(), 0);
             let same = first.rescan(&root, Some(&sdk)).unwrap();
             assert_eq!(same.content_reads, 2);
             assert_eq!(work.token_requests(), 0);

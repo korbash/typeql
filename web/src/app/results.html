@@ -1,0 +1,59 @@
+@let data = visibleResult();
+<div class="result-toolbar">
+  <div class="view-tabs" role="group" aria-label="Вид результата">
+    <button [class.selected]="activeView()==='table'" [attr.aria-pressed]="activeView()==='table'" (click)="view.set('table')">▦ Таблица</button>
+    <button [class.selected]="activeView()==='chart'" [attr.aria-pressed]="activeView()==='chart'" [disabled]="!safeMeasures().length" (click)="view.set('chart')">▥ График</button>
+  </div>
+  @if(activeView()==='table' && data.columns.length>1){
+    <details class="columns-menu">
+      <summary>Столбцы · {{data.columns.length-hidden().size}}</summary>
+      <div>
+        @for(column of data.columns;track $index){
+          <label><input type="checkbox" [checked]="!hidden().has($index)" (change)="toggle($index)"
+            [disabled]="!hidden().has($index) && hidden().size===data.columns.length-1">{{column.displayName}}</label>
+        }
+      </div>
+    </details>
+  }
+  <div class="row-selection" role="group" aria-label="Показывать строки">
+    <select aria-label="Какие строки показывать" [ngModel]="rowEnd()" (ngModelChange)="rowEnd.set($event)">
+      <option value="first">Первые</option><option value="last">Последние</option>
+    </select>
+    <input type="number" aria-label="Количество строк" min="1" [max]="maxRows()" step="1" [ngModel]="rowCount()" (ngModelChange)="setRowCount($event)">
+    <span>из загруженных</span>
+  </div>
+  <input type="search" class="result-search" aria-label="Поиск в результате" placeholder="Поиск в результате…" [ngModel]="quickFilter()" (ngModelChange)="quickFilter.set($event)">
+</div>
+<div class="result-summary" role="status">
+  <strong>Показано {{data.rowCount}} из {{result().rows.length}}</strong>
+  @if(quickFilter().trim()){ <span>Найдено {{data.matched}}</span> }
+  @if(data.truncated){
+    <span class="sample-warning">Результат неполный · загружено {{result().rows.length}} строк</span>
+    @if(nextLimit()>result().rows.length){
+      <button (click)="more.emit(nextLimit())">Запросить до {{nextLimit()}} строк</button>
+    } @else { <span>Достигнут лимит сервера</span> }
+  }
+  <span class="query-time">{{data.database}} @if(data.elapsedMs!==null){ · {{data.elapsedMs}} мс }</span>
+</div>
+@if(restricted()){
+  <p class="precision-note">Значения с высокой точностью доступны в таблице. Для оси Y выберите столбец без потери точности.</p>
+}
+@if (!result().rows.length) { <p class="result-placeholder">Запрос не вернул строк</p> }
+@else if (!data.rowCount) { <p class="result-placeholder">Среди загруженных строк совпадений нет</p> }
+@else if (activeView()==='table') {
+  <ag-grid-angular style="width:100%" [style.height.px]="gridHeight()" [theme]="theme" [rowData]="rows()" [getRowId]="rowId" [columnDefs]="columns()" [defaultColDef]="defaultColDef" [alwaysShowVerticalScroll]="data.rowCount>12" [autoSizeStrategy]="autoSizeStrategy" [enableCellTextSelection]="true" [animateRows]="false" />
+} @else {
+  <div class="chart-settings">
+    <label>Вид <select aria-label="Тип графика" [(ngModel)]="chartType">
+      <option value="bar">Столбцы</option><option value="line">Линия</option><option value="area">Область</option>
+    </select></label>
+    <label>Ось X <select aria-label="Ось X" [ngModel]="x()" (ngModelChange)="chartX.set($event)">
+      <option [ngValue]="-1">Номер строки</option>
+      @for(column of data.columns;track $index){ <option [ngValue]="$index">{{column.displayName}}</option> }
+    </select></label>
+    <label>Ось Y <select aria-label="Значение графика" [ngModel]="y()" (ngModelChange)="chartY.set($event)">
+      @for(column of safeMeasures();track column.index){ <option [ngValue]="column.index">{{column.displayName}}</option> }
+    </select></label>
+  </div>
+  <query-chart [result]="data" [x]="x()" [y]="y()" [type]="chartType" />
+}

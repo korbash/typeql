@@ -12,7 +12,7 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
     <div class="explorer-sidebar" [class.collapsed]="collapsed()">
       <div class="explorer-sidebar-heading"><strong>TypeQL Explorer</strong><button (click)="collapse.emit()" [attr.aria-label]="collapsed() ? 'Развернуть панель' : 'Свернуть панель'" [title]="collapsed() ? 'Развернуть панель' : 'Свернуть панель'">{{collapsed() ? '»' : '«'}}</button></div>
       <div class="explorer-tabs" role="tablist" aria-label="Представление модели" aria-orientation="vertical">
-        @for (tab of tabs; track tab.id) { <button role="tab" [attr.aria-selected]="mode() === tab.id" [class.selected]="mode() === tab.id" [disabled]="graphTab(tab.id) && !graphAvailable()" [attr.aria-label]="tab.name" [title]="graphTab(tab.id) && !graphAvailable() ? graphUnavailable : tab.name" (click)="modeChange.emit(tab.id)"><span aria-hidden="true">{{tab.icon}}</span><span class="tab-label">{{tab.name}}</span></button> }
+        @for (tab of tabs; track tab.id) { <button role="tab" [attr.aria-selected]="mode() === tab.id" [class.selected]="mode() === tab.id" [disabled]="tab.id==='data' ? !dataAvailable() : graphTab(tab.id) && !graphAvailable()" [attr.aria-label]="tab.name" [title]="graphTab(tab.id) && !graphAvailable() ? graphUnavailable : tab.name" (click)="modeChange.emit(tab.id)"><span aria-hidden="true">{{tab.icon}}</span><span class="tab-label">{{tab.name}}</span></button> }
       </div>
       @if (!collapsed()) {
         <div class="explorer-sidebar-body" [attr.aria-busy]="busy()">
@@ -150,10 +150,11 @@ type NamespaceSort = 'available'|'total'|'name'|'layer';
 export class ExplorerSidebar {
   state = inject(ExplorerState); code = inject(CodeBrowser);
   busy = input(false);
-  mode = input<'description'|'graph'|'types'|'code'>('description'); collapsed = input(false); graphAvailable = input(false);
+  mode = input<'description'|'graph'|'types'|'code'|'data'>('description'); collapsed = input(false); graphAvailable = input(false);
+  dataAvailable = input(false);
   choose = output<string>();
-  modeChange = output<'description'|'graph'|'types'|'code'>(); collapse = output<void>();
-  tabs = [{id:'description' as const,name:'Описание',icon:'≡'}, {id:'graph' as const,name:'Граф связей',icon:'⋈'}, {id:'types' as const,name:'Типы и подтипы',icon:'⊆'}, {id:'code' as const,name:'Код',icon:'‹›'}];
+  modeChange = output<'description'|'graph'|'types'|'code'|'data'>(); collapse = output<void>();
+  tabs = [{id:'description' as const,name:'Описание',icon:'≡'}, {id:'data' as const,name:'Данные',icon:'▦'}, {id:'graph' as const,name:'Граф связей',icon:'⋈'}, {id:'types' as const,name:'Типы и подтипы',icon:'⊆'}, {id:'code' as const,name:'Код',icon:'‹›'}];
   readonly graphUnavailable = 'Граф и типы доступны для сохранённого объекта: откройте dimension или метрику по ссылке из редактора';
   graphTab(id: string) { return id === 'graph' || id === 'types'; }
   search = signal(''); showAll = signal(false); closed = signal(new Set<string>()); open = signal(new Set<string>());
@@ -215,7 +216,7 @@ export class ExplorerSidebar {
       ...this.state.files(),
       ...(this.mode()==='types'?this.state.typeData()?.edges.map(e=>e.file)||[]:[]),
       ...this.code.files(),
-    ].map(sourcePath).filter(file=>file.endsWith('.lua') && !file.startsWith('lua/typeql/')))].sort();
+    ].map(sourcePath).filter(file=>file.endsWith('.lua')))].sort();
   });
   related(file:string) { const c=this.counts().get(file); return !!(c?.incoming || c?.outgoing) || ((this.mode()==='graph'||this.mode()==='types') && this.state.graphFiles().has(file)) || file===sourcePath(this.state.selection()?.definition?.path) || file===sourcePath(this.code.selected()?.path) && this.mode()==='code'; }
   visibleFiles = computed(() => this.allFiles().filter(file => {

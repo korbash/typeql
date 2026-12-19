@@ -1,7 +1,7 @@
 //! Exercise the real history manifest, query translator and admission checks.
 //! Each job sees the immutable raw branches and the candidate on one cut.
 use super::{accepted, interrupt, Project};
-use crate::sql_execution;
+use crate::connectors::sqlite::{data_tests, history_hash};
 use rusqlite::Connection;
 use serde_json::json;
 use typeql_core::statistics::{
@@ -9,11 +9,6 @@ use typeql_core::statistics::{
     StatisticsManifest,
 };
 use typeql_protocol::refresh::SchemaProfile;
-
-#[path = "../../../../examples/support/data_tests.rs"]
-mod data_tests;
-#[path = "../../../../examples/support/history_hash.rs"]
-mod history_hash;
 
 #[test]
 fn current_case_is_checked_against_independent_readings_in_priority_order() {

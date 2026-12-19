@@ -1,5 +1,5 @@
 //! Pure owner-side SQL. No credentials, execution path or schema discovery.
-use super::{derived, inputs, lit, quote, registry, table};
+use super::{derived, inputs, quote, registry, table};
 mod views;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -186,32 +186,22 @@ impl Object {
             self.columns.clone(),
         )
     }
-    pub fn view(&self, models: &str, tech: &str, branches: &[(String, Address)]) -> Self {
+    pub fn view(&self, models: &str, source: &Address) -> Self {
         let address = Address {
             database: models.into(),
             table: self.address.table.clone(),
         };
-        let pointer = table(&Address {
-            database: tech.into(),
-            table: "TQ_SERVER_ACTIVE".into(),
-        });
         let fields = self
             .columns
             .keys()
             .map(|k| quote(k))
             .collect::<Vec<_>>()
             .join(", ");
-        let sql = branches
-            .iter()
-            .map(|(slot, source)| {
-                format!(
-            "SELECT {fields} FROM {} WHERE EXISTS (SELECT 1 FROM {pointer} WHERE RELEASE={})",
-            table(source),lit(slot)
-        )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let ddl = format!("CREATE VIEW {} AS {sql}", table(&address));
+        let ddl = format!(
+            "CREATE OR REPLACE VIEW {} COPY GRANTS AS SELECT {fields} FROM {}",
+            table(&address),
+            table(source)
+        );
         Object {
             kind: self.kind,
             target: self.target.clone(),
@@ -221,4 +211,17 @@ impl Object {
             seed: None,
         }
     }
+}
+
+pub(crate) fn parts(tech: &str, slot: &str) -> Result<Object> {
+    fixed(
+        tech,
+        &typeql_protocol::read_manifest::generation_table(slot, "_TQ_PARTS")?,
+        "parts",
+        &[
+            ("SOURCE", TEXT),
+            ("BATCH_ID", NUMBER),
+            ("SCHEMA_VERSION", NUMBER),
+        ],
+    )
 }

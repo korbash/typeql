@@ -162,16 +162,23 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         if self.approved(number)?.is_none() {
             return Err("deploy: expected an approved pull request".into());
         }
+        self.enqueue_report(Report::queued(number))
+    }
+
+    pub(in crate::server) fn enqueue_report(&self, report: Report) -> Result<i64> {
         let view = self.storage.load()?;
         let mut next = view.queue;
+        if report.stage.is_some() && next.current().is_some() {
+            return Err("deploy: another release already queued".into());
+        }
         if let Some(i) = next
             .reports
             .iter()
-            .position(|r| r.number == number && !r.terminal())
+            .position(|r| r.number == report.number && !r.terminal())
         {
             return Ok(i as i64 + 1);
         }
-        next.record(next.reports.len(), Report::queued(number))?;
+        next.record(next.reports.len(), report)?;
         self.storage.save(view.revision, &next)?;
         Ok(next.reports.len() as i64)
     }
@@ -278,6 +285,10 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         if self.storage.load()?.queue.current().is_none() {
             self.enqueue(target.number)?;
         }
+        self.stage_front(target)
+    }
+
+    pub(in crate::server) fn stage_front(&self, target: &super::helm::Target<'_>) -> Result<()> {
         for _ in 0..12 {
             let view = self.storage.load()?;
             let report = view.queue.current().ok_or("deploy: missing stage ticket")?;
@@ -340,7 +351,7 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
                 report.diagnostic = Some("pull request withdrawn".into());
                 return Ok(());
             };
-            if target.is_some_and(|t| !t.matches(&proposal)) {
+            if !report.accepts(&proposal, target) {
                 report.phase = Phase::Rejected;
                 report.diagnostic =
                     Some("deploy: reviewed head or SDK differs from the stage image".into());
@@ -354,6 +365,7 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
             report.predecessor = Some(view.active.manifest.release.clone());
             report.initial_inputs = view.inputs.clone();
             report.proposal = Some(proposal);
+            report.stage = None;
             report.phase = Phase::Preparing;
             return Ok(());
         }
@@ -415,7 +427,11 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
             return Err("deploy: unexpected active pointer, operator required".into());
         }
         if review == Review::Changed {
-            *report = Report::queued(proposal.number);
+            if target.is_some() {
+                report.phase = Phase::Rejected;
+            } else {
+                *report = Report::queued(proposal.number);
+            }
             report.diagnostic = Some("base or reviewed head changed, discarding candidate".into());
             return Ok(());
         }

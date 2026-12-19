@@ -108,14 +108,17 @@ impl Case {
         failure: Option<&str>,
     ) -> Output {
         let cli = Path::new(env!("CARGO_BIN_EXE_typeql-lsp"));
-        let adapter = cli
-            .parent()
-            .unwrap()
-            .join("examples")
-            .join(format!("refresh_sqlite{}", std::env::consts::EXE_SUFFIX));
+        let adapter = if failure.is_some() {
+            cli.parent().unwrap().join("examples").join(format!(
+                "refresh_sqlite_faults{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        } else {
+            Path::new(env!("CARGO_BIN_EXE_typeql-refresh-sqlite")).to_owned()
+        };
         assert!(
             adapter.exists(),
-            "build app --example refresh_sqlite before these tests"
+            "build app --example refresh_sqlite_faults before these tests"
         );
         self.trace(&format!("refresh {argument} {flags:?} fail={failure:?}"));
         let mut cmd = Command::new(cli);
@@ -133,12 +136,13 @@ impl Case {
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
-            .env_remove("TYPEQL_REFRESH_FAIL")
+            // An inherited test setting must have no effect on the shipped executor.
+            .env("TYPEQL_REFRESH_FAIL", failure.unwrap_or("before_prepare"))
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env("TYPEQL_REFRESH_SQLITE", self.project.join("managed.db"))
             .env("TYPEQL_REFRESH_RAW", self.project.join("raw.db"));
-        if let Some(point) = failure {
-            cmd.env("TYPEQL_REFRESH_FAIL", point);
+        if failure == Some("after_commit_timeout") {
+            cmd.env("TYPEQL_REFRESH_ADAPTER_TIMEOUT_SECONDS", "3");
         }
 
         if let Some(path) = &self.schema_approvals {

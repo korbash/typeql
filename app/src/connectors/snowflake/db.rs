@@ -97,6 +97,8 @@ pub(super) fn loader_mode() -> Result<bool> {
 }
 
 pub(super) struct Db {
+    pub(super) inline: Option<super::inline::Routes>,
+    load_owner: bool,
     pub(super) view_checks: Vec<Address>,
     /// The producer declares submitted deliveries immutable before admission.
     pub(super) trusted: bool,
@@ -121,6 +123,8 @@ impl Db {
     #[cfg(test)]
     pub(super) fn mock(scope: AccessScope, run: Box<dyn Fn(&str) -> Result<Rows>>) -> Self {
         Self {
+            inline: None,
+            load_owner: false,
             view_checks: vec![],
             scope,
             trusted: false,
@@ -164,6 +168,8 @@ impl Db {
         let db = Self {
             view_checks: vec![],
             scope,
+            inline: None,
+            load_owner: true,
             trusted: loader_mode()?,
             database: config.database.clone(),
             schema: config.schema.clone(),
@@ -207,6 +213,15 @@ impl Db {
             return Err("server: missing named generation".into());
         }
         self.runs_schema = runs_schema.map(str::to_owned);
+        if self.load_owner && self.trusted {
+            let (models, id) = self.named_slot().ok_or("missing named slot")?;
+            self.inline = Some(super::inline::Routes::load(
+                id,
+                models,
+                &self.registry.database,
+                &format!("{}.{}", self.database, self.schema),
+            )?);
+        }
         Ok(())
     }
 

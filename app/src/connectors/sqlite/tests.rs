@@ -2,6 +2,51 @@ use super::*;
 
 mod states;
 
+#[test]
+fn translated_summary_preserves_empty_null_and_exact_integer_counts() -> Result<()> {
+    // The portable COUNT(CASE ...) form is shared by the two printers.
+    // Run it both directly and through the saved Snowflake job path.
+    let db = dialect::fixture_database();
+    db.execute_batch("CREATE TABLE sample(v INTEGER)")?;
+    let sql = "SELECT COUNT(1) AS C0,
+        COUNT(CASE WHEN v IS NULL THEN 1 ELSE NULL END) AS C1,
+        COUNT(CASE WHEN v=9007199254740993 THEN 1 ELSE NULL END) AS C2 FROM sample";
+    for (setup, expected) in [
+        ("", (0, 0, 0)),
+        (
+            "INSERT INTO sample VALUES(NULL),(9007199254740992),(9007199254740993)",
+            (3, 1, 1),
+        ),
+    ] {
+        db.execute_batch(setup)?;
+        let row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, i64, i64)> {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        };
+        assert_eq!(db.query_row(sql, [], row)?, expected);
+        assert_eq!(
+            dialect::prepare_data_test(&db, sql)?.query_row([], row)?,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn summary_rejects_non_queries_parameters_and_unverified_forms() {
+    let db = dialect::fixture_database();
+    for sql in [
+        "CREATE TABLE out(n INTEGER)",
+        "SELECT 1; SELECT 2",
+        "SELECT :n",
+        "SELECT (SELECT 1)",
+        "SELECT COUNT(1) FROM (SELECT 1) t",
+        "SELECT TRUE IS TRUE",
+        "WITH a AS (SELECT * FROM b), b AS (SELECT 1) SELECT * FROM a",
+    ] {
+        assert!(dialect::prepare_data_test(&db, sql).is_err(), "{sql}");
+    }
+}
+
 // Exercise the real two-process boundary (a new SQLite connection per call).
 // SQL here is a small independent fixture for the transport of typed patches.
 struct Fixture(Settings);
@@ -44,7 +89,7 @@ impl Fixture {
                 role: "writer".into(),
                 policy: "all".into(),
             },
-            fail: None,
+            progress: |_| Ok(()),
             coordinated: false,
         };
         let f = Self(s);

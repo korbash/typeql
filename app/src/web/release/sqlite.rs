@@ -96,7 +96,7 @@ pub(super) fn pin(path: &Path, scope: &AccessScope, raw: Option<&Path>) -> ApiRe
     })
 }
 
-pub(super) async fn execute(
+pub(in crate::web) async fn execute(
     db: Connection,
     preview: Value,
     parameters: Value,
@@ -116,7 +116,7 @@ pub(super) async fn execute(
         if !statement.readonly() {
             return Err(ApiError::new(422, "Expected read-only query"));
         }
-        let columns = statement
+        let mut columns = statement
             .column_names()
             .into_iter()
             .map(|name| json!({"name":name,"displayName":name,"type":"type/*"}))
@@ -137,6 +137,8 @@ pub(super) async fn execute(
                 .raw_bind_parameter(i, value)
                 .map_err(unavailable)?;
         }
+        // SQLite values can change storage class between rows. NULL carries no type evidence.
+        let mut kinds = vec![None; columns.len()];
         let mut rows = Vec::new();
         let mut cursor = statement.raw_query();
         let mut truncated = false;
@@ -146,18 +148,32 @@ pub(super) async fn execute(
                 break;
             }
             let mut cells = Vec::new();
-            for index in 0..columns.len() {
-                cells.push(match row.get_ref(index).map_err(unavailable)? {
-                    ValueRef::Null => Value::Null,
-                    ValueRef::Integer(i) => Value::from(i),
-                    ValueRef::Real(f) if f.is_finite() => Value::from(f),
-                    ValueRef::Text(s) => {
-                        Value::from(std::str::from_utf8(s).map_err(ApiError::internal)?)
+            for (index, kind) in kinds.iter_mut().enumerate() {
+                let (cell, observed) = match row.get_ref(index).map_err(unavailable)? {
+                    ValueRef::Null => {
+                        cells.push(Value::Null);
+                        continue;
                     }
+                    ValueRef::Integer(i) => (super::super::integer_cell(i), "type/Integer"),
+                    ValueRef::Real(f) if f.is_finite() => (Value::from(f), "type/Float"),
+                    ValueRef::Text(s) => (
+                        Value::from(std::str::from_utf8(s).map_err(ApiError::internal)?),
+                        "type/Text",
+                    ),
                     _ => return Err(ApiError::new(422, "Unsupported SQLite value")),
+                };
+                *kind = Some(match *kind {
+                    None => observed,
+                    Some(previous) if previous == observed => observed,
+                    Some("type/Integer" | "type/Float") if observed != "type/Text" => "type/Float",
+                    _ => "type/*",
                 });
+                cells.push(cell);
             }
             rows.push(cells);
+        }
+        for (column, kind) in columns.iter_mut().zip(kinds) {
+            column["type"] = json!(kind.unwrap_or("type/*"));
         }
         Ok(
             json!({"columns": columns, "rows":rows, "rowCount":rows.len(), "truncated": truncated,

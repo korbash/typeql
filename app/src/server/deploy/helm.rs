@@ -49,6 +49,7 @@ impl Target<'_> {
 
     pub(super) fn check(&self, report: &Report) -> Result<()> {
         if self.number != report.number
+            || report.stage.as_ref().is_some_and(|s| !s.for_target(self))
             || report.proposal.as_ref().is_some_and(|p| !self.matches(p))
         {
             return Err("deploy: resume the existing PR with its original head and SDK".into());
@@ -81,7 +82,15 @@ impl<R: PullRequests> Queue<'_, R> {
     }
 
     pub(super) fn stage_target(&self, driver: &impl Releases, target: &Target<'_>) -> Result<()> {
-        if log::front(self.journal)?.is_none() {
+        let front = log::front(self.journal)?;
+        if self.config.github.is_some() {
+            super::github::queue_stage(
+                self.config,
+                target,
+                front.as_ref().map(|item| &item.report),
+                |report| log::enqueue_report(self.journal, report),
+            )?;
+        } else if front.is_none() {
             self.enqueue(target.number)?;
         }
         // Re-read the durable ticket on every attempt, including after a
@@ -146,9 +155,6 @@ pub fn stage(config: &Config, number: u64, head: &str) -> Result<()> {
         journal: &journal,
         repository: &repository,
     };
-    if config.github.is_some() && log::front(&journal)?.is_none() {
-        super::github::mark_staged(config, number, head)?;
-    }
     queue.stage_target(
         &sqlite::Driver::new(config, &journal, &repository),
         &Target {

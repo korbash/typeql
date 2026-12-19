@@ -1,4 +1,6 @@
-.PHONY: gate build check test app-build app-check zed-check web web-build web-check run layout-check package cache
+.PHONY: deploy-check gate build check test app-build app-check zed-check web web-build web-check run layout-check package cache
+deploy-check:
+	bash deploy/test.sh
 build:
 	cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
 app-build:

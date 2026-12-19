@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use typeql_protocol::{read_manifest::ReadManifest, refresh::SchemaProfile};
 
-mod sqlite;
+pub(super) mod sqlite;
 #[cfg(test)]
 mod tests;
 
@@ -98,7 +98,7 @@ impl App {
         // Include the pin in the queue key as well as bypassing the core
         // physical plan pool. Two overlapping requests may see different heads.
         let key = self.request_key(&request)?;
-        let result = self
+        let mut result = self
             .queue
             .run(key, move |contexts| {
                 contexts
@@ -109,6 +109,16 @@ impl App {
                     .map_err(ApiError::internal)
             })
             .await?;
+        if pin.manifest.profile == SchemaProfile::Snowflake {
+            if let Some(sql) = result.get_mut("sql").filter(|s| s.is_string()) {
+                let expanded = crate::connectors::snowflake::inline::read_sql(
+                    &pin.manifest,
+                    sql.as_str().unwrap(),
+                )
+                .map_err(|e| ApiError::new(503, e))?;
+                *sql = Value::String(expanded);
+            }
+        }
         Ok((result, Some(pin)))
     }
 }

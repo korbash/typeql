@@ -90,7 +90,7 @@ fn shared_sdk_entrypoint_is_not_built_as_a_project_module() {
     .unwrap();
     assert!(!workspace.is_saved_input(&entry));
     assert!(workspace.module_name(&entry).is_none());
-    let stamps = workspace.source_stamps();
+    let stamps = workspace.source_stamps().unwrap();
     assert!(!stamps.contains_key(&entry));
     assert!(stamps.contains_key(&project));
     let mut worker = fixture.worker();
@@ -109,7 +109,7 @@ fn shared_sdk_entrypoint_is_not_built_as_a_project_module() {
         library: workspace.root.join("external-sdk"),
     };
     assert!(separate.is_saved_input(&entry));
-    assert!(separate.source_stamps().contains_key(&entry));
+    assert!(separate.source_stamps().unwrap().contains_key(&entry));
     assert_eq!(separate.module_name(&entry).as_deref(), Some("lua.typeql"));
 }
 

@@ -35,7 +35,7 @@ test('saved logical declaration opens without SQL and clears on stale or malform
  });
  await page.goto(objectAddress({saved})+'?inspect=1');
  await expect(page.locator('.model-description').filter({hasText:'Chosen declaration'})).toBeVisible();
- await expect(page.getByText('Логическое объявление. SQL и данные пока недоступны.')).toBeVisible();
+ await expect(page.getByRole('tab',{name:'Данные'})).toBeEnabled();
  await expect(page.getByText('Формула недоступна.')).toBeVisible();
  await expect(page.locator('.result-card')).toHaveCount(0);
  const navigate=(path:string)=>page.evaluate(path=>{history.pushState({},'',path);window.dispatchEvent(new PopStateEvent('popstate'));},path);

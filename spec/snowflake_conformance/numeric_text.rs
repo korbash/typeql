@@ -1,28 +1,9 @@
 //! Numeric-text fixture comparisons shared by the SQLite adapter and live Snowflake.
 use serde_json::{json, Value};
 
-pub(crate) fn decimal_parts(text: &str) -> Option<(bool, String, i32)> {
-    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
-        None => (text, 0),
-    };
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches(['+', '-']);
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{whole}{fraction}");
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let digits = digits.trim_start_matches('0');
-    let significant = digits.trim_end_matches('0');
-    if significant.is_empty() {
-        return Some((false, "0".into(), 0));
-    }
-    let scale = exponent
-        .checked_sub(i32::try_from(fraction.len()).ok()?)?
-        .checked_add(i32::try_from(digits.len() - significant.len()).ok()?)?;
-    Some((negative, significant.into(), scale))
-}
+#[path = "../../app/src/connectors/sqlite/decimal.rs"]
+mod decimal;
+pub(crate) use decimal::decimal_parts;
 
 pub(crate) fn normalize_row(row: &mut Value, columns: &[String], contract: &Value) {
     let Some(names) = contract["native_numeric_text_columns"].as_array() else {

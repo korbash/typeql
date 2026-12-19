@@ -5,6 +5,7 @@ mod db;
 mod derived;
 mod execute;
 mod ingest;
+pub(crate) mod inline;
 mod inputs;
 mod placement;
 mod program;
@@ -70,6 +71,7 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                 parts[2],
                 "_TQ_APPROVALS"
                     | "_TQ_RUNS"
+                    | "_TQ_PARTS"
                     | "_TQ_SERVER"
                     | "_TQ_BATCH_LOG"
                     | "_TQ_GUARDS"
@@ -344,6 +346,7 @@ mod tests {
 
     #[test]
     fn companion_names_are_reserved_even_through_contextual_aliases() {
+        assert!(check_paths("DB", [&address("DWH", "_TQ_PARTS")]).is_err());
         let (plan, _) = inputs::tests::publication();
         let journal = address("DB.DWH", "Sales_CHANGES");
         assert!(check_companions("DB", [&plan.definition], [&journal]).is_err());

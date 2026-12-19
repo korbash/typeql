@@ -5,7 +5,7 @@ use super::{
     pinned_generation, refresh_sqlite::Settings, writer::db, Build, Config, ConsumerRepository,
     Journal, Result,
 };
-use crate::{cli::refresh::saved_plan, release};
+use crate::{refresh::saved_plan, release};
 use rusqlite::{params, Connection, OpenFlags, Transaction};
 use std::path::Path;
 use typeql_protocol::refresh::{
@@ -240,6 +240,20 @@ fn archive(conn: &Connection, request: &ReleaseRequest) -> Result<()> {
         return Err("server: incomplete or unrelated managed archive".into());
     }
     Ok(())
+}
+
+/// Exercise the normal reservation and transfer with a fixture's pinned
+/// plan, without exposing either internal step outside the server.
+#[cfg(test)]
+pub(crate) fn transfer_fixture(
+    config: &Config,
+    source: &Settings,
+    build: &Build,
+    request: &ReleaseRequest,
+    plans: impl FnOnce(&ReleaseSnapshot) -> Result<Vec<RefreshPlan>>,
+) -> Result<()> {
+    let journal = reserve(config)?;
+    transfer(&journal, config, source, build, request, plans)
 }
 
 pub(super) fn transfer(

@@ -43,10 +43,13 @@ impl Fixture {
             .parent()
             .unwrap()
             .join("examples")
-            .join(format!("refresh_sqlite{}", std::env::consts::EXE_SUFFIX));
+            .join(format!(
+                "refresh_sqlite_faults{}",
+                std::env::consts::EXE_SUFFIX
+            ));
         assert!(
             adapter.exists(),
-            "build app --example refresh_sqlite before these tests"
+            "build app --example refresh_sqlite_faults before these tests"
         );
         let file = project.join("server.json");
         let json = json!({
@@ -134,15 +137,19 @@ impl Fixture {
     fn request(&self, fail: &str) {
         // Isolate fault injection and SQLite supplier settings in a child
         // process. No mutable test-process environment or fake SQL runner.
+        let marker = self.project.join("raw.adapter-fault");
+        fs::write(&marker, fail).unwrap();
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "writer_process", "--nocapture"])
             .env("TQ_TEST_CONFIG", &self.file)
             .env("TYPEQL_REFRESH_RAW", self.project.join("raw.sqlite"))
-            .env("TYPEQL_REFRESH_FAIL", fail)
+            .env("TQ_TEST_WRITER_FAULT", fail)
+            .env("TYPEQL_REFRESH_FAIL", "must-not-reach-adapter")
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .output()
             .unwrap();
+        fs::remove_file(marker).unwrap();
         assert!(result.status.success(), "{result:?}");
     }
 }
@@ -179,7 +186,7 @@ fn writer_process() {
         );
     }
     let result = journal.execute(&build, &plan, &db);
-    if std::env::var("TYPEQL_REFRESH_FAIL").unwrap().is_empty() {
+    if std::env::var("TQ_TEST_WRITER_FAULT").unwrap().is_empty() {
         result.unwrap();
     } else {
         result.unwrap_err();
@@ -308,6 +315,8 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
     f.request("after_commit_offline");
     let pending =
         "SELECT count(*) FROM tq_server_operations WHERE receipt IS NULL AND NOT cancelled";
+    let marker = f.project.join("raw.adapter-fault");
+    fs::write(&marker, "after_commit_offline").unwrap();
     let offline = || {
         let mut command = f.server();
         // Async admission reads the predecessor even when receipt recovery
@@ -315,8 +324,7 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
         command
             .env("TYPEQL_REFRESH_RAW", f.project.join("raw.sqlite"))
             .env_remove("TYPEQL_REFRESH_BATCHES")
-            .env_remove("TYPEQL_REFRESH_SCOPE")
-            .env("TYPEQL_REFRESH_FAIL", "after_commit_offline");
+            .env_remove("TYPEQL_REFRESH_SCOPE");
         command
     };
     assert!(!offline().arg("--check").output().unwrap().status.success());
@@ -338,6 +346,7 @@ fn pending_refresh_with_offline_recovery_does_not_close_publication() {
         assert!(response.headers().contains_key("location"));
         assert_eq!(count(&f.config.journal, pending), 1);
     }
+    fs::remove_file(marker).unwrap();
     assert!(f.server().arg("--check").output().unwrap().status.success());
     assert_eq!(count(&f.config.journal, pending), 0);
     let db = f.journal.path().unwrap();

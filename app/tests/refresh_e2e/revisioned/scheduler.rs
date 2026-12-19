@@ -92,7 +92,7 @@ fn scheduler_preserves_derived_deadlines_and_leaves_history_to_the_publisher() {
             .parent()
             .unwrap()
             .join("examples")
-            .join(format!("refresh_sqlite{}", std::env::consts::EXE_SUFFIX)),
+            .join(format!("refresh_sqlite_faults{}", std::env::consts::EXE_SUFFIX)),
         "listen":"127.0.0.1:0"
     }))
     .unwrap();
@@ -127,10 +127,14 @@ fn scheduler_preserves_derived_deadlines_and_leaves_history_to_the_publisher() {
         if let Some(target) = target {
             cmd.env("TYPEQL_TEST_REFRESH_TARGET", target);
         }
+        let marker = dir.join("raw.adapter-fault");
         if let Some(failure) = failure {
-            cmd.env("TYPEQL_REFRESH_FAIL", failure);
+            fs::write(&marker, failure).unwrap();
         }
         let result = cmd.output().unwrap();
+        if failure.is_some() {
+            fs::remove_file(marker).unwrap();
+        }
         assert_eq!(result.status.success(), failure.is_none(), "{result:?}");
         if failure.is_some() {
             return Value::Null;

@@ -70,18 +70,9 @@ impl<A: Remote> GitHub<'_, A> {
     pub(super) fn first_lock(&self, base: &str) -> Result<Value> {
         let _lock = self.lock()?;
         self.empty(base)?;
-        for number in self.open_numbers()? {
-            let Some(a) = self.admission(&self.pull(number)?)? else {
-                continue;
-            };
-            if a.base != base {
-                return Err(CHANGED.into());
-            }
-            let lock = self.model_lock(&a.tree)?;
-            self.empty(base)?;
-            return Ok(json!({"number":number,"head":a.head,"lock":lock}));
-        }
-        Ok(Value::Null)
+        let selection = self.select_lock(base, |_, _| Ok(false))?;
+        self.empty(base)?;
+        Ok(selection)
     }
 
     pub(super) fn initialize_first(

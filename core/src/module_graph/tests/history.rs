@@ -99,6 +99,40 @@ fn declare_in(
 }
 
 #[test]
+fn history_population_fingerprint_preserves_the_branch_contract() -> Result<()> {
+    let mut rows = family("Event", "value", json!("string"));
+    let domain = named("past", "Event");
+    for slot in ["id", "revision", "version", "value", "batch"] {
+        rows.push(member(slot, domain.clone(), slot));
+    }
+    rows.push(member("batch_id", json!("@typeql:batch"), "id"));
+    rows.push(member("generation", json!("@typeql:batch"), "generation"));
+    let columns = ["id", "revision", "version", "value", "batch_id", "generation"]
+        .map(|name| json!({"name":name,"value":{"reference":format!("@typeql:{name}")}}));
+    rows.push(json!({"kind":"export","ref":"@typeql:log","namespace":"@typeql:past","name":"Log",
+        "table":{"domain":domain,"storage":{"kind":"table","entries":{
+            "s:database":{"value":"main"},"s:table":{"value":"LOG"},
+            "s:changes":{"kind":"table","entries":{"s:input":{"kind":"table","entries":{
+                "s:database":{"value":"raw"},"s:table":{"value":"source"}
+            }}}}
+        }},"scope":{"namespace":"metrics"},"columns":columns}}));
+    let mut engine = declarations(rows)?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(Transaction::Commit)?;
+    let (population, membership) = engine.published()?.population_fingerprints("past.Log")?;
+    assert_eq!(
+        population,
+        "1353a5e60e858f5f12423ae7a57e47001de0ca748744cabb5a2baed564090632"
+    );
+    assert_eq!(
+        membership,
+        "cff6f924b44711fedbf208dea036e5bae8e4d1601f38127b02490a34bff34798"
+    );
+    Ok(())
+}
+
+#[test]
 fn history_identity_and_live_keys_share_one_family_without_sharing_populations() -> Result<()> {
     let mut syntax = family("User", "name", json!("string"));
     syntax.extend(family("Deal", "buyer", named("known", "User")));

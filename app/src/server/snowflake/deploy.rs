@@ -164,7 +164,9 @@ impl<B: Bridge> Server<B> {
         Ok(model)
     }
 
-    pub(in crate::server) fn pending_release(&self) -> Result<bool> {
+    pub(in crate::server) fn pending_release(
+        &self,
+    ) -> Result<Option<crate::server::deploy::Report>> {
         if self
             .config
             .snowflake
@@ -176,7 +178,7 @@ impl<B: Bridge> Server<B> {
         {
             return Err("deploy: managed Snowflake releases require production slots".into());
         }
-        Ok(self.initialized()?.1.queue.current().is_some())
+        Ok(self.initialized()?.1.queue.current().cloned())
     }
 
     pub(in crate::server) fn stage_target(
@@ -186,14 +188,20 @@ impl<B: Bridge> Server<B> {
         let _guard = self.lock()?;
         let (_, record) = self.reconcile()?;
         let repository = snowflake::adapter(&self.config)?;
-        if self.config.github.is_some() && record.queue.current().is_none() {
-            crate::server::deploy::github::mark_staged(&self.config, target.number, target.head)?;
-        }
-        Driver {
+        let driver = Driver {
             storage: self,
             repository: &repository,
+        };
+        if self.config.github.is_some() {
+            crate::server::deploy::github::queue_stage(
+                &self.config,
+                target,
+                record.queue.current(),
+                |report| driver.enqueue_report(report),
+            )?;
+            return driver.stage_front(target);
         }
-        .stage_target(target)
+        driver.stage_target(target)
     }
 
     pub(in crate::server) fn activate_target(&self, head: &str, sdk: &str) -> Result<()> {

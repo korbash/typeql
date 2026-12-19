@@ -1,44 +1,22 @@
-//! HTTP lives inside the workspace owner; starting Explorer creates no daemon.
+//! HTTP service inside the standalone Explorer client.
 use super::{settings::Settings, ApiError, ApiResult, QueryBackend, Snowflake};
 use crate::protocol::Explorer;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 pub struct Service {
     pub explorer: Explorer,
-    revision: String,
     shutdown: CancellationToken,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Service {
-    /// `environment` holds the requesting client's Explorer variables; the
-    /// owner's own launch environment never configures Explorer.
-    pub fn ensure_current(
-        &self,
-        root: &std::path::Path,
-        environment: HashMap<String, String>,
-    ) -> Result<(), String> {
-        let settings = Settings::with_environment(root, environment).map_err(|e| e.message)?;
-        if settings.library.join("web/package.json").is_file() {
-            super::freshness::ensure_frontend(&settings)?;
-        }
-        if super::freshness::service_revision(&settings)? != self.revision {
-            return Err("В workspace запущен несовместимый Explorer. Выполните typeql owner stop перед обновлением конфигурации или SDK.".into());
-        }
-        Ok(())
-    }
     pub fn is_finished(&self) -> bool {
         self.thread
             .as_ref()
             .is_none_or(|thread| thread.is_finished())
     }
-    pub fn start(
-        root: &std::path::Path,
-        environment: HashMap<String, String>,
-    ) -> Result<Self, String> {
-        let settings = Settings::with_environment(root, environment).map_err(|e| e.message)?;
+    pub fn start(settings: Settings) -> Result<Self, String> {
         super::freshness::ensure_frontend(&settings)?;
-        let revision = super::freshness::service_revision(&settings)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -86,7 +64,7 @@ impl Service {
                 token,
             ));
             if let Err(error) = result {
-                eprintln!("typeql-owner: Explorer stopped: {error}");
+                eprintln!("typeql-web: Explorer stopped: {error}");
             }
         });
         match started.recv().map_err(|e| e.to_string())? {
@@ -98,7 +76,6 @@ impl Service {
         }
         Ok(Self {
             explorer,
-            revision,
             shutdown,
             thread: Some(thread),
         })

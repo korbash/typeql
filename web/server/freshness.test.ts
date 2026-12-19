@@ -18,6 +18,7 @@ async function fixture(t: any) {
   await writeFile(join(root,'sdk.json'),await readFile(new URL('../../sdk.json',import.meta.url)));
   const web = join(root, 'web'), bin = join(root, 'bin');
   await mkdir(join(web, 'src'), { recursive: true }); await mkdir(bin);
+  for (const name of ['\ue000', '😀']) await writeFile(join(web,'src',name+'.ts'),name);
   await writeFile(join(web, 'src/main.ts'), 'initial');
   await mkdir(join(web, 'src/nested'));
   await writeFile(join(web, 'src/nested.ts'), 'sibling');

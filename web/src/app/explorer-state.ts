@@ -8,7 +8,7 @@ export const sourcePath = (path = '') => path.replace(/^.*?(?=lua\/)/, '').repla
 
 function formulaViewFromUrl(url: string): ViewOptions['formulaView'] {
   const address = new URL(url, location.origin);
-  if (!address.pathname.startsWith('/c/')) return undefined;
+  if (!/^\/(c|m|metric)\//.test(address.pathname)) return undefined;
   const view = address.searchParams.get('formulaView');
   return view === 'expanded' || view === 'source' ? view : 'compact';
 }
@@ -113,7 +113,10 @@ export class ExplorerState {
     try { localStorage.setItem('typeql.graph.disabledFiles', JSON.stringify([...next])); } catch { /* Storage is optional. */ }
   }
   clear() { this.graphScope.set(null);this.session.set(null);this.sessionAddress=undefined;this.namespaces.set([]);this.typeData.set(null);this.graphFiles.set(new Set());++this.generation;++this.viewGeneration;this.viewRequest?.abort();this.error.set('');this.document=undefined;this.pending=undefined;this.data.set(null);this.selection.set(null);this.focus.set('');this.loading.set(false); }
+  private resolved?: {path:string; saved:NonNullable<ReturnType<typeof selectorFromUrl>['saved']>};
   private selector(url=location.href) {
+    const path=new URL(url,location.origin).pathname;
+    if(this.resolved?.path===path)return {saved:this.resolved.saved};
     return selectorFromUrl(url);
   }
   rootAddress(){return this.sessionAddress?.documentUrl;}
@@ -133,7 +136,8 @@ export class ExplorerState {
     return {kind,formulaView:this.formulaView(),direction:direction==='in'||direction==='out'||direction==='both'?direction:kind==='types'?'both':'out',
       depth:Math.max(1,Math.min(3,Number(params.get('depth'))||1)),technical:params.get('technical')==='1',query:''};
   }
-  async open(objectUrl:string,signal:AbortSignal):Promise<Inspection> {
+  async open(objectUrl:string,signal:AbortSignal,saved?:ReturnType<typeof selectorFromUrl>['saved']):Promise<Inspection> {
+    this.resolved=saved?{path:objectUrl,saved}:undefined;
     const selector=this.selector();
     this.formulaView.set(formulaViewFromUrl(location.href));
     const address=new URL(location.href);address.searchParams.delete('view');address.searchParams.set('inspect','1');

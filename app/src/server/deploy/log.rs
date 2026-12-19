@@ -29,9 +29,16 @@ fn init(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn enqueue(journal: &Journal, number: u64) -> Result<i64> {
-    let id = i64::try_from(number).map_err(|_| "deploy: invalid PR number")?;
+    enqueue_report(journal, Report::queued(number))
+}
+
+pub(super) fn enqueue_report(journal: &Journal, report: Report) -> Result<i64> {
+    let id = i64::try_from(report.number).map_err(|_| "deploy: invalid PR number")?;
     journal.transaction(|tx| {
         init(tx)?;
+        if report.stage.is_some() && first(tx)?.is_some() {
+            return Err("deploy: another release already queued".into());
+        }
         let n = tx
             .execute(
                 "INSERT INTO tq_deploy_queue(number) VALUES(?) ON CONFLICT DO NOTHING",
@@ -48,7 +55,7 @@ pub(super) fn enqueue(journal: &Journal, number: u64) -> Result<i64> {
                 .map_err(db);
         }
         let ticket = tx.last_insert_rowid();
-        insert(tx, ticket, &Report::queued(number))?;
+        insert(tx, ticket, &report)?;
         Ok(ticket)
     })
 }

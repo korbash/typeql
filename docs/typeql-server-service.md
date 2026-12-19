@@ -163,9 +163,11 @@ SQL, планы, запросы обновлений, запуск провер�
 [приёмки S6](typeql-server-plan.md#s6-установка-и-сквозная-приёмка)
 профиль не готов к эксплуатации.
 
-Прогон тестов с реальным исполнителем SQLite
+Для проверки восстановления соберите тестовый адаптер SQLite. Он использует
+тот же код транзакций и имитирует сбои только в тестовом процессе.
+В поставляемом `typeql-refresh-sqlite` имитация выключена.
 
 ```sh
-cargo build --manifest-path app/Cargo.toml --example refresh_sqlite
+cargo build --manifest-path app/Cargo.toml --example refresh_sqlite_faults
 cargo test --manifest-path app/Cargo.toml --test server
 ```

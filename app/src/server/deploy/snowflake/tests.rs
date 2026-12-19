@@ -470,6 +470,54 @@ impl Storage for Fixture {
 }
 
 #[test]
+fn queued_stage_survives_lost_ack_and_rejects_another_test_merge() {
+    let f = Fixture::new();
+    let p = f.propose(2, 2, "new");
+    let mut report = Report::queued(p.number);
+    report.stage = Some(serde_json::from_value(serde_json::json!({
+        "admission":{"request":11,"base":p.base.commit,"head":p.head,"test":p.merge.commit,"tree":"tree"},
+        "sdk":p.merge.sdk,"previous":null
+    })).unwrap());
+    let ticket = f.driver().enqueue_report(report.clone()).unwrap();
+    assert_eq!(f.driver().report(ticket).unwrap(), report);
+    assert!(f.driver().enqueue_report(report.clone()).is_err());
+    let target = super::super::helm::Target {
+        number: 2,
+        head: "head2",
+        sdk: "sdk",
+    };
+    target.check(&f.driver().report(ticket).unwrap()).unwrap();
+    f.proposed.borrow_mut().get_mut(&2).unwrap().0.merge.commit = "different".into();
+    assert!(f.driver().stage_front(&target).is_err());
+    assert_eq!(f.driver().report(ticket).unwrap().phase, Phase::Rejected);
+    assert_eq!(f.load().unwrap().queue.reports.len(), 1);
+    assert!(f.merges.borrow().is_empty());
+    assert_eq!(f.writes.get(), 0);
+    assert!(!f.load().unwrap().queue.paused());
+}
+
+impl Queue {
+    // Measure the contribution of the delivered audit trail to a normal
+    // journal update. Keep one reservation per completed deployment.
+    pub(in crate::server) fn completed_history(count: usize) -> Self {
+        let f = Fixture::new();
+        let ticket = f.next();
+        f.finish();
+        let mut sample = f.driver().report(ticket).unwrap();
+        assert_eq!(sample.phase, Phase::Deployed);
+        let mut queue = Self::default();
+        for n in 1..=count {
+            sample.number = n as u64;
+            sample.proposal.as_mut().unwrap().number = n as u64;
+            queue.reserved.insert(format!("{n:032x}"));
+            queue.record(n - 1, sample.clone()).unwrap();
+            queue.outbox.clear();
+        }
+        queue
+    }
+}
+
+#[test]
 fn named_slots_bind_logical_targets_without_reusing_a_writer() {
     let slot = |id: u64| {
         serde_json::from_value::<Layout>(serde_json::json!({

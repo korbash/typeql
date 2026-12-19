@@ -1000,9 +1000,8 @@ impl Store {
             );
         }
         let previous = self.inputs.borrow();
-        // Reuse unchanged digests at every boundary. Unix identity includes
-        // inode and ctime as well as size/mtime, so a same-length replacement
-        // with restored mtime is still read. Other platforms re-read contents.
+        // The inventory can reuse digests by file identity. A command
+        // separately verifies the content of its observed inputs at commit.
         crate::inputs::Snapshot::scan(
             Path::new(root),
             library.as_deref(),
@@ -1044,6 +1043,7 @@ impl Store {
 
     fn validate_inputs(&self) -> Result<()> {
         self.ensure_project()?;
+        let snapshot = self.inputs.borrow().snapshot.clone();
         let mut file_changed = false;
         for path in self.writer()?.command_inputs.borrow().iter() {
             let input: Option<FileRecord> = read!(self, tx, {
@@ -1057,7 +1057,13 @@ impl Store {
                     .transpose()
             })?;
             let Some(input) = input else { continue };
-            let actual = self.current_input(Path::new(&input.path))?;
+            // In-place writes can share size, mtime and even ctime within one
+            // filesystem clock tick. Never accept the cached stamp as proof.
+            let path = Path::new(&input.path);
+            let actual = match snapshot.as_deref() {
+                Some(snapshot) => snapshot.rescan_file(path)?,
+                None => crate::inputs::File::read(path, None)?,
+            };
             if actual.semantic_hash.as_ref().or(actual.hash.as_ref())
                 != input.semantic_hash.as_ref()
             {
@@ -1067,14 +1073,7 @@ impl Store {
         }
         let mut engine_changed = false;
         for path in self.artifacts() {
-            let previous = self
-                .inputs
-                .borrow()
-                .snapshot
-                .as_ref()
-                .and_then(|s| s.files.get(&path))
-                .cloned();
-            if let Some(previous) = previous {
+            if let Some(previous) = snapshot.as_ref().and_then(|s| s.files.get(&path)) {
                 engine_changed |= previous.hash != self.current_input(&path)?.hash;
             }
         }
@@ -1323,6 +1322,7 @@ impl Store {
                 crate::inputs::open_input(Path::new(path), root).map_err(storage_error)?
             {
                 input.read_to_end(&mut bytes).map_err(storage_error)?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::SavedSourceReads);
                 if format!("{:x}", Sha256::digest(&bytes)) == expected {
                     return Ok(String::from_utf8(bytes).ok());
                 }
@@ -1552,6 +1552,7 @@ impl SavedFiles {
             Some(mut input) => {
                 let mut bytes = Vec::new();
                 input.read_to_end(&mut bytes).map_err(storage_error)?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::SavedHashReads);
                 Some(format!("{:x}", Sha256::digest(bytes)))
             }
             None => None,

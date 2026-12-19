@@ -374,6 +374,89 @@ fn pairs_and_next_iterate_model_tables_in_one_order_in_every_process() {
     assert_eq!(one, two);
 }
 
+#[test]
+fn object_iteration_and_labels_survive_heap_churn_and_rebuilds() {
+    let source = r#"
+local map = {}
+for i=1,8 do
+    local discarded = {}
+    local key = {}
+    map[key] = string.char(96+i)
+    if i%2 == 0 then collectgarbage() end
+end
+local s,n="",""
+for _,v in pairs(map) do s=s..v end
+for _,v in next,map do n=n..v end
+local t=setmetatable({},{__name="Device"})
+local out=tq.Unit:with_namespace(tq.namespace("out"))
+out.first=s
+out.second=n
+out.label=tostring(t)
+out.format=("%s"):format(t)
+return out
+"#;
+    let sql = |m: &Model| {
+        let run = m.command(&m.root, &["sql", "report.lua"]);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let m = Model::new(&[("report.lua", source)], &[]);
+    let cold = sql(&m);
+    assert_eq!(cold.matches("'abcdefgh'").count(), 2, "{cold}");
+    assert_eq!(cold.matches("'Device: #1'").count(), 2, "{cold}");
+    for i in 1..=3 {
+        m.write("report.lua", format!("-- rebuild {i}\n{source}").as_bytes());
+        assert_eq!(sql(&m), cold);
+        let fresh = Model::new(&[("report.lua", source)], &[]);
+        assert_eq!(sql(&fresh), cold);
+    }
+}
+
+#[test]
+fn mixed_object_keys_deletion_and_formatting_preserve_lua_behavior() {
+    let source = r#"
+local a,b,c={},function() end,coroutine.create(function() end)
+local map={[b]="b",[a]="a",[c]="c",[math.abs]="m",[type]="t"}
+local s=""
+for k,v in next,map do s=s..v;map[k]=nil end
+assert(s=="tmabc",s)
+local named=setmetatable({},{__name="Named",__metatable=false})
+local custom=setmetatable({},{__name="Ignored",__tostring=function() return "ok" end})
+assert(string.format("%%p %d %s %s %.5s",42,named,custom,a)=="%p 42 Named: #1 ok table")
+assert(tostring(named)=="Named: #1" and ("%s"):format(a)=="table: #2")
+assert(tostring(setmetatable({},{__name=10}))=="table: #3")
+"#;
+    assert_eq!(single(source, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn captured_tables_do_not_inherit_the_provider_hash_order() {
+    let provider = r#"
+local keys={a={},b={},c={},d={},e={},f={},g={},h={}}
+tq.namespace('helpers').sequence=function()
+    local label={}
+    assert(("%s"):format(label)=="table: #1" and tostring(label)=="table: #1")
+    local map,s={},""
+    for k,v in pairs(keys) do map[v]=k end
+    for _,v in pairs(map) do s=s..v end
+    return s
+end
+"#;
+    let consumer = r#"
+local helpers=tq.use('helpers')
+assert(tostring({})=="table: #1")
+assert(helpers.sequence()=="abcdefgh")
+assert(helpers.sequence()=="abcdefgh")
+assert(tostring({})=="table: #2")
+"#;
+    let model = Model::new(&[("helpers.lua", provider), ("report.lua", consumer)], &[]);
+    assert_eq!(model.sites(), Vec::<String>::new());
+}
+
 /// 4.5: `tq.tuple(x, x)` doubles its type each step. A type beyond the size
 /// limit becomes a diagnostic instead of exponential work and storage.
 #[test]

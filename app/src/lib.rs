@@ -1,3 +1,4 @@
+mod adapter_process;
 pub mod cli;
 pub mod connectors;
 mod data_test_runner;
@@ -7,6 +8,7 @@ pub mod lsp;
 pub mod platform;
 pub use typeql_protocol::protocol;
 mod native_lsp;
+mod refresh;
 mod refresh_runner;
 pub mod requests;
 pub mod server;

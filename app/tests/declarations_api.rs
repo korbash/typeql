@@ -41,6 +41,22 @@ use std::{
     path::PathBuf,
     process::{Command, Output},
 };
+/// A new publication must invalidate the old preview, even for equivalent SQL.
+fn assert_same_recompiled_query(
+    mut original: Value,
+    initial: &Value,
+    compiled: &Value,
+    rebuilt: &Value,
+) {
+    let before = initial["revision"].as_u64().unwrap();
+    let after = rebuilt["revision"].as_u64().unwrap();
+    assert!(after > before);
+    assert_eq!(original["version"], before);
+    assert_eq!(compiled["version"], after);
+    original["version"] = json!(after);
+    assert_eq!(original, *compiled);
+}
+
 struct Model(PathBuf);
 impl Model {
     fn new(files: &[(&str, &str)]) -> Self {

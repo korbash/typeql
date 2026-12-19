@@ -522,6 +522,21 @@ impl HistoryContract {
         version: &str,
         read: impl Fn(&str) -> String,
     ) -> Result<String, String> {
+        Ok(self
+            .project_fields(slots, schema, generation, batch, version, read)?
+            .join(", "))
+    }
+
+    /// Keep expressions separate so a consumer can select a subset without parsing SQL.
+    pub fn project_fields(
+        &self,
+        slots: &[Slot],
+        schema: &HistorySchema,
+        generation: &str,
+        batch: &str,
+        version: &str,
+        read: impl Fn(&str) -> String,
+    ) -> Result<Vec<String>, String> {
         let branch = self
             .branches
             .get(&schema.version)
@@ -559,7 +574,7 @@ impl HistoryContract {
                 "NULL".into()
             });
         }
-        Ok(fields.join(", "))
+        Ok(fields)
     }
 }
 

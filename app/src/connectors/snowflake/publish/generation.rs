@@ -41,6 +41,9 @@ impl Generation {
     }
 
     pub(super) fn owns(&self, db: &Db, address: &Address) -> bool {
+        if self.named() && typeql_protocol::read_manifest::stream_key(address) {
+            return true;
+        }
         let writer = if self.named() {
             self.writer_schema.clone()
         } else {
@@ -242,17 +245,16 @@ pub(super) fn change(
                 {
                     return Err("server: incompatible history view slots".into());
                 }
-                let archive = |s: &Generation| -> Result<String> {
+                let relation = |s: &Generation, name:&str| -> Result<String> {
                     Ok(super::super::table(&Address {
                         database: format!("{}.{}", db.database, db.schema),
                         table: typeql_protocol::read_manifest::generation_table(
-                            &s.generation,
-                            "_TQ_RUNS",
+                            &s.generation, name,
                         )?,
                     }))
                 };
-                let source = archive(current)?;
-                let dest = archive(slot)?;
+                let source=relation(current,"_TQ_RUNS")?;
+                let dest=relation(slot,"_TQ_RUNS")?;
                 let names = reuse
                     .iter()
                     .map(|name| lit(name))
@@ -269,6 +271,11 @@ pub(super) fn change(
                     "SELECT COUNT(DISTINCT TARGET)={} FROM {dest} WHERE WRITTEN",
                     reuse.len()
                 ));
+                // Retain only the acceptance metadata of admitted histories.
+                let from=relation(current,"_TQ_PARTS")?;
+                let into=relation(slot,"_TQ_PARTS")?;
+                p.require(format!("SELECT COUNT(*)=0 FROM {into}"));
+                p.dml(format!("INSERT INTO {into} (SOURCE,BATCH_ID,SCHEMA_VERSION) SELECT SOURCE,BATCH_ID,SCHEMA_VERSION FROM {from} WHERE SOURCE IN (SELECT DISTINCT CONCAT(doc:input:database::VARCHAR,'.',doc:input:table::VARCHAR) FROM (SELECT PARSE_JSON(RECEIPT):definition doc FROM {dest} WHERE WRITTEN) WHERE doc:view::BOOLEAN AND doc:input IS NOT NULL)"));
             }
             p.require(format!(
                 "SELECT COUNT(*)=0 FROM TQ_SERVER_RELEASES WHERE RELEASE={}",

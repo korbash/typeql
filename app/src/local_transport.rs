@@ -44,9 +44,12 @@ pub fn wait_for_connection(_: &Listener, timeout: std::time::Duration) -> std::i
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::{fs, os::unix::fs::MetadataExt, path::Path};
+
     #[test]
     fn listener_wait_observes_queued_connections_and_timeouts() {
-        let path = std::env::temp_dir().join(format!("typeql-listener-{}", uuid::Uuid::new_v4()));
+        let name = format!("typeql-listener-{}", uuid::Uuid::new_v4());
+        let path = socket_path(&std::env::temp_dir(), &name).unwrap();
         let listener = Listener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
         assert!(!wait_for_connection(&listener, std::time::Duration::ZERO).unwrap());
@@ -56,6 +59,50 @@ mod tests {
         assert!(!wait_for_connection(&listener, std::time::Duration::ZERO).unwrap());
         drop((client, server, listener));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn long_project_and_temp_paths_use_a_private_bindable_socket() {
+        let directory = Path::new("/").join(format!("{}-{}", "ю".repeat(32), uuid::Uuid::new_v4()));
+        let requested = directory.join("workspace-owner.sock");
+        let temp = Path::new("/").join("ю".repeat(14));
+        let path = socket_path_in(&requested, [temp.clone(), "/tmp".into()]).unwrap();
+        let parent = Path::new(&path).parent().unwrap();
+        assert_eq!(parent.parent(), Some(Path::new("/tmp")));
+        let metadata = fs::symlink_metadata(parent).unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+        assert_eq!(metadata.mode() & 0o777, 0o700);
+        assert_eq!(path, socket_path_in(&requested, ["/tmp".into()]).unwrap());
+        assert_ne!(
+            path,
+            socket_path_in(&directory.join("other.sock"), ["/tmp".into()]).unwrap()
+        );
+        let listener = Listener::bind(&path).unwrap();
+        let client = Stream::connect(&path).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        verify(&peer, std::process::id()).unwrap();
+        drop((peer, client, listener));
+        fs::remove_file(path).unwrap();
+
+        assert!(socket_path_in(&requested, [temp, "relative".into()])
+            .unwrap_err()
+            .contains("Unix socket"));
+        let short = Path::new("/project/.typeql/workspace-owner.sock");
+        assert_eq!(socket_path_in(short, []).unwrap(), short.to_str().unwrap());
+    }
+
+    #[test]
+    fn control_directory_rejects_symlink_before_changing_permissions() {
+        let root = std::env::temp_dir().join(format!("tq-link-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mode = fs::metadata(&root).unwrap().mode();
+        assert!(private_directory(&link).is_err());
+        assert_eq!(fs::metadata(&root).unwrap().mode(), mode);
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }
 
@@ -134,15 +181,44 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+pub fn endpoint_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 #[cfg(unix)]
-pub fn socket_path(directory: &std::path::Path, name: &str) -> Result<std::path::PathBuf, String> {
-    let path = directory.join(name);
-    if path.as_os_str().len() < 100 {
+pub fn socket_path(directory: &std::path::Path, name: &str) -> Result<String, String> {
+    socket_path_in(&directory.join(name), [std::env::temp_dir(), "/tmp".into()])
+}
+
+#[cfg(unix)]
+fn socket_path_in(
+    requested: &std::path::Path,
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Result<String, String> {
+    use std::{os::unix::net::SocketAddr, path::Path};
+
+    // Discovery stores an absolute UTF-8 string. Check its exact bytes with
+    // the platform's own sun_path limit, including the terminating NUL.
+    fn address(path: &Path) -> Option<String> {
+        if !path.is_absolute() || SocketAddr::from_pathname(path).is_err() {
+            return None;
+        }
+        path.to_str().map(str::to_owned)
+    }
+
+    if let Some(path) = address(requested) {
         return Ok(path);
     }
-    let short = std::env::temp_dir().join(format!("typeql-local-{}", unsafe { libc::geteuid() }));
-    private_directory(&short)?;
-    Ok(short.join(crate::web::settings::hash(
-        path.as_os_str().as_encoded_bytes(),
-    )))
+    let directory = format!("typeql-local-{}", unsafe { libc::geteuid() });
+    let name = endpoint_hash(requested.as_os_str().as_encoded_bytes());
+    for root in roots {
+        let private = root.join(&directory);
+        if let Some(path) = address(&private.join(&name)) {
+            private_directory(&private)
+                .map_err(|e| format!("Cannot prepare private Unix socket directory: {e}"))?;
+            return Ok(path);
+        }
+    }
+    Err("No absolute Unix socket path fits the platform byte limit".into())
 }

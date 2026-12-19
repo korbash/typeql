@@ -102,7 +102,7 @@ impl Workspace {
             || self.is_saved_input(path)
     }
 
-    fn project_path(&self, path: &Path) -> bool {
+    pub(crate) fn project_path(&self, path: &Path) -> bool {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return false;
         };
@@ -143,26 +143,35 @@ impl Workspace {
 
     /// Reconcile membership and metadata before each request (§6.3), even
     /// when the watcher missed events. Unchanged modules need no byte reads.
-    pub(crate) fn source_stamps(&self) -> SourceStamps {
-        let mut files = SourceStamps::new();
-        let mut directories = vec![self.root.clone()];
-        while let Some(directory) = directories.pop() {
-            let Ok(entries) = fs::read_dir(directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if let Ok(kind) = entry.file_type() {
+    /// A partial list must never become evidence of a deletion.
+    pub(crate) fn source_stamps(&self) -> Result<SourceStamps, String> {
+        fn incomplete(path: &Path, error: std::io::Error) -> String {
+            format!(
+                "incomplete saved source scan at {}: {error}",
+                path.display()
+            )
+        }
+        typeql_core::interrupt::measure_source_inventory(|directories, entries| {
+            let mut files = SourceStamps::new();
+            let mut pending = vec![self.root.clone()];
+            while let Some(directory) = pending.pop() {
+                *directories += 1;
+                let children = fs::read_dir(&directory).map_err(|e| incomplete(&directory, e))?;
+                for entry in children {
+                    *entries += 1;
+                    let entry = entry.map_err(|e| incomplete(&directory, e))?;
+                    let path = entry.path();
+                    let kind = entry.file_type().map_err(|e| incomplete(&path, e))?;
                     if kind.is_dir() && self.project_path(&path) {
-                        directories.push(path);
+                        pending.push(path);
                     } else if kind.is_file() && self.is_module(&path) {
                         let stamp = Stamp::at(&path);
                         files.insert(path, stamp);
                     }
                 }
             }
-        }
-        files
+            Ok(files)
+        })
     }
 
     pub fn load(root: &Path) -> Result<Self, String> {
@@ -304,18 +313,14 @@ impl Workspace {
         executable_revision: Option<&str>,
         checksum_digest: Option<&str>,
     ) -> Result<Option<String>, String> {
-        self.verify_manifest_lock()?;
+        let pinned = self.verify_manifest_lock()?;
         let (metadata, revision) = Self::sdk_metadata(
             &self.library.join("sdk.json"),
             executable_revision,
             checksum_digest,
         )?;
-        let lock = self.root.join("typeql.lock");
         let local = descriptor(&self.root.join("typeql.local.json"))?;
-        if lock.is_file() && local.library.is_none() {
-            let pinned: serde_json::Value =
-                serde_json::from_slice(&fs::read(lock).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+        if let Some(pinned) = pinned.filter(|_| local.library.is_none()) {
             if !pinned["revision"].is_string() {
                 return Err("typeql.lock has no SDK revision; run typeql lock".into());
             }
@@ -444,10 +449,14 @@ impl Workspace {
     }
 
     fn desired_lock(&self) -> Result<Option<serde_json::Value>, String> {
-        use sha2::{Digest, Sha256};
         let Some(sdk) = descriptor(&self.root.join("typeql.json"))?.sdk else {
             return Ok(None);
         };
+        Self::sdk_lock(&sdk).map(Some)
+    }
+
+    pub(crate) fn sdk_lock(sdk: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use sha2::{Digest, Sha256};
         // Fixed field order makes the digest independent of JSON formatting and key order.
         #[derive(serde::Serialize)]
         struct Requirement<'a> {
@@ -455,41 +464,71 @@ impl Workspace {
             revision: &'a str,
             version: &'a str,
         }
-        let requirement = Requirement {
-            source: sdk["source"].as_str().unwrap(),
-            revision: sdk["revision"].as_str().unwrap(),
-            version: sdk["version"].as_str().unwrap(),
+        let field = |key: &str| {
+            sdk[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| format!("typeql.lock requires a nonempty {key}"))
         };
+        let requirement = Requirement {
+            source: field("source")?,
+            revision: field("revision")?,
+            version: field("version")?,
+        };
+        // The v1 SDK package store addresses a full lower-case SHA-1.
+        if requirement.revision.len() != 40
+            || !requirement
+                .revision
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(
+                "typeql.lock requires a 40-character lowercase hexadecimal sdk revision".into(),
+            );
+        }
         let bytes = serde_json::to_vec(&requirement).map_err(|e| e.to_string())?;
-        Ok(Some(serde_json::json!({
+        Ok(serde_json::json!({
             "lock_version": 1,
             "source": requirement.source,
             "revision": requirement.revision,
             "version": requirement.version,
             "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
-        })))
+        }))
     }
-    fn verify_manifest_lock(&self) -> Result<(), String> {
+    fn verify_manifest_lock(&self) -> Result<Option<serde_json::Value>, String> {
         if let Some(expected) = self.desired_lock()? {
             self.check_lock(&expected)?;
+            Ok(Some(expected))
         } else if self.root.join("typeql.lock").is_file() {
-            let bytes = fs::read(self.root.join("typeql.lock")).map_err(|e| e.to_string())?;
-            let lock: serde_json::Value =
-                serde_json::from_slice(&bytes).map_err(|e| format!("typeql.lock: {e}"))?;
+            let lock = self.read_lock()?;
             if lock.get("lock_version").is_some() {
                 return Err(
                     "Generated typeql.lock requires an sdk declaration in typeql.json".into(),
                 );
             }
+            Ok(Some(lock))
+        } else {
+            Ok(None)
         }
-        Ok(())
+    }
+    fn read_lock(&self) -> Result<serde_json::Value, String> {
+        let source = fs::read_to_string(self.root.join("typeql.lock"))
+            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
+        Self::parse_lock(&source)
+    }
+
+    pub(crate) fn parse_lock(source: &str) -> Result<serde_json::Value, String> {
+        let actual: serde_json::Value = serde_json::from_str(source)
+            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
+        if !actual.is_object() || contract::first_duplicate_key(source).is_some() {
+            return Err(
+                "typeql.lock must be a single object with unique keys; run typeql lock".into(),
+            );
+        }
+        Ok(actual)
     }
     fn check_lock(&self, expected: &serde_json::Value) -> Result<(), String> {
-        let bytes = fs::read(self.root.join("typeql.lock"))
-            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        let actual: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        if &actual != expected {
+        if &self.read_lock()? != expected {
             return Err(
                 "typeql.lock does not match the SDK dependency in typeql.json; run typeql lock"
                     .into(),
@@ -662,6 +701,52 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn generated_lock_accepts_reordered_json_but_never_ambiguous_pins() {
+        use serde_json::json;
+        let root = std::env::temp_dir().join(format!("typeql-pin-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut config = json!({"sdk": {
+            "source":"https://example.test/typeql", "version":"0.3.0", "revision":"a".repeat(40)
+        }});
+        let manifest = root.join("typeql.json");
+        let path = root.join("typeql.lock");
+        fs::write(&manifest, config.to_string()).unwrap();
+        let workspace = Workspace::load(&root).unwrap();
+        let lock = workspace.lock(false).unwrap();
+        let compact = format!(
+            r#"{{"version":{},"source":{},"revision":{},"lock_version":1,"manifest_sha256":{}}}"#,
+            lock["version"], lock["source"], lock["revision"], lock["manifest_sha256"]
+        );
+        fs::write(&path, &compact).unwrap();
+        assert_eq!(workspace.lock(true).unwrap(), lock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), compact);
+        for invalid in [
+            format!("[{compact}]"),
+            format!("{compact}{compact}"),
+            compact.replacen('{', r#"{"revi\u0073ion":"shadowed","#, 1),
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert!(workspace.lock(true).is_err());
+        }
+        for key in lock.as_object().unwrap().keys() {
+            let mut invalid = lock.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            fs::write(&path, invalid.to_string()).unwrap();
+            assert!(workspace.lock(true).is_err(), "missing {key}");
+            invalid[key] = json!(false);
+            fs::write(&path, invalid.to_string()).unwrap();
+            assert!(workspace.lock(true).is_err(), "wrong {key}");
+        }
+        fs::write(&path, &compact).unwrap();
+        for revision in ["A".repeat(40), "a".repeat(64)] {
+            config["sdk"]["revision"] = revision.into();
+            fs::write(&manifest, config.to_string()).unwrap();
+            assert!(workspace.lock(false).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), compact);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn installed_package_rejects_corruption_and_wrong_pin() {
         use serde_json::json;
         use sha2::{Digest, Sha256};
@@ -801,6 +886,36 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn inventory_counts_unrelated_entries_and_skips_service_trees() {
+        use typeql_core::interrupt::{WorkCounters, WorkKind};
+
+        let root = std::env::temp_dir().join(format!("typeql-tree-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".typeql")).unwrap();
+        fs::create_dir_all(root.join("other")).unwrap();
+        fs::write(root.join(".typeql/ignored.lua"), "return true").unwrap();
+        fs::write(root.join("model.lua"), "return true").unwrap();
+        fs::write(root.join("other/notes.txt"), "not Lua").unwrap();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: root.join("sdk"),
+        };
+        let work = WorkCounters::default().with_timings();
+        let _scope = work.enter();
+        let first = workspace.source_stamps().unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(workspace.source_stamps().unwrap(), first);
+        assert_eq!(work.count(WorkKind::SourceDirectories), 4);
+        assert_eq!(work.count(WorkKind::SourceEntries), 8);
+        assert_eq!(work.count(WorkKind::SavedHashReads), 0);
+        assert_eq!(work.count(WorkKind::SavedSourceReads), 0);
+        assert!(work.take_timings().contains_key("source_inventory"));
+        fs::remove_dir_all(&root).unwrap();
+        let failure = workspace.source_stamps().unwrap_err();
+        assert!(failure.contains("incomplete saved source scan"));
+        assert!(failure.contains(&root.display().to_string()));
+    }
+
+    #[test]
     fn explicit_saves_include_documents_outside_the_model() {
         let root = std::env::temp_dir();
         let workspace = Workspace {
@@ -861,6 +976,7 @@ mod tests {
                 library: library.clone()
             }
             .source_stamps()
+            .unwrap()
             .into_keys()
             .collect::<Vec<_>>(),
             [root.join("top.lua")]
@@ -871,6 +987,7 @@ mod tests {
                 library
             }
             .source_stamps()
+            .unwrap()
             .into_keys()
             .collect::<Vec<_>>(),
             [project.join("model.lua")]

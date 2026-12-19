@@ -26,7 +26,7 @@ function tokens(code: string) {
     @if(source();as location){<div class="snippet-toolbar"><span>{{location.path}}:{{location.focusLine}}</span><button type="button" (click)="open()">Open File ↗</button></div>}
     <pre class="lua-source" tabindex="0" aria-label="Код Lua"><code>@for(token of highlighted();track $index){<span [class]="token.kind ? 'lua-' + token.kind : ''" [class.code-symbol]="token.identifier && source()" [attr.tabindex]="token.identifier && source() ? 0 : null" (mouseenter)="schedule(token,$event)" (mouseleave)="leave()" (focus)="schedule(token,$event)" (blur)="leave()" (click)="inspect(token,$event)" (keydown.enter)="inspect(token,$event)">{{token.text}}</span>}</code></pre>
     @if(hovering()) {
-      <div class="snippet-hover" [style.left.px]="hintLeft()" [style.top.px]="hintTop()" (mouseenter)="keep()" (mouseleave)="leave()" (focusin)="keep()" (focusout)="leave()" role="region" aria-label="Подсказка LSP">
+      <div class="snippet-hover" [style.left.px]="hintLeft()" [style.top.px]="hintTop()" [style.bottom.px]="hintBottom()" [style.max-height.px]="hintHeight()" (mouseenter)="keep()" (mouseleave)="leave()" (focusin)="keep()" (focusout)="leave()" role="region" aria-label="Подсказка LSP">
         <div class="snippet-hover-actions"><strong>{{symbol()}}</strong><button type="button" (click)="definition()">К объявлению · F12</button><button type="button" aria-label="Закрыть подсказку" (click)="clear()">✕</button></div>
         @if(pending()){<p role="status">Вычисляем тип…</p>}
         @if(error()){<p role="alert">{{error()}}</p>}
@@ -39,7 +39,10 @@ export class LuaCode implements OnChanges, OnDestroy {
   browser=inject(CodeBrowser);
   code=input.required<string>();source=input<CodeLocation>();
   highlighted=computed(()=>tokens(this.code()));
-  hintLeft=signal(16);hintTop=signal(16);
+  hintLeft=signal(16);
+  hintTop=signal<number|null>(16);
+  hintBottom=signal<number|null>(null);
+  hintHeight=signal(370);
   hovering=signal(false);pending=signal(false);error=signal('');markdown=signal('');symbol=signal('');
   private timer?:ReturnType<typeof setTimeout>;private controller?:AbortController;private offset=0;private generation=0;
   private hideTimer?:ReturnType<typeof setTimeout>;
@@ -53,7 +56,8 @@ export class LuaCode implements OnChanges, OnDestroy {
   open(){const source=this.source();if(source)this.browser.open(source.path,source.focusLine);}
   schedule(token:{identifier?:boolean;text:string;offset:number},event:Event){
     clearTimeout(this.timer);
-    if(!token.identifier||!this.source())return;
+    const source=this.source();
+    if(!token.identifier||!source)return;
     if(this.hovering()&&token.offset!==this.offset)this.clear();
     this.keep();this.place(event);
     this.timer=setTimeout(()=>void this.inspect(token),400);
@@ -64,15 +68,27 @@ export class LuaCode implements OnChanges, OnDestroy {
     // Allow crossing the small gap between the word and its clickable hint.
     this.hideTimer=setTimeout(()=>this.clear(),150);
   }
-  private place(event?:Event){const element=event?.currentTarget as HTMLElement|undefined;if(!element)return;const rect=element.getBoundingClientRect();this.hintLeft.set(Math.max(16,Math.min(rect.left,innerWidth-660-16)));this.hintTop.set(Math.max(16,Math.min(rect.bottom+8,innerHeight-390)));}
+  private place(event?:Event) {
+    const element=event?.currentTarget as HTMLElement|undefined;
+    if(!element)return;
+    const rect=element.getBoundingClientRect();
+    const below=innerHeight-rect.bottom-24;
+    const above=rect.top-24;
+    const flip=below<150 && above>below;
+    this.hintLeft.set(Math.max(16,Math.min(rect.left,innerWidth-640-16)));
+    this.hintTop.set(flip?null:rect.bottom+8);
+    this.hintBottom.set(flip?innerHeight-rect.top+8:null);
+    this.hintHeight.set(Math.min(370,flip?above:below));
+  }
   private position(){const source=this.source()!;const before=this.code().slice(0,this.offset).split('\n');return {line:source.line-1+before.length-1,character:before.at(-1)!.length};}
   async inspect(token:{identifier?:boolean;text:string;offset:number},event?:Event){
-    if(!token.identifier||!this.source())return;
+    const source=this.source();
+    if(!token.identifier||!source)return;
     this.keep();this.place(event);
     const {signal,generation}=this.startRequest();
     this.offset=token.offset;this.symbol.set(token.text);this.hovering.set(true);this.pending.set(true);this.error.set('');this.markdown.set('');
     try{
-      const result=await this.browser.request('hover',this.source()!.path,this.position(),{snippet:this.source()},signal);
+      const result=await this.browser.request('hover',source.path,this.position(),{snippet:source},signal);
       if(generation!==this.generation)return;
       const text=result?.contents?.value||'Для этого символа нет подсказки TypeQL.';
       const links=text.replace(/\]\((file:\/\/[^)]+)\)/g,(_:string,uri:string)=>{const u=new URL(uri);return '](/code?'+new URLSearchParams({path:decodeURIComponent(u.pathname),line:u.hash.replace('#L','')||'1'})+')';});

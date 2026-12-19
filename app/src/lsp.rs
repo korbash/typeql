@@ -28,7 +28,7 @@ struct Request {
     params: Value,
     cancel: Arc<AtomicBool>,
 }
-type Pending = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
+type Pending = Arc<Mutex<HashMap<String, (RequestId, Arc<AtomicBool>)>>>;
 /// A request id exactly as the client wrote it: a number that a JSON value
 /// cannot hold (`123456789012345678901234567890`) is echoed digit for digit.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -40,9 +40,25 @@ impl RequestId {
     }
     /// The identity of an outstanding request.
     fn key(&self) -> String {
-        self.0.get().to_owned()
+        let raw = self.0.get();
+        if let Ok(value) = serde_json::from_str::<String>(raw) {
+            return serde_json::to_string(&value).unwrap();
+        }
+        raw.to_owned()
     }
 }
+#[test]
+fn cancellation_compares_string_values_and_preserves_wire_ids() {
+    let id = |s: &str| RequestId(RawValue::from_string(s.into()).unwrap());
+    assert_eq!(id(r#""\u0061""#).key(), id(r#""a""#).key());
+    assert_ne!(id(r#""1""#).key(), id("1").key());
+    assert_ne!(id("9007199254740992").key(), id("9007199254740993").key());
+    assert_eq!(
+        serde_json::to_string(&id(r#""\u0061""#)).unwrap(),
+        r#""\u0061""#
+    );
+}
+
 /// The exact text of the last `name` member of a JSON object, the member a
 /// parsed `Value` keeps.
 fn raw_member<'a>(object: &'a RawValue, name: &str) -> Option<&'a RawValue> {
@@ -191,7 +207,7 @@ fn finish_request(
     if job.cancel.load(Ordering::Acquire)
         || !active
             .get(&key)
-            .is_some_and(|cancel| Arc::ptr_eq(cancel, &job.cancel))
+            .is_some_and(|(_, cancel)| Arc::ptr_eq(cancel, &job.cancel))
     {
         return Ok(());
     }
@@ -259,7 +275,7 @@ fn configured_explorer(root: &Path) -> Option<Explorer> {
     })
 }
 /// The Explorer that editor links open. `TYPEQL_EXPLORER_URL` overrides it;
-/// otherwise the workspace owner's Explorer is requested once, on the first
+/// otherwise the standalone Explorer is requested on the first
 /// editor read, in the background: a read waits for it briefly at most and
 /// omits the link while it is starting or unavailable.
 /// `TYPEQL_EXPLORER_AUTOSTART=0` disables the request.
@@ -284,6 +300,9 @@ impl ExplorerLink {
         if let Some(explorer) = configured_explorer(root) {
             return Some(explorer);
         }
+        if matches!(self, Self::Ready(explorer) if !crate::web::still_running(root, explorer)) {
+            *self = Self::Idle;
+        }
         if matches!(self, Self::Failed(at) if at.elapsed() >= Self::RETRY_AFTER) {
             *self = Self::Idle;
         }
@@ -292,9 +311,7 @@ impl ExplorerLink {
             let (send, receive) = mpsc::channel();
             let root = root.to_owned();
             std::thread::spawn(move || {
-                let explorer = Workspace::load(&root)
-                    .and_then(|workspace| crate::workspace_owner::Client::connect(&workspace))
-                    .and_then(|client| crate::web::explorer(&client));
+                let explorer = crate::web::start(&root);
                 let _ = send.send(explorer);
             });
             *self = Self::Starting(receive);
@@ -327,7 +344,7 @@ struct Queue {
 }
 impl Drop for Queue {
     fn drop(&mut self) {
-        for cancel in self.pending.lock().unwrap().values() {
+        for (_, cancel) in self.pending.lock().unwrap().values() {
             cancel.store(true, Ordering::Release);
         }
         self.sender.take();
@@ -627,10 +644,9 @@ fn serve_inner<W: Write + Send + 'static>(
                 let cancelled = raw_member(&raw, "params")
                     .and_then(|params| raw_member(params, "id"))
                     .map(|id| RequestId(id.to_owned()));
-                if let Some((id, cancel)) = cancelled.and_then(|id| {
-                    let cancel = pending.lock().unwrap().remove(&id.key())?;
-                    Some((id, cancel))
-                }) {
+                if let Some((id, cancel)) =
+                    cancelled.and_then(|id| pending.lock().unwrap().remove(&id.key()))
+                {
                     cancel.store(true, Ordering::Release);
                     if let Some(model) = model.lock().unwrap().as_ref() {
                         model.interrupt();
@@ -640,7 +656,7 @@ fn serve_inner<W: Write + Send + 'static>(
             }
             "shutdown" => {
                 shutdown = true;
-                for cancel in pending.lock().unwrap().values() {
+                for (_, cancel) in pending.lock().unwrap().values() {
                     cancel.store(true, Ordering::Release);
                 }
                 if let Some(model) = model.lock().unwrap().as_ref() {
@@ -702,7 +718,7 @@ fn serve_inner<W: Write + Send + 'static>(
                         } else if active.len() >= 256 {
                             reply = Some(error(id, -32000, "Too many pending requests"));
                         } else {
-                            active.insert(key.clone(), cancel.clone());
+                            active.insert(key.clone(), (id.clone(), cancel.clone()));
                             if queue
                                 .sender
                                 .as_ref()

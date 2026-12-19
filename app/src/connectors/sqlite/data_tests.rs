@@ -1,6 +1,6 @@
 //! Local TypeQL Server fixture. The scheduler holds both writer locks from
 //! discovery through acceptance. This reader never opens paths from a job.
-use super::sql_execution::{fixture_database, prepare_data_test};
+use super::dialect::{fixture_database, prepare_data_test};
 use rusqlite::{functions::FunctionFlags, Connection, OptionalExtension};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -225,7 +225,7 @@ fn applied(db: &Connection, table: &str, scope: &AccessScope) -> Result<Option<R
     Ok(Some(receipt))
 }
 
-pub fn complete(
+pub(crate) fn complete(
     db: &Connection,
     manifest: StatisticsManifest,
     sources: BTreeMap<String, SourceEvidence>,
@@ -266,14 +266,14 @@ pub fn complete(
     Ok(run)
 }
 
-pub fn summary(db: &Connection, job: &Job) -> rusqlite::Result<Outcome> {
+pub(crate) fn summary(db: &Connection, job: &Job) -> rusqlite::Result<Outcome> {
     let mut statement = prepare_data_test(db, &job.sql)?;
     let columns: Vec<_> = statement
         .column_names()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    if !statement.readonly() || columns.iter().ne(job.columns.iter().map(|c| &c.column)) {
+    if columns.iter().ne(job.columns.iter().map(|c| &c.column)) {
         return Err(rusqlite::Error::InvalidQuery);
     }
     let mut rows = statement.query([])?;

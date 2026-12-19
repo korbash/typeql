@@ -106,6 +106,15 @@ pub(super) fn verify(db: &Db, plan: &RefreshPlan, saved: Option<&Archive>) -> Re
 
 pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definition>) -> Result<()> {
     let d = &plan.definition;
+    if let Some(routes) = &db.inline {
+        if d.view {
+            routes.check(d)?;
+            if saved.is_some_and(|p| p != d) {
+                return Err("refresh: view definition changed in place".into());
+            }
+            return Ok(());
+        }
+    }
     let old = saved.map(layouts).transpose()?;
     for (a, expected) in layouts(d)? {
         let mut actual = registry::schema(db, &a)?;
@@ -184,6 +193,33 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
     }
     if d.history.is_some() {
         let catalog = table(&companion(&d.address, "__typeql_batches"));
+        if let Some(routes) = db.inline.as_ref().filter(|_| d.view) {
+            // Check the small membership index against immutable receipts,
+            // including zero-row parts and duplicate or unexpected mappings.
+            let source = lit(&d.input.as_ref().ok_or("missing history input")?.scan());
+            let mut parts = vec![];
+            for run in &archive.writes {
+                for batch in &run
+                    .bound()?
+                    .history
+                    .as_ref()
+                    .ok_or("missing recorded delivery")?
+                    .batches
+                {
+                    for part in &batch.parts {
+                        parts.push((batch.batch_id, part.schema_version));
+                    }
+                }
+            }
+            parts.sort_unstable();
+            let rows=db.query(&format!("SELECT BATCH_ID,SCHEMA_VERSION FROM {} WHERE SOURCE={source} ORDER BY BATCH_ID,SCHEMA_VERSION",routes.parts()?))?;
+            if !rows.into_iter().eq(parts
+                .into_iter()
+                .map(|(b, s)| vec![Some(b.to_string()), Some(s.to_string())]))
+            {
+                return Err("refresh: changed Snowflake part membership".into());
+            }
+        }
         // A release audit compares all confirmed headers in one read per
         // view. Never issue one SQL statement per historical delivery.
         let mut headers = if d.view {

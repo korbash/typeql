@@ -144,6 +144,11 @@ impl Program {
     // Bind before the scripting block becomes a single quoted literal.
     pub(super) fn bind_tables(&mut self, db: &super::Db) -> super::Result<()> {
         if db.named_slot().is_some() {
+            if let Some(routes) = &db.inline {
+                for check in &mut self.view_checks {
+                    *check = routes.guard(check)?;
+                }
+            }
             for text in self.ddl.iter_mut().chain([&mut self.body]) {
                 if let std::borrow::Cow::Owned(bound) = db.routed(text)? {
                     *text = bound;

@@ -2,9 +2,14 @@
 //! maximum applies separately to every table, including referenced sets.
 use super::*;
 
+/// Compare declared guarantees only. An unknown lag proves no bound.
+pub(crate) fn meets_lag(declared: Option<u64>, max_lag: Option<u64>) -> bool {
+    max_lag.is_none_or(|limit| declared.is_some_and(|lag| lag <= limit))
+}
+
 impl Representation {
     pub(crate) fn meets_lag(&self, max_lag: Option<u64>) -> bool {
-        max_lag.is_none_or(|limit| self.max_lag.is_some_and(|lag| lag <= limit))
+        meets_lag(self.max_lag, max_lag)
     }
 }
 
@@ -95,6 +100,23 @@ impl Store {
             recovery.coalesce_stored_applications(self)?;
         }
         Ok((enumerates.then_some(recovery), excluded))
+    }
+}
+
+#[test]
+fn declared_lag_must_establish_the_requested_inclusive_limit() {
+    for (declared, limit, allowed) in [
+        (None, None, true),
+        (Some(u64::MAX), None, true),
+        (None, Some(u64::MAX), false),
+        (None, Some(0), false),
+        (Some(0), Some(0), true),
+        (Some(1), Some(0), false),
+        (Some(9), Some(10), true),
+        (Some(10), Some(10), true),
+        (Some(11), Some(10), false),
+    ] {
+        assert_eq!(meets_lag(declared, limit), allowed, "{declared:?}, {limit:?}");
     }
 }
 

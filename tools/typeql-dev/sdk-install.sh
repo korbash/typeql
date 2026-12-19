@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install a TypeQL SDK package from the local revision-keyed store.
-# Builds nothing; needs only sh, cp, mv and sha256sum.
+# Builds nothing. Requires sh, GNU coreutils, find, awk, grep, jq and flock.
 #
 #   install.sh --lock path/to/typeql.lock DEST
 #   install.sh <40-character revision> DEST
@@ -20,6 +20,11 @@ die() {
 }
 
 store=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+command -v jq >/dev/null || die 'jq is required'
+command -v flock >/dev/null || die 'flock is required'
+# Match the Rust store lock. Never let prune race checksum, copy or registration.
+exec 9<"$store"
+flock -x 9 || die "cannot lock $store"
 lock=
 case ${1-} in
 --lock)
@@ -27,8 +32,9 @@ case ${1-} in
     lock=$2
     dest=$3
     [ -f "$lock" ] || die "lock file not found: $lock"
-    revision=$(sed -n 's/^[[:space:]]*"revision"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$lock" | head -n 1)
-    [ -n "$revision" ] || die "no revision in $lock"
+    revision=$(jq -ser 'select(length==1) | .[0] | objects | .revision | strings |
+        select(length==40 and test("^[0-9a-f]{40}$"))' <"$lock") ||
+        die "expected a single lock with a full revision in $lock"
     ;;
 -h | --help | '') usage ;;
 *)
@@ -77,20 +83,61 @@ listed=$(wc -l <"$entry/SHA256SUMS")
 present=$(cd "$entry" && find sdk -type f | wc -l)
 [ "$listed" -eq "$present" ] || die "$entry has files missing from SHA256SUMS"
 
-parent=$(dirname -- "$dest")
-mkdir -p "$parent"
-tmp=$(mktemp -d "$parent/.typeql-sdk-install.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT INT TERM
-cp -R "$entry/sdk" "$tmp/sdk"
-chmod -R u+w "$tmp/sdk"
-if [ -e "$dest" ] || [ -L "$dest" ]; then
-    mv "$dest" "$tmp/old"
-fi
-mv "$tmp/sdk" "$dest"
+jq -se --arg rev "$revision" 'length==1 and (.[0] | .revision==$rev and .development==false)' \
+    "$entry/sdk/sdk.json" >/dev/null || die "invalid SDK metadata for $revision"
 
+while [ "${dest%/}" != "$dest" ]; do dest=${dest%/}; done
+[ -n "$dest" ] || die 'invalid destination'
+parent=$(dirname -- "$dest")
+mkdir -p -- "$parent"
+tmp=$(mktemp -d "$parent/.typeql-sdk-install.XXXXXX")
+registry=
+cleanup() {
+    status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ -n "$registry" ]; then rm -f -- "$registry" || :; fi
+    if [ -e "$tmp/old" ] || [ -L "$tmp/old" ]; then
+        if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+            mv -T -- "$tmp/old" "$dest" ||
+                die "restore failed, previous installation preserved at $tmp/old"
+        elif [ -e "$tmp/sdk" ]; then
+            die "destination changed, previous installation preserved at $tmp/old"
+        fi
+    fi
+    rm -rf -- "$tmp"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+cp -R -- "$entry/sdk" "$tmp/sdk"
+chmod -R u+w -- "$tmp/sdk"
+
+# Register before touching the destination. An interruption may leave a
+# conservative pin, but never a successfully installed unregistered consumer.
 if [ -n "$lock" ]; then
     abs=$(CDPATH= cd -- "$(dirname -- "$lock")" && pwd -P)/$(basename -- "$lock")
-    touch "$store/consumers"
-    grep -Fqx -- "$abs" "$store/consumers" || echo "$abs" >>"$store/consumers"
+    case $abs in
+        *'
+'*) die 'lock path must fit on one line' ;;
+    esac
+    list=$store/consumers
+    if [ -e "$list" ] || [ -L "$list" ]; then
+        [ -f "$list" ] && [ -r "$list" ] && [ ! -L "$list" ] || die "invalid registry $list"
+    fi
+    if [ ! -f "$list" ] || ! grep -Fqx -- "$abs" "$list"; then
+        registry=$(mktemp "$store/.consumers.XXXXXX")
+        if [ -f "$list" ]; then
+            # Keep a complete final line even when a manually edited file lacks LF.
+            awk '1' < "$list" > "$registry"
+        fi
+        printf '%s\n' "$abs" >> "$registry"
+        mv -T -- "$registry" "$list"
+        registry=
+    fi
 fi
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+    mv -T -- "$dest" "$tmp/old"
+fi
+mv -T -- "$tmp/sdk" "$dest"
 echo "installed TypeQL $revision into $dest"

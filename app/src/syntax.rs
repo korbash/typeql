@@ -844,7 +844,7 @@ pub(crate) fn saved_namespace_reference(
                             qualification,
                         });
                     }
-                    if method == "materialized_as" {
+                    if method == "materialized_as" || method == "changes" {
                         // `D:materialized_as{database=..., table=...}` is a local
                         // table; `t.name` reads the metric `name` of `D`.
                         let arguments = expr.child_by_field_name("arguments")?;

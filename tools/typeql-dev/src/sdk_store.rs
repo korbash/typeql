@@ -1,21 +1,19 @@
-//! Revision-keyed local store of SDK packages built by the merge gate.
+//! Revision-keyed local store of SDK packages.
 //!
 //! Layout (root: `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 //! `~/.local/share/typeql/sdk`):
 //!
 //! ```text
 //! install.sh             consumer installer; needs no cargo or npm
-//! main -> <revision>     last promoted revision (atomic symlink)
+//! main -> <revision>     last locally promoted revision (atomic symlink)
 //! consumers              typeql.lock paths registered by install.sh
-//! .staging/<revision>/   packaged by a successful gate, not yet on main
+//! .staging/<revision>/   built package awaiting local promotion
 //! <revision>/            immutable promoted entry
 //!   store.json  SHA256SUMS  sdk/{bin,lua,web,editors,sdk.json,checksums.json}
 //! ```
 //!
-//! The gate packages its own artifacts into `.staging` without rebuilding
-//! them. Only `promote`, run after the queue has moved `main`, renames the
-//! entry into place, so a revision directory always names a commit that
-//! became `main`.
+//! Local promotion selects a verified package. The store link named main
+//! is independent of the GitHub main branch.
 use super::{walk, write_package, Result};
 use sha2::{Digest, Sha256};
 use std::{
@@ -136,9 +134,27 @@ fn set_executable(_: &Path) -> Result<()> {
     Ok(())
 }
 
+// install.sh uses flock on the same directory. Keep the guard until the
+// consumer registry and all staged/promoted entries are consistent.
+fn lock_store(root: &Path) -> Result<fs::File> {
+    #[cfg(unix)]
+    let guard = fs::File::open(root)?;
+    #[cfg(not(unix))]
+    let guard = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join(".store.lock"))?;
+    guard.lock()?;
+    Ok(guard)
+}
+
 fn write_installer(path: &Path) -> Result<()> {
-    write_atomic(path, INSTALLER.as_bytes())?;
-    set_executable(path)
+    let tmp = path.with_extension(format!("sh.tmp-{}", std::process::id()));
+    fs::write(&tmp, INSTALLER)?;
+    set_executable(&tmp)?;
+    fs::rename(tmp, path)?;
+    Ok(())
 }
 
 /// `sha256sum -c` compatible listing of every file under `entry/sdk`.
@@ -179,6 +195,7 @@ pub fn stage(sdk: &Path, revision: &str) -> Result<()> {
     let root = root()?;
     let staging = root.join(".staging");
     fs::create_dir_all(&staging)?;
+    let _guard = lock_store(&root)?;
     let temporary = staging.join(format!(".tmp-{revision}-{}", std::process::id()));
     if temporary.exists() {
         fs::remove_dir_all(&temporary)?;
@@ -221,6 +238,9 @@ fn verify(entry: &Path, revision: &str) -> Result<()> {
     }
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(entry.join("sdk/sdk.json"))?)?;
+    if metadata["development"] != false {
+        return Err(format!("{}: expected a packaged SDK", entry.display()).into());
+    }
     if metadata["revision"] != revision {
         return Err(format!(
             "{}: sdk.json revision {} is not {revision}",
@@ -232,11 +252,15 @@ fn verify(entry: &Path, revision: &str) -> Result<()> {
     Ok(())
 }
 
-/// Moves a staged revision into the store after the queue has moved `main`
-/// to it, points `main` at it and prunes old revisions.
+/// Verify the staged or previously installed package before switching the
+/// local store pointer. Only prune when every registered pin was read.
 fn promote(root: &Path, revision: &str, keep: usize) -> Result<()> {
+    let _guard = lock_store(root)?;
+    let pins = pinned(root)?;
     let entry = root.join(revision);
-    if !entry.exists() {
+    if entry.try_exists()? {
+        verify(&entry, revision)?;
+    } else {
         let staged = root.join(".staging").join(revision);
         if !staged.is_dir() {
             return Err(format!(
@@ -249,13 +273,13 @@ fn promote(root: &Path, revision: &str, keep: usize) -> Result<()> {
         let path = staged.join("store.json");
         let mut metadata: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         metadata["promoted_at"] = serde_json::json!(now());
-        fs::write(&path, serde_json::to_vec_pretty(&metadata)?)?;
+        write_atomic(&path, &serde_json::to_vec_pretty(&metadata)?)?;
         fs::rename(&staged, &entry)?;
     }
-    point_main(root, revision)?;
     write_installer(&root.join("install.sh"))?;
+    point_main(root, revision)?;
     eprintln!("sdk store: {revision} is main");
-    prune(root, keep)
+    prune_locked(root, keep, pins)
 }
 
 #[cfg(unix)]
@@ -303,15 +327,32 @@ fn promoted(root: &Path) -> Result<Vec<(u64, String)>> {
 }
 
 /// Revisions pinned by the typeql.lock files that install.sh registered.
-fn pinned(root: &Path) -> BTreeSet<String> {
-    let Ok(list) = fs::read_to_string(root.join("consumers")) else {
-        return BTreeSet::new();
+fn pinned(root: &Path) -> Result<BTreeSet<String>> {
+    let registry = root.join("consumers");
+    let list = match fs::read_to_string(&registry) {
+        Ok(list) => list,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !registry.is_symlink() => {
+            return Ok(BTreeSet::new());
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", registry.display()).into()),
     };
-    list.lines()
-        .filter_map(|line| fs::read(line.trim()).ok())
-        .filter_map(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .filter_map(|lock| lock["revision"].as_str().map(str::to_owned))
-        .collect()
+    let mut pins = BTreeSet::new();
+    for path in list.lines() {
+        let bytes = fs::read(path).map_err(|e| {
+            format!(
+                "cannot read registered lock {path:?}: {e}. If retired, unregister it in {}",
+                registry.display()
+            )
+        })?;
+        let lock: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("invalid registered lock {path:?}: {e}"))?;
+        let revision = lock["revision"]
+            .as_str()
+            .ok_or_else(|| format!("missing revision in registered lock {path:?}"))?;
+        check_revision(revision).map_err(|e| format!("invalid registered lock {path:?}: {e}"))?;
+        pins.insert(revision.to_owned());
+    }
+    Ok(pins)
 }
 
 fn remove_entry(path: &Path) -> Result<()> {
@@ -331,7 +372,14 @@ fn remove_entry(path: &Path) -> Result<()> {
 /// Keeps `main`, the `keep` most recently promoted revisions and every
 /// revision pinned by a registered consumer lock.
 fn prune(root: &Path, keep: usize) -> Result<()> {
-    let mut retained = pinned(root);
+    if !root.try_exists()? {
+        return Ok(());
+    }
+    let _guard = lock_store(root)?;
+    prune_locked(root, keep, pinned(root)?)
+}
+
+fn prune_locked(root: &Path, keep: usize, mut retained: BTreeSet<String>) -> Result<()> {
     retained.extend(main_revision(root));
     let revisions = promoted(root)?;
     retained.extend(revisions.iter().take(keep).map(|(_, r)| r.clone()));
@@ -355,7 +403,9 @@ fn prune(root: &Path, keep: usize) -> Result<()> {
                 .and_then(|m| m.elapsed().ok())
                 .is_some_and(|age| age.as_secs() > day);
             let leftover = name.starts_with(".tmp-") || name.starts_with(".trash-");
-            let staged = directory.ends_with(".staging") && check_revision(&name).is_ok();
+            let staged = directory.ends_with(".staging")
+                && check_revision(&name).is_ok()
+                && !retained.contains(&name);
             if stale && (leftover || staged) && entry.file_type().is_ok_and(|t| t.is_dir()) {
                 remove_entry(&entry.path())?;
             }
@@ -366,7 +416,7 @@ fn prune(root: &Path, keep: usize) -> Result<()> {
 
 fn list(root: &Path) -> Result<()> {
     let main = main_revision(root);
-    let pinned = pinned(root);
+    let pinned = pinned(root)?;
     for (_, revision) in promoted(root)? {
         let mut tags = vec![];
         if main.as_deref() == Some(revision.as_str()) {
@@ -397,7 +447,8 @@ mod tests {
         fs::create_dir_all(path.join("sdk")).unwrap();
         fs::write(
             path.join("sdk/sdk.json"),
-            serde_json::to_vec(&serde_json::json!({ "revision": revision })).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "revision": revision, "development": false }))
+                .unwrap(),
         )
         .unwrap();
         fs::write(path.join("SHA256SUMS"), sums(&path).unwrap()).unwrap();
@@ -453,6 +504,55 @@ mod tests {
     }
 
     #[test]
+    fn promote_rechecks_existing_package_before_changing_main() {
+        let root = scratch("retry-corrupt");
+        let good = "1".repeat(40);
+        let damaged = "2".repeat(40);
+        entry(&root, &good, 1);
+        entry(&root, &damaged, 2);
+        point_main(&root, &good).unwrap();
+        fs::remove_file(root.join(&damaged).join("sdk/sdk.json")).unwrap();
+        assert!(promote(&root, &damaged, 1).is_err());
+        assert_eq!(main_revision(&root).as_deref(), Some(good.as_str()));
+        assert!(root.join(&good).exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn verify_rejects_a_checksummed_development_build() {
+        let root = scratch("development");
+        let revision = "3".repeat(40);
+        entry(&root, &revision, 1);
+        let path = root.join(&revision);
+        let data = serde_json::json!({ "revision": revision, "development": true });
+        fs::write(path.join("sdk/sdk.json"), data.to_string()).unwrap();
+        fs::write(path.join("SHA256SUMS"), sums(&path).unwrap()).unwrap();
+        assert!(verify(&path, &revision).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn unknown_pins_stop_pruning_before_any_removal() {
+        let root = scratch("unknown-pins");
+        let old = "a".repeat(40);
+        entry(&root, &old, 1);
+        entry(&root, &"b".repeat(40), 2);
+        let lock = root.join("consumer.lock");
+        let registry = root.join("consumers");
+        fs::write(&registry, format!("{}\n", lock.display())).unwrap();
+        assert!(prune(&root, 1).is_err());
+        for text in ["{", "{}", r#"{"revision":"main"}"#, r#"{"revision":7}"#] {
+            fs::write(&lock, text).unwrap();
+            assert!(prune(&root, 1).is_err(), "{text}");
+            assert!(root.join(&old).is_dir());
+        }
+        fs::write(&registry, [0xff]).unwrap();
+        assert!(prune(&root, 1).is_err());
+        assert!(root.join(&old).is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn prune_keeps_recent_main_and_pinned_revisions() {
         let root = scratch("prune");
         let revisions: Vec<String> = (0..6).map(|i| format!("{i}").repeat(40)).collect();
@@ -465,11 +565,7 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({ "revision": revisions[0] })).unwrap(),
         )
         .unwrap();
-        fs::write(
-            root.join("consumers"),
-            format!("{}\n/missing/typeql.lock\n", lock.display()),
-        )
-        .unwrap();
+        fs::write(root.join("consumers"), format!("{}\n", lock.display())).unwrap();
         point_main(&root, &revisions[1]).unwrap();
         prune(&root, 2).unwrap();
         let left: BTreeSet<_> = promoted(&root)

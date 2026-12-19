@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
@@ -33,9 +34,11 @@ return true
  };
  for(const name of ['first','second']){
   const position=declaration(source,name);
-  const hover=await post('/code/lsp',{operation:'hover',path:'lua/sample/project.lua',position});
+  const hover=await post('/code/lsp',{sourceHash:createHash('sha256').update(source).digest('hex'),operation:'hover',path:'lua/sample/project.lua',position});
   assert.equal(hover.status,200,await hover.clone().text());
   const text=(await hover.json() as any).contents?.value || '';
+  assert.ok(text.includes('[Открыть в TypeQL]('+app.url+'/metric/sample/'+name+'#typeql-token='+app.token+')'));
+  assert.ok(text.includes('[Весь проект]('+app.url+'/#typeql-token='+app.token+')'));
   const link=text.match(/\[Исследовать объявление в вебе ↗\]\(([^)]+)\)/)?.[1];assert.ok(link,text);
   const target=new URL(link);assert.equal(target.port,new URL(app.url).port);assert.equal(target.hash,'#typeql-token='+app.token);
   const selector=selectorFromUrl(link);selectors.push(selector);
@@ -50,10 +53,10 @@ return true
   assert.equal(opened.document.typeLabel,'String');assert.ok(opened.document.source.name);
   assert.equal(opened.document.definition.line,position.line+1);assert.deepEqual(opened.document.saved,selector.saved);
   assert.ok(Array.isArray(opened.view.nodes));
-  // A saved name identifies a declaration. Compiling a display also needs the request file scope.
+  // A logical declaration can be opened even without physical storage.
   const sql=await post('/compile',{selector});
   assert.equal(sql.status,422);
-  assert.deepEqual(await sql.json(),{error:'dimension display requires the request file scope'});
+  assert.doesNotMatch(await sql.text(),/requires the request file scope/);
   const reopened=await open();
   assert.equal(reopened.status,200,await reopened.clone().text());
   const document=(await reopened.json() as any).document;

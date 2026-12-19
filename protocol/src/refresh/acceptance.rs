@@ -18,7 +18,8 @@ impl Address {
 }
 
 impl Definition {
-    fn validate(&self) -> Result<(), String> {
+    /// Also validate an independently loaded projection before SQL binding.
+    pub fn validate(&self) -> Result<(), String> {
         let names = self.slots.iter().map(|s| &s.name).collect::<BTreeSet<_>>();
         require(
             self.address.valid()

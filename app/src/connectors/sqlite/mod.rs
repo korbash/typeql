@@ -1,9 +1,11 @@
 //! Consumer-owned SQLite executor. Only protocol metadata and bounded check
 //! diagnostics cross the process boundary. All data operations stay in SQLite.
-//! Build with cargo build --manifest-path app/Cargo.toml --example refresh_sqlite.
+#[cfg(any(test, feature = "sql-check"))]
+pub mod data_tests;
+#[cfg(any(test, feature = "sql-check"))]
+mod dialect;
 mod discovery;
-#[path = "../support/history_hash.rs"]
-mod history_hash;
+pub(crate) mod history_hash;
 mod jobs;
 mod pins;
 mod publication;
@@ -24,23 +26,26 @@ use typeql_protocol::refresh::*;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn run_stdio() -> Result<()> {
-    let output = (|| -> Result<_> {
-        let request = serde_json::from_reader(io::stdin().lock())?;
-        let settings = Settings::load()?;
-        let mut response = settings.run(request)?;
-        // Simulate process loss after commit, before any response reaches
-        // the CLI. The longer outage also interrupts its immediate lookup.
-        match (&mut response, settings.fail.as_deref()) {
-            (AdapterResponse::Published(_), Some("after_commit" | "after_commit_offline"))
-            | (AdapterResponse::Recovered { .. }, Some("after_commit_offline")) => {
-                std::process::exit(1)
-            }
-            // A complete, inconsistent reply must fail strict acceptance
-            // even though the committed receipt could be looked up.
-            (AdapterResponse::Published(r), Some("wrong_receipt")) => r.plan_id.clear(),
-            _ => {}
-        }
-        Ok(response)
+    let response = respond(io::stdin().lock(), |_| Ok(()));
+    serde_json::to_writer(io::stdout().lock(), &response)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Checkpoint {
+    BeforePrepare,
+    JobFinished,
+    BeforeCommit,
+}
+
+/// Run one protocol request. A progress callback may cancel the operation
+/// while the transaction can still roll back.
+pub fn respond(input: impl io::Read, progress: fn(Checkpoint) -> Result<()>) -> AdapterResponse {
+    (|| -> Result<_> {
+        let request = serde_json::from_reader(input)?;
+        let mut settings = Settings::load()?;
+        settings.progress = progress;
+        settings.run(request)
     })()
     .unwrap_or_else(|error| {
         // Keep driver messages, SQL text, configuration and paths local.
@@ -57,9 +62,7 @@ pub fn run_stdio() -> Result<()> {
             "refresh: SQLite execution failed".to_owned()
         };
         AdapterResponse::Error(message)
-    });
-    serde_json::to_writer(io::stdout().lock(), &output)?;
-    Ok(())
+    })
 }
 
 #[derive(Clone)]
@@ -70,7 +73,7 @@ pub(crate) struct Settings {
     pub(crate) registry: Address,
     pub(crate) paused_at: Option<Position>,
     pub(crate) scope: AccessScope,
-    pub(crate) fail: Option<String>,
+    progress: fn(Checkpoint) -> Result<()>,
     pub(crate) coordinated: bool,
 }
 
@@ -89,7 +92,6 @@ impl Settings {
             return Err("server: SQLite scope differs from configured scope".into());
         }
         settings.scope = scope.clone();
-        settings.fail = None;
         Ok(settings)
     }
 
@@ -120,16 +122,9 @@ impl Settings {
                 },
                 Err(e) => return Err(e.into()),
             },
-            fail: env::var("TYPEQL_REFRESH_FAIL").ok(),
+            progress: |_| Ok(()),
             coordinated: env::var("TYPEQL_REFRESH_DELIVERY").as_deref() == Ok("coordinated"),
         })
-    }
-
-    fn fail_at(&self, phase: &str) -> Result<()> {
-        if self.fail.as_deref() == Some(phase) {
-            return Err(format!("refresh: interrupted {phase}").into());
-        }
-        Ok(())
     }
 
     fn recover(&self, lookup: RecoveryRequest) -> Result<AdapterResponse> {
@@ -344,12 +339,12 @@ impl Settings {
             .discovery
             .as_ref()
             .ok_or("missing acceptance cut")?;
-        self.fail_at("before_prepare")?;
+        (self.progress)(Checkpoint::BeforePrepare)?;
         let receipt = self.apply(tx, plan, bound, start)?;
         plan.accept(&receipt)?;
         self.record_batches(tx, bound)?;
         storage::save(tx, plan, &receipt)?;
-        self.fail_at("before_commit")?;
+        (self.progress)(Checkpoint::BeforeCommit)?;
         schema_approvals::recheck(self, bound)?;
         plan.check_freshness(now()?.as_secs())?;
         Ok(receipt)

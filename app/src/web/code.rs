@@ -107,7 +107,12 @@ pub fn path(root: &Path, value: &Value) -> ApiResult<PathBuf> {
         canonical_ancestor.join(relative)
     };
     // Keep workspace-relative paths even if the project itself was opened via a symlink.
-    Ok(root.join(canonical.strip_prefix(canonical_root).unwrap()))
+    let path = root.join(canonical.strip_prefix(canonical_root).unwrap());
+    let workspace = crate::workspace::Workspace::load(root).map_err(ApiError::internal)?;
+    if workspace.module_name(&path).is_none() {
+        return Err(ApiError::new(403, "Файл не является модулем проекта"));
+    }
+    Ok(path)
 }
 pub(super) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
@@ -133,26 +138,32 @@ pub fn file(settings: &Settings, value: &Value) -> ApiResult<Value> {
     let path = path(&settings.root, value)?;
     let source = read_source(&path)?;
     let relative = crate::platform::normalized(path.strip_prefix(&settings.root).unwrap());
-    Ok(json!({"path":relative,"source":source}))
+    Ok(json!({"path":relative,"source":source,"sourceHash":hash(source.as_bytes())}))
 }
 
 pub fn list(settings: &Settings) -> ApiResult<Value> {
-    // Respect project ignore files without requiring an external rg binary.
+    let workspace =
+        crate::workspace::Workspace::load(&settings.root).map_err(ApiError::internal)?;
+    // Enumerate the same modules as the saved builder, without reading a
+    // metadata stamp for every file or applying VCS or hidden-file filters.
     let mut files = Vec::new();
-    for entry in ignore::WalkBuilder::new(&settings.root)
-        .require_git(false)
-        .filter_entry(|entry| {
-            !matches!(entry.file_name().to_str(), Some("node_modules" | "target"))
+    let root = workspace.root.clone();
+    let entries = ignore::WalkBuilder::new(&root)
+        .standard_filters(false)
+        .filter_entry(move |entry| {
+            let path = entry.path();
+            match entry.file_type() {
+                Some(kind) if kind.is_dir() => workspace.project_path(path),
+                Some(kind) if kind.is_file() => workspace.module_name(path).is_some(),
+                _ => false,
+            }
         })
-        .build()
-    {
+        .build();
+    for entry in entries {
         let entry = entry.map_err(ApiError::internal)?;
-        if entry.file_type().is_some_and(|kind| kind.is_file())
-            && entry.path().extension().is_some_and(|ext| ext == "lua")
-        {
-            files.push(crate::platform::normalized(
-                entry.path().strip_prefix(&settings.root).unwrap(),
-            ));
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let path = entry.path().strip_prefix(&root).map_err(ApiError::internal)?;
+            files.push(crate::platform::normalized(path));
         }
     }
     files.sort();
@@ -163,7 +174,7 @@ pub struct EditorRequest {
     operation: EditorOperation,
     uri: String,
     position: Position,
-    source_hash: Option<String>,
+    source_hash: String,
 }
 
 fn matches_snippet(source: &str, offset: usize, snippet: &Value) -> bool {
@@ -193,22 +204,24 @@ pub fn prepare(settings: &Settings, input: Value) -> ApiResult<EditorRequest> {
         .ok_or_else(|| ApiError::new(400, "Неизвестная операция LSP"))?;
     let path = path(&settings.root, &input["path"])?;
     let source = read_source(&path)?;
+    let source_hash = hash(source.as_bytes());
+    let snippet = input.get("snippet").filter(|v| !v.is_null());
+    if snippet.is_none() && input["sourceHash"].as_str() != Some(&source_hash) {
+        return Err(ApiError::new(
+            409,
+            "Файл изменился. Откройте его заново для актуальных подсказок.",
+        ));
+    }
     let position = serde_json::from_value::<Position>(input["position"].clone())
         .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
     let offset = byte_offset(&source, position)
         .map_err(|_| ApiError::new(400, "Некорректная позиция в файле"))?;
-    let source_hash = if let Some(snippet) = input.get("snippet").filter(|v| !v.is_null()) {
-        if !matches_snippet(&source, offset, snippet) {
-            return Err(ApiError::new(
-                409,
-                "Фрагмент отличается от файла. Откройте полный файл для актуальных подсказок.",
-            ));
-        }
-        // Changes outside the snippet can also change the binding at this position.
-        Some(hash(source.as_bytes()))
-    } else {
-        None
-    };
+    if snippet.is_some_and(|snippet| !matches_snippet(&source, offset, snippet)) {
+        return Err(ApiError::new(
+            409,
+            "Фрагмент отличается от файла. Откройте полный файл для актуальных подсказок.",
+        ));
+    }
     let uri = file_uri(&path);
     Ok(EditorRequest {
         key: json!([operation, uri, position, source_hash]).to_string(),
@@ -226,7 +239,7 @@ impl EditorRequest {
             self.operation,
             &self.uri,
             self.position,
-            self.source_hash.as_deref(),
+            Some(&self.source_hash),
             Some(&contexts.explorer),
         )
         .map_err(worker_error)
@@ -258,7 +271,14 @@ mod tests {
         assert_ne!(queued.key, current.key);
         let mut full_file = input;
         full_file["snippet"] = Value::Null;
-        assert_ne!(current.key, prepare(&settings, full_file).unwrap().key);
+        assert_eq!(
+            prepare(&settings, full_file.clone()).err().unwrap().status,
+            409
+        );
+        full_file["sourceHash"] =
+            file(&settings, &json!("model.lua")).unwrap()["sourceHash"].clone();
+        let full = prepare(&settings, full_file.clone()).unwrap();
+        assert_eq!(current.key, full.key);
         let mut contexts = Contexts::new(
             settings,
             Explorer {
@@ -272,6 +292,11 @@ mod tests {
         // A save replacing the clicked line must fail before syntax lookup.
         std::fs::write(&path, "local other = 1\nreturn other\n").unwrap();
         assert_eq!(current.execute(&mut contexts).unwrap_err().status, 409);
+        assert_eq!(full.execute(&mut contexts).unwrap_err().status, 409);
+        assert_eq!(
+            prepare(&contexts.settings, full_file).err().unwrap().status,
+            409
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -23,6 +23,16 @@ local executing_module
 local active_calls={}
 local loaded_sources={}
 function M.executing_module() return executing_module and executing_module.name end
+-- Both tostring and %s run in the current invocation. A memo hit skips that
+-- invocation entirely, so its labels must never advance the caller's counter.
+function M.display_ordinal(value,fallback)
+  local owner=active_calls[#active_calls] or executing_module or fallback
+  local labels=owner.labels
+  if not labels then labels=setmetatable({count=0},{__mode='k'});owner.labels=labels end
+  local number=labels[value]
+  if not number then labels.count=labels.count+1;number=labels.count;labels[value]=number end
+  return number
+end
 -- A memo hit restores the call's own declarations and view checks.
 -- Unmemoized calls share their caller's scope.
 local function declaration_owner()

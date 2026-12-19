@@ -27,7 +27,10 @@ fn list_data_tests(model: &crate::model_builder::ModelBuilder) -> Result<Value> 
 }
 
 fn data_tests(w: Workspace, args: &[String]) -> Result<Value> {
-    if args.iter().any(|arg| matches!(arg.as_str(), "--batch" | "--report" | "--run")) {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--batch" | "--report" | "--run"))
+    {
         return statistics::data_command(w, args);
     }
     let mut sql = false;
@@ -122,7 +125,9 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
         .as_str()
         .ok_or("fixture module requires a project path")?;
     let workspace = Workspace::load(&w.library.join(fixture_project))?;
-    let path = workspace.root.join(manifest["view"].as_str().unwrap_or("project.lua"));
+    let path = workspace
+        .root
+        .join(manifest["view"].as_str().unwrap_or("project.lua"));
     let path = crate::platform::normalized(&path);
     let model = crate::model_builder::ModelBuilder::shared(workspace)?;
     let report = model.rebuild(|| false)?;
@@ -189,7 +194,9 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let mut query = query.clone();
             query["name"] = json!(name);
             if query["expected_compile_error"].is_string() {
-                query["compile_error"] = compiled.err().map_or(Value::Null, |error| json!(error.to_string()));
+                query["compile_error"] = compiled
+                    .err()
+                    .map_or(Value::Null, |error| json!(error.to_string()));
             } else {
                 let compiled =
                     compiled.map_err(|error| format!("fixture query {selector}: {error}"))?;
@@ -438,7 +445,20 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         })?;
         let model = crate::model_builder::ModelBuilder::shared(w)?;
         check_declarations(&model)?;
-        let compiled = execute_sql(&model, request)?;
+        let mut compiled = execute_sql(&model, request)?;
+        if compiled.query.dialect == "snowflake" {
+            compiled.query.sql =
+                crate::connectors::snowflake::inline::cli_sql(&compiled.query.sql, || {
+                    let profile = typeql_protocol::refresh::SchemaProfile::Snowflake;
+                    let SavedReply::ReadBindings { bindings, .. } = model
+                        .execute_saved(SavedRequest::ReadBindings { profile }, || false)
+                        .map_err(|e| e.to_string())?
+                    else {
+                        return Err("unexpected saved read bindings".into());
+                    };
+                    Ok(bindings)
+                })?;
+        }
         if let Some(search) = &compiled.query.search {
             typeql_protocol::contract::validate("SearchReport", &saved::wire(search)?)?;
         }
@@ -591,7 +611,8 @@ pub fn probe_project(
         parse_work: model.host.parse_work().clone(),
     };
     let check = || -> Result<Value> {
-        let SavedReply::Checked(errors) = model.execute_saved(SavedRequest::Check, || false)? else {
+        let SavedReply::Checked(errors) = model.execute_saved(SavedRequest::Check, || false)?
+        else {
             return Err("Unexpected check response".into());
         };
         Ok(errors)
@@ -606,13 +627,21 @@ pub fn probe_project(
     *rebuild = start.elapsed();
     let start = std::time::Instant::now();
     if !errors.as_array().is_some_and(Vec::is_empty) {
-        return Ok(observed(if check_all_views { errors } else { check()? }, None));
+        return Ok(observed(
+            if check_all_views { errors } else { check()? },
+            None,
+        ));
     }
     let compiled = compile_saved(&model, request);
     *plan = start.elapsed();
     match compiled {
         Ok(compiled) => Ok(observed(errors, Some(compiled.query))),
-        Err(error) if matches!(error.data, Some(typeql_core::ReadFailure::NoReturnedDimension)) => {
+        Err(error)
+            if matches!(
+                error.data,
+                Some(typeql_core::ReadFailure::NoReturnedDimension)
+            ) =>
+        {
             Ok(observed(errors, None))
         }
         Err(error) => {
@@ -674,7 +703,9 @@ mod tests {
             "18446744073709551615h",
         ] {
             assert!(
-                parse_duration("--max-lag", value).unwrap_err().contains("--max-lag"),
+                parse_duration("--max-lag", value)
+                    .unwrap_err()
+                    .contains("--max-lag"),
                 "{value}"
             );
         }

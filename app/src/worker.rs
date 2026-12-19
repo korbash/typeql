@@ -615,6 +615,12 @@ impl Worker {
                     items,
                 }))
             }
+            SavedRequest::ExplorerCatalog => host
+                .published()?
+                .explorer_catalog()
+                .map_err(core_error)
+                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                .map(SavedReply::Explorer),
             SavedRequest::LookupObject { namespace, name } => host
                 .published()?
                 .lookup_object(&namespace, &name)

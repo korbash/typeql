@@ -250,14 +250,34 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
             json.insert(name.clone(), format);
         }
     }
+    let fill = table_fill(graph, storage)?;
+    let address = match &fill {
+        Fill::Changes(c)
+            if c.view
+                && option(storage, "database").is_none()
+                && option(storage, "table").is_none() =>
+        {
+            typeql_protocol::read_manifest::stream(&c.input)
+        }
+        _ => {
+            let database = string("database")?;
+            if database == typeql_protocol::read_manifest::HISTORY_DOMAIN {
+                return Err("reserved input domain".into());
+            }
+            Address {
+                database,
+                table: string("table")?,
+            }
+        }
+    };
     Ok(TableBinding {
         json,
-        database: string("database")?,
-        table: string("table")?,
+        database: address.database,
+        table: address.table,
         key,
         optional,
         max_lag: max_lag(graph, storage)?,
-        fill: table_fill(graph, storage)?,
+        fill,
     })
 }
 

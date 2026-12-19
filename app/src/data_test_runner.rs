@@ -1,12 +1,12 @@
 //! Client-side protocol. One consumer process receives the batch on stdin and
 //! returns a CompletedRun on stdout. Only the consumer opens a database.
 //! A process failure aborts publication. SQL failures belong in job outcomes.
+use crate::adapter_process::{self, Limits};
 use std::{
     fs::{self, OpenOptions},
     io::{BufWriter, Write},
     path::Path,
-    process::{Command, Stdio},
-    thread,
+    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 use typeql_core::statistics::{
@@ -36,7 +36,7 @@ pub(crate) fn exchange<R: serde::de::DeserializeOwned>(
     manifest: &(impl serde::Serialize + Sync),
     executable: &Path,
 ) -> Result<R, String> {
-    exchange_with(manifest, &mut Command::new(executable))
+    exchange_with(manifest, Command::new(executable))
 }
 
 pub(crate) fn exchange_at(
@@ -46,8 +46,8 @@ pub(crate) fn exchange_at(
     executable: &Path,
 ) -> Result<CompletedRun, String> {
     let scope = serde_json::to_string(&manifest.scope).map_err(|e| e.to_string())?;
-    let command = &mut Command::new(executable);
-    config.configure_adapter(command);
+    let mut command = Command::new(executable);
+    config.configure_adapter(&mut command);
     command
         .env("TYPEQL_REFRESH_SQLITE", db)
         .env("TYPEQL_REFRESH_SCOPE", scope)
@@ -63,32 +63,20 @@ pub(crate) fn exchange_at(
 
 fn exchange_with<R: serde::de::DeserializeOwned>(
     manifest: &(impl serde::Serialize + Sync),
-    command: &mut Command,
+    command: Command,
 ) -> Result<R, String> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Neither the report nor CLI diagnostics may contain driver logs.
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start data-tests adapter: {e}"))?;
-    let stdin = child.stdin.take().expect("piped stdin");
-    // Drain stdout while sending the manifest, even on early adapter errors.
-    let response = thread::scope(|scope| {
-        let writer = scope.spawn(move || {
-            let mut input = BufWriter::new(stdin);
-            serde_json::to_writer(&mut input, manifest).map_err(|_| "cannot send manifest")?;
-            input.flush().map_err(|_| "cannot flush manifest")
-        });
-        let result = child
-            .wait_with_output()
-            .map_err(|_| "cannot read adapter output")?;
-        if !result.status.success() {
-            return Err(format!("data-tests adapter exited with {}", result.status));
-        }
-        writer.join().map_err(|_| "cannot send manifest")??;
-        Ok(result.stdout)
-    })?;
+    // CompletedRun can span many owner frames. Do not truncate a large
+    // valid catalog at the per-message limit used by the refresh protocol.
+    let limits = Limits::configured(
+        "TYPEQL_DATA_TESTS_ADAPTER_TIMEOUT_SECONDS",
+        60 * 60,
+        128 * 1024 * 1024,
+    )?;
+    let (response, status) = adapter_process::exchange(command, manifest, limits)
+        .map_err(|error| error.message("data-tests"))?;
+    if !status.success() {
+        return Err(format!("data-tests adapter exited with {status}"));
+    }
     // Do not echo malformed JSON, unknown fields, or raw database errors.
     serde_json::from_slice(&response).map_err(|_| "invalid data-tests adapter response".into())
 }

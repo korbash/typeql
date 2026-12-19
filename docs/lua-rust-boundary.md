@@ -91,6 +91,19 @@ Each cross-file invocation gets its own [copy of captured Lua state](../lua/type
 This covers the sandbox's ordered `pairs` iterator. Arbitrary stateful
 iterators implemented in C have no such guarantee.
 
+The [model sandbox](../lua/typeql/lsp/sandbox.lua) orders ordinary table
+keys by number, string, boolean, then object. Preloaded functions and the
+main thread have fixed positions. For other objects the
+[Lua worker](../app/src/lua_worker/protected_call.rs) compares creation
+order. Copies of captured state are created in deterministic key order.
+The worker forgets an object's place when Lua frees it. Addresses and
+allocation counters stay private to the worker.
+
+For objects without an explicit `__tostring`, `tostring` and `%s` use the
+type or `__name` and a number assigned on first display, e.g. `Item: #1`.
+Each module execution and each exported call starts its own display count.
+Iterating a table does not consume display numbers.
+
 ## Ownership and identity
 
 - **Transport.** Temporary addresses connect records during construction.

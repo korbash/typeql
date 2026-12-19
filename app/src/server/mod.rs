@@ -8,8 +8,7 @@ pub mod deploy;
 mod http;
 mod journal;
 mod queue;
-#[path = "../../examples/refresh_sqlite/mod.rs"]
-pub mod refresh_sqlite;
+pub(crate) use crate::connectors::sqlite as refresh_sqlite;
 pub mod scheduler;
 pub mod snowflake;
 mod writer;

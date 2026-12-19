@@ -18,9 +18,8 @@ use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
-/// Keep adapter configuration and credentials in the client. Explorer
-/// already supplies its settings explicitly with each web request.
-const FORWARDED_ENVIRONMENT: &[&str] = &[
+/// The HTTP client inherits its database settings separately.
+pub(crate) const FORWARDED_ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -57,19 +56,7 @@ fn owner_launch_excludes_consumer_settings() {
         .all(|name| !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")));
 }
 
-/// The Explorer variables of this process, sent with every Explorer request.
-/// An owner never configures Explorer from its own launch environment, and a
-/// running Explorer configured differently is incompatible with the client.
-pub(crate) fn explorer_environment() -> Value {
-    Value::Object(
-        crate::web::settings::ENVIRONMENT_VARIABLES
-            .iter()
-            .filter_map(|name| Some(((*name).to_owned(), Value::String(std::env::var(name).ok()?))))
-            .collect(),
-    )
-}
-
-const PROTOCOL: u32 = 6;
+const PROTOCOL: u32 = 7;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -186,7 +173,7 @@ fn operation_result(mut value: Value) -> Result<Value, RequestFailure> {
         Ok(value.get_mut("result").map(Value::take).unwrap_or_default())
     }
 }
-fn private_file(path: &Path) -> Result<File, String> {
+pub(crate) fn private_file(path: &Path) -> Result<File, String> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -221,6 +208,7 @@ pub struct Client {
     _lifetime: Arc<Lifetime>,
 }
 impl Client {
+    pub(crate) fn pid(&self) -> u32 { self.pid }
     pub fn connect(workspace: &Workspace) -> Result<Self, String> {
         let directory = workspace.root.join(".typeql");
         local_transport::private_directory(&directory)?;
@@ -228,6 +216,7 @@ impl Client {
         startup.lock().map_err(|e| e.to_string())?;
         let metadata = directory.join("workspace-owner.json");
         let mut launched = false;
+        let (notify_exit, exited) = std::sync::mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(bytes) = fs::read(&metadata) {
@@ -277,6 +266,10 @@ impl Client {
             if !launched {
                 let lock = private_file(&directory.join("workspace-owner.lock"))?;
                 if lock.try_lock().is_ok() {
+                    // Fail before spawning or waiting when the owner cannot
+                    // publish an address. Existing owners use discovery above.
+                    #[cfg(unix)]
+                    socket_address(&directory)?;
                     drop(lock);
                     let log = fs::OpenOptions::new()
                         .create(true)
@@ -313,11 +306,16 @@ impl Client {
                         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
                     }
                     let mut child = command.spawn().map_err(|e| e.to_string())?;
+                    let notify_exit = notify_exit.clone();
                     std::thread::spawn(move || {
-                        let _ = child.wait();
+                        let _ = notify_exit.send(child.wait());
                     });
                     launched = true;
                 }
+            }
+            if let Ok(status) = exited.try_recv() {
+                let status = status.map_err(|e| format!("Cannot wait for workspace owner: {e}"))?;
+                return Err(format!("Workspace owner exited during startup ({status}). Inspect .typeql/workspace-owner.log."));
             }
             if Instant::now() >= deadline {
                 return Err("Workspace owner did not start; inspect .typeql/workspace-owner.log. An existing owner is never stopped automatically.".into());
@@ -467,7 +465,6 @@ type Owners = Arc<Mutex<HashMap<String, Context>>>;
 struct Service {
     stop: std::sync::atomic::AtomicBool,
     connections: Mutex<HashMap<u64, Stream>>,
-    web: Mutex<Option<crate::web::owned::Service>>,
     #[cfg(test)]
     panic_in_request: std::sync::atomic::AtomicBool,
 }
@@ -609,7 +606,6 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
     for stream in service.connections.lock().unwrap().values() {
         let _ = stream.shutdown(Shutdown::Both);
     }
-    service.web.lock().unwrap().take();
     model.shutdown();
     for task in tasks {
         let _ = task.join();
@@ -714,25 +710,6 @@ fn handle(
                     let peer = PeerWatch::start(&stream, &model)?;
                     model.rebuild_errors(|| peer.gone())
                 }
-                "explorer" => {
-                    let mut web = service.web.lock().unwrap();
-                    crate::saved::catch_request_panic("Explorer startup", || {
-                        if web.as_ref().is_some_and(|service| service.is_finished()) {
-                            web.take();
-                        }
-                        let environment = explorer_request_environment(&params)?;
-                        if let Some(active) = web.as_ref() {
-                            active.ensure_current(&workspace.root, environment)?;
-                        } else {
-                            *web = Some(crate::web::owned::Service::start(
-                                &workspace.root,
-                                environment,
-                            )?);
-                        }
-                        let active = web.as_ref().unwrap();
-                        serde_json::to_value(&active.explorer).map_err(|e| e.to_string().into())
-                    })?
-                }
                 "connect" => {
                     #[cfg(unix)]
                     let relay_stream = stream.try_clone().map_err(|e| e.to_string())?;
@@ -818,17 +795,13 @@ fn handle(
 fn socket_address(directory: &Path) -> Result<String, String> {
     #[cfg(unix)]
     {
-        Ok(
-            local_transport::socket_path(directory, "workspace-owner.sock")?
-                .to_string_lossy()
-                .into_owned(),
-        )
+        local_transport::socket_path(directory, "workspace-owner.sock")
     }
     #[cfg(windows)]
     {
         Ok(format!(
             r"\\.\pipe\typeql-owner-{}",
-            crate::web::settings::hash(directory.to_string_lossy().as_bytes())
+            local_transport::endpoint_hash(directory.to_string_lossy().as_bytes())
         ))
     }
 }
@@ -938,22 +911,3 @@ impl Drop for PeerWatch {
     }
 }
 
-fn explorer_request_environment(
-    params: &Value,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    params["environment"]
-        .as_object()
-        .ok_or("Explorer request has no client environment")?
-        .iter()
-        .filter(|(name, _)| crate::web::settings::ENVIRONMENT_VARIABLES.contains(&name.as_str()))
-        .map(|(name, value)| {
-            Ok((
-                name.clone(),
-                value
-                    .as_str()
-                    .ok_or("Explorer environment values must be strings")?
-                    .to_owned(),
-            ))
-        })
-        .collect()
-}

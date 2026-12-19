@@ -8,6 +8,12 @@ use std::{
 fn sha(c: char) -> String {
     c.to_string().repeat(40)
 }
+fn valid_pin() -> Value {
+    crate::workspace::Workspace::sdk_lock(&json!({
+        "revision":sha('9'), "version":"0.3.0", "source":"https://example.test/vendor/sdk"
+    }))
+    .unwrap()
+}
 fn build(c: char) -> Build {
     Build {
         commit: sha(c),
@@ -25,6 +31,8 @@ fn proposal() -> Proposal {
     }
 }
 struct Fake {
+    broken_first: Cell<bool>,
+    lock: RefCell<Vec<u8>>,
     tip: Cell<char>,
     actor: Cell<u64>,
     tree: Cell<char>,
@@ -36,6 +44,8 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
+            broken_first: Cell::new(false),
+            lock: RefCell::new(serde_json::to_vec(&valid_pin()).unwrap()),
             tip: Cell::new('a'),
             actor: Cell::new(8),
             tree: Cell::new('f'),
@@ -67,7 +77,19 @@ impl Remote for Fake {
             "git/ref/heads/main" => Ok(
                 json!({"ref":"refs/heads/main","object":{"type":"commit","sha":sha(self.tip.get())}}),
             ),
+            "pulls" if self.broken_first.get() => {
+                Ok(json!([{"number":16,"draft":false},{"number":17,"draft":false}]))
+            }
             "pulls" => Ok(json!([{"number":17,"draft":false}])),
+            "pulls/16" => {
+                let mut earlier = self.request(Method::GET, "pulls/17", None)?;
+                earlier["number"] = json!(16);
+                earlier["merge_commit_sha"] = json!(sha('e'));
+                Ok(earlier)
+            }
+            "git/trees/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" => Ok(json!({
+                "sha":sha('e'), "truncated":false, "tree":[]
+            })),
             "pulls/17" => Ok(json!({
                 "number":17,"draft":false,"user":{"id":13},
                 "head":{"sha":sha('c'),"ref":"topic","repo":{"id":5}},
@@ -79,14 +101,17 @@ impl Remote for Fake {
             "git/trees/ffffffffffffffffffffffffffffffffffffffff" => Ok(json!({
                 "sha":sha('f'), "truncated":false, "tree":[{
                     "path":"typeql.lock","mode":"100644","type":"blob",
-                    "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353"
+                    "sha":export::digest(&self.lock.borrow())
                 }]
             })),
-            "git/blobs/ab4e6b651d60cf950363ce990c92b0fc1ef8a353" => Ok(json!({
-                "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353",
-                "encoding":"base64", "content":"eyJyZXZpc2lvbiI6InBpbiJ9"
-            })),
-            "pulls/17/reviews" => Ok(self.reviews.borrow().clone()),
+            p if p.starts_with("git/blobs/") => {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let bytes = self.lock.borrow();
+                let digest = export::digest(&bytes);
+                assert_eq!(p, format!("git/blobs/{digest}"));
+                Ok(json!({"sha":digest,"encoding":"base64","content":STANDARD.encode(&*bytes)}))
+            }
+            "pulls/16/reviews" | "pulls/17/reviews" => Ok(self.reviews.borrow().clone()),
             "issues/17/comments" => {
                 Ok(json!([{"id":20,"user":{"id":13},"body":format!("/merge {}",sha('c'))}]))
             }
@@ -94,7 +119,7 @@ impl Remote for Fake {
                 let id = p.trim_start_matches("git/commits/");
                 let actual = id == sha('d');
                 Ok(
-                    json!({"sha":id,"tree":{"sha":sha(if actual{self.tree.get()}else{'f'})},
+                    json!({"sha":id,"tree":{"sha":sha(if actual{self.tree.get()}else if id==sha('e'){'e'}else{'f'})},
                 "parents":[{"sha":sha(if actual{self.parent.get()}else{'a'})},{"sha":sha('c')}]}),
                 )
             }
@@ -157,7 +182,7 @@ fn first_pr_never_needs_an_executable_old_main_and_recovers_the_actual_sha() {
         let base = sha('a');
         let head = sha('c');
         assert!(repo.first_lock(&sha('e')).is_err());
-        assert_eq!(repo.first_lock(&base).unwrap()["lock"]["revision"], "pin");
+        assert_eq!(repo.first_lock(&base).unwrap()["lock"], valid_pin());
         assert!(repo
             .initialize_first(&base, 17, &head, "sdk", |_| Err("tests failed".into()))
             .is_err());
@@ -226,7 +251,7 @@ fn first_pr_rejects_withdrawn_approval_external_merges_and_wrong_actor() {
 #[test]
 fn managed_selection_reads_the_approved_merge_lock_without_consuming_the_admission() {
     fixture(|repo| {
-        let expected = json!({"number":17,"head":sha('c'),"lock":{"revision":"pin"}});
+        let expected = json!({"number":17,"head":sha('c'),"lock":valid_pin()});
         assert_eq!(repo.next_release().unwrap(), expected);
         assert_eq!(repo.next_release().unwrap(), expected);
         repo.control(|s| {
@@ -391,5 +416,96 @@ fn admission_is_explicit_bound_to_head_and_revocable() {
         };
         *solo.api.reviews.borrow_mut() = json!([]);
         assert_eq!(solo.review(&proposal()).unwrap(), Review::Current);
+    })
+}
+
+#[test]
+fn bad_project_lock_does_not_consume_or_starve_another_approval() {
+    fixture(|repo| {
+        repo.api.broken_first.set(true);
+        assert_eq!(repo.next_release().unwrap()["number"], 17);
+        assert!(repo.read().unwrap().admitted.is_empty());
+        empty_install(repo);
+        assert_eq!(repo.first_lock(&sha('a')).unwrap()["number"], 17);
+    });
+    fixture(|repo| {
+        let pin = valid_pin();
+        let mut bad_digest = pin.clone();
+        bad_digest["manifest_sha256"] = json!("0".repeat(64));
+        for bytes in [
+            b"{".to_vec(),
+            b"null".to_vec(),
+            serde_json::to_vec(&bad_digest).unwrap(),
+            format!(r#"{{"revision":"{}",{}"#, sha('9'), &pin.to_string()[1..]).into_bytes(),
+        ] {
+            repo.api.lock.replace(bytes);
+            assert!(repo.next_release().unwrap_err().contains("PR #17"));
+            assert!(repo.read().unwrap().admitted.is_empty());
+        }
+    })
+}
+
+#[test]
+fn managed_admission_recovers_sqlite_after_either_side_of_commit() {
+    use crate::server::deploy::{log, Journal, Target};
+    fixture(|repo| {
+        Journal::initialize(repo.config).unwrap();
+        let target = Target {
+            number: 17,
+            head: &sha('c'),
+            sdk: &sha('9'),
+        };
+        let ticket = || log::front(&Journal::open(repo.config).unwrap()).unwrap();
+        let expected = repo.next_release().unwrap();
+        assert!(repo
+            .queue_stage(&target, None, |_| Err("before insert".into()))
+            .is_err());
+        assert!(ticket().is_none());
+        assert_eq!(repo.next_release().unwrap(), expected);
+        assert!(repo
+            .queue_stage(&target, None, |report| {
+                log::enqueue_report(&Journal::open(repo.config)?, report)?;
+                Err("lost commit response".into())
+            })
+            .is_err());
+        let saved = ticket().unwrap();
+        assert!(repo.read().unwrap().admitted.is_empty());
+        assert_eq!(repo.resume_stage(&saved.report).unwrap(), expected);
+        for wrong in [
+            Target {
+                sdk: &sha('8'),
+                ..target
+            },
+            Target {
+                head: &sha('e'),
+                ..target
+            },
+            Target {
+                number: 18,
+                ..target
+            },
+        ] {
+            assert!(repo
+                .queue_stage(&wrong, Some(&saved.report), |_| panic!())
+                .is_err());
+        }
+        for _ in 0..2 {
+            repo.queue_stage(&target, Some(&saved.report), |_| panic!())
+                .unwrap();
+            let journal = Journal::open(repo.config).unwrap();
+            assert_eq!(log::report(&journal, 1).unwrap(), saved.report);
+            assert!(log::report(&journal, 2).is_err());
+            assert_eq!(repo.resume_stage(&saved.report).unwrap(), expected);
+            assert_eq!(repo.read().unwrap().admitted[&17], 11);
+        }
+        let mut changed = proposal();
+        changed.merge.sdk = sha('9');
+        assert!(saved.report.accepts(&changed, Some(&target)));
+        changed.merge.commit = sha('e');
+        assert!(!saved.report.accepts(&changed, Some(&target)));
+        assert!(repo.queue_stage(&target, None, |_| panic!()).is_err());
+        let mut preparing = saved.report;
+        preparing.phase = Phase::Preparing;
+        assert!(repo.resume_stage(&preparing).is_err());
     })
 }

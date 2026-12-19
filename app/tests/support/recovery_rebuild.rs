@@ -220,7 +220,7 @@ fn unchanged_reexecution_keeps_selected_recovery_dependencies() {
         "{}",
         reexecuted["attempt"]
     );
-    assert_eq!(query(&model), original);
+    super::assert_same_recompiled_query(original, &initial, &query(&model), &reexecuted);
 }
 
 #[test]

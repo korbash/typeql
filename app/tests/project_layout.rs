@@ -245,10 +245,13 @@ return Item
         assert!(Instant::now() < deadline, "HTTP capability missing: {log}");
         std::thread::sleep(Duration::from_millis(10));
     };
+    let file: Value = client.get(format!("{base}/api/code/file?path=lua/acme/model.lua"))
+        .header("X-TypeQL-Token", &token)
+        .send().unwrap().error_for_status().unwrap().json().unwrap();
     let hover: Value = client
         .post(format!("{base}/api/code/lsp"))
         .header("X-TypeQL-Token", &token)
-        .json(&json!({"operation":"hover","path":"lua/acme/model.lua","position":{"line":2,"character":11}}))
+        .json(&json!({"operation":"hover","path":"lua/acme/model.lua","sourceHash":file["sourceHash"],"position":{"line":2,"character":11}}))
         .send().unwrap().error_for_status().unwrap().json().unwrap();
     assert!(
         hover["contents"]["value"]

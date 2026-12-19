@@ -283,6 +283,7 @@ contract='{"project": "shop", "profile": "snowflake",
     "writer": "DATA_1", "reader": "READ_1", "runs_schema": null}]}'
 if render snowflake -f "$fixtures/snowflake.yaml" --set initialize=true; then
     r=$work/snowflake.yaml
+    lacks "snowflake: no production owner variables in test mode" "$r" 'TYPEQL_SNOWFLAKE_(OWNER|VIEWS)'
     kinds=$(kinds_of "$r")
     if [[ $kinds == 'kind: ConfigMap kind: ConfigMap kind: Job kind: Service kind: StatefulSet ' ]]; then
         pass "snowflake: renders the server, its Service and ConfigMap, and the init hook"

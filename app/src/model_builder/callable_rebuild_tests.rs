@@ -81,7 +81,14 @@ impl Project {
             SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request))),
             || false,
         ) {
-            Ok(SavedReply::Explorer(result)) => normalize(&result),
+            Ok(SavedReply::Explorer(mut result)) => {
+                // Cold and incremental projects have independent revision counters.
+                // Verify each stamp locally before comparing the entire projection.
+                let revision = model.host.published().unwrap().revision().unwrap();
+                let version = result.as_object_mut().unwrap().remove("version");
+                assert_eq!(version, Some(json!(revision)));
+                normalize(&result)
+            }
             Err(error) => normalize(&json!({
                 "reason": format!("{:?}", error.reason),
                 "message": error.message,

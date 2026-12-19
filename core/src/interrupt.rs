@@ -50,6 +50,7 @@ pub(crate) enum Phase {
     Printing,
     Evaluation,
     Proof,
+    SourceInventory,
     PlanLookup,
 }
 
@@ -70,6 +71,7 @@ impl Phase {
         (Self::Printing, "printing"),
         (Self::Evaluation, "evaluation"),
         (Self::Proof, "proof"),
+        (Self::SourceInventory, "source_inventory"),
         (Self::PlanLookup, "plan_lookup"),
     ];
 
@@ -124,6 +126,13 @@ pub enum WorkKind {
     Conjuncts,
     MatchingTests,
     EngineSteps,
+    /// Directories and entries examined at saved-source barriers, including
+    /// non-Lua entries. These do not imply a file content read.
+    SourceDirectories,
+    SourceEntries,
+    /// File bodies read to journal a digest or load Lua for rebuilding.
+    SavedHashReads,
+    SavedSourceReads,
     ModuleSchedule,
     /// Full scans of the modules table, point lookups (including misses),
     /// and actual row decodes from either access path.
@@ -348,6 +357,17 @@ pub(crate) fn choice_mode() -> (Option<usize>, bool) {
         Some(counters) => (counters.forced_choice, counters.every_choice),
         None => (None, false),
     })
+}
+
+/// Attribute even an incomplete scan to the calling probe. Aggregate locally
+/// to avoid an atomic operation for every entry of an unrelated directory.
+pub fn measure_source_inventory<T>(scan: impl FnOnce(&mut u64, &mut u64) -> T) -> T {
+    let _phase = Phase::SourceInventory.enter();
+    let (mut directories, mut entries) = (0, 0);
+    let result = scan(&mut directories, &mut entries);
+    count_work_units(WorkKind::SourceDirectories, directories);
+    count_work_units(WorkKind::SourceEntries, entries);
+    result
 }
 
 pub(crate) fn count_work(kind: WorkKind) {

@@ -1,6 +1,6 @@
 //! Released SQLite refresh executor. The library holds its implementation,
 //! which the TypeQL Server and the refresh_sqlite example also run.
-use typeql_lsp::{server::refresh_sqlite, workspace::Workspace};
+use typeql_lsp::{connectors::sqlite, workspace::Workspace};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -17,5 +17,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("expected one refresh request on stdin".into()),
     }
     Workspace::verify_executable().map_err(|_| "incompatible SQLite refresh executable")?;
-    refresh_sqlite::run_stdio()
+    sqlite::run_stdio()
 }
