@@ -388,6 +388,49 @@ fn explorer_is_a_separate_client_and_stop_closes_http_and_all_client_sessions() 
 }
 
 #[test]
+fn explorer_pins_the_snowflake_owner_path_across_web_launchers() {
+    let fixture = Fixture::new();
+    let first = fixture.0.join("owner-a.json");
+    let other = fixture.0.join("owner-b.json");
+    for path in [&first, &other] {
+        fs::write(path, "[]").unwrap();
+    }
+    let launch = |action: &str, path: Option<&std::path::Path>| {
+        let mut command = fixture.command();
+        for name in typeql_lsp::web::settings::ENVIRONMENT_VARIABLES {
+            command.env_remove(name);
+        }
+        if let Some(path) = path {
+            command.env("TYPEQL_SNOWFLAKE_OWNER", path);
+        }
+        let [result] =
+            crate::cli_output::run([command], &[action], Duration::from_secs(30)).unwrap();
+        result
+    };
+    let initial = launch("--web-start", Some(&first));
+    assert!(
+        initial.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let owner = fixture.info()["pid"].clone();
+    assert_eq!(launch("--web-start", Some(&first)).stdout, initial.stdout);
+    for (action, path) in [("--web-start", None), ("--web", Some(other.as_path()))] {
+        let mismatch = launch(action, path);
+        assert!(!mismatch.status.success());
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("--web-stop"));
+    }
+    let relative = launch("--web-start", Some(std::path::Path::new("owner-a.json")));
+    assert!(!relative.status.success());
+    assert!(String::from_utf8_lossy(&relative.stderr).contains("absolute path"));
+    assert!(launch("--web-stop", None).status.success());
+    let restarted = launch("--web-start", Some(&other));
+    assert!(restarted.status.success());
+    assert_ne!(restarted.stdout, initial.stdout);
+    assert_eq!(fixture.info()["pid"], owner);
+}
+
+#[test]
 fn explorer_uses_the_requesting_client_environment_or_is_incompatible() {
     let fixture = Fixture::new();
     let run = |args: &[&str], environment: &[(&str, &str)]| {

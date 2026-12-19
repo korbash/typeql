@@ -76,7 +76,11 @@ impl Lsp {
             .arg("--stdio")
             .current_dir(&root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
-            .env("TYPEQL_EXPLORER_AUTOSTART", if autostart { "1" } else { "0" })
+            .env(
+                "TYPEQL_EXPLORER_AUTOSTART",
+                if autostart { "1" } else { "0" },
+            )
+            .envs(autostart.then(|| ("TYPEQL_SNOWFLAKE_OWNER", root.join("owner.json"))))
             .env_remove("TYPEQL_EXPLORER_URL")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" })

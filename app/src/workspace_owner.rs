@@ -53,7 +53,9 @@ pub(crate) const FORWARDED_ENVIRONMENT: &[&str] = &[
 fn owner_launch_excludes_consumer_settings() {
     assert!(FORWARDED_ENVIRONMENT
         .iter()
-        .all(|name| !name.starts_with("SNOWFLAKE_") && !name.starts_with("TYPEQL_REFRESH_")));
+        .all(|name| !name.starts_with("SNOWFLAKE_")
+            && !name.starts_with("TYPEQL_SNOWFLAKE_")
+            && !name.starts_with("TYPEQL_REFRESH_")));
 }
 
 const PROTOCOL: u32 = 7;

@@ -399,14 +399,21 @@ fn hover_links_the_explorer_unless_autostart_is_disabled() {
                 let output = std::process::Command::new(super::lsp_binary::lsp_test_binary())
                     .current_dir(&lsp.root)
                     .env("TYPEQL_SELECTED_LAUNCHER", "test")
+                    .env("TYPEQL_SNOWFLAKE_OWNER", lsp.root.join("owner.json"))
                     .env_remove("TYPEQL_ROOT")
                     .env_remove("TYPEQL_STORE_FILE")
                     .arg(action)
                     .output()
                     .unwrap();
-                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
                 output.stdout
             };
+            let running: Value = serde_json::from_slice(&web("--web-start")).unwrap();
+            assert!(text.contains(running["access_token"].as_str().unwrap()));
             web("--web-stop");
             let fresh: Value = serde_json::from_slice(&web("--web-start")).unwrap();
             let token = fresh["access_token"].as_str().unwrap();

@@ -26,6 +26,7 @@ pub struct Settings {
     pub static_dir: PathBuf,
     pub snowflake: SnowflakeConfig,
     pub read_scope: Option<typeql_protocol::refresh::AccessScope>,
+    pub snowflake_owner: Option<PathBuf>,
     pub read_sqlite: Option<PathBuf>,
     pub read_raw_sqlite: Option<PathBuf>,
     pub execution: ExecutionLimits,
@@ -34,10 +35,11 @@ pub struct Settings {
 /// environment (source `environment`) overrides all of them.
 pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
 /// Connection settings inherited by the standalone Explorer process.
-pub const ENVIRONMENT_VARIABLES: [&str; 18] = [
+pub const ENVIRONMENT_VARIABLES: [&str; 19] = [
     "TYPEQL_READ_RAW_SQLITE",
     "TYPEQL_READ_SCOPE",
     "TYPEQL_READ_SQLITE",
+    "TYPEQL_SNOWFLAKE_OWNER",
     "PORT",
     "TYPEQL_PREVIEW_DIR",
     "SNOWFLAKE_ACCOUNT",
@@ -115,6 +117,18 @@ impl Settings {
             .map_err(|error| ApiError::new(500, error))?;
         let root = workspace.root;
         let library = workspace.library;
+        // The connector reads the approved slot manifest from the process
+        // environment. A project's dotenv files cannot select this route.
+        let snowflake_owner = environment.get("TYPEQL_SNOWFLAKE_OWNER").map(PathBuf::from);
+        if snowflake_owner
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err(ApiError::new(
+                500,
+                "TYPEQL_SNOWFLAKE_OWNER requires an absolute path",
+            ));
+        }
         let env = self::environment(&root, environment)?;
         let get = |name: &str| env.get(name).map(|v| v.0.clone()).unwrap_or_default();
         let port = get("PORT");
@@ -177,6 +191,7 @@ impl Settings {
         }
         Ok(Self {
             read_scope,
+            snowflake_owner,
             read_sqlite,
             read_raw_sqlite,
             preview_dir: resolve(
