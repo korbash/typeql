@@ -105,12 +105,21 @@ lies in the input schema. The connection comes only from existing Secrets.
   value: "serialized"
 - name: TYPEQL_REFRESH_DELIVERY
   value: "coordinated"
+{{- if eq $sf.mode "production" }}
+- name: TYPEQL_REFRESH_BATCHES
+  value: {{ printf "%s.%s.BATCHES" $sf.input.database $sf.input.schema | quote }}
+- name: SNOWFLAKE_DATABASE
+  value: {{ $sf.tech.database | quote }}
+- name: SNOWFLAKE_SCHEMA
+  value: {{ $sf.tech.schema | quote }}
+{{- else }}
 - name: TYPEQL_REFRESH_BATCHES
   value: {{ printf "%s.BATCHES" $sf.source | quote }}
 - name: SNOWFLAKE_DATABASE
   value: {{ $sf.database | quote }}
 - name: SNOWFLAKE_SCHEMA
   value: {{ $sf.control | quote }}
+{{- end }}
 - name: SNOWFLAKE_ROLE
   value: {{ $scope.role | quote }}
 {{- range $pair := list (list "SNOWFLAKE_ACCOUNT" "account") (list "SNOWFLAKE_USER" "user") (list "SNOWFLAKE_WAREHOUSE" "warehouse") (list "SNOWFLAKE_PRIVATE_KEY" "privateKey") (list "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE" "privateKeyPassphrase") }}
@@ -163,7 +172,7 @@ the authority stays in the database, and data_tests is absent.
 {{- $slots := list -}}
 {{- range $sf.slots -}}
 {{- if eq $sf.mode "production" -}}
-{{- $slots = append $slots (dict "database" $sf.database "input" $sf.source "tech" $sf.control "models" $sf.models "slot" .) -}}
+{{- $slots = append $slots (dict "input" $sf.input "tech" $sf.tech "models" $sf.models "slot" .) -}}
 {{- else -}}
 {{- $slot := dict "database" $sf.database "control" $sf.control "source" $sf.source "writer" .writer "reader" .reader "runs_schema" nil -}}
 {{- with get . "runsSchema" -}}
@@ -287,13 +296,16 @@ schema across versioned tables. Test installations keep their legacy slots.
 {{- fail "snowflake.owner.directory: an exported tree cannot hold owner.json" -}}
 {{- end -}}
 {{- end -}}
-{{- $schemas := list $sf.control $sf.source -}}
+{{- $schemas := list -}}
 {{- if eq $sf.mode "production" -}}
-{{- $schemas = append $schemas $sf.models -}}
-{{- if or (ne (len $sf.slots) (len (uniq $sf.slots))) (has "INFORMATION_SCHEMA" $schemas) (eq $sf.database "INFORMATION_SCHEMA") -}}
-{{- fail "snowflake.mode production requires distinct slots and non-system schemas" -}}
+{{- range $address := list $sf.input $sf.models $sf.tech -}}
+{{- if or (eq $address.schema "INFORMATION_SCHEMA") (eq $address.database "INFORMATION_SCHEMA") -}}
+{{- fail "snowflake.mode production requires non-system addresses" -}}
+{{- end -}}
+{{- $schemas = append $schemas (printf "%s.%s" $address.database $address.schema) -}}
 {{- end -}}
 {{- else -}}
+{{- $schemas = list $sf.control $sf.source -}}
 {{- range $sf.slots -}}
 {{- $schemas = append $schemas .writer -}}
 {{- $schemas = append $schemas .reader -}}
@@ -303,6 +315,6 @@ schema across versioned tables. Test installations keep their legacy slots.
 {{- end -}}
 {{- end -}}
 {{- if ne (len (uniq $schemas)) (len $schemas) -}}
-{{- fail "snowflake: input, control and model or slot schemas must be distinct" -}}
+{{- fail "snowflake: fully qualified input, models and technical or slot schemas must be distinct" -}}
 {{- end -}}
 {{- end -}}

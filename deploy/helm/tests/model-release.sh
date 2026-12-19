@@ -38,25 +38,35 @@ if render >/dev/null 2>&1; then exit 1; fi
 if render --is-upgrade --set server.pullRequests= >/dev/null 2>&1; then exit 1; fi
 # Check both rendered pods against the production SDK's layout contract.
 prod() {
-    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake.yaml" \
-        -f "$here/tests/snowflake-production.yaml" -f "$tmp/selected" --is-upgrade "$@"
+    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake-production.yaml" -f "$tmp/selected" --is-upgrade "$@"
 }
 if prod >/dev/null 2>&1; then exit 1; fi
 prod --set modelRelease.snowflake=true >"$tmp/prod-objects"
-for value in production trusted TECH INPUT.BATCHES; do
+for value in production trusted RUNTIME TECH LANDING.INPUT.BATCHES; do
     [[ $(grep -Fc "value: \"$value\"" "$tmp/prod-objects") == 2 ]]
 done
 awk '/^  config\.json: \|/ {cfg=1; next} cfg && /^    / {print substr($0,5); next} {cfg=0}' \
     "$tmp/prod-objects" | jq -se '
     length == 2 and .[0] == .[1] and all(.[];
         .snowflake == (["0123456789abcdef0123456789abcdef", "ffeeddccbbaa99887766554433221100"]
-            | map({database:"EXAMPLE", input:"INPUT", models:"MODELS", tech:"TECH", slot:.}))
+            | map({input:{database:"LANDING",schema:"INPUT"},
+                   models:{database:"ANALYTICS",schema:"MODELS"},
+                   tech:{database:"RUNTIME",schema:"TECH"},slot:.}))
         and .snowflake_owner == "/etc/typeql-server/owner/owner.json")' >/dev/null
 awk '/^---/{stage=0} /kind: Job/{stage=1} stage{print}' "$tmp/prod-objects" >"$tmp/prod-job"
 grep -Fq '"--stage-pr", "17", "'$head'"' "$tmp/prod-job"
 grep -q 'name: SNOWFLAKE_PRIVATE_KEY' "$tmp/prod-job"
 if grep -Eq 'typeql-input-token|typeql-server.sqlite|guarded|snapshot|TQ_RAW__' "$tmp/prod-job"; then exit 1; fi
-for bad in 'models=null' 'models=INPUT' 'source=INFORMATION_SCHEMA' 'mode=test' 'slots[0]=abcd' \
+# Identical schema names in separate databases are distinct. Also exercise
+# a single database with three schemas, including the fully qualified registry.
+prod --set modelRelease.snowflake=true,snowflake.models.schema=INPUT,snowflake.tech.schema=INPUT >/dev/null
+prod --set modelRelease.snowflake=true,snowflake.input.database=RUNTIME,snowflake.models.database=RUNTIME \
+     --set 'server.loaders[0].tokenEnv=TYPEQL_INPUT_TOKEN,server.loaders[0].sources[0]=RUNTIME.INPUT.USERS,server.loaders[0].secret.name=typeql-input-token,server.loaders[0].secret.key=token' >"$tmp/same"
+[[ $(grep -Fc 'value: "RUNTIME.INPUT.BATCHES"' "$tmp/same") == 2 ]]
+for bad in 'models=null' 'models=INPUT' 'input.schema=INFORMATION_SCHEMA' 'tech.database=null' \
+        'input.schema=lowercase' 'tech.schema=A.B' 'models.extra=1' 'database=OLD' 'source=INPUT' 'control=TECH' \
+        'models.database=LANDING,snowflake.models.schema=INPUT' 'tech.database=ANALYTICS,snowflake.tech.schema=MODELS' \
+        'tech.database=LANDING,snowflake.tech.schema=INPUT' 'mode=test' 'slots[0]=abcd' \
         'slots[0]=0123456789abcdef0123456789abcdeF' 'slots[1]=0123456789abcdef0123456789abcdef'; do
     if prod --set modelRelease.snowflake=true --set "snowflake.$bad" >/dev/null 2>&1; then exit 1; fi
 done
@@ -66,13 +76,14 @@ for field in manifest_sha256 version source revision; do
 done
 values "$tmp/lock" 0 >"$tmp/selected"
 bootstrap() {
-    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake.yaml" \
-        -f "$here/tests/snowflake-production.yaml" --set initialize=true "$@"
+    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake-production.yaml" --set initialize=true "$@"
 }
 if bootstrap >/dev/null 2>&1 || bootstrap -f "$tmp/selected" >/dev/null 2>&1; then exit 1; fi
 bootstrap -f "$tmp/selected" --set modelRelease.snowflake=true >"$tmp/bootstrap"
 grep -q '"--init"' "$tmp/bootstrap"
 [[ $(grep -cF "value: \"$sdk\"" "$tmp/bootstrap") == 2 ]]
+[[ $(grep -cF 'value: "LANDING.INPUT.BATCHES"' "$tmp/bootstrap") == 2 ]]
+[[ $(grep -cF 'value: "RUNTIME"' "$tmp/bootstrap") == 2 ]]
 if grep -q -- '--stage-pr' "$tmp/bootstrap"; then exit 1; fi
 if bootstrap -f "$tmp/selected" --set modelRelease.snowflake=true,modelRelease.number=17 >/dev/null 2>&1; then exit 1; fi
 render --is-upgrade >"$tmp/adopt"

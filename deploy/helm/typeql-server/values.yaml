@@ -140,19 +140,27 @@ affinity: {}
 extraVolumes: []
 extraVolumeMounts: []
 
-# Snowflake profile. For production use mode: production, source: INPUT,
-# control: TECH, models: MODELS, and slots as a list of unique quoted
-# 32-character lower-case hex IDs (see tests/snowflake-production.yaml).
+# Production example (see tests/snowflake-production.yaml):
+# snowflake:
+#   mode: production
+#   input:  {database: LANDING, schema: INPUT}
+#   models: {database: ANALYTICS, schema: MODELS}
+#   tech:   {database: RUNTIME, schema: TECH}
+#   slots: ["0123456789abcdef0123456789abcdef"]
+# The three databases can coincide. Use distinct database/schema pairs.
+# The server connects to tech and resolves BATCHES against input.
+# Set all addresses explicitly, including the database for each schema.
 # Production uses TYPEQL_SERVER_LOADERS=trusted. The producer guarantees
 # each batch is immutable from the first publication request, including
-# retries. The server reads accepted inputs in place. The example uses test mode.
+# retries. The server reads accepted inputs in place.
 # Both modes require
 # server.profile: snowflake, server.adapter:
 # /opt/typeql/sdk/bin/typeql-refresh-snowflake, server.dataTests: "" and an
 # empty raw.claim; deploy/helm/tests/snowflake.yaml is a complete example.
 # The journal claim then holds only the models' working files; the
 # authority stays in the database. Names, including both scope roles, are
-# unquoted upper-case Snowflake identifiers. The chart derives
+# unquoted upper-case Snowflake identifiers.
+# For the test example below the chart derives
 # SNOWFLAKE_DATABASE, SNOWFLAKE_SCHEMA (the control schema), SNOWFLAKE_ROLE
 # (server.scope.role), TYPEQL_REFRESH_SCOPE and TYPEQL_REFRESH_BATCHES
 # (source.BATCHES), and sets TYPEQL_SERVER_SNOWFLAKE=test,

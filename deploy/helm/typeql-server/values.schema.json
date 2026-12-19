@@ -54,6 +54,15 @@
       "type": "string",
       "pattern": "^[0-9]+(?:\\.[0-9]+)?(?:Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$"
     },
+    "snowflakeAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["database", "schema"],
+      "properties": {
+        "database": {"$ref": "#/definitions/snowflakeName"},
+        "schema": {"$ref": "#/definitions/snowflakeName"}
+      }
+    },
     "snowflakeName": {
       "description": "Unquoted Snowflake identifier in upper case.",
       "type": "string",
@@ -264,19 +273,21 @@
       }
     },
     "snowflake": {
-      "description": "Snowflake. Production uses versioned tables in the control schema and stable views in models.",
+      "description": "Production requires independent input, models and tech addresses within one Snowflake account.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["mode", "database", "control", "source", "slots", "owner", "credentials"],
+      "required": ["mode", "slots", "owner", "credentials"],
       "if": {"properties": {"mode": {"const": "production"}}},
       "then": {
-        "required": ["models"],
+        "required": ["input", "models", "tech"],
+        "not": {"anyOf": [{"required": ["database"]}, {"required": ["control"]}, {"required": ["source"]}]},
         "properties": {
           "slots": {"items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "uniqueItems": true}
         }
       },
       "else": {
-        "not": {"required": ["models"]},
+        "required": ["database", "control", "source"],
+        "not": {"anyOf": [{"required": ["input"]}, {"required": ["models"]}, {"required": ["tech"]}]},
         "properties": {"slots": {"items": {"type": "object"}}}
       },
       "properties": {
@@ -290,7 +301,9 @@
           "default": false
         },
         "database": {"$ref": "#/definitions/snowflakeName"},
-        "models": {"$ref": "#/definitions/snowflakeName"},
+        "input": {"$ref": "#/definitions/snowflakeAddress"},
+        "models": {"$ref": "#/definitions/snowflakeAddress"},
+        "tech": {"$ref": "#/definitions/snowflakeAddress"},
         "control": {
           "description": "Control schema, also SNOWFLAKE_SCHEMA.",
           "$ref": "#/definitions/snowflakeName"
