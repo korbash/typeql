@@ -687,6 +687,156 @@ fn standalone_history_seals_the_journal_before_consuming_a_draft() {
 }
 
 #[test]
+fn trusted_discovery_uses_the_confirmed_header_and_keeps_empty_parts() {
+    // Even a completely empty delivery names its branches. A pending
+    // batch in a carrier must never extend the published prefix.
+    for missing in [false, true] {
+        let base = Rc::new(Fixture::default()).db();
+        let mut db = Db::mock(
+            base.scope.clone(),
+            Box::new(move |sql| {
+                assert!(!sql.contains("_TQ_DRAFTS") && !sql.contains("_TQ_GUARDS"));
+                assert!(!sql.contains(" AS DIGEST") && !sql.contains("PART_INDEX"));
+                if sql.starts_with("SELECT COALESCE(MAX(BATCH_ID)") {
+                    return Ok(vec![row(&["1"])]);
+                }
+                if sql.starts_with("SELECT SOURCE,BATCH_ID") {
+                    assert!(sql.contains(r#"FROM "DB"."raw"."BATCHES""#));
+                    assert!(sql.contains("BATCH_ID<=1"));
+                    return Ok(vec![row(&[
+                        SOURCE,
+                        "1",
+                        "false",
+                        "20123000000",
+                        "0",
+                        EMPTY,
+                    ])]);
+                }
+                if sql.starts_with("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG") {
+                    assert!(sql.contains("BATCH_ID>0 AND BATCH_ID<=1"));
+                    return Ok(if missing {
+                        vec![]
+                    } else {
+                        vec![row(&["1", &serde_json::to_string(&record())?])]
+                    });
+                }
+                base.query(sql)
+            }),
+        );
+        db.registry.database = "DB.raw".into();
+        db.trusted = true;
+        db.set_runs_schema(Some(&format!("DB.DWH.{:032x}", 7)))
+            .unwrap();
+        let observed = registry::discover(&db, &proposal(), None, 22);
+        if missing {
+            assert!(observed.is_err());
+        } else {
+            let (interval, history) = observed.unwrap();
+            assert_eq!(interval.to.version, 1);
+            assert_eq!(history.batches, [record().batch]);
+        }
+    }
+}
+
+#[test]
+fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
+    let source = record();
+    let row = previous_run(&source).unwrap();
+    let head: RefreshReceipt = serde_json::from_str(row[7].as_deref().unwrap()).unwrap();
+    let db = Rc::new(Fixture::default()).db();
+    let mut cut = ReleaseSnapshot {
+        version: head.version,
+        scope: db.scope.clone(),
+        request_id: "opening".into(),
+        pin: "cut".into(),
+        heads: vec![head],
+        publications: vec![],
+    };
+    let mut p = Program::default();
+    p.serialize();
+    let inputs = [source.input];
+    release::guard_cut(&db, &mut p, &inputs, &cut).unwrap();
+    let sql = fixture::unescape(&p.server_transaction().unwrap());
+    fixture::ordered(
+        &sql,
+        &[
+            "UPDATE _TQ_FENCE",
+            "COUNT(DISTINCT BATCH_ID)=1",
+            "MAX(BATCH_ID)=1",
+            "FROM \"raw\".\"BATCHES\"",
+            "COMMIT;",
+        ],
+    );
+    assert!(release::guard_cut(&db, &mut p, &[], &cut).is_err());
+    cut.heads[0].positions[0].generation = "wrong".into();
+    assert!(release::guard_cut(&db, &mut p, &inputs, &cut).is_err());
+}
+
+#[test]
+fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
+    let source = record();
+    let row = previous_run(&source).unwrap();
+    let plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
+    let mut db = Rc::new(Fixture::default()).db();
+    db.trusted = true;
+    db.registry.database = "DB.raw".into();
+    let id = "f".repeat(32);
+    db.set_runs_schema(Some(&format!("DB.DWH.{id}"))).unwrap();
+    let block = |admitting: bool| {
+        let mut p = Program::default();
+        p.serialize();
+        let drafts = registry::drafts(&db);
+        fixture::unescape(
+            &execute::history_transaction(&db, &plan, 20123, p, (!admitting).then_some(&drafts))
+                .unwrap(),
+        )
+    };
+    let initial = block(true);
+    fixture::ordered(
+        &initial,
+        &[
+            "BEGIN TRANSACTION;",
+            "UPDATE _TQ_FENCE",
+            "FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1",
+            &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales_CHANGES\""),
+            "INSERT INTO \"DB\".\"raw\".\"BATCHES\"",
+            &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}___TQ_RUNS\""),
+            "COMMIT;",
+        ],
+    );
+    assert_eq!(initial.matches("FROM \"raw\".\"T0\" WHERE").count(), 1);
+    let rebuilt = block(false);
+    for sql in [&initial, &rebuilt] {
+        assert_eq!(
+            sql.matches("FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1")
+                .count(),
+            1
+        );
+        assert!(!sql.contains("_tq_part_"));
+        assert!(!sql.contains("DIGEST = "));
+        assert!(!sql.contains("_TQ_GUARDS"));
+    }
+    assert_eq!(
+        replay(
+            &db,
+            &Request {
+                project: PROJECT,
+                source: &source.input.address.scan(),
+                generation: &source.input.generation,
+                batch: &source.batch
+            },
+            &source,
+            None
+        )
+        .unwrap(),
+        source.batch
+    );
+    assert!(!rebuilt.contains("INSERT INTO \"DB\".\"raw\".\"BATCHES\""));
+    assert!(!rebuilt.contains("_TQ_DRAFTS"));
+    assert!(rebuilt.contains("COALESCE(MAX(BATCH_ID),0)=1"));
+}
+
+#[test]
 fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     let f = Rc::new(Fixture::default());
     let original = record();

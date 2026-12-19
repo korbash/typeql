@@ -160,6 +160,9 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     plan.check_freshness(started / 1000)?;
     let publication = next_position(plan, bound)?;
     let mut p = Program::default();
+    if db.trusted {
+        p.serialize();
+    }
     p.guard(&guard.condition, guard.refusal);
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
@@ -208,10 +211,15 @@ pub(super) fn history_transaction(
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
     let predecessor = bound.intervals[0].from.as_ref().map_or(0, |p| p.version);
+    let through = if db.trusted && drafts.is_some() {
+        bound.intervals[0].to.version
+    } else {
+        predecessor
+    };
     p.require(format!(
-        "SELECT COALESCE(MAX(BATCH_ID),0)={predecessor} FROM {registry} WHERE SOURCE={source}"
+        "SELECT COALESCE(MAX(BATCH_ID),0)={through} FROM {registry} WHERE SOURCE={source}"
     ));
-    ingest::build(&mut p, plan, &publication)?;
+    ingest::build(&mut p, plan, &publication, db.trusted)?;
     let mut values = Vec::new();
     let mut total = 0u64;
     for job in &plan.jobs {
@@ -308,7 +316,11 @@ fn render_commit(
             // Only a local scalar crosses this boundary, in the same block.
             p.dml(format!("tq_state_hash := {digest}"));
             p.require("tq_state_hash IS NOT NULL");
-            register_batches(&mut p, db, bound, history.drafts)?;
+            // Rebuilding a private generation consumes the immutable registry.
+            // Only the HTTP admission may publish a new source header.
+            if !db.trusted || history.drafts.is_none() {
+                register_batches(&mut p, db, bound, history.drafts)?;
+            }
             ":tq_state_hash".to_owned()
         } else {
             digest
@@ -339,6 +351,8 @@ WHERE :tq_ms >= {started}",
         lit(&serde_json::to_string(plan)?),
         plan.action != Action::Verify
     );
+    p.bind_tables(db)?;
+    let archive = db.routed(&archive)?;
     let commit = program::Commit {
         counters,
         archive: &archive,

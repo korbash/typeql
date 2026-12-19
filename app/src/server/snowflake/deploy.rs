@@ -28,6 +28,17 @@ pub(super) fn placement<'a>(layouts: &'a [Layout], request: &ReleaseRequest) -> 
     {
         return Err("deploy: incompatible compiler or dialect".into());
     }
+    let first = &layouts[0];
+    if let Some(address) = request
+        .ordinary
+        .iter()
+        .find(|a| !first.contains(&first.source, a))
+    {
+        return Err(format!(
+            "deploy: ordinary binding {} outside the authorized Snowflake input schema",
+            address.scan()
+        ));
+    }
     let layout = layouts
         .iter()
         .find(|schema| {
@@ -35,14 +46,25 @@ pub(super) fn placement<'a>(layouts: &'a [Layout], request: &ReleaseRequest) -> 
                 .targets
                 .values()
                 .all(|a| schema.contains(&schema.writer, a))
-                && request
-                    .ordinary
-                    .iter()
-                    .all(|a| schema.contains(&schema.source, a))
         })
         .ok_or("deploy: request does not fit one authorized Snowflake generation")?;
     layout.check_targets(request.targets.values())?;
     Ok(layout)
+}
+
+pub(super) fn for_release<'a>(
+    layouts: &'a [Layout],
+    request: &ReleaseRequest,
+    release: &str,
+) -> Result<&'a Layout> {
+    let first = placement(layouts, request)?;
+    if first.slot().is_none() {
+        return Ok(first);
+    }
+    layouts
+        .iter()
+        .find(|layout| layout.slot() == Some(release))
+        .ok_or_else(|| "deploy: release has no authorized table slot".into())
 }
 
 impl<B: Bridge> Server<B> {
@@ -72,9 +94,10 @@ impl<B: Bridge> Server<B> {
     /// before pinning a private generation or attempting an executor write.
     pub(super) fn spec(&self, model: &B::Model, build: &Build, release: &str) -> Result<Spec> {
         let request = self.request(model, build)?;
-        let schema = placement(
+        let schema = for_release(
             self.config.snowflake.as_deref().unwrap_or_default(),
             &request,
+            release,
         )?;
         let manifest = self.bridge.manifest(model, build, release, &request)?;
         let mut definitions = BTreeMap::new();
@@ -90,6 +113,7 @@ impl<B: Bridge> Server<B> {
             }
             definitions.insert(target.clone(), plan.definition);
         }
+        super::authority::authorize(&self.config, schema, &manifest, &definitions)?;
         Ok(Spec {
             layout: schema.clone(),
             request,
@@ -105,6 +129,56 @@ impl<B: Bridge> Server<B> {
             return Err(MOVED.into());
         }
         Ok(model)
+    }
+
+    pub(in crate::server) fn pending_release(&self) -> Result<bool> {
+        if self
+            .config
+            .snowflake
+            .iter()
+            .flatten()
+            .next()
+            .and_then(Layout::slot)
+            .is_none()
+        {
+            return Err("deploy: managed Snowflake releases require production slots".into());
+        }
+        Ok(self.initialized()?.1.queue.current().is_some())
+    }
+
+    pub(in crate::server) fn stage_target(
+        &self,
+        target: &crate::server::deploy::Target<'_>,
+    ) -> Result<()> {
+        let _guard = self.lock()?;
+        let (_, record) = self.reconcile()?;
+        let repository = snowflake::adapter(&self.config)?;
+        if self.config.github.is_some() && record.queue.current().is_none() {
+            crate::server::deploy::github::mark_staged(&self.config, target.number, target.head)?;
+        }
+        Driver {
+            storage: self,
+            repository: &repository,
+        }
+        .stage_target(target)
+    }
+
+    pub(in crate::server) fn activate_target(&self, head: &str, sdk: &str) -> Result<()> {
+        let _guard = self.lock()?;
+        let record = self.ready()?;
+        // Bootstrap can accept the first batch before --open-first.
+        if record.current().is_none_or(|b| b.sdk != sdk) {
+            return Err("deploy: pinned Snowflake build differs from pod SDK".into());
+        }
+        if record.active.is_none() {
+            return Ok(());
+        }
+        let repository = snowflake::adapter(&self.config)?;
+        Driver {
+            storage: self,
+            repository: &repository,
+        }
+        .acknowledge(head, sdk)
     }
 
     /// Operator interface only. Reader and loader HTTP never select a PR.
@@ -193,6 +267,21 @@ impl<B: Bridge> Storage for Server<B> {
             return Err(MOVED.into());
         }
         Ok(())
+    }
+
+    fn release_id(&self, view: &View) -> Result<String> {
+        if view.layout.slot().is_none() {
+            return Ok(uuid::Uuid::new_v4().simple().to_string());
+        }
+        let record = self.idle(view.revision)?;
+        self.config
+            .snowflake
+            .iter()
+            .flatten()
+            .filter_map(Layout::slot)
+            .find(|id| !record.used.iter().any(|g| g.generation == *id))
+            .map(str::to_owned)
+            .ok_or_else(|| "deploy: no unused owner-provisioned Snowflake slot".into())
     }
 
     fn plan(&self, view: &View, proposal: &Proposal, release: &str) -> Result<Spec> {
@@ -330,7 +419,11 @@ impl<B: Bridge> Storage for Server<B> {
             generation: &opened.generation,
         };
         if self.bridge.main()? != opened.build
-            || !self.commit(view.revision, &record, Change::Open(release))?
+            || !self.commit(
+                view.revision,
+                &record,
+                Change::Open(release, &opened.snapshot),
+            )?
         {
             return Err(MOVED.into());
         }

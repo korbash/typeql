@@ -227,7 +227,19 @@ impl Config {
                     .and_then(|s| serde_json::from_str(&s).ok());
                 if std::env::var("TYPEQL_REFRESH_WRITERS").as_deref() != Ok("serialized")
                     || std::env::var("TYPEQL_REFRESH_DELIVERY").as_deref() != Ok("coordinated")
-                    || std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded")
+                    || std::env::var("TYPEQL_SERVER_LOADERS").as_deref()
+                        != Ok(
+                            if self
+                                .snowflake
+                                .as_ref()
+                                .and_then(|v| v.first())
+                                .is_some_and(|l| l.slot().is_some())
+                            {
+                                "trusted"
+                            } else {
+                                "guarded"
+                            },
+                        )
                     || std::env::var("SNOWFLAKE_ROLE").ok().as_ref() != Some(&self.scope.role)
                     || scope.as_ref() != Some(&self.scope)
                 {

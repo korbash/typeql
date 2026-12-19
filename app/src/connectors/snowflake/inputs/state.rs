@@ -11,6 +11,7 @@ pub(super) fn companion(a: &Address, suffix: &str) -> Address {
 }
 
 pub(super) fn exists(db: &Db, a: &Address) -> Result<bool> {
+    let a = db.physical(a)?;
     let parts = a
         .database
         .split('.')

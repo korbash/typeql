@@ -1,4 +1,4 @@
-//! Test-mode service for one owner-provisioned Snowflake project. Every
+//! Service for one owner-provisioned Snowflake project. Every
 //! controller serializes derived refreshes. The local
 //! working directory holds only attested trees and ephemeral model caches.
 mod api;
@@ -35,6 +35,19 @@ use typeql_protocol::refresh::{
 };
 
 pub const MODE: &str = "TYPEQL_SERVER_SNOWFLAKE";
+// Administrative recovery must be able to inspect a release from the prior
+// SDK. A serving process must only act on the build its image can run.
+fn serving_build(record: &Record) -> Result<&Build> {
+    let build = record.current().ok_or("server: no pinned build")?;
+    if super::deploy::managed()
+        && (crate::workspace::Workspace::BUILD_REVISION != Some(build.sdk.as_str())
+            || std::env::var("TYPEQL_RELEASE_SDK").as_deref() != Ok(build.sdk.as_str()))
+    {
+        return Err("server: active Snowflake release requires a different SDK".into());
+    }
+    Ok(build)
+}
+
 const RETRIES: usize = 3;
 const MOVED: &str = "stale: Snowflake writer, build or slice changed";
 
@@ -352,7 +365,9 @@ impl<B: Bridge> Server<B> {
             generation: &opened.generation,
             manifest: &opened.manifest,
         };
-        if self.bridge.main()? != main || !self.commit(revision, &next, Change::Open(release))? {
+        if self.bridge.main()? != main
+            || !self.commit(revision, &next, Change::Open(release, &opened.snapshot))?
+        {
             return Err(MOVED.into());
         }
         Ok(opened)
@@ -368,7 +383,7 @@ impl<B: Bridge> Server<B> {
         if prior.queue.paused() {
             return scheduler::paused(explicit);
         }
-        let build = prior.current().ok_or("server: no pinned build")?;
+        let build = serving_build(&prior)?;
         let active = prior.active.as_ref();
         if explicit.is_some() && active.is_none() {
             return Err("no active release".into());
@@ -444,7 +459,7 @@ impl<B: Bridge> Server<B> {
 impl<B: Store> Server<B> {
     pub fn probe(&self) -> Result<Value> {
         let (revision, record) = self.initialized()?;
-        let build = record.current().ok_or("server: no pinned build")?;
+        let build = serving_build(&record)?;
         Ok(
             json!({"status":"ready","revision":revision,"release_open":record.active.is_some(),
             "build_id":build.build_id}),
@@ -452,10 +467,22 @@ impl<B: Store> Server<B> {
     }
 
     pub fn status(&self) -> Result<Value> {
+        let mode = if self
+            .config
+            .snowflake
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|l| l.slot().is_some())
+        {
+            "production"
+        } else {
+            "test"
+        };
         let (revision, record) = self.load()?;
         let Some(record) = record else {
             return Ok(
-                json!({"profile":"snowflake","mode":"test","revision":revision,"initialized":false}),
+                json!({"profile":"snowflake","mode":mode,"revision":revision,"initialized":false}),
             );
         };
         let mut record = record;
@@ -491,7 +518,7 @@ impl<B: Store> Server<B> {
             }
         }
         let metadata = json!({
-            "profile":"snowflake","mode":"test","revision":revision,"initialized":true,
+            "profile":"snowflake","mode":mode,"revision":revision,"initialized":true,
             "increments_paused": record.queue.paused(),
             "generation":record.generation,"pinned":record.pinned.as_ref().map(|b|&b.build_id),
             "release":record.active.as_ref().map(|a|json!({
@@ -516,7 +543,10 @@ pub(crate) async fn run(service: Arc<Service>) {
         let server = service.clone();
         let result = tokio::task::spawn_blocking(move || {
             let tasks = server.pass(None);
-            if server.config.deployments() && server.deploy(&["--deploy-once"]).is_err() {
+            if server.config.deployments()
+                && !super::deploy::managed()
+                && server.deploy(&["--deploy-once"]).is_err()
+            {
                 eprintln!("typeql-server: Snowflake deployment queue unavailable");
             }
             tasks
@@ -527,7 +557,7 @@ pub(crate) async fn run(service: Arc<Service>) {
     }
 }
 
-/// Operator commands of the test profile. Call them outside an async
+/// Operator commands for Snowflake. Call them outside an async
 /// runtime. Commands without a safe Snowflake path are refused.
 pub fn command(config: &Config, options: &[String]) -> Result<()> {
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
@@ -553,11 +583,7 @@ pub fn command(config: &Config, options: &[String]) -> Result<()> {
             let task = scheduler::explicit(service.tick(Some(target))?, target)?;
             serde_json::to_value(task).map_err(|e| e.to_string())?
         }
-        _ => {
-            return Err(
-                "server: this command is not available in the Snowflake test profile".into(),
-            )
-        }
+        _ => return Err("server: this command is not available in this Snowflake profile".into()),
     };
     println!("{value}");
     Ok(())

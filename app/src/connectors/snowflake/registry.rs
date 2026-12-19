@@ -90,17 +90,45 @@ fn read_batches(
         &BTreeSet::new(),
     )?;
     let mut parts = BTreeMap::<u64, Vec<HistoryPart>>::new();
-    for (&number, format) in &formats {
-        for row in counts(db, format, after, through)? {
-            parts
-                .entry(required(&row, 0)?.parse()?)
-                .or_default()
-                .push(HistoryPart {
-                    version: format.version,
-                    schema_version: number,
-                    rows: required(&row, 1)?.parse()?,
-                    content_hash: required(&row, 2)?.into(),
-                });
+    if db.trusted {
+        // A GROUP BY cannot reconstruct an explicitly declared empty part.
+        // The original confirmation records every declared branch. Read
+        // no rows from a carrier until its header has been confirmed.
+        let records = db.query(&format!("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID>{after} AND BATCH_ID<={through} ORDER BY BATCH_ID",lit(source)))?;
+        for row in records {
+            let id = required(&row, 0)?.parse::<u64>()?;
+            let saved: publish::Confirmation = serde_json::from_str(required(&row, 1)?)?;
+            saved.verify(db, source, &fingerprint(input), &saved.batch)?;
+            if id != saved.batch.batch_id
+                || id <= after
+                || id > through
+                || batch(&rows[(id - after - 1) as usize], saved.batch.parts.clone())?
+                    != saved.batch
+                || saved
+                    .formats
+                    .iter()
+                    .any(|(key, value)| formats.get(key) != Some(value))
+                || parts.insert(id, saved.batch.parts).is_some()
+            {
+                return Err("registry: inconsistent accepted delivery".into());
+            }
+        }
+        if parts.len() != rows.len() {
+            return Err("registry: incomplete accepted input archive".into());
+        }
+    } else {
+        for (&number, format) in &formats {
+            for row in counts(db, format, after, through)? {
+                parts
+                    .entry(required(&row, 0)?.parse()?)
+                    .or_default()
+                    .push(HistoryPart {
+                        version: format.version,
+                        schema_version: number,
+                        rows: required(&row, 1)?.parse()?,
+                        content_hash: required(&row, 2)?.into(),
+                    });
+            }
         }
     }
     let mut batches = Vec::new();
@@ -238,21 +266,28 @@ pub(super) fn discover(
         table(&db.registry),
         lit(&source)
     ))?;
-    if head
-        .first()
-        .and_then(|r| r.first())
-        .and_then(Option::as_deref)
-        != Some(after.to_string().as_str())
+    let high = match head.as_slice() {
+        [row] if row.len() == 1 => required(row, 0)?.parse::<u64>()?,
+        _ => return Err("registry: missing source high water mark".into()),
+    };
+    if high < after
+        || !db.trusted && high != after
+        || db.trusted && pinned.is_some_and(|p| p != high)
     {
         return Err("registry: BATCHES does not match the accepted position".into());
     }
+    let headers = if db.trusted {
+        db.registry.clone()
+    } else {
+        drafts(db)
+    };
     let mut registry = read_batches(
         db,
-        &drafts(db),
+        &headers,
         input,
         &plan.definition.address,
         after,
-        pinned,
+        if db.trusted { Some(high) } else { pinned },
     )?;
     let through = after + registry.batches.len() as u64;
     let stamp = if let Some(batch) = registry.batches.last() {

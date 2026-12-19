@@ -63,6 +63,11 @@ pub(super) fn decode(db: &Db, row: &[Option<String>]) -> Result<(ReadManifest, S
             generation: &mapping.generation,
         },
         &[],
+        if db.trusted {
+            &manifest.sdk
+        } else {
+            typeql_core::ENGINE_HASH
+        },
     )?;
     mapping.check_bindings(&manifest, &db.database, &db.schema)?;
     Ok((manifest, mapping))
@@ -107,15 +112,10 @@ pub fn active_release(scope: &AccessScope) -> std::result::Result<Option<ReadMan
 
 /// Checks that need no state. The executor applies the same validation
 /// to the manifest before reading, and the reader role must not write.
-fn check(db: &Db, release: &Release, inputs: &[Input]) -> Result<()> {
+fn check(db: &Db, release: &Release, inputs: &[Input], compiler: &str) -> Result<()> {
     let m = release.manifest;
-    m.validate(
-        &m.scope,
-        SchemaProfile::Snowflake,
-        typeql_core::ENGINE_HASH,
-        &db.database,
-    )
-    .map_err(|e| format!("release: {e}"))?;
+    m.validate(&m.scope, SchemaProfile::Snowflake, compiler, &db.database)
+        .map_err(|e| format!("release: {e}"))?;
     if m.scope.role.eq_ignore_ascii_case(&db.scope.role) {
         return Err("release: readers need a separate role without write access".into());
     }
@@ -169,6 +169,9 @@ fn compatible(old: &ReadManifest, new: &ReadManifest, database: &str) -> bool {
 
 fn switch(db: &Db, state: &mut State, p: &mut Program, release: &Release) -> Result<()> {
     let m = release.manifest;
+    if m.sdk != typeql_core::ENGINE_HASH {
+        return Err("release: candidate compiler differs from the running SDK".into());
+    }
     if state.operation.is_some() {
         return Err("release: settle the pending refresh first".into());
     }
@@ -249,6 +252,45 @@ fn confirm(db: &Db, project: &str, m: &ReadManifest, body: &str) -> Result<()> {
     Ok(())
 }
 
+// The last bootstrap batch can finish between measuring the opening and
+// acquiring the publication fence. Compare every header while holding it.
+pub(super) fn guard_cut(
+    db: &Db,
+    p: &mut Program,
+    inputs: &[Input],
+    snapshot: &ReleaseSnapshot,
+) -> Result<()> {
+    let mut names = inputs
+        .iter()
+        .map(|i| i.address.scan())
+        .collect::<BTreeSet<_>>();
+    if names.len() != inputs.len() || snapshot.scope != db.scope {
+        return Err(MOVED.into());
+    }
+    for head in &snapshot.heads {
+        if head.definition.history.is_none() {
+            continue;
+        }
+        let [pos] = head.positions.as_slice() else {
+            return Err(MOVED.into());
+        };
+        let name = pos.address.scan();
+        if head.definition.input.as_ref() != Some(&pos.address)
+            || pos.version == 0
+            || pos.generation != fingerprint(&pos.address)
+            || !names.remove(&name)
+        {
+            return Err(MOVED.into());
+        }
+        let n = pos.version;
+        p.require(format!("SELECT COUNT(*)={n} AND COUNT(DISTINCT BATCH_ID)={n} AND MIN(BATCH_ID)=1 AND MAX(BATCH_ID)={n} FROM {} WHERE SOURCE={}",table(&db.registry),lit(&name)));
+    }
+    if !names.is_empty() {
+        return Err(MOVED.into());
+    }
+    Ok(())
+}
+
 pub(super) fn open(
     db: &Db,
     project: &str,
@@ -257,9 +299,29 @@ pub(super) fn open(
     inputs: &[Input],
     release: &Release,
 ) -> std::result::Result<(), String> {
+    open_at(db, project, rev, next, inputs, release, None)
+}
+
+fn open_at(
+    db: &Db,
+    project: &str,
+    rev: u64,
+    next: &str,
+    inputs: &[Input],
+    release: &Release,
+    snapshot: Option<&ReleaseSnapshot>,
+) -> std::result::Result<(), String> {
     let m = release.manifest;
-    let prepared = check(db, release, inputs).and_then(|()| {
+    let prepared = check(db, release, inputs, typeql_core::ENGINE_HASH).and_then(|()| {
         state::prepare(db, project, rev, |state, p| {
+            if db.trusted {
+                guard_cut(
+                    db,
+                    p,
+                    inputs,
+                    snapshot.ok_or("release: expected a verified input cut")?,
+                )?;
+            }
             switch(db, state, p, release)?;
             replace_inputs(db, state, inputs)?;
             state.journal = next.to_owned();
@@ -288,6 +350,19 @@ pub fn open_release(
 ) -> std::result::Result<(), String> {
     let db = state::open(scope).map_err(|e| reason(e, UNKNOWN))?;
     open(&db, project, rev, next, inputs, release)
+}
+
+pub(crate) fn open_verified(
+    scope: &AccessScope,
+    project: &str,
+    rev: u64,
+    next: &str,
+    inputs: &[Input],
+    release: &Release,
+    snapshot: &ReleaseSnapshot,
+) -> std::result::Result<(), String> {
+    let db = state::open(scope).map_err(|e| reason(e, UNKNOWN))?;
+    open_at(&db, project, rev, next, inputs, release, Some(snapshot))
 }
 
 #[cfg(test)]

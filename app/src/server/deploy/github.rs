@@ -476,11 +476,19 @@ fn client(config: &Config) -> Result<GitHub<'_>> {
 
 /// A wake-up carries no authority: ask GitHub for the approved test merge.
 pub fn next_release(config: &Config) -> Result<Value> {
-    if !super::managed() || config.profile != typeql_protocol::refresh::SchemaProfile::Sqlite {
-        return Err("deploy: expected a managed SQLite installation".into());
+    if !super::managed() {
+        return Err("deploy: expected a managed installation".into());
     }
     let repo = client(config)?;
-    if super::log::front(&super::Journal::open(config)?)?.is_some() {
+    let pending = match config.profile {
+        typeql_protocol::refresh::SchemaProfile::Sqlite => {
+            super::log::front(&super::Journal::open(config)?)?.is_some()
+        }
+        typeql_protocol::refresh::SchemaProfile::Snowflake => {
+            crate::server::snowflake::Service::new(config)?.pending_release()?
+        }
+    };
+    if pending {
         return Err("deploy: finish the pending Helm release before selecting another".into());
     }
     repo.next_release()
@@ -488,7 +496,7 @@ pub fn next_release(config: &Config) -> Result<Value> {
 
 // Record the admission only in the stage Job. Merely looking up a lock or
 // rejecting an unavailable image must never consume the approval.
-pub(super) fn mark_staged(config: &Config, number: u64, head: &str) -> Result<()> {
+pub(in crate::server) fn mark_staged(config: &Config, number: u64, head: &str) -> Result<()> {
     let repo = client(config)?;
     let a = repo
         .admission(&repo.pull(number)?)?

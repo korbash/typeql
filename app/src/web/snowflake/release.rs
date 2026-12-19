@@ -95,11 +95,21 @@ impl Opened {
                 || route.generation != ids[i]
                 || route.predecessors != ids[..i]
                 || route.source_schema != self.route.source_schema
-                || !schemas.insert(&route.reader_schema)
-                || !schemas.insert(&route.writer_schema)
+                || route.named_tables != self.route.named_tables
+                || if route.named_tables {
+                    route.reader_schema != self.route.reader_schema
+                        || route.writer_schema != self.route.writer_schema
+                } else {
+                    !schemas.insert(&route.reader_schema) || !schemas.insert(&route.writer_schema)
+                }
             {
                 return Err(invalid());
             }
+        }
+        // Named slots never move a logical name. The complete chain above
+        // is still checked, but no retired address is eligible for relocation.
+        if self.route.named_tables {
+            return Ok(Vec::new());
         }
         Ok(older
             .into_iter()
@@ -237,6 +247,7 @@ mod tests {
             ..Default::default()
         };
         let route = SnowflakeRoute {
+            named_tables: false,
             generation: "initial".into(),
             writer_schema: "DATA_1".into(),
             reader_schema: "READ_1".into(),
@@ -282,12 +293,38 @@ mod tests {
                 &scope,
             )
         };
+        let named = |id: String, predecessors: Vec<String>| {
+            let mut r = route.clone();
+            r.named_tables = true;
+            r.writer_schema = "B.DATA_1".into();
+            r.source_schema = "A.RAW".into();
+            r.reader_schema = config.schema.clone();
+            r.generation = id.clone();
+            r.predecessors = predecessors;
+            let mut m = initial.clone();
+            m.release = id.clone();
+            m.bindings[0].address.database = r.writer_schema.clone();
+            m.bindings[0].physical = Address {
+                database: config.schema.clone(),
+                table: format!("TQ_{id}__SALES"),
+            };
+            open(&m, &r).unwrap()
+        };
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let current = named(b, vec![a.clone()]);
+        assert!(current.predecessors(vec![]).is_err());
+        assert!(current
+            .predecessors(vec![named(a, vec![])])
+            .unwrap()
+            .is_empty());
         let first = open(&initial, &route).unwrap();
         let mut latest = initial.clone();
         latest.release = "later".into();
         latest.bindings[0].address.database = "DATA_2".into();
         latest.bindings[0].physical.database = "READ_2".into();
         let mut second = SnowflakeRoute {
+            named_tables: false,
             generation: "later".into(),
             writer_schema: "DATA_2".into(),
             reader_schema: "READ_2".into(),

@@ -139,6 +139,18 @@ pub(super) struct Commit<'a> {
 }
 
 impl Program {
+    // Bind before the scripting block becomes a single quoted literal.
+    pub(super) fn bind_tables(&mut self, db: &super::Db) -> super::Result<()> {
+        if db.named_slot().is_some() {
+            for text in self.ddl.iter_mut().chain([&mut self.body]) {
+                if let std::borrow::Cow::Owned(bound) = db.routed(text)? {
+                    *text = bound;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn ddl(&mut self, sql: impl Into<String>) {
         self.ddl.push(sql.into());
     }
@@ -308,6 +320,14 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         )
         .unwrap();
         Ok(self.commit(sql))
+    }
+
+    // A real write, not a SELECT followed by an assumed exclusive right.
+    // The owner creates exactly one row. All named-slot publications and
+    // all administrative transitions take this lock in the same order.
+    pub(super) fn serialize(&mut self) {
+        self.dml("UPDATE _TQ_FENCE SET REV=REV+1");
+        self.affected(1);
     }
 
     pub(super) fn affected(&mut self, n: usize) {

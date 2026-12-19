@@ -15,6 +15,7 @@ mod receipt;
 pub(super) use receipt::Confirmation;
 mod state;
 mod writer;
+pub(crate) use release::open_verified;
 pub use release::{active_release, open_release, Release};
 pub use state::{load, save, save_with_inputs, status, Input, Operation, Status};
 pub(super) use state::{observe, open, owner};
@@ -124,6 +125,11 @@ fn replay(
     if !req.matches(manifest) {
         return Err(PublishError::Conflict.into());
     }
+    if db.trusted {
+        // draft::get already matched the header to its durable receipt.
+        // Never re-read previously accepted rows to acknowledge a retry.
+        return Ok(manifest.clone());
+    }
     let mut measured = manifest.clone();
     let (formats, _) =
         draft::measure(db, &saved.input.address, &mut measured)?.ok_or(PublishError::Conflict)?;
@@ -134,6 +140,9 @@ fn replay(
 }
 
 fn guard(db: &Db, req: &Request) -> Result<u64> {
+    if db.trusted {
+        return db.now_ms();
+    }
     let rows = db.query(&format!(
         "SELECT GENERATION,PROTOCOL,DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) FROM _TQ_GUARDS WHERE SOURCE={} LIMIT 2",
         lit(req.source)
@@ -333,7 +342,14 @@ fn submit(
         pending.retain(|id| !registry.confirmations.contains(id));
     }
     let mut p = Program::default();
-    p.require(guard_sql(req.source, req.generation));
+    if db.trusted {
+        // A stage may have paused or replaced the writer after planning.
+        // Lock before the predecessor check and keep it through COMMIT.
+        p.serialize();
+        p.require(format!("SELECT COUNT(*)=1 AND MAX(OWNER_ID)={} AND MAX(PARSE_JSON(BODY):revision::NUMBER)={rev} FROM _TQ_SERVER",lit(&state::owner(db,req.project))));
+    } else {
+        p.require(guard_sql(req.source, req.generation));
+    }
     if let Some(claim) = proof {
         p.require(claim);
     }
@@ -373,7 +389,7 @@ fn submit(
     bound.request.discovery = Some(discovery);
     bound.seal();
     bound.validate()?;
-    for address in others {
+    for address in others.into_iter().filter(|_| !db.trusted) {
         p.require(format!(
             r#"NOT EXISTS (SELECT 1 FROM {} WHERE "_batch_id"={})"#,
             table(&address),

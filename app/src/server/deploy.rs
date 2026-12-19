@@ -11,6 +11,7 @@ pub mod github;
 pub use adapter::{enqueue, once, report, run};
 
 mod helm;
+pub(super) use helm::Target;
 pub use helm::{activate, managed, stage};
 mod log;
 pub(super) use log::paused;

@@ -62,7 +62,7 @@ pub(crate) fn confirmed_bindings(
     }
     Ok(Bindings {
         revision,
-        build: record.current().ok_or("server: no trusted build")?.clone(),
+        build: super::serving_build(&record)?.clone(),
         release: record.active.map(|a| a.manifest.release),
         inputs: record.inputs,
         targets,
@@ -77,7 +77,7 @@ pub(crate) enum Change<'a> {
     Check(&'a str, &'a str),
     Grant(&'a Fence),
     End(&'a Fence, &'a RefreshPlan, Option<&'a RefreshReceipt>),
-    Open(Release<'a>),
+    Open(Release<'a>, &'a ReleaseSnapshot),
 }
 
 /// A response lost after COMMIT can be proved by readback. A conflicting
@@ -197,9 +197,15 @@ impl Store for Live {
                     return Ok(Reply::Conflict);
                 }
             }
-            Change::Open(release) => {
-                publish::open_release(scope, project, revision, body, &inputs(), &release)?
-            }
+            Change::Open(release, snapshot) => publish::open_verified(
+                scope,
+                project,
+                revision,
+                body,
+                &inputs(),
+                &release,
+                snapshot,
+            )?,
         }
         Ok(Reply::Applied)
     }
@@ -214,8 +220,7 @@ impl Store for Live {
     }
 }
 
-/// Every operation names its writer generation. The scheduler may still
-/// update the active one while a private PR generation is being prepared.
+/// The grant identifies one build, writer generation and operation.
 impl Record {
     pub(super) fn writer(&self, generation: &str) -> Result<&Generation> {
         self.used
@@ -263,7 +268,9 @@ impl Record {
         let mut schemas = BTreeSet::new();
         for used in &self.used {
             let schema = layout(config, used)?;
-            if !ids.insert(&used.generation) || !schemas.insert(&schema.writer) {
+            if !ids.insert(&used.generation)
+                || !schemas.insert(schema.slot().unwrap_or(&schema.writer))
+            {
                 return Err(MISMATCH.into());
             }
         }
@@ -460,6 +467,9 @@ impl<B: Store> Server<B> {
             .as_ref()
             .and_then(|v| v.first())
             .ok_or(MISMATCH)?;
+        if let Some(id) = first.slot() {
+            next.generation = id.into();
+        }
         let initial = slot(first, &next.generation);
         next.used.push(initial.clone());
         if !self.commit(revision, &next, Change::Pin(&initial))? {

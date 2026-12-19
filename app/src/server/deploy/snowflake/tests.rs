@@ -470,6 +470,97 @@ impl Storage for Fixture {
 }
 
 #[test]
+fn named_slots_bind_logical_targets_without_reusing_a_writer() {
+    let slot = |id: u64| {
+        serde_json::from_value::<Layout>(serde_json::json!({
+        "input":{"database":"DB","schema":"RAW"},"models":{"database":"DB","schema":"MODELS"},"tech":{"database":"DB","schema":"TECH"},"slot":format!("{id:032x}")
+    })).unwrap()
+    };
+    let (a, b) = (slot(1), slot(2));
+    Layout::validate_all(&[a.clone(), b.clone()]).unwrap();
+    assert!(Layout::validate_all(&[a.clone(), a.clone()]).is_err());
+    let mut wrong = b.clone();
+    wrong.source = "DB.TECH".into();
+    assert!(wrong.validate().is_err());
+    let named = |build: &Build, layout: &Layout| {
+        let mut spec = spec(build, layout.slot().unwrap(), layout.clone());
+        for binding in &mut spec.manifest.bindings {
+            binding.physical.table = layout.reader_table(&binding.address.table).unwrap();
+        }
+        spec
+    };
+    let f = Fixture::new();
+    let mut view = f.load().unwrap();
+    let p = f.propose(2, 2, "new");
+    view.layout = a.clone();
+    view.active = opened(&p.base, &named(&p.base, &a), a.slot().unwrap(), 1);
+    let valid = named(&p.merge, &b);
+    let mut broken = valid.clone();
+    broken.manifest.bindings[0].physical = view.active.manifest.bindings[0].physical.clone();
+    assert!(broken.assign(&view, &p, b.slot().unwrap()).is_err());
+    let (candidate, plan) = valid.assign(&view, &p, b.slot().unwrap()).unwrap();
+    assert_eq!(plan.isolated.len(), 2);
+    view.queue.reserved.extend(b.schemas());
+    candidate.check(&view, &p).unwrap();
+    let mut changed = named(&p.merge, &b);
+    changed.definitions.get_mut("dwh.Result").unwrap().slots[0].nullable = true;
+    assert!(changed
+        .assign(&view, &p, b.slot().unwrap())
+        .unwrap_err()
+        .contains("incompatible stable"));
+    let mut incompatible = named(&p.merge, &b);
+    incompatible
+        .definitions
+        .get_mut("dwh.Input")
+        .unwrap()
+        .contract = "wrong".into();
+    assert!(incompatible.assign(&view, &p, b.slot().unwrap()).is_err());
+}
+
+#[test]
+fn helm_only_the_exact_new_pod_can_resume_after_a_lost_open_reply() {
+    let f = Fixture::new();
+    f.propose(2, 2, "new");
+    f.proposed.borrow_mut().get_mut(&2).unwrap().0.merge.sdk = "next".into();
+    let target = super::super::helm::Target {
+        number: 2,
+        head: "head2",
+        sdk: "next",
+    };
+    f.stop.set(Stop::AfterPointer);
+    assert!(f.driver().stage_target(&target).is_err());
+    assert!(f.load().unwrap().queue.paused());
+    f.driver().stage_target(&target).unwrap();
+    assert!(f.driver().acknowledge("head2", "sdk").is_err());
+    assert!(f.driver().acknowledge("wrong", "next").is_err());
+    assert!(f.load().unwrap().queue.paused());
+    f.driver().acknowledge("head2", "next").unwrap();
+    f.driver().acknowledge("head2", "next").unwrap();
+    assert!(!f.load().unwrap().queue.paused());
+    assert_eq!(f.merges.borrow().len(), 1);
+    assert_eq!(f.writes.get(), 1);
+}
+
+#[test]
+fn helm_rejection_restores_the_previous_release() {
+    for stop in [Stop::Project, Stop::Data] {
+        let f = Fixture::new();
+        let p = f.propose(2, 2, "new");
+        f.stop.set(stop);
+        let target = super::super::helm::Target {
+            number: 2,
+            head: &p.head,
+            sdk: &p.merge.sdk,
+        };
+        assert!(f.driver().stage_target(&target).is_err());
+        let view = f.load().unwrap();
+        assert_eq!(view.active.build, p.base);
+        assert!(!view.queue.paused());
+        assert!(f.merges.borrow().is_empty());
+    }
+}
+
+#[test]
 fn durable_pause_tracks_only_the_front_deployment() {
     let f = Fixture::new();
     f.propose(2, 2, "original");

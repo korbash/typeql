@@ -74,7 +74,9 @@ pub struct Status {
 }
 
 pub(in super::super) fn open(scope: &AccessScope) -> Result<Db> {
-    if std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded") {
+    if !super::super::db::loader_mode()?
+        && std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded")
+    {
         return Err("server: guarded loader protocol required".into());
     }
     let db = Db::open(scope)?;
@@ -88,7 +90,9 @@ pub(in super::super) fn observe(
     scope: &AccessScope,
     sql: impl FnOnce(&Db) -> Result<String>,
 ) -> Result<(Db, db::Rows)> {
-    if std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded") {
+    if !super::super::db::loader_mode()?
+        && std::env::var("TYPEQL_SERVER_LOADERS").as_deref() != Ok("guarded")
+    {
         return Err("server: guarded loader protocol required".into());
     }
     Db::observe(scope, |db| {
@@ -218,6 +222,9 @@ pub(super) fn prepare(
     };
     state.validate(db)?;
     let mut p = Program::default();
+    if db.trusted {
+        p.serialize();
+    }
     change(&mut state, &mut p)?;
     state.revision = rev.checked_add(1).ok_or("server: revision overflow")?;
     state.validate(db)?;

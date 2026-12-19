@@ -6,6 +6,7 @@ mod derived;
 mod execute;
 mod ingest;
 mod inputs;
+mod placement;
 mod program;
 pub mod publish;
 pub(crate) mod queue;
@@ -71,6 +72,7 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                     | "_TQ_SERVER"
                     | "_TQ_BATCH_LOG"
                     | "_TQ_GUARDS"
+                    | "_TQ_FENCE"
                     | "_TQ_OFFERS"
                     | "_TQ_CHECKS"
                     | "_TQ_PUBLISH_REQUESTS"

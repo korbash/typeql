@@ -59,10 +59,15 @@ async fn run() -> Result<()> {
     }) {
         server::deploy::github::check(&config).await?;
     }
-    // The Snowflake test profile has its own operator path. Attestation is
+    // Snowflake has its own journal. Attestation and Helm selection are
     // independent of the profile and the daemon dispatches by profile itself.
     if config.profile == SchemaProfile::Snowflake
-        && options.first().is_some_and(|option| option != "--attest")
+        && options.first().is_some_and(|option| {
+            !matches!(
+                option.as_str(),
+                "--attest" | "--next-release" | "--stage-pr"
+            )
+        })
     {
         let options = options.to_vec();
         return tokio::task::spawn_blocking(move || server::snowflake::command(&config, &options))

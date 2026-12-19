@@ -139,7 +139,7 @@ impl Bridge for Live {
         request: &ReleaseRequest,
     ) -> Result<ReadManifest> {
         let layouts = self.config.snowflake.as_deref().unwrap_or_default();
-        let layout = deploy::placement(layouts, request)?;
+        let layout = deploy::for_release(layouts, request, release)?;
         let database = &layout.database;
         let locate = |address: &Address| {
             if !layout.contains(&layout.writer, address) {
@@ -148,8 +148,12 @@ impl Bridge for Live {
                 );
             }
             Ok(Address {
-                database: layout.reader.clone(),
-                table: address.table.clone(),
+                database: if layout.slot().is_some() {
+                    format!("{}.{}", layout.database, layout.reader)
+                } else {
+                    layout.reader.clone()
+                },
+                table: layout.reader_table(&address.table)?,
             })
         };
         crate::release::read_manifest(

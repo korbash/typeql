@@ -23,23 +23,36 @@ pub struct Generation {
 impl Generation {
     pub(super) fn route(&self, db: &Db, predecessors: &[String]) -> SnowflakeRoute {
         SnowflakeRoute {
+            named_tables: self.named(),
             generation: self.generation.clone(),
             writer_schema: self.writer_schema.clone(),
             reader_schema: self.reader_schema.clone(),
-            source_schema: db
-                .registry
-                .database
-                .strip_prefix(&format!("{}.", db.database))
-                .unwrap_or(&db.registry.database)
-                .to_owned(),
+            source_schema: if self.named() {
+                db.registry.database.clone()
+            } else {
+                db.registry
+                    .database
+                    .strip_prefix(&format!("{}.", db.database))
+                    .unwrap_or(&db.registry.database)
+                    .to_owned()
+            },
             predecessors: predecessors.to_vec(),
         }
     }
 
     pub(super) fn owns(&self, db: &Db, address: &Address) -> bool {
+        let writer = if self.named() {
+            self.writer_schema.clone()
+        } else {
+            format!("{}.{}", db.database, self.writer_schema)
+        };
         !address.table.contains('.')
             && SchemaProfile::Snowflake.resolved_key(address, &db.database)
-                == format!("{}.{}.{}", db.database, self.writer_schema, address.table)
+                == format!("{writer}.{}", address.table)
+    }
+
+    pub(super) fn named(&self) -> bool {
+        self.runs_schema.as_deref().is_some_and(|s| s.contains('.'))
     }
 
     fn schemas(&self) -> impl Iterator<Item = &str> {
@@ -84,7 +97,23 @@ impl Slots {
         let registry = SchemaProfile::Snowflake.resolved_key(&db.registry, &db.database);
         for (index, slot) in self.used.iter().enumerate() {
             slot.route(db, &[]).validate(&db.database, &db.schema)?;
-            if !ids.insert(&slot.generation)
+            if slot.named() {
+                if !db.trusted
+                    || !ids.insert(&slot.generation)
+                    || slot.runs_schema
+                        != Some(format!("{}.{}", slot.writer_schema, slot.generation))
+                    || self.used.first().is_none_or(|first| {
+                        first.writer_schema != slot.writer_schema
+                            || first.reader_schema != slot.reader_schema
+                            || !first.named()
+                    })
+                {
+                    return Err("server: invalid or repeated named writer generation".into());
+                }
+                continue;
+            }
+            if db.trusted
+                || !ids.insert(&slot.generation)
                 || (index > 0 && slot.runs_schema.is_none())
                 || slot.schemas().any(|schema| {
                     schema.trim().is_empty()
@@ -154,7 +183,10 @@ impl Slots {
             .as_ref()
             .is_some_and(|s| s.generation == generation)
         {
-            if self.candidate.is_some() || self.used.iter().any(|s| s.generation == release) {
+            if db.trusted
+                || self.candidate.is_some()
+                || self.used.iter().any(|s| s.generation == release)
+            {
                 return Err("release: ID belongs to a reserved generation".into());
             }
         } else {

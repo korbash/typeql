@@ -3,7 +3,12 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position) -> Result<()> {
+pub(super) fn build(
+    p: &mut Program,
+    plan: &RefreshPlan,
+    publication: &Position,
+    trusted: bool,
+) -> Result<()> {
     let d = &plan.definition;
     let contract = d.history.as_ref().ok_or("expected a history definition")?;
     let discovery = plan
@@ -64,7 +69,15 @@ pub(super) fn build(p: &mut Program, plan: &RefreshPlan, publication: &Position)
         return Err("refresh: verification cannot change Snowflake history".into());
     }
     for batch in &registry.batches {
-        prepare(p, d, contract, &registry.formats, batch, generation)?;
+        prepare(
+            p,
+            d,
+            contract,
+            &registry.formats,
+            batch,
+            generation,
+            trusted,
+        )?;
         record(p, d, batch, generation);
     }
 
@@ -91,6 +104,7 @@ fn prepare(
     formats: &BTreeMap<u64, HistorySchema>,
     batch: &HistoryBatch,
     generation: &str,
+    trusted: bool,
 ) -> Result<()> {
     let id = batch.batch_id;
     let delivery = quote(&Stage::Delivery(id).name());
@@ -111,11 +125,22 @@ fn prepare(
         if schema.version != part.version {
             return Err("wrong branch for history part".into());
         }
+        let source = table(&schema.address);
+        let fields = projection(&d.slots, h, schema, generation)?;
+        if trusted {
+            // HTTP admission measured this delivery before planning. A rebuild
+            // consumes only parts in the committed BATCHES prefix. The loader
+            // guarantees immutable rows from the moment it announces readiness.
+            p.dml(format!(
+                r#"INSERT INTO {delivery} SELECT "_batch_id", {fields} FROM {source} WHERE "_batch_id" = {id}"#
+            ));
+            p.affected(part.rows.try_into()?);
+            continue;
+        }
         // Check the bytes of the *same* rows that will be projected,
         // including unused columns. A second scan under READ COMMITTED
         // could otherwise see a different delivery.
         let raw = quote(&format!("_tq_part_{id}_{}", part.version));
-        let source = table(&schema.address);
         p.ddl(format!("CREATE TEMPORARY TABLE {raw} LIKE {source}"));
         p.dml(format!(
             "INSERT INTO {raw} SELECT * FROM {source} WHERE \"_batch_id\" = {id}"
@@ -126,7 +151,6 @@ fn prepare(
             part.rows,
             lit(&part.content_hash)
         ));
-        let fields = projection(&d.slots, h, schema, generation)?;
         p.dml(format!(
             "INSERT INTO {delivery} SELECT \"_batch_id\", {fields} FROM {raw}"
         ));

@@ -22,7 +22,12 @@ pub(super) fn admit(config: &Config, var: impl Fn(&str) -> Option<String>) -> Re
         table: table.into(),
     };
     if config.profile != SchemaProfile::Snowflake
-        || var(super::MODE).as_deref() != Some("test")
+        || var(super::MODE).as_deref()
+            != Some(if first.slot().is_some() {
+                "production"
+            } else {
+                "test"
+            })
         || config
             .read_scope
             .as_ref()
@@ -36,8 +41,10 @@ pub(super) fn admit(config: &Config, var: impl Fn(&str) -> Option<String>) -> Re
         || var("SNOWFLAKE_DATABASE").as_ref() != Some(&first.database)
         || var("SNOWFLAKE_SCHEMA").as_ref() != Some(&first.control)
         || !first.contains(&first.source, &registry)
+        || first.slot().is_some()
+            && (registry.table != "BATCHES" || registry.database != first.source)
     {
-        return Err("server: require explicit Snowflake test mode, trusted schema assignments and separate reader access".into());
+        return Err("server: require matching Snowflake mode, trusted schema assignments and separate reader access".into());
     }
     Ok(first.clone())
 }
@@ -58,7 +65,8 @@ pub(super) fn layout<'a>(config: &'a Config, slot: &Generation) -> Result<&'a La
         .unwrap_or_default()
         .iter()
         .find(|schema| {
-            schema.writer == slot.writer_schema
+            schema.slot().is_none_or(|id| id == slot.generation)
+                && schema.writer == slot.writer_schema
                 && schema.reader == slot.reader_schema
                 && schema.runs_schema == slot.runs_schema
         })
@@ -92,7 +100,17 @@ fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {
     let mut writers = BTreeSet::new();
     for mut attestation in entries {
         if !layouts.contains(&attestation.layout)
-            || !writers.insert(attestation.layout.writer.clone())
+            || attestation
+                .layout
+                .slot()
+                .is_some_and(|id| id != attestation.generation)
+            || !writers.insert(
+                attestation
+                    .layout
+                    .slot()
+                    .unwrap_or(&attestation.layout.writer)
+                    .to_string(),
+            )
             || attestation.generation.len() != 32
             || !attestation
                 .generation
@@ -110,6 +128,52 @@ fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {
         }
     }
     Ok(by_id)
+}
+
+/// Named slots are known in advance. Reject an unapproved target before
+/// the first write, including during bootstrap. The opening rechecks the
+/// complete mapping against the actual, measured heads.
+pub(super) fn authorize(
+    config: &Config,
+    schema: &Layout,
+    manifest: &ReadManifest,
+    definitions: &BTreeMap<String, typeql_protocol::refresh::Definition>,
+) -> Result<()> {
+    let Some(id) = schema.slot() else {
+        return Ok(());
+    };
+    let entries = attestations(config)?;
+    let owner = entries
+        .get(id)
+        .ok_or("server: missing Snowflake slot attestation")?;
+    if owner.layout != *schema
+        || manifest.release != id
+        || manifest.sdk != typeql_core::ENGINE_HASH
+        || owner.bindings.len() != definitions.len()
+        || definitions.is_empty()
+    {
+        return Err(MISMATCH.into());
+    }
+    let mut pending = definitions.clone();
+    for b in manifest.bindings.iter().filter(|b| b.managed) {
+        let d = pending.remove(&b.name).ok_or(MISMATCH)?;
+        if !schema.contains(&schema.writer, &b.address)
+            || d.address != b.address
+            || !schema.contains(&schema.reader, &b.physical)
+            || b.physical.table != schema.reader_table(&d.address.table)?
+            || !owner.bindings.iter().any(|m| {
+                m.writer == d.address
+                    && m.reader == b.physical
+                    && m.history_registry == d.history.is_some()
+            })
+        {
+            return Err(MISMATCH.into());
+        }
+    }
+    if !pending.is_empty() {
+        return Err(MISMATCH.into());
+    }
+    Ok(())
 }
 
 impl Record {
@@ -179,7 +243,11 @@ fn check(
     manifest.validate(
         scope,
         SchemaProfile::Snowflake,
-        typeql_core::ENGINE_HASH,
+        if schema.slot().is_some() {
+            &manifest.sdk
+        } else {
+            typeql_core::ENGINE_HASH
+        },
         &schema.database,
     )?;
     if entry.layout != *schema || manifest.bindings.is_empty() || snapshot.scope != config.scope {
@@ -189,7 +257,7 @@ fn check(
     for b in &entry.bindings {
         if !schema.contains(&schema.writer, &b.writer)
             || !schema.contains(&schema.reader, &b.reader)
-            || b.writer.table != b.reader.table
+            || schema.reader_table(&b.writer.table)? != b.reader.table
             || bindings.insert(&b.writer, b).is_some()
         {
             return Err("server: invalid owner mapping".into());

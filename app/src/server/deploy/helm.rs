@@ -1,4 +1,4 @@
-//! The pre-upgrade Job and the replacing pod share the normal SQLite
+//! The pre-upgrade Job and the replacing pod share the normal deployment
 //! queue. The verified intent holds admission closed across pod replacement.
 use super::{
     adapter::Adapter, log, sqlite, Config, Journal, Phase, Proposal, PullRequests, Queue, Releases,
@@ -20,17 +20,23 @@ fn oid(value: &str) -> bool {
 
 fn revision(config: &Config) -> Result<String> {
     let sdk = std::env::var("TYPEQL_RELEASE_SDK").unwrap_or_default();
-    if config.profile != SchemaProfile::Sqlite
+    if (config.profile == SchemaProfile::Snowflake
+        && !config
+            .snowflake
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|l| l.slot().is_some()))
         || !config.deployments()
         || !oid(&sdk)
         || Workspace::BUILD_REVISION != Some(sdk.as_str())
     {
-        return Err("deploy: expected the pinned SQLite server image and PR adapter".into());
+        return Err("deploy: expected the pinned server image and PR adapter".into());
     }
     Ok(sdk)
 }
 
-pub(super) struct Target<'a> {
+pub(in crate::server) struct Target<'a> {
     pub number: u64,
     pub head: &'a str,
     pub sdk: &'a str,
@@ -126,6 +132,13 @@ pub fn stage(config: &Config, number: u64, head: &str) -> Result<()> {
     if number == 0 || !oid(head) {
         return Err("deploy: expected a PR number and full head SHA".into());
     }
+    if config.profile == SchemaProfile::Snowflake {
+        return crate::server::snowflake::Service::new(config)?.stage_target(&Target {
+            number,
+            head,
+            sdk: &sdk,
+        });
+    }
     let journal = Journal::open(config)?;
     let repository = Adapter::new(config)?;
     let queue = Queue {
@@ -149,6 +162,9 @@ pub fn stage(config: &Config, number: u64, head: &str) -> Result<()> {
 pub fn activate(config: &Config) -> Result<()> {
     let sdk = revision(config)?;
     let head = std::env::var("TYPEQL_RELEASE_HEAD").unwrap_or_default();
+    if config.profile == SchemaProfile::Snowflake {
+        return crate::server::snowflake::Service::new(config)?.activate_target(&head, &sdk);
+    }
     let journal = Journal::open(config)?;
     let build = journal
         .active()?
