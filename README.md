@@ -386,7 +386,8 @@ Commit `typeql.json` with the SDK dependency, for example:
 }
 ```
 
-Replace the illustrative revision with the full commit ID of the selected SDK.
+Replace the illustrative revision with the full commit ID of the selected SDK
+(40 lowercase hexadecimal digits for lock version 1).
 The initial dependency format uses exact versions and revisions, without version
 ranges or branch resolution. Generate and commit the lockfile:
 
@@ -639,7 +640,11 @@ revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.
 Pruning keeps `main`, the five most recently promoted revisions (`--keep N`)
 and every revision pinned by a registered `typeql.lock`. Stale, unpinned
 staging entries expire after a day. Missing, unreadable or malformed registered
-locks stop cleanup before it removes any revision. Restore the lock, or remove
+locks stop cleanup before it removes any revision. Installation, promotion
+and pruning reject duplicate JSON keys, including escaped or nested names.
+For a version 1 lock they also verify the manifest digest. A legacy pin with
+only a revision still protects a local package. Server releases require the
+complete version 1 lock. Restore a broken lock, or remove
 only its exact line from `consumers` if the project was retired. Serialize manual
 edits with the same exclusive `flock` on the store directory. `typeql-dev sdk list`, `verify REVISION` and `prune`
 inspect and maintain the store.

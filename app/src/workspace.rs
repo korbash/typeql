@@ -2,6 +2,8 @@
 use serde::Deserialize;
 #[path = "descriptor.rs"]
 mod contract;
+#[path = "sdk_lock.rs"]
+pub(crate) mod sdk_lock;
 use std::{
     collections::BTreeMap,
     fs,
@@ -342,7 +344,9 @@ impl Workspace {
             std::io::ErrorKind::NotFound => format!("SDK manifest is missing: {}", path.display()),
             _ => format!("SDK manifest {}: {error}", path.display()),
         })?;
-        let metadata: serde_json::Value = serde_json::from_slice(&bytes)
+        let metadata = std::str::from_utf8(&bytes)
+            .map_err(|error| error.to_string())
+            .and_then(sdk_lock::object)
             .map_err(|error| format!("SDK manifest {}: {error}", path.display()))?;
         if metadata["version"] != env!("CARGO_PKG_VERSION")
             || metadata["abi"] != crate::lua_worker::ABI
@@ -456,44 +460,7 @@ impl Workspace {
     }
 
     pub(crate) fn sdk_lock(sdk: &serde_json::Value) -> Result<serde_json::Value, String> {
-        use sha2::{Digest, Sha256};
-        // Fixed field order makes the digest independent of JSON formatting and key order.
-        #[derive(serde::Serialize)]
-        struct Requirement<'a> {
-            source: &'a str,
-            revision: &'a str,
-            version: &'a str,
-        }
-        let field = |key: &str| {
-            sdk[key]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| format!("typeql.lock requires a nonempty {key}"))
-        };
-        let requirement = Requirement {
-            source: field("source")?,
-            revision: field("revision")?,
-            version: field("version")?,
-        };
-        // The v1 SDK package store addresses a full lower-case SHA-1.
-        if requirement.revision.len() != 40
-            || !requirement
-                .revision
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(
-                "typeql.lock requires a 40-character lowercase hexadecimal sdk revision".into(),
-            );
-        }
-        let bytes = serde_json::to_vec(&requirement).map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({
-            "lock_version": 1,
-            "source": requirement.source,
-            "revision": requirement.revision,
-            "version": requirement.version,
-            "manifest_sha256": format!("{:x}", Sha256::digest(bytes)),
-        }))
+        sdk_lock::generate(sdk)
     }
     fn verify_manifest_lock(&self) -> Result<Option<serde_json::Value>, String> {
         if let Some(expected) = self.desired_lock()? {
@@ -518,14 +485,7 @@ impl Workspace {
     }
 
     pub(crate) fn parse_lock(source: &str) -> Result<serde_json::Value, String> {
-        let actual: serde_json::Value = serde_json::from_str(source)
-            .map_err(|e| format!("typeql.lock: {e}; run typeql lock"))?;
-        if !actual.is_object() || contract::first_duplicate_key(source).is_some() {
-            return Err(
-                "typeql.lock must be a single object with unique keys; run typeql lock".into(),
-            );
-        }
-        Ok(actual)
+        sdk_lock::object(source).map_err(|e| format!("typeql.lock: {e}; run typeql lock"))
     }
     fn check_lock(&self, expected: &serde_json::Value) -> Result<(), String> {
         if &self.read_lock()? != expected {

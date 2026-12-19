@@ -25,16 +25,35 @@ command -v flock >/dev/null || die 'flock is required'
 # Match the Rust store lock. Never let prune race checksum, copy or registration.
 exec 9<"$store"
 flock -x 9 || die "cannot lock $store"
+# jq normally drops repeated keys. The original path/value stream must
+# survive reconstruction exactly, including nested and escaped keys.
+unique_object() {
+    jq --stream -ces '. as $events | [fromstream(.[])] | select(length==1)
+        | .[0] | objects | select([tostream] == $events)'
+}
 lock=
+version=
 case ${1-} in
 --lock)
     [ $# -eq 3 ] || usage
     lock=$2
     dest=$3
     [ -f "$lock" ] || die "lock file not found: $lock"
-    revision=$(jq -ser 'select(length==1) | .[0] | objects | .revision | strings |
-        select(length==40 and test("^[0-9a-f]{40}$"))' <"$lock") ||
+    pin=$(unique_object <"$lock") || die "expected a single lock with unique keys in $lock"
+    revision=$(printf '%s' "$pin" | jq -er '.revision | strings |
+        select(length==40 and test("^[0-9a-f]{40}$"))') ||
         die "expected a single lock with a full revision in $lock"
+    if printf '%s' "$pin" | jq -e 'has("lock_version") or has("manifest_sha256")' >/dev/null; then
+        # Match the field order and JSON encoding of sdk_lock::generate.
+        requirement=$(printf '%s' "$pin" | jq -ce '
+            select(keys == ["lock_version","manifest_sha256","revision","source","version"]
+                and .lock_version == 1 and (.source | type=="string" and test("\\S"))
+                and (.version | type=="string" and test("\\S")))
+            | {source,revision,version}') || die "invalid version 1 lock in $lock"
+        sum=$(printf '%s' "$requirement" | sha256sum)
+        version=$(printf '%s' "$pin" | jq -ce --arg sum "${sum%% *}" '
+            select(.manifest_sha256==$sum) | .version') || die "incorrect lock digest in $lock"
+    fi
     ;;
 -h | --help | '') usage ;;
 *)
@@ -83,8 +102,10 @@ listed=$(wc -l <"$entry/SHA256SUMS")
 present=$(cd "$entry" && find sdk -type f | wc -l)
 [ "$listed" -eq "$present" ] || die "$entry has files missing from SHA256SUMS"
 
-jq -se --arg rev "$revision" 'length==1 and (.[0] | .revision==$rev and .development==false)' \
-    "$entry/sdk/sdk.json" >/dev/null || die "invalid SDK metadata for $revision"
+metadata=$(unique_object <"$entry/sdk/sdk.json") || die "invalid SDK metadata for $revision"
+printf '%s' "$metadata" | jq -e --arg rev "$revision" --argjson version "${version:-null}" '
+    .revision==$rev and .development==false and ($version==null or .version==$version)
+' >/dev/null || die "invalid SDK metadata for $revision"
 
 while [ "${dest%/}" != "$dest" ]; do dest=${dest%/}; done
 [ -n "$dest" ] || die 'invalid destination'

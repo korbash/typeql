@@ -4,6 +4,11 @@
 set -euo pipefail
 umask 077
 die() { echo "model release: $*" >&2; exit 1; }
+# Check the original stream before jq collapses duplicate object keys.
+unique_object() {
+    jq --stream -ces '. as $events | [fromstream(.[])] | select(length==1)
+        | .[0] | objects | select([tostream] == $events)'
+}
 # A trusted event receiver or timer invokes this mode. Take all selection
 # inputs from the guarded pod, never from webhook fields or a branch name.
 if [[ ${1-} == reconcile && $# == 4 ]]; then
@@ -15,6 +20,7 @@ if [[ ${1-} == reconcile && $# == 4 ]]; then
     next=$(kubectl -n "$ns" exec "statefulset/$workload" -c server -- \
         /opt/typeql/sdk/bin/typeql-server --config /etc/typeql-server/config/config.json --next-release)
     if [[ $next == null ]]; then echo "no approved release"; exit 0; fi
+    next=$(unique_object <<<"$next") || die 'invalid release proposal'
     number=$(jq -er '.number | select(type=="number")' <<<"$next")
     head=$(jq -er '.head | select(type=="string")' <<<"$next")
     lock=$(mktemp)
@@ -29,15 +35,17 @@ mode=$1 catalog=$2 lock=$3 number=$4 head=$5
 [[ -f $catalog && -f $lock && ! -L $lock && $(wc -c <"$lock") -le 16384 ]] || die 'missing catalog or invalid lock'
 # A trusted publisher binds the lock identity to the exact server image.
 # Repository, digest, credentials and chart are never chosen by a PR.
-values=$(jq -cen --slurpfile pins "$lock" --slurpfile catalogs "$catalog" \
+pin=$(unique_object <"$lock") || die 'invalid lock'
+requirement=$(jq -ce '{source,revision,version}' <<<"$pin")
+sum=$(printf '%s' "$requirement" | sha256sum)
+values=$(unique_object <"$catalog" | jq -ce --argjson pin "$pin" --arg sum "${sum%% *}" \
     --argjson number "$number" --arg head "$head" '
-  select(($pins|length)==1 and ($catalogs|length)==1)
-  | $pins[0] as $pin
-  | select($pin.lock_version==1 and ($pin.revision|test("^[0-9a-f]{40}$"))
-      and ($pin.manifest_sha256|test("^[0-9a-f]{64}$"))
-      and ($pin.source|type=="string" and length>0)
-      and ($pin.version|type=="string" and length>0))
-  | $catalogs[0][$pin.revision] as $r
+  select(($pin|keys)==["lock_version","manifest_sha256","revision","source","version"]
+      and $pin.lock_version==1 and ($pin.revision|length==40 and test("^[0-9a-f]{40}$"))
+      and $pin.manifest_sha256==$sum
+      and ($pin.source|type=="string" and test("\\S"))
+      and ($pin.version|type=="string" and test("\\S")))
+  | .[$pin.revision] as $r
   | select($r.lock==$pin and ($r.digest|test("^sha256:[0-9a-f]{64}$"))
       and ($r.repository|type=="string" and length>0))
   | {image:{repository:$r.repository,digest:$r.digest},
