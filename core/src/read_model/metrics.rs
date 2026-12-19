@@ -110,7 +110,11 @@ pub(super) fn metric_view(
         storage,
         dimension,
         declare,
-        history: dimension && crate::history::is_history(*receiver, fetch)?,
+        history: if dimension {
+            crate::history::domain(*receiver, fetch)?.map(|domain| domain.kind)
+        } else {
+            None
+        },
         temporal: None,
     }
     .describe();

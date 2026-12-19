@@ -394,10 +394,6 @@ pub(crate) fn total_key_image(
         .is_some_and(|d| d.kind == Kind::History && d.key_type() == *dtype))
 }
 
-pub(crate) fn is_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
-    Ok(domain(cell, fetch)?.is_some_and(|d| matches!(d.kind, Kind::History | Kind::Filtered)))
-}
-
 pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
     let cell = unwrapped(cell, fetch)?;
     let node = fetch.cell(&cell)?;

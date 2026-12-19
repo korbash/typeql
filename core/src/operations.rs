@@ -1,5 +1,6 @@
 //! Canonical builtin method descriptors. Lua binds implementations to these names.
 use crate::formula::Operator;
+use crate::history::Kind as HistoryKind;
 use crate::read_model::{MethodDescription, MethodKind, MethodSignature};
 use crate::semantic_plan::basic::Operation;
 use std::collections::BTreeMap;
@@ -154,7 +155,7 @@ pub(crate) struct Methods<'a> {
     pub(crate) storage: crate::storage_kind::StorageKind,
     pub(crate) dimension: bool,
     pub(crate) declare: bool,
-    pub(crate) history: bool,
+    pub(crate) history: Option<HistoryKind>,
     pub(crate) temporal: Option<crate::temporal::Kind>,
 }
 
@@ -190,7 +191,6 @@ impl Methods<'_> {
                 WithNamespace,
                 RequireStorage,
                 MaterializedAs,
-                Changes,
                 Defined,
                 Is,
                 IsNot,
@@ -199,11 +199,18 @@ impl Methods<'_> {
         } else {
             &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
         };
+        // A slice can select its latest states, but only the complete
+        // history can bind the incoming stream of all versions and deletions.
+        let history: &[Method] = match self.history {
+            Some(HistoryKind::History) => &[Changes, Current],
+            Some(HistoryKind::Filtered) => &[Current],
+            _ => &[],
+        };
         methods
             .iter()
+            .chain(history)
             .copied()
             .chain(self.declare.then_some(Declare))
-            .chain(self.history.then_some(Current))
     }
 
     fn temporal(&self) -> &'static [&'static str] {
@@ -690,7 +697,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         storage: crate::storage_kind::StorageKind::Number,
         dimension: true,
         declare: false,
-        history: false,
+        history: None,
         temporal: None,
     }
     .describe();
@@ -700,6 +707,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         .map(|method| method.name.as_str())
         .collect();
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
+    assert!(!names.contains(&"changes"), "unexpected changes in {names:?}");
     assert!(
         !names.contains(&"current"),
         "unexpected current in {names:?}"
@@ -723,7 +731,7 @@ fn history_completion_describes_current_as_a_no_argument_dimension_method() {
         storage: crate::storage_kind::StorageKind::Record,
         dimension: true,
         declare: false,
-        history: true,
+        history: Some(HistoryKind::History),
         temporal: None,
     }
     .describe();
@@ -752,7 +760,7 @@ fn case_is_described_only_for_dimensions() {
             storage: crate::storage_kind::StorageKind::Number,
             dimension,
             declare: false,
-            history: false,
+            history: None,
             temporal: None,
         }
         .describe();

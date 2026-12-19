@@ -249,6 +249,52 @@ fn local_completions(fixture: &Fixture, worker: &mut Worker, needle: &str) -> Va
 }
 
 #[test]
+fn only_complete_histories_offer_changes_in_hover_and_completion() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join(FILE),
+        r#"local n = tq.namespace("events")
+tq.use(n)
+tq.set_default_namespace(n)
+local S = tq.history{id=tq.Integer, revision=tq.Integer}
+n.Events = tq.one_of{S(1), S("deleted")}
+n.Selected = n.Events:filter(n.Events.id:gt(1))
+n.Live = n.Events:current()
+local all = n.Events:with_namespace(n) -- full
+local selected = n.Selected:with_namespace(n) -- filtered
+local live = n.Live:with_namespace(n) -- current
+return true
+"#,
+    )
+    .unwrap();
+    let mut worker = fixture.worker();
+    for (name, marker, changes, current) in [
+        ("Events", "full", true, true),
+        ("Selected", "filtered", false, true),
+        ("Live", "current", false, false),
+    ] {
+        let method = format!("with_namespace(n) -- {marker}");
+        let hover = fixture.hover_at(&mut worker, FILE, &format!("{name}:{method}"));
+        let text = hover["contents"]["value"].as_str().expect("dimension hover");
+        let reply = local_completions(&fixture, &mut worker, &method);
+        let items = reply["items"].as_array().unwrap();
+        for (label, expected) in [
+            ("changes", changes),
+            ("current", current),
+            ("materialized_as", true),
+        ] {
+            let offered = items.iter().any(|item| item["label"] == label);
+            assert_eq!(offered, expected, "{name}:{label} in {reply}");
+            assert_eq!(
+                text.contains(&format!("`{label}()`")),
+                expected,
+                "{name}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn built_access_keeps_both_local_receivers_of_the_same_preparation() {
     let fixture = Fixture::new();
     let file = fixture.root.join(FILE);
