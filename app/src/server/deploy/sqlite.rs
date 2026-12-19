@@ -1,6 +1,6 @@
 //! Use the server's real generation, planner, verification and writer fence.
 //! SQLite addresses a whole managed database, so one changed target needs
-//! a private snapshot of the file. A report-only PR does not copy it.
+//! a private snapshot of the file. Reuse requires an up-to-date cut.
 use super::{Active, Build, Config, Intent, Journal, Plan, PullRequests, Releases, Result};
 use crate::model_builder::ModelBuilder;
 use crate::release;
@@ -8,9 +8,8 @@ use crate::saved::{SavedReply, SavedRequest};
 use crate::server::{generation, scheduler, Runner};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use typeql_protocol::refresh::{
-    fingerprint, Address, Position, RefreshReceipt, RefreshRequest, ReleaseSnapshot,
+    fingerprint, Address, Position, RefreshReceipt, RefreshRequest, ReleaseRequest, ReleaseSnapshot,
 };
 
 pub(super) struct Driver<'a>(release::Releases<'a>);
@@ -33,20 +32,34 @@ fn active(tx: &Transaction<'_>) -> Result<release::Opened> {
     release::active(tx)?.ok_or_else(|| "deploy: first open a trusted main".into())
 }
 
-// An explicit catch-up is ordinary active work. Never redirect a request
-// planned for the predecessor to a newer deployment with the same target.
-struct Predecessor<'a>(&'a str);
-impl scheduler::ActiveRelease for Predecessor<'_> {
-    fn current(&self, tx: &Transaction<'_>) -> Result<Option<(Build, String)>> {
-        let opened = active(tx)?;
-        if opened.manifest.release != self.0 {
-            return Err("stale: explicit catch-up requires the same predecessor".into());
-        }
-        Ok(Some((opened.build, opened.generation)))
-    }
-    fn model(&self, config: &Config, build: &Build) -> Result<Arc<ModelBuilder>> {
-        release::model(config, build)
-    }
+// A new SDK cannot parse a predecessor written in an older syntax.
+// Reconstruct the frozen inspection request from its trusted manifest.
+// Both the original fingerprint and the adapter's current receipts must
+// validate. Never substitute the new compiler or re-execute old Lua.
+fn previous_request(old: &release::Opened) -> Result<ReleaseRequest> {
+    let request = ReleaseRequest {
+        version: old.snapshot.version,
+        dialect: old.manifest.profile.as_str().into(),
+        compiler: old.manifest.sdk.clone(),
+        build: old.build.build_id.clone(),
+        scope: old.snapshot.scope.clone(),
+        targets: old
+            .manifest
+            .bindings
+            .iter()
+            .filter(|b| b.managed)
+            .map(|b| (b.name.clone(), b.address.clone()))
+            .collect(),
+        ordinary: old
+            .manifest
+            .bindings
+            .iter()
+            .filter(|b| !b.managed)
+            .map(|b| b.address.clone())
+            .collect(),
+    };
+    request.accept(&old.snapshot)?;
+    Ok(request)
 }
 
 impl Releases for Driver<'_> {
@@ -93,14 +106,28 @@ impl Releases for Driver<'_> {
             return Err("stale: predecessor changed".into());
         }
         let source = generation(config, &old.generation)?;
-        let current = release::model(config, &old.build)?;
-        let request = release::request(config, &current, None)?;
         let runner = Runner::new(config, Some(&source))?;
-        let snapshot = runner.inspect_release(&request)?;
-        if release::request(config, &current, Some(snapshot.clone()))? != request {
-            return Err("stale: active model changed".into());
-        }
         let model = release::model(config, build)?;
+        let current = (old.build.sdk == build.sdk)
+            .then(|| release::model(config, &old.build))
+            .transpose()?;
+        let request = match &current {
+            Some(m) => release::request(config, m, None)?,
+            None => previous_request(&old)?,
+        };
+        let snapshot = runner.inspect_release(&request)?;
+        if let Some(m) = &current {
+            if release::request(config, m, Some(snapshot.clone()))? != request {
+                return Err("stale: active model changed".into());
+            }
+        } else if !snapshot.heads.iter().map(|h| &h.definition).eq(old
+            .snapshot
+            .heads
+            .iter()
+            .map(|h| &h.definition))
+        {
+            return Err("deploy: predecessor definitions changed before SDK upgrade".into());
+        }
         // Managed definitions alone do not describe unmanaged aliases or
         // new/retired read equations. Compare both saved binding sets before
         // assigning the active file to a report candidate.
@@ -119,23 +146,16 @@ impl Releases for Driver<'_> {
             }
             Ok(bindings)
         };
-        let changed = bindings(&current, &old.build)? != bindings(&model, build)?;
-        let plan = changes(config, &model, &snapshot, &inputs, changed)?;
+        let changed = match &current {
+            Some(m) => bindings(m, &old.build)? != bindings(&model, build)?,
+            None => true,
+        };
+        let mut plan = changes(config, &model, &snapshot, &inputs, changed)?;
+        isolate_lag(&mut plan, &snapshot.heads, &inputs);
         let reuse = plan.isolated.is_empty();
         let resets = plan.resets.clone();
         planned(plan)?;
         let candidate = if reuse {
-            // The scheduler remains the only writer on the active database.
-            refresh_shared(&snapshot.heads, &inputs, |target| {
-                let task = scheduler::run_explicit(config, target, &Predecessor(previous))?;
-                if let Some(error) = task.error {
-                    return Err(format!("deploy: explicit refresh {target} failed: {error}"));
-                }
-                if task.plan_id.is_none() {
-                    return Err(format!("deploy: no receipt for explicit refresh {target}"));
-                }
-                Ok(())
-            })?;
             caught_up(&runner.inspect_release(&request)?, &inputs)?;
             publisher.prepare_reused(build, previous)?
         } else {
@@ -266,6 +286,17 @@ fn refresh_shared(
         }
     }
     Ok(())
+}
+
+// A batch may have committed just before the pause. The live scheduler
+// can no longer close this gap. Prepare on a private copy, even when the
+// PR only changed a report. A failed candidate leaves old readers untouched.
+fn isolate_lag(plan: &mut Plan, heads: &[RefreshReceipt], inputs: &BTreeMap<String, u64>) {
+    if !plan.reused.is_empty()
+        && refresh_shared(heads, inputs, |_| Err("lagging target".into())).is_err()
+    {
+        plan.isolated.append(&mut plan.reused);
+    }
 }
 
 fn caught_up(snapshot: &ReleaseSnapshot, inputs: &BTreeMap<String, u64>) -> Result<()> {
@@ -464,7 +495,97 @@ mod tests {
     }
 
     #[test]
-    fn report_catches_up_unscheduled_consumers_through_the_active_writer() {
+    fn sdk_change_recovers_exact_predecessor_request_without_old_lua() {
+        use typeql_protocol::{
+            read_manifest::{self, ReadBinding, ReadManifest},
+            refresh::{AppliedInput, SchemaProfile, VERSION},
+        };
+        let mut h = head("H", 2, position("SOURCE", 2));
+        h.positions.clear();
+        h.definition.slots.push(typeql_protocol::refresh::Slot {
+            name: "id".into(),
+            ty: "int".into(),
+            nullable: false,
+            formula: "id".into(),
+        });
+        let address = h.publication.address.clone();
+        let request = ReleaseRequest {
+            version: VERSION,
+            dialect: "sqlite".into(),
+            compiler: "old-engine".into(),
+            build: "old-build".into(),
+            scope: h.scope.clone(),
+            targets: [("H".to_owned(), address.clone())].into(),
+            ordinary: BTreeSet::new(),
+        };
+        let snapshot = ReleaseSnapshot {
+            version: VERSION,
+            request_id: fingerprint(&request),
+            scope: request.scope.clone(),
+            pin: "old-cut".into(),
+            publications: vec![AppliedInput {
+                definition: h.definition.clone(),
+                publication: h.publication.clone(),
+                positions: h.positions.clone(),
+                read_equations: vec![],
+                order_independent: false,
+            }],
+            heads: vec![h],
+        };
+        let mut old = release::Opened {
+            build: Build {
+                commit: "old".into(),
+                tree: "tree".into(),
+                sdk: "old-sdk".into(),
+                build_id: request.build.clone(),
+            },
+            generation: "initial".into(),
+            manifest: ReadManifest {
+                version: read_manifest::VERSION,
+                sdk: request.compiler.clone(),
+                scope: request.scope.clone(),
+                profile: SchemaProfile::Sqlite,
+                release: "first".into(),
+                commit: "old".into(),
+                bindings: vec![ReadBinding {
+                    name: "H".into(),
+                    address,
+                    physical: Address {
+                        database: "tq_release_initial".into(),
+                        table: "H".into(),
+                    },
+                    managed: true,
+                    definition: "d".into(),
+                    population: "p".into(),
+                    equations: BTreeMap::new(),
+                    readers: BTreeMap::new(),
+                    max_lag: None,
+                }],
+            },
+            slice_id: fingerprint(&snapshot),
+            snapshot,
+            run_id: "checked".into(),
+        };
+        assert_eq!(previous_request(&old).unwrap(), request);
+        old.manifest.sdk = "new-engine".into();
+        assert!(previous_request(&old).is_err());
+    }
+
+    #[test]
+    fn lagging_input_or_consumer_forces_a_private_generation() {
+        let history = head("H", 2, position("RAW", 2));
+        for (raw, applied, reused) in [(2, 2, true), (3, 2, false), (2, 1, false)] {
+            let heads = [history.clone(), head("B", 1, position("H", applied))];
+            let mut plan = Plan::default();
+            placement(&mut plan, ["H".to_owned(), "B".to_owned()].into_iter());
+            isolate_lag(&mut plan, &heads, &[("raw.RAW".into(), raw)].into());
+            assert_eq!(plan.isolated.is_empty(), reused);
+            assert_eq!(plan.reused.is_empty(), !reused);
+        }
+    }
+
+    #[test]
+    fn detect_unscheduled_consumers_in_dependency_order() {
         let mut final_head = head("A", 1, position("B", 1));
         final_head.ancestors = vec![position("H", 1), position("RAW", 1)];
         let mut late = head("B", 1, position("H", 1));

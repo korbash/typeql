@@ -136,11 +136,12 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
             storage: if name == "catalog" {
                 Storage::Finite { rows: vec![] }
             } else {
-                Storage::Table {
+                Storage::Table(crate::storage::bindings::TableStorage {
                     database: "db".into(),
                     table: name.into(),
                     key: None,
-                }
+                    json: Default::default(),
+                })
             },
             name: name.into(),
             unused: vec![],

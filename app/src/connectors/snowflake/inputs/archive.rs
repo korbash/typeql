@@ -129,6 +129,20 @@ fn exact(db: &Db, p: &Position) -> Result<Run> {
     Ok(run)
 }
 
+pub(in super::super) fn history_bound(db: &Db, position: &Position, d: &Definition) -> Result<u64> {
+    let prior = exact(db, position)?.receipt;
+    match prior.positions.as_slice() {
+        [input]
+            if prior.definition == *d
+                && Some(&input.address) == d.input.as_ref()
+                && input.generation == fingerprint(&input.address) =>
+        {
+            Ok(input.version)
+        }
+        _ => Err("refresh: inconsistent history view cut".into()),
+    }
+}
+
 pub(in super::super) fn prior_input(db: &Db, position: &Position) -> Result<Definition> {
     Ok(exact(db, position)?.receipt.definition)
 }

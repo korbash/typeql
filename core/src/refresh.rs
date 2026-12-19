@@ -26,6 +26,17 @@ pub enum Fill {
 }
 
 impl Fill {
+    pub(crate) fn view(&self) -> bool {
+        matches!(
+            self,
+            Self::Changes(Changes { view: true, .. })
+                | Self::Refresh(Refresh {
+                    mode: RefreshMode::View,
+                    ..
+                })
+        )
+    }
+
     pub(crate) fn unmanaged(&self) -> bool {
         matches!(self, Self::Unmanaged)
     }
@@ -34,6 +45,8 @@ impl Fill {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Changes {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub view: bool,
     pub input: Address,
     /// Admission of future input formats. Existing rows and transition
     /// rules have the same meaning under either policy.
@@ -53,6 +66,7 @@ pub struct Refresh {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RefreshMode {
+    View,
     Full,
     Incremental,
 }

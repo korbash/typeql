@@ -145,7 +145,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 81; // History recipes, prepared exports and branch field subscriptions.
+const SCHEMA_VERSION: u32 = 82; // Numbered table fields keep the key after omitted document formats.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 61; // Infer history branches, stable key references and current facts.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

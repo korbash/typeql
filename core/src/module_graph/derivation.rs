@@ -1685,6 +1685,12 @@ impl RowExpression for RecipeBuild<'_> {
         let Some(carrier) = crate::scalar::row_carrier(&declared)? else {
             return Ok(column);
         };
+        // Reuse a column that already has the full nullable carrier. In
+        // particular a nullable integer needs no synthetic row or second
+        // member; a singleton still needs its wider type before filtering.
+        if declared.subtype(&carrier)? && carrier.subtype(&declared)? {
+            return Ok(column);
+        }
         let dtype = super::type_cell_for(&carrier, &mut complete)?;
         let raw = complete(CellFormula {
             operation: Operation::RowColumn(name.into()),

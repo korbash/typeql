@@ -156,6 +156,9 @@ pub struct RefreshRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
+    /// Named-slot view. Its publication records a validated input cut, not stored results.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub view: bool,
     pub target: String,
     /// Omit on legacy documents so their sealed plan IDs remain verifiable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +388,12 @@ pub struct ReadEquation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshPlan {
+    /// A compiler-produced SELECT with logical relation operands for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_query: Option<String>,
+    /// Counterexamples among downstream readers of a formula view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_check: Option<String>,
     pub version: u32,
     pub plan_id: String,
     pub request: RefreshRequest,

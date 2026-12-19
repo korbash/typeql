@@ -28,6 +28,21 @@ impl Planner<'_> {
         reads
     }
 
+    pub(super) fn view_sql(&self, plan: &RefreshPlan) -> Result<String> {
+        let dialect = Dialect::try_from(plan.request.dialect.as_str())?;
+        let mut reads = self.reads_for(&self.target, dialect);
+        reads.bound_catalogs = Some(plan.definition.catalogs.keys().cloned().collect());
+        for a in &plan.reads {
+            reads.pin(&address(a), &address(a))?;
+        }
+        refresh_reads::view_sql(
+            self.store,
+            &self.target.root,
+            &self.target.expressions,
+            &reads,
+        )
+    }
+
     fn scans(&self, target: &Target, reads: &RefreshReads) -> Result<Vec<String>> {
         refresh_reads::sources(
             self.store,

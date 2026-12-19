@@ -37,6 +37,11 @@
     "ID": 3,
     "PAIR": null,
     "LEVEL": 4
+   },
+   {
+    "ID": 4,
+    "PAIR": [1, 7],
+    "LEVEL": 5
    }
   ]
  }

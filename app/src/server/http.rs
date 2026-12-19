@@ -331,6 +331,13 @@ impl<P: BatchPublisher, Q: Operations> Http<P, Q> {
         })
         .await;
         match result {
+            Ok((503, body)) if body["status"] == "unavailable" => {
+                let mut response = reply(503, body);
+                response
+                    .headers_mut()
+                    .insert(RETRY_AFTER, HeaderValue::from_static("5"));
+                response
+            }
             Ok((code, body)) => reply(code, body),
             Err(_) => unavailable(),
         }
@@ -412,7 +419,7 @@ impl Control {
                     config.clone(),
                     crate::release::Active,
                 ));
-                if config.deployments() {
+                if config.deployments() && !super::deploy::managed() {
                     tokio::spawn(super::deploy::run(config.clone()));
                 }
             }
@@ -440,12 +447,21 @@ pub async fn serve(config: Config, publisher: impl BatchPublisher) -> Result<()>
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|e| format!("server: cannot bind listener: {e}"))?;
+    if super::deploy::managed() {
+        // Require the same generation and local executors as readiness
+        // before releasing the durable publication pause.
+        control.probe(&config).await?;
+        let settings = config.clone();
+        tokio::task::spawn_blocking(move || super::deploy::activate(&settings))
+            .await
+            .map_err(|_| "deploy: activation failed".to_string())??;
+    }
     eprintln!(
         "typeql-server listening on {}",
         listener.local_addr().map_err(|e| e.to_string())?
     );
     control.spawn(&config);
-    if config.github.is_some() {
+    if config.github.is_some() && !super::deploy::managed() {
         tokio::spawn(super::deploy::github::discover(config.clone()));
     }
     let guard = super::deploy::github::guard(config.clone());

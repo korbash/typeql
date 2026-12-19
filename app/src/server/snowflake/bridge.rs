@@ -25,6 +25,9 @@ pub(crate) trait Bridge: Store {
     fn proposal(&self, model: &Self::Model, target: &str) -> Result<RefreshPlan>;
     /// Attestation of the protected main.
     fn main(&self) -> Result<Build>;
+    fn initial_build(&self) -> Result<Build> {
+        self.main()
+    }
     /// Verifies the export tree, SDK and saved build of the attestation.
     fn model(&self, build: &Build) -> Result<Self::Model>;
     fn release(
@@ -101,6 +104,9 @@ impl Bridge for Live {
         self.config.repository.main()
     }
 
+    fn initial_build(&self) -> Result<Build> {
+        crate::server::deploy::github::bootstrap_build(&self.config)
+    }
     fn model(&self, build: &Build) -> Result<Self::Model> {
         crate::release::model(&self.config, build)
     }
@@ -139,7 +145,7 @@ impl Bridge for Live {
         request: &ReleaseRequest,
     ) -> Result<ReadManifest> {
         let layouts = self.config.snowflake.as_deref().unwrap_or_default();
-        let layout = deploy::placement(layouts, request)?;
+        let layout = deploy::for_release(layouts, request, release)?;
         let database = &layout.database;
         let locate = |address: &Address| {
             if !layout.contains(&layout.writer, address) {
@@ -148,8 +154,12 @@ impl Bridge for Live {
                 );
             }
             Ok(Address {
-                database: layout.reader.clone(),
-                table: address.table.clone(),
+                database: if layout.slot().is_some() {
+                    format!("{}.{}", layout.database, layout.reader)
+                } else {
+                    layout.reader.clone()
+                },
+                table: layout.reader_table(&address.table)?,
             })
         };
         crate::release::read_manifest(

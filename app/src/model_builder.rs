@@ -63,6 +63,20 @@ struct Status {
     #[cfg(test)]
     before_view_checks: Option<Box<dyn FnOnce() + Send>>,
 }
+impl Status {
+    fn rebuild_ticket(&self) -> u64 {
+        // The last waiter may have interrupted Lua before the writer has
+        // finished rolling back. A new request must wait for the next
+        // attempt, never inherit the previous request's cancellation.
+        let interrupted = self.active_operation.as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        match self.running {
+            Some((attempt, generation)) if generation >= self.generation && !interrupted => attempt,
+            _ => self.completed + 1 + u64::from(self.running.is_some()),
+        }
+    }
+}
+
 type Answer = Arc<Mutex<Option<Result<SavedReply, RequestFailure>>>>;
 enum QueuedRequest {
     Saved(SavedRequest),
@@ -362,11 +376,7 @@ impl ModelBuilder {
         }
         self.observe_saved_sources();
         let mut status = self.shared.status.lock().unwrap();
-        let target = status.generation;
-        let ticket = match status.running {
-            Some((attempt, generation)) if generation >= target => attempt,
-            _ => status.completed + 1 + u64::from(status.running.is_some()),
-        };
+        let ticket = status.rebuild_ticket();
         let answer = status.rebuild_answers.entry(ticket).or_default().clone();
         status.demanded = status.demanded.max(ticket);
         *status.rebuild_waiters.entry(ticket).or_default() += 1;
@@ -927,6 +937,25 @@ pub(crate) mod tests {
         let recovered = fixture.model.rebuild(|| false).unwrap();
         assert_eq!(recovered["attempt"]["status"], "success");
         assert!(recovered["pending"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_retry_during_cancelled_rebuild_rollback_gets_the_next_ticket() {
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let mut status = Status {
+            completed: 3,
+            running: Some((4, 2)),
+            generation: 2,
+            active_operation: Some(interrupt.clone()),
+            ..Default::default()
+        };
+        assert_eq!(status.rebuild_ticket(), 4);
+        interrupt.store(true, Ordering::Release);
+        assert_eq!(status.rebuild_ticket(), 5);
+        status.running = None;
+        status.completed = 4;
+        status.active_operation = None;
+        assert_eq!(status.rebuild_ticket(), 5);
     }
 
     #[test]

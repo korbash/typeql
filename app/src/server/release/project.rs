@@ -140,6 +140,14 @@ pub fn request(
 
 /// Called by the trusted exporter, never by a loader or a branch reader.
 pub fn attest(root: &Path, commit: &str, config: &Config) -> Result<Build> {
+    attested_model(root, commit, config).map(|(build, _, _)| build)
+}
+
+pub(crate) fn attested_model(
+    root: &Path,
+    commit: &str,
+    config: &Config,
+) -> Result<(Build, Arc<ModelBuilder>, PathBuf)> {
     let tree = tree_digest(root)?;
     let copy = working_copy(config, root, &tree)?;
     let (model, sdk) = checked_project(&copy)?;
@@ -154,7 +162,7 @@ pub fn attest(root: &Path, commit: &str, config: &Config) -> Result<Build> {
         build_id,
     };
     build.validate()?;
-    Ok(build)
+    Ok((build, model, copy))
 }
 
 pub(super) fn checked_tree(config: &Config, build: &Build) -> Result<PathBuf> {

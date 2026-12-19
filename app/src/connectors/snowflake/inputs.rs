@@ -7,8 +7,8 @@ mod draft;
 pub(super) use draft::draft;
 mod state;
 use archive::Archive;
-pub(super) use archive::{prior_input, replay};
-pub(super) use state::state_hash;
+pub(super) use archive::{history_bound, prior_input, replay};
+pub(super) use state::{layouts, state_hash};
 
 /// One statement for all active ingest targets. Only the local operator
 /// uses this observation. It is never a proof for a write or release.
@@ -203,6 +203,10 @@ fn needs_coordination(inputs: &[Interval]) -> bool {
 }
 
 fn ordinary(db: &Db, address: &Address) -> Result<Option<String>> {
+    if db.named_slot().is_some() && db.physical(address)? != *address {
+        // A view has no journal. It must still be a managed publication.
+        return Ok(None);
+    }
     let journal = state::companion(address, "_CHANGES");
     if state::exists(db, &journal)? {
         // A provisioned but uninitialized managed input is unavailable.
@@ -247,7 +251,8 @@ fn managed(db: &Db, archive: &Archive, from: Option<Position>, time: u64) -> Res
             breaking |= run.receipt.breaking;
         }
     }
-    let history = from.as_ref().is_none_or(|p| p.generation == to.generation);
+    let formula_view = r.definition.view && r.definition.history.is_none();
+    let history = !formula_view && from.as_ref().is_none_or(|p| p.generation == to.generation);
     let mut evidence = BTreeMap::new();
     archive.proofs(db, &mut evidence)?;
     let mut ancestors = r.positions.clone();
@@ -262,7 +267,7 @@ fn managed(db: &Db, archive: &Archive, from: Option<Position>, time: u64) -> Res
         time,
     );
     Ok(Interval {
-        volume: Some(InputVolume {
+        volume: (!formula_view).then_some(InputVolume {
             scope: r.scope.clone(),
             publication: to.clone(),
             from: from.clone(),

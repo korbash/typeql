@@ -1576,6 +1576,35 @@ impl Deriver<'_, '_> {
         if let Some(found) = direct {
             return implementation(&found.recipe, build, self.fetch).map(Some);
         }
+        // A path through a stored product stays on this row. Do not follow
+        // a relationship, evaluate an inverse, or assume the selected facts'
+        // promises while deciding which physical rows represent them.
+        if matches!(&wanted, Term::Project { .. }) {
+            let mut roles = Vec::new();
+            let mut root = &wanted;
+            while let Term::Project { parent, role } = root {
+                roles.push(role.clone());
+                root = parent.as_ref();
+            }
+            if let Some(column) = values.iter().find_map(|v| match v.recipe.as_ref() {
+                Recipe::Column { column } if &v.term == root => Some(column),
+                _ => None,
+            }) {
+                let declared = crate::semantic_plan::evaluation::set_type(&value)?;
+                if let Some(dtype) = crate::scalar::row_carrier(&declared)? {
+                    let carrier = crate::model::PhysicalType::logical(&dtype)?;
+                    let ty = crate::module_graph::type_cell_for(&dtype, &mut |f| build.complete(f))?;
+                    let raw = build.column(column)?;
+                    roles.reverse();
+                    return build.complete(CellFormula {
+                        operation: Operation::ImplementationRole {
+                            column: column.clone(), roles, carrier,
+                        },
+                        inputs: [build.read(), raw, ty].into_iter().map(CellInput::Cell).collect(),
+                    }).map(Some);
+                }
+            }
+        }
         // Only a direct declaration exposes the same term as its body.
         // Restricted declarations retain their membership guard.
         if let Term::Other { cell: body, .. } | Term::Case { cell: body, .. } = &wanted {

@@ -2,8 +2,9 @@
 
 A Lua query and metric API backed by Rust. The SDK includes a native semantic
 engine, CLI, LSP, Rust HTTP server, Angular Explorer and a Zed extension.
-We publish the same SDK `main` commit on [GitHub](https://github.com/korbash/typeql/tree/main)
-and [Tangled](https://tangled.org/korbash.tngl.sh/typeql).
+The public SDK lives on [GitHub](https://github.com/korbash/typeql/tree/main).
+Develop and test on `development`. Release batches go through a
+[remotely checked PR from development to main](docs/merge-gate.md#remote-sdk-pr-gate).
 
 [Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
@@ -529,7 +530,6 @@ Users of a built package need the binary's platform libraries, but no Lua, Cargo
 Node or Python. Build and verify each package on its target host. External Lua
 interpreters, LuaRocks and third-party Lua C modules are unsupported.
 
-The Tangled workflow targets Linux and still needs verification on its spindle.
 Before publishing versioned platform archives, select an explicit redistribution
 license and pass acceptance on each target host. Windows/macOS are supported in
 source; their native builds and packages have not yet been verified.
@@ -550,10 +550,11 @@ TYPEQL_HTTP_CONTRACT and at runtime with TYPEQL_TEST_PROJECT.
 
 For routine development compile the changed targets, test the affected behavior
 and [integrate without the full gate](docs/merge-gate.md#integrating-a-saved-change).
-Run the gate only on a separate request. Build one local SDK release for
-the resulting implementation. Documentation alone needs no binary rebuild.
+The local queue integrates parallel work into `development`. Build a local
+package only on explicit request. A single build can cover multiple commits
+and is available for testing before the release PR passes the remote gate.
 
-The queue can report a missing staged package after a direct integration.
+For a requested local build, select the current development revision.
 Use a clean leased workspace at the exact merged revision returned by
 `submit_status`. Set `REVISION` to that full commit ID. Verify that the
 workspace base matches it and the source diff is empty. Prepare current
@@ -570,7 +571,7 @@ typeql_dev build
 typeql_dev sdk stage "$REVISION"
 ```
 
-Recheck the local `main` bookmark before promotion. If a newer implementation
+Recheck the local `development` bookmark before promotion. If a newer implementation
 has already landed, build that revision in its own clean copy. Never roll
 the store back over a newer release. For the current revision, finish with
 
@@ -580,37 +581,22 @@ typeql_dev sdk verify "$REVISION"
 ```
 
 Verify the store link and release the build workspace without submitting
-an empty change. A successful gated submission may already have published
-the exact revision. In that case verify the existing entry.
+an empty change. If the exact revision is already installed, verify it.
 
 The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 `~/.local/share/typeql/sdk`:
 
 ```text
 install.sh            consumer installer (sh, cp, sha256sum; no Cargo or npm)
-main -> REVISION      last promoted revision
+main -> REVISION      compatibility link to the latest local development package
 consumers             typeql.lock files registered by install.sh
 .staging/REVISION/    built and verified, awaiting promotion
 REVISION/             immutable: store.json, SHA256SUMS, sdk/ (the package)
 ```
 
-For opt-in checks the queue runs the gate with `TYPEQL_SDK_STAGE_REVISION` set to the exact
-commit being gated; with the jj MCP queue, its `gates.json` entry is:
-
-```json
-{
-  "command": "TYPEQL_SDK_STAGE_REVISION=\"$JJ_MCP_GATE_COMMIT\" cargo run --manifest-path tools/typeql-dev/Cargo.toml -- gate",
-  "publish_command": "cargo run --manifest-path tools/typeql-dev/Cargo.toml -- sdk promote \"$JJ_MCP_MERGED_COMMIT\""
-}
-```
-
-An empty or unset value stages nothing. After all gate steps pass, the gate packages the artifacts it
-has just built (it checks that `bin/` equals the release build and that the
-Angular assets are current) into `.staging/REVISION` through a temporary
-directory and a rename. After the queue moves `main` to that commit it runs
-`typeql-dev sdk promote REVISION`, which verifies the staged entry, renames it
-into place, points `main` at it and prunes. A revision directory therefore
-always names a commit that reached `main`.
+The store's `main` link is a local installer convention. It can point to
+a development commit before the release PR reaches GitHub `main`. Pin an
+exact revision when testing. The PR gate never promotes a test merge.
 
 The release executables embed the SHA-256 of `checksums.json` for their
 revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.

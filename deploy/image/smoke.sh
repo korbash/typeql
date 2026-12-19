@@ -2,12 +2,17 @@
 # Open one verified SQLite release through the packaged server. The image
 # check and the SDK integration test use the same source, rows and requests.
 #   smoke.sh --image IMAGE PLATFORM SDK_JSON
-#   smoke.sh --sdk /absolute/path/to/installed/sdk
+#   smoke.sh --sdk /absolute/path/to/installed/sdk [--scheduled]
+# The optional local check waits for one real scheduler interval.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 die() { echo "typeql-server smoke: $*" >&2; exit 1; }
-image='' server='' pid='' mounts=()
+image='' server='' pid='' mounts=() scheduled=0
+if [[ $# == 3 && $1 == --sdk && $3 == --scheduled ]]; then
+    scheduled=1
+    set -- "$1" "$2"
+fi
 if [[ $# == 4 && $1 == --image ]]; then
     image=$2 platform=$3
     sdk=/opt/typeql/sdk
@@ -51,6 +56,19 @@ awk '$0 == "```lua history" { users=1; next }
      users { print }
      END { exit !found }' "$here/../../docs/materialization-refresh.md" >"$export_dir/project/model.lua" ||
     die "cannot find the User history example"
+if ((scheduled)); then
+    cat >>"$export_dir/project/model.lua" <<'LUA'
+local User = shop.User
+local current = User:materialized_as {
+    database = "dwh", table = "CURRENT_USERS",
+    refresh = {mode = "incremental", every = tq.minutes(1)},
+}
+current.ID = User.id
+current.VERSION = User.version
+current.NAME = User.name
+dwh.CURRENT_USERS = current
+LUA
+fi
 sqlite3 -batch -bail "$raw/raw.db" <<'SQL'
 CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, version INTEGER,
     input_table TEXT, layout TEXT, columns TEXT, PRIMARY KEY(source,schema_version));
@@ -164,12 +182,7 @@ chmod 0644 "$export_dir/main.json"
 if operator --check 2>/dev/null; then die "missing token accepted"; fi
 with_loader --check
 
-# Only the server process serves HTTP, on an ephemeral loopback port.
-if [[ -n $image ]]; then
-    server=$(TYPEQL_CHECK_TOKEN=$token docker run --detach "${mounts[@]}" \
-        --env TYPEQL_CHECK_TOKEN --publish 127.0.0.1::8080 "$image")
-    addr=$(docker port "$server" 8080/tcp)
-else
+start_local() {
     TYPEQL_CHECK_TOKEN=$token "$sdk/bin/typeql-server" --config "$config" >"$work/server.log" 2>&1 &
     pid=$!
     for ((attempt=0; attempt<100; attempt++)); do
@@ -177,6 +190,16 @@ else
         [[ -z $addr ]] || break
         sleep 0.1
     done
+    [[ $addr =~ ^127\.0\.0\.1:[0-9]+$ ]] || die "no local server listener"
+}
+
+# Only the server process serves HTTP, on an ephemeral loopback port.
+if [[ -n $image ]]; then
+    server=$(TYPEQL_CHECK_TOKEN=$token docker run --detach "${mounts[@]}" \
+        --env TYPEQL_CHECK_TOKEN --publish 127.0.0.1::8080 "$image")
+    addr=$(docker port "$server" 8080/tcp)
+else
+    start_local
 fi
 [[ $addr =~ ^127\.0\.0\.1:[0-9]+$ ]] || die "no local server listener"
 request() {
@@ -232,8 +255,47 @@ cmp "$work/release" "$work/replay" || die "first release changed on retry"
 operator --status >"$work/status"
 jq -e --arg build "$build" '.active.build_id == $build and .pinned == null and .pending == null' "$work/status" >/dev/null ||
     die "expected the attested build and a completed refresh"
-generation=("$state"/tq_release_*.sqlite)
+# Older packaged servers can also leave a *.coordinator.sqlite sidecar.
+# Count only generation filenames and verify the actual journal pointer.
+generation=()
+for file in "$state"/tq_release_*.sqlite; do
+    [[ ${file##*/} =~ ^tq_release_[0-9a-f]{32}\.sqlite$ ]] && generation+=("$file")
+done
 [[ ${#generation[@]} == 1 && -f ${generation[0]} ]] || die "expected one generation"
+active=$(sqlite3 -readonly -batch -noheader "$state/typeql-server.sqlite" 'SELECT release FROM tq_server_generation WHERE singleton=1')
+[[ ${generation[0]} == "$state/tq_release_$active.sqlite" ]] || die "wrong active generation"
 [[ $(sqlite3 -readonly -batch -noheader "${generation[0]}" 'SELECT id,revision,NAME FROM USER_HISTORY') == '91|1|Ada' ]] ||
     die "USER_HISTORY differs from the original batch"
+if ((scheduled)); then
+    # Stage a second batch independently. Only the authenticated notification
+    # may publish it. No explicit refresh or background loader is used.
+    current_name() {
+        sqlite3 -readonly -cmd '.timeout 5000' "${generation[0]}" 'SELECT NAME FROM CURRENT_USERS WHERE ID=91'
+    }
+    [[ $(current_name) == Ada ]] || die "missing first materialization"
+    sqlite3 -batch -bail "$raw/raw.db" "INSERT INTO USERS_V1 VALUES(2,91,2,'Grace')"
+    jq '.batch_id=2' "$work/batch.json" >"$work/second"
+    jq '.parts[1].expected_rows=2' "$work/second" >"$work/wrong"
+    start_local
+    submit_test_batch() {
+        request POST "$publish" -H "@$work/auth" -H 'Content-Type: application/json' --data-binary "@$work/$1"
+    }
+    [[ $(submit_test_batch wrong) == 422 ]] || die "wrong row count was not rejected"
+    [[ $(sqlite3 -readonly "$raw/raw.db" 'SELECT count(*) FROM BATCHES') == 1 ]] || die "rejected batch visible"
+    [[ $(submit_test_batch second) == 200 ]] || die "second batch not accepted"
+    jq -e '.status == "published" and .rows == 1' "$work/body" >/dev/null || die "missing second receipt"
+    cp "$work/body" "$work/second-receipt"
+    [[ $(submit_test_batch second) == 200 ]] && cmp "$work/body" "$work/second-receipt" || die "second receipt changed"
+    [[ $(sqlite3 -readonly -cmd '.timeout 5000' "$raw/raw.db" 'SELECT count(*) FROM BATCHES') == 2 ]] || die "duplicate publication"
+    for ((attempt=0; attempt<90; attempt++)); do
+        [[ $(current_name) == Grace ]] && break
+        sleep 1
+    done
+    [[ $(current_name) == Grace ]] || die "scheduled materialization did not advance"
+    kill -TERM "$pid"
+    wait "$pid"
+    pid=''
+    if grep -Fqf <(printf '%s\n' "$token") "$work/server.log"; then die "loader token logged"; fi
+    echo "scheduled refresh passed: rejected an invalid draft, accepted batch 2 once, updated CURRENT_USERS"
+fi
 echo "typeql-server smoke passed: initialized once, published, replayed, refreshed, verified and opened"

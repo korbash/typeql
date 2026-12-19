@@ -15,6 +15,7 @@ fn trusted_storage_and_arithmetic_conversions_fail_loudly() {
     let payload = Sql::logical_column("t", "payload").typed(PhysicalType::Variant);
     let recovered = decode_stored(
         payload.clone(),
+        None,
         &crate::model::StoredKey::Scalar(PhysicalType::Int),
         &mut Vec::new(),
         &|_| None,

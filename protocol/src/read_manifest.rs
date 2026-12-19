@@ -48,6 +48,10 @@ pub struct ReadBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnowflakeRoute {
+    /// Logical names stay in the models schema. The immutable reader
+    /// address is a generation-qualified table in the control schema.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub named_tables: bool,
     pub generation: String,
     pub writer_schema: String,
     pub reader_schema: String,
@@ -56,6 +60,42 @@ pub struct SnowflakeRoute {
     /// Earlier opened generation IDs, oldest first. An abandoned slot is private.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub predecessors: Vec<String>,
+}
+
+/// Owner-issued, canonical generation identifiers for shared schemas.
+pub fn generation_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+pub fn generation_table(id: &str, table: &str) -> Result<String, String> {
+    let name = format!("TQ_{id}__{table}");
+    if !generation_id(id)
+        || table.is_empty()
+        || table.contains(['.', '"'])
+        || table.chars().any(char::is_control)
+        || name.chars().count() > 255
+    {
+        return Err("invalid Snowflake generation table".into());
+    }
+    Ok(name)
+}
+
+/// A named-slot route stores the exact database and schema of each
+/// external location. No component is a SQL fragment or an implicit default.
+pub fn qualified_schema(path: &str) -> bool {
+    let Some((db, schema)) = path.split_once('.') else {
+        return false;
+    };
+    [db, schema].into_iter().all(|s| {
+        !s.is_empty()
+            && s.trim() == s
+            && s.chars().count() <= 255
+            && !s.contains(['.', '"'])
+            && !s.chars().any(char::is_control)
+    }) && !schema.eq_ignore_ascii_case("INFORMATION_SCHEMA")
 }
 
 impl SnowflakeRoute {
@@ -68,21 +108,30 @@ impl SnowflakeRoute {
                 .predecessors
                 .iter()
                 .any(|id| !valid(id) || !ids.insert(id))
-            || [
-                database,
-                control,
-                &self.writer_schema,
-                &self.reader_schema,
-                &self.source_schema,
-            ]
-            .iter()
-            .any(|s| !valid(s) || s.contains('.') || s.chars().count() > 255)
-            || self.writer_schema == self.reader_schema
-            || self.writer_schema == control
-            || self.reader_schema == control
-            || self.source_schema == control
-            || self.source_schema == self.writer_schema
-            || self.source_schema == self.reader_schema
+            || [database, control, &self.reader_schema]
+                .iter()
+                .any(|s| !valid(s) || s.contains('.') || s.chars().count() > 255)
+            || self.writer_schema == self.source_schema
+            || if self.named_tables {
+                let tech = format!("{database}.{control}");
+                self.reader_schema != control
+                    || !generation_id(&self.generation)
+                    || self.predecessors.iter().any(|id| !generation_id(id))
+                    || self.writer_schema == tech
+                    || self.source_schema == tech
+                    || [&self.writer_schema, &self.source_schema, &tech]
+                        .iter()
+                        .any(|s| !qualified_schema(s))
+            } else {
+                self.reader_schema == control
+                    || [&self.writer_schema, &self.source_schema].iter().any(|s| {
+                        !valid(s)
+                            || s.contains('.')
+                            || s.chars().count() > 255
+                            || *s == control
+                            || *s == &self.reader_schema
+                    })
+            }
         {
             return Err("invalid Snowflake generation or schemas".into());
         }
@@ -98,18 +147,33 @@ impl SnowflakeRoute {
         control: &str,
     ) -> Result<(), String> {
         self.validate(database, control)?;
-        let writer = format!("{database}.{}.", self.writer_schema);
+        if self.named_tables && m.release != self.generation {
+            return Err("named Snowflake release differs from its physical generation".into());
+        }
+        let prefix = |path: &str| {
+            if self.named_tables {
+                format!("{path}.")
+            } else {
+                format!("{database}.{path}.")
+            }
+        };
+        let writer = prefix(&self.writer_schema);
         let reader = format!("{database}.{}.", self.reader_schema);
-        let source = format!("{database}.{}.", self.source_schema);
+        let source = prefix(&self.source_schema);
         let key = |a: &Address| SchemaProfile::Snowflake.resolved_key(a, database);
         for b in &m.bindings {
             let logical = key(&b.address);
             let physical = key(&b.physical);
             let valid = if b.managed {
+                let expected = if self.named_tables {
+                    generation_table(&self.generation, &b.address.table)?
+                } else {
+                    b.address.table.clone()
+                };
                 !b.address.table.contains('.')
-                    && b.address.table == b.physical.table
+                    && expected == b.physical.table
                     && logical.strip_prefix(&writer) == Some(b.address.table.as_str())
-                    && physical.strip_prefix(&reader) == Some(b.address.table.as_str())
+                    && physical.strip_prefix(&reader) == Some(expected.as_str())
             } else {
                 logical == physical
                     && !b.address.table.contains('.')

@@ -29,6 +29,7 @@ pub(crate) fn evaluate(
             contracts::representation(formula, logic.evidence(), cells)
         }
         Operation::ImplementationColumn(_)
+        | Operation::ImplementationRole { .. }
         | Operation::ImplementationSlot(_)
         | Operation::ImplementationRead(_) => contracts::read(formula, cells),
         Operation::ImplementationChoice => contracts::choice(formula, cells),

@@ -76,6 +76,16 @@ impl Remote for Fake {
                 "merged_by":{"id":self.actor.get(),"type":"Bot"},"mergeable":true,
                 "merge_commit_sha":if merged {sha('d')} else {sha('b')}
             })),
+            "git/trees/ffffffffffffffffffffffffffffffffffffffff" => Ok(json!({
+                "sha":sha('f'), "truncated":false, "tree":[{
+                    "path":"typeql.lock","mode":"100644","type":"blob",
+                    "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353"
+                }]
+            })),
+            "git/blobs/ab4e6b651d60cf950363ce990c92b0fc1ef8a353" => Ok(json!({
+                "sha":"ab4e6b651d60cf950363ce990c92b0fc1ef8a353",
+                "encoding":"base64", "content":"eyJyZXZpc2lvbiI6InBpbiJ9"
+            })),
             "pulls/17/reviews" => Ok(self.reviews.borrow().clone()),
             "issues/17/comments" => {
                 Ok(json!([{"id":20,"user":{"id":13},"body":format!("/merge {}",sha('c'))}]))
@@ -114,7 +124,8 @@ fn fixture(test: impl FnOnce(&mut GitHub<'_, Fake>)) {
         project: "test".into(),
         app_id: 6,
         repository_id: 5,
-        trusted: build('a'),
+        trusted: Some(build('a')),
+        first: None,
         pending: None,
         last: None,
         stopped: None,
@@ -124,6 +135,110 @@ fn fixture(test: impl FnOnce(&mut GitHub<'_, Fake>)) {
     .unwrap();
     test(&mut repo);
     fs::remove_dir_all(&root).unwrap();
+}
+
+fn empty_install(repo: &GitHub<'_, Fake>) {
+    fs::remove_file(&repo.config.repository).unwrap();
+    fs::remove_file(repo.config.repository.with_file_name(".github.json")).unwrap();
+}
+
+fn first_intent() -> first::Intent {
+    first::Intent {
+        release: "r".into(),
+        slice: "cut".into(),
+        data_run: "tested".into(),
+    }
+}
+
+#[test]
+fn first_pr_never_needs_an_executable_old_main_and_recovers_the_actual_sha() {
+    fixture(|repo| {
+        empty_install(repo);
+        let base = sha('a');
+        let head = sha('c');
+        assert!(repo.first_lock(&sha('e')).is_err());
+        assert_eq!(repo.first_lock(&base).unwrap()["lock"]["revision"], "pin");
+        assert!(repo
+            .initialize_first(&base, 17, &head, "sdk", |_| Err("tests failed".into()))
+            .is_err());
+        repo.initialize_first(&base, 17, &head, "sdk", |a| {
+            assert_eq!(a.test, sha('b'));
+            Ok((build('b'), "test-run".into()))
+        })
+        .unwrap();
+        repo.initialize_first(&base, 17, &head, "sdk", |_| {
+            panic!("repeated project tests")
+        })
+        .unwrap();
+        assert!(!repo.config.repository.exists());
+        assert!(repo.main().is_err());
+        assert!(repo.first_candidate(17, &head, "wrong").is_err());
+        assert!(repo.first_candidate(17, &sha('f'), "sdk").is_err());
+        let candidate = repo.first_candidate(17, &head, "sdk").unwrap();
+        assert_eq!(candidate, build('b'));
+        assert!(repo.api.calls.borrow().is_empty());
+        let actual = repo
+            .confirm_first(17, &head, &candidate, first_intent())
+            .unwrap();
+        assert_eq!(actual.commit, sha('d'));
+        assert_eq!(actual.tree, candidate.tree);
+        assert_eq!(repo.main().unwrap(), actual);
+        assert_eq!(repo.config.repository.main().unwrap(), actual);
+        assert_eq!(
+            repo.confirm_first(17, &head, &candidate, first_intent())
+                .unwrap(),
+            actual
+        );
+        assert_eq!(repo.api.calls.borrow().len(), 1);
+    });
+}
+
+#[test]
+fn first_pr_rejects_withdrawn_approval_external_merges_and_wrong_actor() {
+    for reason in ["withdrawn", "unexpected", "actor", "tree", "parent"] {
+        fixture(|repo| {
+            empty_install(repo);
+            let head = sha('c');
+            repo.initialize_first(&sha('a'), 17, &head, "sdk", |_| {
+                Ok((build('b'), "pass".into()))
+            })
+            .unwrap();
+            match reason {
+                "withdrawn" => {
+                    repo.api.reviews.replace(json!([]));
+                }
+                "unexpected" => repo.api.tip.set('d'),
+                "actor" => repo.api.actor.set(9),
+                "tree" => repo.api.tree.set('e'),
+                _ => repo.api.parent.set('f'),
+            }
+            assert!(repo
+                .confirm_first(17, &head, &build('b'), first_intent())
+                .is_err());
+            assert!(!repo.config.repository.exists());
+            if matches!(reason, "withdrawn" | "unexpected") {
+                assert!(repo.api.calls.borrow().is_empty());
+            }
+        });
+    }
+}
+
+#[test]
+fn managed_selection_reads_the_approved_merge_lock_without_consuming_the_admission() {
+    fixture(|repo| {
+        let expected = json!({"number":17,"head":sha('c'),"lock":{"revision":"pin"}});
+        assert_eq!(repo.next_release().unwrap(), expected);
+        assert_eq!(repo.next_release().unwrap(), expected);
+        repo.control(|s| {
+            s.admitted.insert(17, 11);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(repo.next_release().unwrap(), Value::Null);
+        repo.api.reviews.replace(json!([]));
+        assert_eq!(repo.next_release().unwrap(), Value::Null);
+        assert!(repo.api.calls.borrow().is_empty());
+    })
 }
 
 #[test]

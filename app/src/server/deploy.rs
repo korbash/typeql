@@ -10,11 +10,28 @@ mod adapter;
 pub mod github;
 pub use adapter::{enqueue, once, report, run};
 
+mod helm;
+pub(super) use helm::Target;
+pub use helm::{activate, managed, stage};
 mod log;
+pub(super) use log::paused;
 pub mod snowflake;
 mod sqlite;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn with_paused_publication<T>(journal: &Journal, check: impl FnOnce() -> T) -> T {
+    log::enqueue(journal, 1).unwrap();
+    let mut item = log::front(journal).unwrap().unwrap();
+    let mut report = item.report.clone();
+    report.phase = Phase::Preparing;
+    item.record(journal, &report).unwrap();
+    let value = check();
+    report.phase = Phase::Rejected;
+    item.record(journal, &report).unwrap();
+    value
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +140,13 @@ impl Report {
         }
     }
 
+    fn pauses_increments(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Preparing | Phase::Checking | Phase::Verified
+        )
+    }
+
     fn terminal(&self) -> bool {
         matches!(self.phase, Phase::Rejected | Phase::Deployed)
     }
@@ -184,13 +208,24 @@ impl<R: PullRequests> Queue<'_, R> {
     }
 
     fn advance(&self, driver: &impl Releases) -> Result<Option<Report>> {
+        self.advance_for(driver, None)
+    }
+
+    fn advance_for(
+        &self,
+        driver: &impl Releases,
+        target: Option<&helm::Target<'_>>,
+    ) -> Result<Option<Report>> {
         log::deliver(self.journal, self.repository)?;
         let Some(mut item) = log::front(self.journal)? else {
             return Ok(None);
         };
+        if let Some(target) = target {
+            target.check(&item.report)?;
+        }
         let mut next = item.report.clone();
         next.diagnostic = None;
-        if let Err(error) = self.run(driver, &mut item, &mut next) {
+        if let Err(error) = self.run(driver, &mut item, &mut next, target) {
             // Unknown repository or database outcome. Keep all evidence
             // and the same FIFO position, including after a lost response.
             next = item.report.clone();
@@ -203,24 +238,42 @@ impl<R: PullRequests> Queue<'_, R> {
         Ok(Some(next))
     }
 
-    fn run(&self, driver: &impl Releases, item: &mut log::Item, report: &mut Report) -> Result<()> {
+    fn run(
+        &self,
+        driver: &impl Releases,
+        item: &mut log::Item,
+        report: &mut Report,
+        target: Option<&helm::Target<'_>>,
+    ) -> Result<()> {
         if report.phase == Phase::Queued {
             let Some(p) = self.approved(report.number)? else {
                 report.phase = Phase::Rejected;
                 report.diagnostic = Some("pull request withdrawn".into());
                 return Ok(());
             };
+            if target.is_some_and(|target| !target.matches(&p)) {
+                report.phase = Phase::Rejected;
+                report.diagnostic = Some("deploy: requested PR head or SDK changed".into());
+                return Ok(());
+            }
             if self.repository.main()? != p.base || self.repository.review(&p)? != Review::Current {
                 return Err("deploy: main or review moved while preparing proposal".into());
             }
-            let (active, inputs) = self
-                .journal
-                .transaction(|tx| Ok((driver.active(tx)?, driver.inputs(tx)?)))?;
+            // Drain admitted work before sampling the raw registry. Persist
+            // the pause before releasing admission, even across a restart.
+            // No SQLite transaction or GitHub RPC spans the wait.
+            let _drain = self.journal.drain_increments()?;
+            let (active, inputs) = self.journal.transaction(|tx| {
+                item.require_front(tx)?;
+                // A crashed refresh must recover on the old scheduler first.
+                Journal::idle(tx)?;
+                Ok((driver.active(tx)?, driver.inputs(tx)?))
+            })?;
             report.proposal = Some(p);
             report.predecessor = Some(active.release);
             report.initial_inputs = inputs;
             report.phase = Phase::Preparing;
-            return Ok(());
+            return item.record(self.journal, report);
         }
 
         let proposal = report.proposal.clone().ok_or("deploy: missing proposal")?;
@@ -267,7 +320,11 @@ impl<R: PullRequests> Queue<'_, R> {
                 {
                     return Err("deploy: opened manifest differs from intent".into());
                 }
-                report.phase = Phase::Deployed;
+                // The Helm hook stops at the confirmed open pointer. The
+                // pinned replacement pod owns the final acknowledgement.
+                if target.is_none() {
+                    report.phase = Phase::Deployed;
+                }
                 return Ok(());
             }
         }
@@ -276,7 +333,11 @@ impl<R: PullRequests> Queue<'_, R> {
         }
         if review == Review::Changed {
             // No pending or successful merge, so a new approval may replace it.
-            *report = Report::queued(proposal.number);
+            if target.is_some() {
+                report.phase = Phase::Rejected;
+            } else {
+                *report = Report::queued(proposal.number);
+            }
             report.diagnostic = Some("base or reviewed head changed, discarding candidate".into());
             return Ok(());
         }

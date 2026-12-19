@@ -61,11 +61,12 @@ pub(super) fn check_record(
         max_lag: None,
         fill: Default::default(),
         scope: Default::default(),
-        storage: Storage::Table {
+        storage: Storage::Table(crate::storage::bindings::TableStorage {
             database: "db".into(),
             table: "t".into(),
             key: None,
-        },
+            json: Default::default(),
+        }),
         name: "db.t".into(),
         unused: vec![],
         row_inverse: vec![],
@@ -83,6 +84,7 @@ pub(super) fn check_record(
             equations: vec![],
             conditions: vec![],
             columns: BTreeMap::new(),
+            documents: BTreeMap::new(),
             key: vec![],
             fact_checks: vec![],
         };

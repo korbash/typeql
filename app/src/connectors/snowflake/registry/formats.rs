@@ -13,7 +13,9 @@ struct Column {
 }
 
 // Ordinary serde map decoding keeps only the last value of a repeated key.
-fn unique<T: serde::de::DeserializeOwned>(json: &str) -> Result<BTreeMap<String, T>> {
+pub(in super::super) fn unique<T: serde::de::DeserializeOwned>(
+    json: &str,
+) -> Result<BTreeMap<String, T>> {
     struct Fields<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
         type Value = BTreeMap<String, T>;
@@ -60,7 +62,7 @@ fn canonical(ty: &str) -> String {
     .to_owned()
 }
 
-pub(super) fn parse_layout(json: &str) -> Result<Layout> {
+pub(in super::super) fn parse_layout(json: &str) -> Result<Layout> {
     Ok(unique::<Column>(json)?
         .into_iter()
         .map(|(name, col)| {
@@ -108,39 +110,38 @@ pub(super) fn schemas(db: &Db) -> Address {
     }
 }
 
+pub(in super::super) const REGISTRIES: [(&str, &[(&str, &str)]); 2] = [
+    (
+        "BATCHES",
+        &[
+            ("SOURCE", "VARCHAR"),
+            ("BATCH_ID", "NUMBER(38,0)"),
+            ("BREAKING", "BOOLEAN"),
+            ("PUBLISHED_AT", "TIMESTAMP_TZ"),
+            ("ROWS", "NUMBER(38,0)"),
+            ("CONTENT_HASH", "VARCHAR"),
+        ],
+    ),
+    (
+        "SCHEMAS",
+        &[
+            ("SOURCE", "VARCHAR"),
+            ("SCHEMA_VERSION", "NUMBER(38,0)"),
+            ("VERSION", "NUMBER(38,0)"),
+            ("INPUT_TABLE", "VARCHAR"),
+            ("LAYOUT", "VARCHAR"),
+            ("COLUMNS", "VARCHAR"),
+        ],
+    ),
+];
+
 pub(super) fn check_registries(db: &Db) -> Result<Address> {
     let schemas = schemas(db);
-    let number = "NUMBER(38,0)";
-    let common = [("SOURCE", "VARCHAR")];
-    for (address, fields) in [
-        (
-            &db.registry,
-            [
-                ("BATCH_ID", number),
-                ("BREAKING", "BOOLEAN"),
-                ("PUBLISHED_AT", "TIMESTAMP_TZ"),
-                ("ROWS", number),
-                ("CONTENT_HASH", "VARCHAR"),
-            ]
-            .as_slice(),
-        ),
-        (
-            &schemas,
-            [
-                ("SCHEMA_VERSION", number),
-                ("VERSION", number),
-                ("INPUT_TABLE", "VARCHAR"),
-                ("LAYOUT", "VARCHAR"),
-                ("COLUMNS", "VARCHAR"),
-            ]
-            .as_slice(),
-        ),
-    ] {
+    for (address, (_, fields)) in [&db.registry, &schemas].into_iter().zip(REGISTRIES) {
         let layout = schema(db, address)?;
-        if layout.len() != common.len() + fields.len()
-            || !common
+        if layout.len() != fields.len()
+            || !fields
                 .iter()
-                .chain(fields)
                 .all(|(name, ty)| layout.get(*name).is_some_and(|c| c.ty == *ty))
         {
             return Err(format!("invalid history v4 {} registry layout", address.table).into());

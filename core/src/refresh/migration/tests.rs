@@ -32,6 +32,7 @@ fn target() -> Definition {
     Definition {
         target: "dwh.TOTALS".into(),
         history: None,
+        view: false,
         refresh_semantics: None,
         catalogs: Default::default(),
         address: address("TOTALS"),

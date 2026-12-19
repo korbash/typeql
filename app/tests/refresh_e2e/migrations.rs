@@ -287,6 +287,7 @@ fn sqlite_rejects_an_untagged_cube_axis_before_publishing_a_display_key() {
         &[Deal(1, 7, Some(5), "all"), Deal(2, 7, Some(7), "paid")],
     );
     let plan = c.preview("LEVELS");
+    assert!(plan.diagnostics.iter().any(|d| d.contains("AXIS")), "{:?}", plan.diagnostics);
     assert_eq!(plan.action, Action::Unavailable);
     assert!(plan.jobs.is_empty());
     c.reject("LEVELS", None);

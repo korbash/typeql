@@ -28,6 +28,7 @@ use typeql_protocol::{
 struct Database {
     status_reads: usize,
     model: Option<opening::Model>,
+    first_pr: bool,
     inspections: usize,
     move_on: Option<usize>,
     violations: u64,
@@ -100,7 +101,7 @@ impl Store for Memory {
         assert_eq!(next.revision, db.revision + 1);
         let pending = db.status.as_ref().and_then(|s| s.fence.clone());
         match change {
-            Change::Pin(slot) => {
+            Change::Pin(slot, _) => {
                 assert!(db.status.is_none());
                 assert_eq!(next.candidate.as_ref(), Some(slot));
                 assert_eq!(next.used, [slot.clone()]);
@@ -122,7 +123,7 @@ impl Store for Memory {
                 assert!(next.fence.is_none());
                 db.revocations += usize::from(outcome.is_none());
             }
-            Change::Open(release) => {
+            Change::Open(release, _) => {
                 assert!(pending.is_none());
                 assert_eq!(release.expected, db.reader.as_ref());
                 assert_eq!(Some(release.generation), next.generation.as_deref());
@@ -368,7 +369,11 @@ impl Fixture {
             expected: None,
             generation: &self.generation,
         };
-        if !server.commit(revision, &next, Change::Open(release))? {
+        if !server.commit(
+            revision,
+            &next,
+            Change::Open(release, &next.active.as_ref().unwrap().snapshot),
+        )? {
             return Err("unexpected conflict".into());
         }
         Ok(())
@@ -580,6 +585,81 @@ fn a_stale_build_or_foreign_slot_never_gets_a_grant() {
             .is_err());
     }
     f.db.change(|d| assert_eq!(d.grants, 0));
+}
+
+#[test]
+fn production_needs_its_own_layout_mode_and_exact_owner_mapping() {
+    let mut f = Fixture::new();
+    let id = "f".repeat(32);
+    let slot = json!({"input":{"database":"SOURCE","schema":"RAW"},"models":{"database":"SERVING","schema":"DATA"},"tech":{"database":"SANDBOX","schema":"META"},"slot":id});
+    f.config.snowflake = Some(vec![serde_json::from_value(slot.clone()).unwrap()]);
+    let vars = |key: &str| match key {
+        super::MODE => Some("production".into()),
+        "SNOWFLAKE_DATABASE" => Some("SANDBOX".into()),
+        "SNOWFLAKE_SCHEMA" => Some("META".into()),
+        "TYPEQL_REFRESH_BATCHES" => Some("SOURCE.RAW.BATCHES".into()),
+        _ => None,
+    };
+    let schema = super::authority::admit(&f.config, vars).unwrap();
+    assert_eq!(serde_json::to_value(&schema).unwrap(), slot);
+    let mut request = typeql_protocol::refresh::ReleaseRequest {
+        version: VERSION,
+        dialect: "snowflake".into(),
+        compiler: typeql_core::ENGINE_HASH.into(),
+        build: "tree".into(),
+        scope: f.config.scope.clone(),
+        targets: [(
+            "shop.Events".into(),
+            Address {
+                database: "SERVING.DATA".into(),
+                table: "EVENTS".into(),
+            },
+        )]
+        .into(),
+        ordinary: [Address {
+            database: "SOURCE.RAW".into(),
+            table: "INCOMING".into(),
+        }]
+        .into(),
+    };
+    let layouts = std::slice::from_ref(&schema);
+    assert_eq!(
+        super::deploy::for_release(layouts, &request, &id).unwrap(),
+        &schema
+    );
+    request.ordinary.insert(Address {
+        database: "UNRELATED.RAW".into(),
+        table: "OLD".into(),
+    });
+    assert!(super::deploy::placement(layouts, &request)
+        .unwrap_err()
+        .contains("ordinary binding UNRELATED.RAW.OLD"));
+    assert!(super::authority::admit(&f.config, |k| if k == super::MODE {
+        Some("test".into())
+    } else {
+        vars(k)
+    })
+    .is_err());
+    let mut manifest = f.manifest();
+    manifest.release = id.clone();
+    let binding = &mut manifest.bindings[0];
+    binding.address.database = "SERVING.DATA".into();
+    binding.physical = Address {
+        database: "SANDBOX.META".into(),
+        table: format!("TQ_{id}__EVENTS"),
+    };
+    let mut def = f.plan().definition;
+    def.address = binding.address.clone();
+    let definitions = std::collections::BTreeMap::from([(binding.name.clone(), def)]);
+    let owner = json!([{"layout":slot,"generation":id,"bindings":[{
+        "writer":binding.address,"reader":binding.physical,"history_registry":false
+    }]}]);
+    f.write_owner(owner.clone());
+    super::authority::authorize(&f.config, &schema, &manifest, &definitions).unwrap();
+    let mut wrong = owner;
+    wrong[0]["bindings"][0]["reader"]["table"] = json!("EVENTS");
+    f.write_owner(wrong);
+    assert!(super::authority::authorize(&f.config, &schema, &manifest, &definitions).is_err());
 }
 
 #[test]

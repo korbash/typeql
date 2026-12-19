@@ -1,14 +1,29 @@
 TypeQL Server {{ include "typeql-server.fullname" . }} runs one writer; never scale it.
 {{- if eq .Values.server.profile "snowflake" }}
 
-Snowflake test profile: only for tests in a dedicated area, not ready for
-production. The authority lives in the database; the claim
+{{ if eq .Values.snowflake.mode "production" -}}
+Snowflake production requires a compatible SDK and provisioned generations.
+Verify the owner manifest, accepted input batches and stable views before opening.
+See docs/typeql-server-install.md in the TypeQL SDK.
+{{ else -}}
+Snowflake test profile: only for tests in a dedicated area.
+See docs/typeql-server-snowflake-install.md in the TypeQL SDK.
+{{ end -}}
+The authority lives in the database. The claim
 {{ .Values.persistence.claim }} holds only the models' working files and Helm
 never manages it. Pin the build with the command below. After the
 attestation and the first snapshots, open the first release with the same
 command, replacing --check with --open-first:
   kubectl --namespace {{ .Release.Namespace }} exec {{ include "typeql-server.fullname" . }}-0 -- /opt/typeql/sdk/bin/typeql-server --config /etc/typeql-server/config/config.json --check
-See docs/typeql-server-snowflake-install.md in the TypeQL SDK.
+{{- end }}
+
+{{- with .Values.batchIngress }}
+
+Batch API (Bearer token required):
+  POST https://{{ .host }}/api/v1/batches/publish
+  GET  https://{{ .host }}/api/v1/operations/{id}
+Check the TLS certificate before submitting a request. A 202 is pending.
+Only 200 published confirms acceptance. Derived tables use their own schedule.
 {{- end }}
 
 Readiness and state:

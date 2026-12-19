@@ -1,11 +1,14 @@
-//! Test-mode service for one owner-provisioned Snowflake project. Every
+//! Service for one owner-provisioned Snowflake project. Every
 //! controller serializes derived refreshes. The local
 //! working directory holds only attested trees and ephemeral model caches.
 mod api;
 mod authority;
+pub(in crate::server) use authority::{downstream_checks, view_proof};
 mod bridge;
 mod checks;
 mod deploy;
+mod provision;
+pub use provision::provision;
 mod record;
 mod schedule;
 #[cfg(test)]
@@ -35,6 +38,19 @@ use typeql_protocol::refresh::{
 };
 
 pub const MODE: &str = "TYPEQL_SERVER_SNOWFLAKE";
+// Administrative recovery must be able to inspect a release from the prior
+// SDK. A serving process must only act on the build its image can run.
+fn serving_build(record: &Record) -> Result<&Build> {
+    let build = record.current().ok_or("server: no pinned build")?;
+    if super::deploy::managed()
+        && (crate::workspace::Workspace::BUILD_REVISION != Some(build.sdk.as_str())
+            || std::env::var("TYPEQL_RELEASE_SDK").as_deref() != Ok(build.sdk.as_str()))
+    {
+        return Err("server: active Snowflake release requires a different SDK".into());
+    }
+    Ok(build)
+}
+
 const RETRIES: usize = 3;
 const MOVED: &str = "stale: Snowflake writer, build or slice changed";
 
@@ -47,6 +63,22 @@ pub(crate) struct Server<B> {
 pub(crate) type Service = Server<Live>;
 
 impl Service {
+    pub(in crate::server) fn validate_bootstrap(&self, build: &Build) -> Result<()> {
+        let (_, record) = self.initialized()?;
+        if record.current().is_some()
+            || record.operation.is_some()
+            || !record.inputs.is_empty()
+            || record.queue.current().is_some()
+            || record.used.len() != 1
+        {
+            return Err("server: first PR requires an empty initialized generation".into());
+        }
+        let model = self.bridge.model(build)?;
+        self.spec(&model, build, &record.generation)?;
+        self.inputs(build, None)?;
+        Ok(())
+    }
+
     pub(crate) fn new(config: &Config) -> Result<Self> {
         config.validate()?;
         let first = authority::admit(config, |key| std::env::var(key).ok())?;
@@ -103,6 +135,7 @@ struct Fenced<'a, B> {
     generation: &'a str,
     layout: &'a Layout,
     predecessor: Option<&'a str>,
+    candidate: Option<&'a super::deploy::snowflake::Candidate>,
     bootstrap: bool,
 }
 
@@ -120,9 +153,13 @@ impl<B: Store> Writer for Fenced<'_, B> {
 
     fn write(&self, plan: &RefreshPlan) -> Result<RefreshReceipt> {
         api::validate(&self.server.config, self.layout, plan)?;
-        let fence = self
-            .server
-            .dispatch(self.build, self.generation, self.predecessor, plan)?;
+        let fence = self.server.dispatch_for(
+            self.build,
+            self.generation,
+            self.predecessor,
+            plan,
+            self.candidate,
+        )?;
         let result = self.server.bridge.execute(&fence, plan);
         self.server.settle(&fence, plan, result)
     }
@@ -219,11 +256,13 @@ impl<B: Bridge> Server<B> {
                 }
                 return Ok(record);
             }
-            let main = self.bridge.main()?;
+            let main = self.bridge.initial_build()?;
             let model = self.bridge.model(&main)?;
             let spec = self.spec(&model, &main, &record.generation)?;
             let writer = record.writer(&record.generation)?;
-            if api::layout(&self.config, writer)? != &spec.layout || self.bridge.main()? != main {
+            if api::layout(&self.config, writer)? != &spec.layout
+                || self.bridge.initial_build()? != main
+            {
                 return Err(MOVED.into());
             }
             let inputs = self.inputs(&main, None)?;
@@ -246,14 +285,34 @@ impl<B: Bridge> Server<B> {
     /// Always confirm the saved tree, the measured cut and the owner views
     /// before the single atomic activation visible to readers.
     pub fn open_first(&self) -> Result<Opened> {
+        self.open_checked(None, |_| self.bridge.main())
+    }
+
+    pub(in crate::server) fn open_checked(
+        &self,
+        candidate: Option<&Build>,
+        confirm: impl FnOnce(&Opened) -> Result<Build>,
+    ) -> Result<Opened> {
         let _guard = self.lock()?;
         let initial = self.ready()?;
-        let main = self.bridge.main()?;
+        if let Some(active) = initial.active {
+            if active.build != self.bridge.main()?
+                || candidate.is_some_and(|c| {
+                    c.tree != active.build.tree
+                        || c.build_id != active.build.build_id
+                        || c.sdk != active.build.sdk
+                })
+            {
+                return Err(MOVED.into());
+            }
+            return Ok(active);
+        }
+        let main = match candidate {
+            Some(c) => c.clone(),
+            None => self.bridge.main()?,
+        };
         if initial.current() != Some(&main) {
             return Err(MOVED.into());
-        }
-        if let Some(active) = initial.active {
-            return Ok(active);
         }
         let model = self.bridge.model(&main)?;
         let spec = self.spec(&model, &main, &initial.generation)?;
@@ -264,6 +323,7 @@ impl<B: Bridge> Server<B> {
             generation: &initial.generation,
             layout,
             predecessor: None,
+            candidate: None,
             bootstrap: false,
         };
         let tasks = self
@@ -306,7 +366,7 @@ impl<B: Bridge> Server<B> {
                 candidate: true,
             },
         )?;
-        let opened = Opened {
+        let mut opened = Opened {
             build: main.clone(),
             generation: initial.generation,
             manifest: spec.manifest.clone(),
@@ -337,6 +397,16 @@ impl<B: Bridge> Server<B> {
         next.bind(&inputs)?;
         next.retain_owner(&self.config)?;
         next.opening_tasks(&opened, &tasks)?;
+        // The merge commit may differ from the tested commit, but the
+        // attested export, SDK, saved build and measured cut must not.
+        let actual = confirm(&opened)?;
+        if candidate.is_some() {
+            opened.build.commit = actual.commit.clone();
+            opened.manifest.commit = actual.commit.clone();
+        }
+        if opened.build != actual {
+            return Err(MOVED.into());
+        }
         next.active = Some(opened.clone());
         next.pinned = None;
         next.opening = next.candidate_check.take();
@@ -346,7 +416,9 @@ impl<B: Bridge> Server<B> {
             generation: &opened.generation,
             manifest: &opened.manifest,
         };
-        if self.bridge.main()? != main || !self.commit(revision, &next, Change::Open(release))? {
+        if self.bridge.main()? != opened.build
+            || !self.commit(revision, &next, Change::Open(release, &opened.snapshot))?
+        {
             return Err(MOVED.into());
         }
         Ok(opened)
@@ -359,7 +431,10 @@ impl<B: Bridge> Server<B> {
     fn pass(&self, explicit: Option<&str>) -> Result<Vec<Task>> {
         let _guard = self.lock()?;
         let (_, prior) = self.reconcile()?;
-        let build = prior.current().ok_or("server: no pinned build")?;
+        if prior.queue.paused() {
+            return scheduler::paused(explicit);
+        }
+        let build = serving_build(&prior)?;
         let active = prior.active.as_ref();
         if explicit.is_some() && active.is_none() {
             return Err("no active release".into());
@@ -378,6 +453,7 @@ impl<B: Bridge> Server<B> {
             layout,
             bootstrap,
             predecessor: active.map(|a| a.manifest.release.as_str()),
+            candidate: None,
         };
         let tasks = self
             .bridge
@@ -434,7 +510,7 @@ impl<B: Bridge> Server<B> {
 impl<B: Store> Server<B> {
     pub fn probe(&self) -> Result<Value> {
         let (revision, record) = self.initialized()?;
-        let build = record.current().ok_or("server: no pinned build")?;
+        let build = serving_build(&record)?;
         Ok(
             json!({"status":"ready","revision":revision,"release_open":record.active.is_some(),
             "build_id":build.build_id}),
@@ -442,10 +518,22 @@ impl<B: Store> Server<B> {
     }
 
     pub fn status(&self) -> Result<Value> {
+        let mode = if self
+            .config
+            .snowflake
+            .iter()
+            .flatten()
+            .next()
+            .is_some_and(|l| l.slot().is_some())
+        {
+            "production"
+        } else {
+            "test"
+        };
         let (revision, record) = self.load()?;
         let Some(record) = record else {
             return Ok(
-                json!({"profile":"snowflake","mode":"test","revision":revision,"initialized":false}),
+                json!({"profile":"snowflake","mode":mode,"revision":revision,"initialized":false}),
             );
         };
         let mut record = record;
@@ -481,7 +569,8 @@ impl<B: Store> Server<B> {
             }
         }
         let metadata = json!({
-            "profile":"snowflake","mode":"test","revision":revision,"initialized":true,
+            "profile":"snowflake","mode":mode,"revision":revision,"initialized":true,
+            "increments_paused": record.queue.paused(),
             "generation":record.generation,"pinned":record.pinned.as_ref().map(|b|&b.build_id),
             "release":record.active.as_ref().map(|a|json!({
                 "release":a.manifest.release,"build_id":a.build.build_id,
@@ -505,7 +594,10 @@ pub(crate) async fn run(service: Arc<Service>) {
         let server = service.clone();
         let result = tokio::task::spawn_blocking(move || {
             let tasks = server.pass(None);
-            if server.config.deployments() && server.deploy(&["--deploy-once"]).is_err() {
+            if server.config.deployments()
+                && !super::deploy::managed()
+                && server.deploy(&["--deploy-once"]).is_err()
+            {
                 eprintln!("typeql-server: Snowflake deployment queue unavailable");
             }
             tasks
@@ -516,7 +608,7 @@ pub(crate) async fn run(service: Arc<Service>) {
     }
 }
 
-/// Operator commands of the test profile. Call them outside an async
+/// Operator commands for Snowflake. Call them outside an async
 /// runtime. Commands without a safe Snowflake path are refused.
 pub fn command(config: &Config, options: &[String]) -> Result<()> {
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
@@ -529,8 +621,16 @@ pub fn command(config: &Config, options: &[String]) -> Result<()> {
             super::http::credentials(config)?;
             return service.start();
         }
-        ["--open-first"] => {
-            let opened = service.open_first()?;
+        ["--open-first"] | ["--open-first-pr", _, _] => {
+            let opened = match options.as_slice() {
+                [_, number, head] => super::deploy::github::open_pr(
+                    config,
+                    &service,
+                    number.parse().map_err(|_| "invalid PR number")?,
+                    head,
+                )?,
+                _ => service.open_first()?,
+            };
             json!({
                 "release": opened.manifest.release, "commit": opened.build.commit,
                 "slice": opened.slice_id, "run_id": opened.run_id,
@@ -542,11 +642,7 @@ pub fn command(config: &Config, options: &[String]) -> Result<()> {
             let task = scheduler::explicit(service.tick(Some(target))?, target)?;
             serde_json::to_value(task).map_err(|e| e.to_string())?
         }
-        _ => {
-            return Err(
-                "server: this command is not available in the Snowflake test profile".into(),
-            )
-        }
+        _ => return Err("server: this command is not available in this Snowflake profile".into()),
     };
     println!("{value}");
     Ok(())

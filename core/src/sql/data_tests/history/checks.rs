@@ -85,6 +85,15 @@ fn compare(
         false,
     )?;
     let (bad, unit) = if observed.value.is_some() {
+        // The expected side is the managed history or its registered
+        // delivery. Its product slots are native in the Snowflake profile.
+        let product = actual.value.as_ref().and_then(|(name, _)| {
+            let dtype = table.columns.get(name)?;
+            dtype.has_product_type().then_some((dtype, [
+                table.documents.get(name).copied(),
+                Some(crate::model::DocumentStorage::Variant),
+            ]))
+        });
         (
             crosschecks::compare_values(
                 &mut ctes,
@@ -92,11 +101,7 @@ fn compare(
                 &required,
                 None,
                 &[],
-                actual
-                    .value
-                    .as_ref()
-                    .and_then(|(name, _)| table.columns.get(name))
-                    .filter(|t| t.has_product_type()),
+                product,
             )?,
             Unit::Facts,
         )

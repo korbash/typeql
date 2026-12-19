@@ -1,9 +1,7 @@
 //! Validate Lua packet contents before lowering logical or physical declarations.
 use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
-use crate::refresh::{
-    Address, Changes, Fill, Refresh, RefreshMode, SchemaPolicy,
-};
+use crate::refresh::{Address, Changes, Fill, Refresh, RefreshMode, SchemaPolicy};
 use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
@@ -112,18 +110,26 @@ fn duration(graph: &Graph, entries: &Entries, field: &str) -> Result<Option<u64>
 }
 
 fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
+    let view = match option(storage, "view").map(|v| v.scalar().map(|s| &s.value)) {
+        None => false,
+        Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
+        Some(_) => return Err("materialized_as view expects a boolean".into()),
+    };
+    if view && option(storage, "refresh").is_some() {
+        return Err("materialized_as view and refresh are mutually exclusive".into());
+    }
     match (option(storage, "changes"), option(storage, "refresh")) {
+        (None, None) if view => Ok(Fill::Refresh(Refresh {
+            mode: RefreshMode::View,
+            every: None,
+        })),
         (None, None) => Ok(Fill::Unmanaged),
         (Some(_), Some(_)) => {
             Err("materialized_as changes and refresh are mutually exclusive".into())
         }
         (Some(changes), None) => {
             let changes = options(changes, "changes expects a table")?;
-            option_names(
-                changes,
-                &["input", "on_schema_change"],
-                "changes",
-            )?;
+            option_names(changes, &["input", "on_schema_change"], "changes")?;
             let input = option(changes, "input")
                 .and_then(LuaArgument::entries)
                 .ok_or("changes.input requires a table address")?;
@@ -155,6 +161,7 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
                     },
                 };
             Ok(Fill::Changes(Changes {
+                view,
                 input,
                 on_schema_change,
             }))
@@ -181,7 +188,7 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
     option_names(
         storage,
         &[
-            "database", "table", "key", "optional", "max_lag", "changes", "refresh",
+            "database", "table", "key", "optional", "max_lag", "changes", "refresh", "json", "view",
         ],
         "materialized_as",
     )?;
@@ -224,7 +231,27 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
             Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
             Some(_) => return Err("materialized_as optional expects a boolean".into()),
         };
+    let mut json = BTreeMap::new();
+    if let Some(value) = option(storage, "json") {
+        use crate::model::DocumentStorage;
+        for (key, entry) in options(value, "materialized_as json expects a column map")? {
+            let TableKey::Name(name) = key else {
+                return Err("materialized_as json expects physical column names".into());
+            };
+            let format = match entry.string() {
+                Some("text") => DocumentStorage::Text,
+                Some("variant") => DocumentStorage::Variant,
+                _ => {
+                    return Err(
+                        format!("materialized_as json.{name} expects 'text' or 'variant'").into(),
+                    )
+                }
+            };
+            json.insert(name.clone(), format);
+        }
+    }
     Ok(TableBinding {
+        json,
         database: string("database")?,
         table: string("table")?,
         key,

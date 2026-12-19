@@ -153,6 +153,7 @@ SQL, планы, запросы обновлений, запуск провер�
 
 ## Ограничения
 
+Для [профиля Snowflake с тремя адресами](typeql-server-snowflake-production.md) сервер использует общий журнал и блокировку в `tech`.
 Для Snowflake локальный журнал запрещён. Нужен общий контроль писателей
 в схеме с [единственной строкой блокировки](materialization-refresh-snowflake-adapter.md#режим-писателей).
 Одной настройки `TYPEQL_REFRESH_WRITERS=serialized` для этого недостаточно.

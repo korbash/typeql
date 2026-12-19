@@ -285,7 +285,7 @@ impl Journal {
         })
     }
 
-    fn idle(tx: &Transaction<'_>) -> Result<()> {
+    pub(super) fn idle(tx: &Transaction<'_>) -> Result<()> {
         if Self::pending(tx)?.is_some() {
             return Err("server: unresolved refresh, recover before changing writers".into());
         }
@@ -328,6 +328,34 @@ impl Journal {
             );
         }
         Ok(())
+    }
+
+    // A pass can span several transactions, and batches commit in another
+    // file. The lock drains both without holding a SQLite transaction.
+    // The FIFO report is the only durable pause state.
+    fn admission_file(&self) -> Result<File> {
+        File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.config.journal.with_extension("increments"))
+            .map_err(|_| "server: cannot open increment admission lock".into())
+    }
+
+    pub(super) fn admit_increment(&self) -> Result<Option<File>> {
+        let file = self.admission_file()?;
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(_) => Err("server: cannot admit increments".into()),
+        }
+    }
+
+    pub(super) fn drain_increments(&self) -> Result<File> {
+        let file = self.admission_file()?;
+        file.lock().map_err(|_| "deploy: cannot drain increments")?;
+        Ok(file)
     }
 
     // The local lock avoids mistaking a live Execute for a crashed one.
@@ -576,6 +604,7 @@ pub fn status(config: &Config) -> Result<serde_json::Value> {
         )?;
         Ok(serde_json::json!({
             "project": config.project, "active":active, "pinned":pinned,
+            "increments_paused": super::deploy::paused(tx)?,
             "adoption_pending":super::adopt::pending(tx)?,
             "scheduler":super::scheduler::status(tx,config)?,
             "pending":pending.map(|p|p.plan.plan_id),

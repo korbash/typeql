@@ -902,11 +902,12 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
                 max_lag,
                 fill: Default::default(),
                 scope: Default::default(),
-                storage: Storage::Table {
+                storage: Storage::Table(crate::storage::bindings::TableStorage {
                     database: "db".into(),
                     table: physical.into(),
                     key: None,
-                },
+                    json: Default::default(),
+                }),
                 name: key.into(),
                 unused: vec![],
                 row_inverse: vec![],

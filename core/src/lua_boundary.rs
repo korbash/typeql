@@ -470,6 +470,8 @@ impl SymbolKind {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableBinding {
+    #[serde(default)]
+    pub(crate) json: std::collections::BTreeMap<String, crate::model::DocumentStorage>,
     pub(crate) database: String,
     pub(crate) table: String,
     /// The trusted row key by physical column names (`key = {...}`).

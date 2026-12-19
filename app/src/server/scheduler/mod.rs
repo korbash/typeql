@@ -151,12 +151,23 @@ fn current(
     }))
 }
 
+pub(super) fn paused(explicit: Option<&str>) -> Result<Vec<Task>> {
+    match explicit {
+        Some(_) => Err("refresh paused for deployment".into()),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn reconcile(
     config: &Config,
     explicit: Option<&str>,
     active: &dyn ActiveRelease,
 ) -> Result<Vec<Task>> {
     let journal = Journal::open(config)?;
+    let admission = journal.admit_increment()?;
+    if admission.is_none() || journal.read(super::deploy::paused)? {
+        return paused(explicit);
+    }
     let Some(selection) = journal.transaction(|tx| current(tx, config, active))? else {
         return Err("no pinned server build".into());
     };

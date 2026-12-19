@@ -84,7 +84,22 @@ pub fn query(sql: &str) -> std::result::Result<Vec<Vec<Option<String>>>, String>
     run().map_err(|e| e.to_string())
 }
 
+pub(super) fn loader_mode() -> Result<bool> {
+    let mode = optional("TYPEQL_SERVER_SNOWFLAKE")?;
+    let loaders = optional("TYPEQL_SERVER_LOADERS")?;
+    match (mode.as_deref(), loaders.as_deref()) {
+        (Some("production"), Some("trusted")) => Ok(true),
+        (Some("production"), _) | (_, Some("trusted")) => {
+            Err("server: production Snowflake requires the trusted loader protocol".into())
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(super) struct Db {
+    pub(super) view_checks: Vec<Address>,
+    /// The producer declares submitted deliveries immutable before admission.
+    pub(super) trusted: bool,
     pub(super) scope: AccessScope,
     pub(super) database: String,
     pub(super) schema: String,
@@ -106,7 +121,9 @@ impl Db {
     #[cfg(test)]
     pub(super) fn mock(scope: AccessScope, run: Box<dyn Fn(&str) -> Result<Rows>>) -> Self {
         Self {
+            view_checks: vec![],
             scope,
+            trusted: false,
             database: "DB".into(),
             schema: "CONTROL".into(),
             runs_schema: None,
@@ -145,7 +162,9 @@ impl Db {
         };
         let (run, timeout_seconds) = transport(config.clone())?;
         let db = Self {
+            view_checks: vec![],
             scope,
+            trusted: loader_mode()?,
             database: config.database.clone(),
             schema: config.schema.clone(),
             runs_schema: None,
@@ -184,12 +203,17 @@ impl Db {
     pub(super) fn set_runs_schema(&mut self, runs_schema: Option<&str>) -> Result<()> {
         if let Some(schema) = runs_schema {
             self.check_runs_schema(schema)?;
+        } else if self.trusted {
+            return Err("server: missing named generation".into());
         }
         self.runs_schema = runs_schema.map(str::to_owned);
         Ok(())
     }
 
     fn check_runs_schema(&self, schema: &str) -> Result<()> {
+        if self.trusted {
+            return self.check_slot(schema);
+        }
         if schema.is_empty()
             || schema.trim() != schema
             || schema.contains('.')
@@ -209,6 +233,16 @@ impl Db {
             return Ok("_TQ_RUNS".into());
         };
         self.check_runs_schema(schema)?;
+        if let Some((_, id)) = self.named_slot() {
+            return Ok(format!(
+                "{}.{}.{}",
+                quote(&self.database),
+                quote(&self.schema),
+                quote(&typeql_protocol::read_manifest::generation_table(
+                    id, "_TQ_RUNS"
+                )?)
+            ));
+        }
         Ok(format!(
             "{}.{}.{}",
             quote(&self.database),
@@ -230,7 +264,7 @@ impl Db {
     }
 
     pub(super) fn query_with_id(&self, sql: &str) -> Result<(Rows, Option<String>)> {
-        (self.run)(sql, None)
+        (self.run)(&self.routed(sql)?, None)
     }
 
     pub(super) fn query(&self, sql: &str) -> Result<Rows> {
@@ -238,7 +272,7 @@ impl Db {
     }
 
     pub(super) fn summary(&self, sql: &str, counters: &[String]) -> Result<Rows> {
-        (self.run)(sql, Some(counters)).map(|(rows, _)| rows)
+        (self.run)(&self.routed(sql)?, Some(counters)).map(|(rows, _)| rows)
     }
 
     pub(super) fn context(&self) -> Result<()> {

@@ -8,7 +8,7 @@ use typeql_protocol::refresh::{fingerprint, Address, SchemaProfile, BATCHES_SUFF
 const SF: SchemaProfile = SchemaProfile::Snowflake;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "Placement", into = "Placement")]
 pub struct Layout {
     pub database: String,
     pub control: String,
@@ -19,15 +19,152 @@ pub struct Layout {
     pub runs_schema: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Location {
+    database: String,
+    schema: String,
+}
+
+impl Location {
+    fn path(self) -> Result<String> {
+        if !name(&self.database) || !name(&self.schema) {
+            return Err("deploy: invalid Snowflake database or schema name".into());
+        }
+        Ok(format!("{}.{}", self.database, self.schema))
+    }
+
+    fn from_path(path: &str) -> Self {
+        let (database, schema) = path.split_once('.').unwrap_or_default();
+        Self {
+            database: database.into(),
+            schema: schema.into(),
+        }
+    }
+}
+
+// Preserve the legacy serialized form, including its field order. An
+// archive qualified by the logical schema cannot be a legacy schema name.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Placement {
+    Named {
+        input: Location,
+        models: Location,
+        tech: Location,
+        slot: String,
+    },
+    Separate {
+        database: String,
+        control: String,
+        source: String,
+        writer: String,
+        reader: String,
+        runs_schema: Option<String>,
+    },
+}
+
+impl TryFrom<Placement> for Layout {
+    type Error = String;
+    fn try_from(p: Placement) -> Result<Self> {
+        Ok(match p {
+            Placement::Named {
+                input,
+                models,
+                tech,
+                slot,
+            } => {
+                let writer = models.path()?;
+                let layout = Self {
+                    source: input.path()?,
+                    database: tech.database,
+                    control: tech.schema.clone(),
+                    reader: tech.schema,
+                    runs_schema: Some(format!("{writer}.{slot}")),
+                    writer,
+                };
+                if layout.slot().is_none() {
+                    return Err("deploy: invalid Snowflake slot".into());
+                }
+                layout.validate()?;
+                layout
+            }
+            Placement::Separate {
+                database,
+                control,
+                source,
+                writer,
+                reader,
+                runs_schema,
+            } => {
+                if runs_schema.as_ref().is_some_and(|s| s.contains('.')) {
+                    return Err("deploy: invalid archive schema".into());
+                }
+                Self {
+                    database,
+                    control,
+                    source,
+                    writer,
+                    reader,
+                    runs_schema,
+                }
+            }
+        })
+    }
+}
+
+impl From<Layout> for Placement {
+    fn from(l: Layout) -> Self {
+        if let Some(slot) = l.slot().map(str::to_owned) {
+            Self::Named {
+                input: Location::from_path(&l.source),
+                models: Location::from_path(&l.writer),
+                tech: Location {
+                    database: l.database,
+                    schema: l.control,
+                },
+                slot,
+            }
+        } else {
+            Self::Separate {
+                database: l.database,
+                control: l.control,
+                source: l.source,
+                writer: l.writer,
+                reader: l.reader,
+                runs_schema: l.runs_schema,
+            }
+        }
+    }
+}
+
 fn name(s: &str) -> bool {
     !s.is_empty() && s.trim() == s && !s.contains(['.', '"']) && !s.chars().any(char::is_control)
 }
 
 impl Layout {
+    pub(in crate::server) fn slot(&self) -> Option<&str> {
+        let (models, id) = self.runs_schema.as_deref()?.rsplit_once('.')?;
+        (self.control == self.reader
+            && models == self.writer
+            && typeql_protocol::read_manifest::generation_id(id))
+        .then_some(id)
+    }
+
+    pub(in crate::server) fn reader_table(&self, name: &str) -> Result<String> {
+        match self.slot() {
+            Some(id) => typeql_protocol::read_manifest::generation_table(id, name),
+            None => Ok(name.into()),
+        }
+    }
     pub fn contains(&self, schema: &str, address: &Address) -> bool {
+        let path = if schema.contains('.') {
+            schema.into()
+        } else {
+            format!("{}.{}", self.database, schema)
+        };
         name(&address.table)
-            && SF.resolved_key(address, &self.database)
-                == format!("{}.{}.{}", self.database, schema, address.table)
+            && SF.resolved_key(address, &self.database) == format!("{path}.{}", address.table)
     }
 
     /// A target may not claim another target's journal or batch registry.
@@ -49,6 +186,9 @@ impl Layout {
                 format!("{key}{BATCHES_SUFFIX}"),
                 key,
             ] {
+                if self.slot().is_some() {
+                    self.reader_table(path.rsplit('.').next().unwrap_or_default())?;
+                }
                 if !paths.insert(path) {
                     return Err("deploy: conflicting generation companion".into());
                 }
@@ -58,6 +198,9 @@ impl Layout {
     }
 
     pub(super) fn schemas(&self) -> BTreeSet<String> {
+        if let Some(id) = self.slot() {
+            return BTreeSet::from([id.to_string()]);
+        }
         [self.writer.clone(), self.reader.clone()]
             .into_iter()
             .chain(self.runs_schema.clone())
@@ -65,6 +208,21 @@ impl Layout {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.slot().is_some() {
+            let tech = format!("{}.{}", self.database, self.control);
+            if !name(&self.database)
+                || !name(&self.control)
+                || self.writer == self.source
+                || self.writer == tech
+                || self.source == tech
+                || [&self.writer, &self.source, &tech]
+                    .iter()
+                    .any(|s| !typeql_protocol::read_manifest::qualified_schema(s))
+            {
+                return Err("deploy: expected distinct input, models and tech schemas".into());
+            }
+            return Ok(());
+        }
         if self.writer == self.reader
             || self.control == self.source
             || self.runs_schema.as_ref() == Some(&self.reader)
@@ -88,7 +246,9 @@ impl Layout {
         let mut seen = BTreeSet::new();
         for (index, layout) in layouts.iter().enumerate() {
             layout.validate()?;
-            if layout.database != first.database
+            if layout.slot().is_some() != first.slot().is_some()
+                || layout.slot().is_some() && layout.writer != first.writer
+                || layout.database != first.database
                 || layout.control != first.control
                 || layout.source != first.source
                 || index > 0 && layout.runs_schema.is_none()
@@ -117,7 +277,8 @@ impl Spec {
             typeql_core::ENGINE_HASH,
             &layout.database,
         )?;
-        if m.release != release
+        if layout.slot().is_some_and(|id| id != release)
+            || m.release != release
             || m.commit != proposal.merge.commit
             || m.release == old.manifest.release
             || request.build != proposal.merge.build_id
@@ -139,7 +300,7 @@ impl Spec {
             if b.managed {
                 if missing.remove(&b.name).as_ref() != Some(&b.address)
                     || !layout.contains(&layout.reader, &b.physical)
-                    || b.physical.table != b.address.table
+                    || b.physical.table != layout.reader_table(&b.address.table)?
                 {
                     return Err("deploy: unmanaged or misdirected generation address".into());
                 }
@@ -153,6 +314,31 @@ impl Spec {
             return Err("deploy: missing managed read binding".into());
         }
 
+        if layout.slot().is_some() {
+            // The public views have a fixed shape. Reject a change of keys,
+            // role types, order or nullability before attempting a switch.
+            for old_head in &old.snapshot.heads {
+                let prior = &old_head.definition;
+                let Some(next) = self
+                    .definitions
+                    .values()
+                    .find(|d| d.address.table == prior.address.table)
+                else {
+                    return Err("deploy: retiring a stable view requires owner migration".into());
+                };
+                if prior.key != next.key
+                    || prior.history.is_some() != next.history.is_some()
+                    || !prior
+                        .slots
+                        .iter()
+                        .zip(&next.slots)
+                        .all(|(a, b)| a.name == b.name && a.ty == b.ty && a.nullable == b.nullable)
+                    || prior.slots.len() != next.slots.len()
+                {
+                    return Err("deploy: incompatible stable Snowflake view layout".into());
+                }
+            }
+        }
         // Rebuild private inputs from the complete immutable prefix. Moving
         // a writer is allowed. Changing the supplier or its contract needs a
         // coordinated transition beyond this profile.
@@ -199,7 +385,8 @@ impl Spec {
             bindings_changed: old.manifest.bindings != self.manifest.bindings,
             ..Plan::default()
         };
-        let same = !plan.bindings_changed
+        let same = self.layout.slot().is_none()
+            && !plan.bindings_changed
             && self.definitions.len() == old.snapshot.heads.len()
             && old
                 .snapshot

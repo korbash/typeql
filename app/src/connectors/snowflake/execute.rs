@@ -160,7 +160,13 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     plan.check_freshness(started / 1000)?;
     let publication = next_position(plan, bound)?;
     let mut p = Program::default();
+    if db.trusted {
+        p.serialize();
+    }
     p.guard(&guard.condition, guard.refusal);
+    if plan.action != Action::Verify && !d.view {
+        p.check_views(&db.view_checks);
+    }
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
     let runs = db.runs_table()?;
@@ -183,6 +189,9 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     }
     if d.history.is_some() {
         return history_transaction(db, plan, started, p, Some(&registry::drafts(db)));
+    }
+    if db.trusted {
+        p.defer_admission()?;
     }
     if plan.action == Action::Verify && plan.jobs.is_empty() {
         let n = bound.previous.as_ref().map_or(0, |r| r.counters.rows_after);
@@ -208,10 +217,18 @@ pub(super) fn history_transaction(
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
     let predecessor = bound.intervals[0].from.as_ref().map_or(0, |p| p.version);
+    let through = if db.trusted && drafts.is_some() {
+        bound.intervals[0].to.version
+    } else {
+        predecessor
+    };
     p.require(format!(
-        "SELECT COALESCE(MAX(BATCH_ID),0)={predecessor} FROM {registry} WHERE SOURCE={source}"
+        "SELECT COALESCE(MAX(BATCH_ID),0)={through} FROM {registry} WHERE SOURCE={source}"
     ));
-    ingest::build(&mut p, plan, &publication)?;
+    if db.trusted {
+        p.defer_admission()?;
+    }
+    ingest::build(&mut p, plan, &publication, db.trusted)?;
     let mut values = Vec::new();
     let mut total = 0u64;
     for job in &plan.jobs {
@@ -302,18 +319,43 @@ fn render_commit(
         )
     } else {
         let digest = inputs::state_hash(d, &publication)?;
-        if let Some(history) = &history {
+        if history.is_some() || db.trusted {
             // The journal now contains the complete delta. Finish its sorted
             // digest before taking a write lock on either shared registry.
             // Only a local scalar crosses this boundary, in the same block.
             p.dml(format!("tq_state_hash := {digest}"));
             p.require("tq_state_hash IS NOT NULL");
-            register_batches(&mut p, db, bound, history.drafts)?;
             ":tq_state_hash".to_owned()
         } else {
             digest
         }
     };
+    // Until here independent families only mutate their own uncommitted
+    // targets. Check the exact writer and predecessor under the shared
+    // fence. A pause, switch or competing commit rolls all work back.
+    p.admit();
+    // Formula views read live slot-local inputs. Never acknowledge a cut
+    // if any of their managed dependencies advanced during evaluation.
+    for i in &bound.intervals {
+        if i.definition
+            .as_ref()
+            .is_some_and(|v| v.view && v.input.is_none())
+            || (d.view && d.input.is_none())
+        {
+            for proof in &i.publications {
+                let pos = &proof.publication;
+                let key = lit(&SchemaProfile::Snowflake.resolved_key(&pos.address, &db.database));
+                p.require(format!("SELECT COUNT(*)=1 FROM {runs} WHERE ADDRESS={key} AND GENERATION={} AND VERSION={} AND WRITTEN AND RUN_SEQ=(SELECT MAX(RUN_SEQ) FROM {runs} WHERE ADDRESS={key} AND WRITTEN)",lit(&pos.generation),pos.version));
+            }
+        }
+    }
+    if let Some(history) = &history {
+        // A private rebuild consumes the immutable registry. Only an
+        // admission may publish a new source header.
+        if !db.trusted || history.drafts.is_none() {
+            register_batches(&mut p, db, bound, history.drafts)?;
+        }
+    }
     let values = history
         .map(|h| h.values)
         .unwrap_or_else(|| vec![0; plan.jobs.len() + 5]);
@@ -339,6 +381,8 @@ WHERE :tq_ms >= {started}",
         lit(&serde_json::to_string(plan)?),
         plan.action != Action::Verify
     );
+    p.bind_tables(db)?;
+    let archive = db.routed(&archive)?;
     let commit = program::Commit {
         counters,
         archive: &archive,

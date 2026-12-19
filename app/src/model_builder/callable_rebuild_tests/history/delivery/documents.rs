@@ -7,6 +7,34 @@ use typeql_protocol::refresh::{
 };
 
 #[test]
+fn document_formats_are_declared_only_for_product_columns_on_readers() {
+    for (options, expected) in [
+        (r#"json={BODY="binary"}"#, "expects 'text' or 'variant'"),
+        (r#"json={NONE="text"}"#, "missing product column"),
+        (r#"json={K="text"}"#, "expected a fixed product layout"),
+        (r#"refresh={mode="full"},json={BODY="text"}"#, "writers determine the format"),
+    ] {
+        let mut p = Project::new();
+        let source = r#"
+local n=tq.namespace("instrument")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Message=tq.dimension()
+local M=n.Message
+M:declare("id",tq.Integer,{inverse=true})
+M:declare("data",tq.product{seq=tq.Integer})
+local t=M:materialized_as{database="raw",table="NOTES",OPTIONS}
+t.K=M.id
+t.BODY=M.data
+n.NOTES=t
+"#
+        .replace("OPTIONS", options);
+        p.write("notes.lua", Some(&source));
+        super::super::rejected(&mut p, "notes.lua", expected);
+    }
+}
+
+#[test]
 fn branch_checks_every_document_before_append() {
     let source = r#"
 local n=tq.namespace("sensor")
@@ -57,7 +85,8 @@ dwh.USER_HISTORY=t
             .sql;
         if dialect == SchemaProfile::Snowflake {
             assert!(
-                check.contains("GET_PATH(") && check.contains("'meta.ok'"),
+                check.contains("GET_PATH(") && check.contains("'meta.ok'")
+                    && !check.contains("SYSTEM$TYPEOF") && !check.contains("TRY_PARSE_JSON"),
                 "{check}"
             );
             continue;
@@ -94,6 +123,154 @@ dwh.USER_HISTORY=t
     }
 }
 
+fn full_plan(p: &mut Project, dialect: SchemaProfile) -> typeql_protocol::refresh::RefreshPlan {
+    let mut req = request(dialect);
+    req.target = "dwh.RESULT".into();
+    let model = accepted(p);
+    let plan = model.refresh_plan(&req).unwrap();
+    assert_eq!(plan.reads.len(), 1, "{:?}", plan.diagnostics);
+    req.discovery = Some(Discovery {
+        version: plan.version,
+        plan_id: plan.plan_id,
+        history: None,
+        scope: req.scope.clone().unwrap(),
+        capabilities: Capabilities {
+            transactions: true,
+            atomic_switch: false,
+            pinned_reads: true,
+            consistent_inputs: true,
+        },
+        pin: "snapshot".into(),
+        now: 20,
+        previous: None,
+        intervals: vec![Interval {
+            publications: vec![],
+            volume: None,
+            from: None,
+            to: Position {
+                address: plan.reads[0].clone(),
+                generation: "one".into(),
+                version: 1,
+            },
+            ancestors: vec![],
+            definition: None,
+            history: false,
+            breaking: false,
+            lag: None,
+            batches: vec![],
+        }],
+    });
+    model.refresh_plan(&req).unwrap()
+}
+
+#[test]
+fn keep_the_text_slot_and_check_a_product_only_inside_each_readers_scope() {
+    use typeql_protocol::refresh::Stage;
+    let mut p = Project::new();
+    p.write("envelopes.lua", Some(r#"
+local n=tq.namespace("parcel")
+local db=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Input=tq.dimension()
+local A=n.Input
+A:declare("id",tq.Integer,{inverse=true})
+A:declare("body",tq.String|nil)
+A:declare("tag",tq.String)
+A:declare("reason",tq.String|nil)
+local src=A:materialized_as{database="raw",table="PARCELS"}
+local out=A:materialized_as{database="dwh",table="RESULT",refresh={mode="full"}}
+for _,t in ipairs{src,out} do
+  t.K=A.id
+  t.BODY=A.body
+  t.TAG=A.tag
+  t.REASON=A.reason
+end
+db.Parcels=src
+db.RESULT=out
+n.Arrival=tq.dimension()
+local B=n.Arrival
+B:declare("id",tq.Integer,{inverse=true})
+B:declare("data",tq.product{station=tq.String, unit=tq.product{n=tq.Integer}, rate=tq.String(tq.Number)|nil})
+B:declare("tag",tq.String)
+B:declare("reason",tq.String|nil)
+local t=B:materialized_as{database="dwh",table="RESULT",key={"K"}}
+t.K=B.id
+t.BODY=B.data
+t.TAG=B.tag
+t.REASON=B.reason
+t:with_inverse(function(r) return r:filter(r.TAG:eq("arrive"):and_(r.REASON:is())) end)
+db.Arrivals=t
+B:require_storage()
+"#));
+    for dialect in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
+        let plan = full_plan(&mut p, dialect);
+        let slot = plan
+            .definition
+            .slots
+            .iter()
+            .find(|s| s.name == "BODY")
+            .unwrap();
+        assert_eq!(slot.ty, "text");
+        let sql = &plan
+            .jobs
+            .iter()
+            .find(|j| j.id == "read_contracts")
+            .unwrap()
+            .sql;
+        assert!(sql.contains("REASON") && sql.contains("TAG"));
+        if dialect == SchemaProfile::Snowflake {
+            assert!(
+                sql.contains("TRY_PARSE_JSON") && sql.contains("'unit.n'")
+                    && !sql.contains("SYSTEM$TYPEOF"),
+                "{sql}"
+            );
+            continue;
+        }
+        let db = Connection::open_in_memory().unwrap();
+        let delta = dialect.stage(Stage::Changed(&plan.definition.address));
+        db.execute_batch(&format!(
+            "CREATE TABLE {delta}(K INTEGER,BODY TEXT,TAG TEXT,REASON TEXT)"
+        ))
+        .unwrap();
+        for (text, tag, reason, invalid) in [
+            (Some("{"), "ignore", None, false),
+            (Some("{"), "arrive", Some("error"), false),
+            (Some("{"), "arrive", None, true),
+            (None, "arrive", None, true),
+            (
+                Some(r#"{"station":"x","unit":{"n":1},"rate":"0.25","other":42}"#),
+                "arrive",
+                None,
+                false,
+            ),
+            (
+                Some(r#"{"station":"x","unit":{"n":"1"}}"#),
+                "arrive",
+                None,
+                true,
+            ),
+            (
+                Some(r#"{"station":"x","unit":{"n":1},"rate":7}"#),
+                "arrive",
+                None,
+                true,
+            ),
+        ] {
+            db.execute(&format!("DELETE FROM {delta}"), []).unwrap();
+            db.execute(
+                &format!("INSERT INTO {delta} VALUES(1,?,?,?)"),
+                params![text, tag, reason],
+            )
+            .unwrap();
+            let bad: bool = db
+                .query_row(&format!("SELECT EXISTS({sql})"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(bad, invalid, "{text:?} {tag} {reason:?}");
+        }
+    }
+}
+
 #[test]
 fn project_one_document_per_fact_without_display_or_exploding_arrays() {
     let mut p = Project::new();
@@ -109,7 +286,7 @@ n.Event=tq.dimension()
 local e=n.Event
 e:declare("id",tq.Integer,{inverse=true})
 e:declare("device",tq.product{id=tq.Integer,label=tq.String|nil}|nil)
-local t=e:materialized_as{database="raw",table="EVENTS"}
+local t=e:materialized_as{database="raw",table="EVENTS",json={DOC="variant"}}
 t.K=e.id
 t.DOC=e.device
 dwh.RAW=t
@@ -121,43 +298,7 @@ dwh.RESULT=u
         ),
     );
     for dialect in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
-        let mut req = request(dialect);
-        req.target = "dwh.RESULT".into();
-        let model = accepted(&mut p);
-        let plan = model.refresh_plan(&req).unwrap();
-        assert_eq!(plan.reads.len(), 1, "{:?}", plan.diagnostics);
-        req.discovery = Some(Discovery {
-            version: plan.version,
-            plan_id: plan.plan_id,
-            history: None,
-            scope: req.scope.clone().unwrap(),
-            capabilities: Capabilities {
-                transactions: true,
-                atomic_switch: false,
-                pinned_reads: true,
-                consistent_inputs: true,
-            },
-            pin: "snapshot".into(),
-            now: 20,
-            previous: None,
-            intervals: vec![Interval {
-                publications: vec![],
-                volume: None,
-                from: None,
-                to: Position {
-                    address: plan.reads[0].clone(),
-                    generation: "one".into(),
-                    version: 1,
-                },
-                ancestors: vec![],
-                definition: None,
-                history: false,
-                breaking: false,
-                lag: None,
-                batches: vec![],
-            }],
-        });
-        let plan = model.refresh_plan(&req).unwrap();
+        let plan = full_plan(&mut p, dialect);
         let sql = &plan
             .jobs
             .iter()
@@ -167,7 +308,8 @@ dwh.RESULT=u
         assert!(!sql.contains("FLATTEN(") && !sql.contains("json_each("));
         if dialect == SchemaProfile::Snowflake {
             assert!(
-                sql.contains("OBJECT_CONSTRUCT_KEEP_NULL(") && sql.contains("ARRAY_CONSTRUCT("),
+                sql.contains("OBJECT_CONSTRUCT_KEEP_NULL(") && sql.contains("ARRAY_CONSTRUCT(")
+                    && !sql.contains("SYSTEM$TYPEOF") && !sql.contains("TRY_PARSE_JSON"),
                 "{sql}"
             );
             continue;

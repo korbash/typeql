@@ -6,7 +6,9 @@ mod derived;
 mod execute;
 mod ingest;
 mod inputs;
+mod placement;
 mod program;
+pub(crate) mod provision;
 pub mod publish;
 pub(crate) mod queue;
 pub mod registry;
@@ -71,6 +73,7 @@ fn check_paths<'a>(database: &str, addresses: impl IntoIterator<Item = &'a Addre
                     | "_TQ_SERVER"
                     | "_TQ_BATCH_LOG"
                     | "_TQ_GUARDS"
+                    | "_TQ_FENCE"
                     | "_TQ_OFFERS"
                     | "_TQ_CHECKS"
                     | "_TQ_PUBLISH_REQUESTS"
@@ -111,6 +114,9 @@ fn check_companions<'a>(
 
 fn check_plan(db: &Db, plan: &RefreshPlan, discovery: Option<&Discovery>) -> Result<()> {
     let d = &plan.definition;
+    if d.view && (!db.trusted || db.named_slot().is_none()) {
+        return Err("refresh: views require a trusted production slot".into());
+    }
     let inputs = std::iter::once(&d.address)
         .chain(&plan.reads)
         .chain(

@@ -46,6 +46,12 @@ spec:
           imagePullPolicy: IfNotPresent
           args: ["--config", "/etc/typeql-server/config/config.json", "--init"]
           env:
+            {{- with .Values.modelRelease }}
+            - name: TYPEQL_RELEASE_SDK
+              value: {{ .sdk | quote }}
+            - name: TYPEQL_RELEASE_HEAD
+              value: {{ .head | quote }}
+            {{- end }}
             - name: TMPDIR
               value: /tmp
             {{- if eq .Values.server.profile "snowflake" }}

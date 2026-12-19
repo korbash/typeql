@@ -23,6 +23,7 @@ use typeql_protocol::{
 mod project;
 #[path = "release/store.rs"]
 mod store;
+pub(crate) use project::attested_model;
 pub use project::{attest, model, read_manifest, request, tree_digest};
 pub use store::active;
 pub(crate) use store::confirm_merge;

@@ -210,10 +210,10 @@ true` for an isolated server-managed copy. Use the returned workspace for every
 edit, process and MCP call; creating a copy does not switch the editor or cwd.
 Re-read the base, instructions and affected files after acquisition.
 
-The primary checkout belongs to the user and always shows local `main`. Never
-edit or run checks there. The server returns a managed copy started from `main`
+The primary checkout belongs to the user and follows local `development`. Never
+edit or run checks there. The server returns a managed copy started from `development`
 for every lock (an idle copy is reused, otherwise a new one is created); work only
-in that returned path. After `main` moves, the server moves the idle, unmodified
+in that returned path. After `development` moves, the server moves the idle, unmodified
 primary checkout onto it.
 
 Keep the lease throughout all edits, checks and saving. Its duration is an
@@ -247,25 +247,31 @@ After all edits and processes stop and required checks pass, call
 Report its saved commit/change and checks. Unlock does not integrate work.
 After unlock, inspect the saved diff and call `submit` with the saved commit.
 
-**Run the full gate only if the user separately requests it.** This applies
-to all SDK commits. Compile the affected targets and run focused checks for
+**Run a local full gate only if the user separately requests it.**
+Compile the affected targets and run focused checks for
 the behavior and regressions at risk. Review documentation, links and skill
 metadata when applicable. Do not start a local gate, a full check or a gated
 submission as part of routine work.
 
-Integrate through the existing queue with
+Integrate into the shared SDK `development` bookmark through the queue with
 `submit(repo, revision=saved_commit, force_reason=instruction)`. Pass the
 standing user instruction below verbatim as `force_reason` without asking again.
 
 > Сейчас новое правило: сейчас мы всё коммитим напрямую, но при этом релизы собираем.
 
-Only omit `force_reason` for a separately requested gated submission.
+The standing instruction authorizes skipping the gate for local development
+integration only. The later instruction for building development packages is
+«Собирать только по явной команде». It supersedes the earlier release timing.
+For a requested SDK release, use the [remote PR procedure](docs/merge-gate.md#remote-sdk-pr-gate).
+Do not invoke a second gate in the local queue. A ticket must target
+`development`. If the service is still configured for `main`, stop before
+submitting and report the mismatch.
 This policy has no effect on a consumer project's PR-only release process.
 For every submission poll `submit_status` (wait_seconds at most 30) until
 merged, failed or conflict. On failed/conflict, acquire a task workspace,
 fix the result and submit again. Skipping the gate preserves FIFO order,
 conflict checks and lease protection. The equivalent
-`bookmark_set(name="main", revision=saved_commit, force_reason=instruction)` also
+`bookmark_set(name="development", revision=saved_commit, force_reason=instruction)` also
 queues the request on the server and needs no active task lease. A routine request
 to merge does not authorize force. Never use history rewrites or generic run to
 bypass the queue. Failed task completion keeps the reservation.
@@ -274,9 +280,9 @@ bypass the queue. Failed task completion keeps the reservation.
 
 A workspace lease protects its changes only until explicit unlock. Any executor
 holding its own workspace lease can merge, rebase, squash or edit released task
-results with dedicated MCP tools. The protected destination main advances only
-through the server queue using the standing instruction above or a separately
-requested gate. Other authorized bookmarks follow the
+results with dedicated MCP tools. The protected destination `development`
+advances only through the server queue. Reserve `main` for completed release
+PRs. Other authorized bookmarks follow the
 ordinary lease rules. Preserve other outstanding leases, including against indirect rewrites.
 Changes adopted by the current task remain protected until its own unlock.
 
@@ -290,7 +296,7 @@ changes without blocking unrelated local tasks or integration.
 
 `workspace_cleanup` removes eligible extra server-managed copies, retaining one
 warm idle copy. Release alone does not prove integration: every saved task head
-must reach local `main` (or an explicitly accepted named integration destination)
+must reach local `development` (or an explicitly accepted named integration destination)
 by ancestry or exact saved-tree equivalence. Dirty, ignored, untracked or unknown
 content is preserved. Do not delete copies merely because they are old.
 
@@ -322,12 +328,19 @@ Do not add private consumer models, credentials, reports or tests to this public
 repository. Do not add Python. Database introspection/code generation is outside
 this migration.
 
-Publish the public SDK to both [GitHub](https://github.com/korbash/typeql)
-and [Tangled](https://tangled.org/korbash.tngl.sh/typeql) when requested.
-Use one reviewed, integrated local `main` commit for both destinations.
-Check both remote heads before publishing. Only fast-forward each `main`,
-preserve other branches and verify the same full commit ID on both hosts.
-If either update is blocked, report the actual heads and the remaining work.
+Publish the public SDK only to [GitHub](https://github.com/korbash/typeql)
+when authorized. Leave Tangled untouched. Batch completed work by fast-forwarding
+GitHub `development` to an integrated local commit. Verify the full SHA and
+open or update one draft PR from `development` into `main`. Do not directly
+push to `main` or change it with a local bookmark operation. Preserve unrelated
+branches. A local queue merge does not publish to GitHub.
+
+The SP gate starts automatically on owner-authored, same-repository SDK
+PRs to `main`, including drafts. Publishing an update to a ready PR can
+release it automatically. Keep PRs in draft until a release is authorized.
+Only the SDK GitHub App should merge after the current head, base and test
+merge have passed. Never infer approval from a comment or a stale status.
+Keep the consumer GitHub App out of the SDK repository.
 Consumer projects use their own private PR workflow and must never be mirrored.
 
 Build with cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build. Lua source edits
@@ -335,16 +348,14 @@ are read directly. Rebuild Rust explicitly. Run the same tool with check for
 Rust/Lua/SQL checks; npm --prefix web test and test:e2e for frontend work.
 External consumer regressions are explicitly selected, never normal test inputs.
 
-After integrating implementation changes, build and publish the exact merged
-revision in the [local SDK store](README.md#local-sdk-store) using a clean
-leased copy of that revision. One release can cover the commits of a task.
-Verify the package. A skipped gate leaves nothing for the queue's automatic
-promotion step. A merged ticket alone does not prove a release was built.
-When a separately requested gate already published the matching package,
-verify it instead of rebuilding it. Consumers install their pinned revision
+Build and verify a [local SDK package](README.md#local-sdk-store) only
+on explicit request. A queue merge does not request or publish binaries.
+For a requested build, use a clean leased copy of the exact integrated
+development revision. Use the resulting binaries for
+testing before the PR gate finishes. Consumers install their pinned revision
 with the store's install.sh. Never rebuild a missing package in a consumer.
 Keep the release LSP current for source checks. Never restart user services,
-reload Zed or perform editor UI checks. Documentation alone needs no binary
+reload Zed or perform editor UI checks. Documentation alone needs no manual
 rebuild. Do not copy binaries into a parent.
 
 For installed SDKs, do not silently rebuild Angular or mutate the installation.

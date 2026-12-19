@@ -1,6 +1,9 @@
 //! Private GitHub App for consumer projects. Read main directly even while
 //! the release queue is idle or blocked in a long verification.
 mod api;
+mod first;
+pub(in crate::server) use first::{bootstrap_build, open_pr};
+pub use first::{first_release, init_pr};
 mod export;
 mod state;
 #[cfg(test)]
@@ -120,6 +123,7 @@ struct Feedback {
     state: Option<String>,
     commit_id: Option<String>,
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Admission {
     head: String,
     base: String,
@@ -263,21 +267,32 @@ impl<A: Remote> GitHub<'_, A> {
     }
     fn matches_merge(&self, attempt: &Attempt, sha: &str) -> Result<bool> {
         let p = &attempt.proposal;
+        self.matches_pr(p.number, &p.base.commit, &p.head, &attempt.git_tree, sha)
+    }
+
+    fn matches_pr(
+        &self,
+        number: u64,
+        base: &str,
+        head: &str,
+        tree: &str,
+        sha: &str,
+    ) -> Result<bool> {
         let actual = self.commit(sha)?;
-        if actual.tree.sha != attempt.git_tree
+        if actual.tree.sha != tree
             || !actual
                 .parents
                 .iter()
-                .map(|p| &p.sha)
-                .eq([&p.base.commit, &p.head])
+                .map(|p| p.sha.as_str())
+                .eq([base, head])
         {
             return Ok(false);
         }
-        let pr = self.pull(p.number)?;
+        let pr = self.pull(number)?;
         Ok(pr.merged
             && pr.state == "closed"
             && pr.base.name == "main"
-            && pr.head.sha == p.head
+            && pr.head.sha == head
             && pr.merge_commit_sha.as_deref() == Some(sha)
             && pr.merged_by.is_some_and(|actor| {
                 actor.id == self.settings.bot_id && actor.kind.as_deref() == Some("Bot")
@@ -286,7 +301,7 @@ impl<A: Remote> GitHub<'_, A> {
     pub(super) fn main(&self) -> Result<Build> {
         self.control(|s| {
             self.observe(s)?;
-            Ok(s.trusted.clone())
+            s.main().cloned()
         })
     }
     pub(super) fn approved(&self, n: u64) -> Result<Option<Proposal>> {
@@ -324,7 +339,7 @@ impl<A: Remote> GitHub<'_, A> {
                 if last.number == p.number
                     && last.head == p.head
                     && last.base == p.base
-                    && s.trusted == p.merge
+                    && s.main()? == &p.merge
                 {
                     return Ok(Review::Merged);
                 }
@@ -332,7 +347,7 @@ impl<A: Remote> GitHub<'_, A> {
                     return Ok(Review::MergedWithNewSha);
                 }
             }
-            if s.trusted == p.base && self.current(p)?.is_some() {
+            if s.main()? == &p.base && self.current(p)?.is_some() {
                 return Ok(Review::Current);
             }
             if s.pending.as_ref().is_some_and(|a| a.proposal == *p) {
@@ -344,7 +359,7 @@ impl<A: Remote> GitHub<'_, A> {
     pub(super) fn merge_if_current(&self, p: &Proposal) -> Result<()> {
         self.control(|s| {
             self.observe(s)?;
-            if s.trusted != p.base || s.pending.as_ref().is_some_and(|a| a.proposal != *p) {
+            if s.main()? != &p.base || s.pending.as_ref().is_some_and(|a| a.proposal != *p) {
                 return Err("deploy: GitHub merge predecessor changed".into());
             }
             let attempt = self
@@ -368,7 +383,7 @@ impl<A: Remote> GitHub<'_, A> {
                 self.save(s)?;
             }
             self.observe(s)?;
-            if s.trusted == p.base {
+            if s.main()? == &p.base {
                 return Err(result
                     .err()
                     .unwrap_or_else(|| "deploy adapter: merge not yet confirmed".into()));
@@ -402,7 +417,7 @@ impl<A: Remote> GitHub<'_, A> {
         })
     }
 
-    fn discover(&self, mut enqueue: impl FnMut(u64) -> Result<()>) -> Result<()> {
+    fn open_numbers(&self) -> Result<Vec<u64>> {
         #[derive(Deserialize)]
         struct Open {
             number: u64,
@@ -411,9 +426,35 @@ impl<A: Remote> GitHub<'_, A> {
         let pulls: Vec<Open> = self
             .api
             .pages("pulls?state=open&base=main&sort=created&direction=asc")?;
+        Ok(pulls
+            .into_iter()
+            .filter(|p| !p.draft)
+            .map(|p| p.number)
+            .collect())
+    }
+
+    fn next_release(&self) -> Result<Value> {
+        let base = self.main()?;
+        for number in self.open_numbers()? {
+            let Some(a) = self.admission(&self.pull(number)?)? else {
+                continue;
+            };
+            if a.base != base.commit {
+                return Err("deploy: model base moved".into());
+            }
+            if self.control(|s| Ok(s.admitted.get(&number) == Some(&a.request)))? {
+                continue;
+            }
+            let lock = self.model_lock(&a.tree)?;
+            return Ok(json!({"number": number, "head": a.head, "lock": lock}));
+        }
+        Ok(Value::Null)
+    }
+
+    fn discover(&self, mut enqueue: impl FnMut(u64) -> Result<()>) -> Result<()> {
         let mut scan = Ok(());
-        for p in pulls.into_iter().filter(|p| !p.draft) {
-            if let Err(error) = self.consider(p.number, &mut enqueue) {
+        for number in self.open_numbers()? {
+            if let Err(error) = self.consider(number, &mut enqueue) {
                 // A missing test merge or a bad project must not starve
                 // the other open PRs.
                 scan = Err(error);
@@ -448,6 +489,43 @@ fn client(config: &Config) -> Result<GitHub<'_>> {
     )
 }
 
+/// A wake-up carries no authority: ask GitHub for the approved test merge.
+pub fn next_release(config: &Config) -> Result<Value> {
+    if !super::managed() {
+        return Err("deploy: expected a managed installation".into());
+    }
+    let repo = client(config)?;
+    let pending = match config.profile {
+        typeql_protocol::refresh::SchemaProfile::Sqlite => {
+            super::log::front(&super::Journal::open(config)?)?.is_some()
+        }
+        typeql_protocol::refresh::SchemaProfile::Snowflake => {
+            crate::server::snowflake::Service::new(config)?.pending_release()?
+        }
+    };
+    if pending {
+        return Err("deploy: finish the pending Helm release before selecting another".into());
+    }
+    repo.next_release()
+}
+
+// Record the admission only in the stage Job. Merely looking up a lock or
+// rejecting an unavailable image must never consume the approval.
+pub(in crate::server) fn mark_staged(config: &Config, number: u64, head: &str) -> Result<()> {
+    let repo = client(config)?;
+    let a = repo
+        .admission(&repo.pull(number)?)?
+        .filter(|a| a.head == head)
+        .ok_or("deploy: PR approval or head changed")?;
+    repo.control(|s| {
+        if a.base != s.main()?.commit {
+            return Err("deploy: base changed before staging".into());
+        }
+        s.admitted.insert(number, a.request);
+        Ok(())
+    })
+}
+
 /// Operator-only commands. No HTTP endpoint can initialize or reset trust.
 pub fn operator(config: &Config, command: &str, sha: &str) -> Result<()> {
     let repo = client(config)?;
@@ -463,7 +541,7 @@ pub async fn check(config: &Config) -> Result<()> {
         return Ok(());
     }
     let settings = config.clone();
-    tokio::task::spawn_blocking(move || client(&settings)?.main().map(drop))
+    tokio::task::spawn_blocking(move || client(&settings)?.observe_current())
         .await
         .map_err(|_| "server: GitHub guard failed".to_string())?
 }

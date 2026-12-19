@@ -150,11 +150,12 @@ impl Graph {
                 optional = binding.optional;
                 fill = binding.fill;
                 (
-                    Storage::Table {
+                    Storage::Table(TableStorage {
                         database: binding.database,
                         table: binding.table,
                         key: binding.key.clone(),
-                    },
+                        json: binding.json,
+                    }),
                     binding.key,
                 )
             }
@@ -316,9 +317,13 @@ impl Graph {
                 binding: key.clone(),
                 table: storage.table().map(|(_, table)| table.to_owned()),
                 key: explicit,
+                json: match &storage {
+                    Storage::Table(table) => table.json.clone(),
+                    Storage::Finite { .. } => Default::default(),
+                },
                 catalog_rows: match &storage {
                     Storage::Finite { rows } => Some(rows.clone()),
-                    Storage::Table { .. } => None,
+                    Storage::Table(_) => None,
                 },
                 unused: unused.clone(),
                 optional,

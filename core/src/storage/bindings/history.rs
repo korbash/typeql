@@ -355,7 +355,7 @@ fn published(store: &Store, rep: &Representation) -> Result<Option<Checked>> {
         &domain,
         &columns(store, &rep.selection.cell(store)?)?,
         match &rep.storage {
-            Storage::Table { key, .. } => key.as_deref(),
+            Storage::Table(table) => table.key.as_deref(),
             Storage::Finite { .. } => None,
         },
         &mut fetch,

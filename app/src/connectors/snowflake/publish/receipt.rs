@@ -5,11 +5,11 @@ use super::*;
 pub(in super::super) struct Confirmation {
     pub(super) input: Input,
     pub(in super::super) batch: HistoryBatch,
-    pub(super) formats: BTreeMap<u64, HistorySchema>,
+    pub(in super::super) formats: BTreeMap<u64, HistorySchema>,
 }
 
 impl Confirmation {
-    pub(super) fn verify(
+    pub(in super::super) fn verify(
         &self,
         db: &Db,
         source: &str,

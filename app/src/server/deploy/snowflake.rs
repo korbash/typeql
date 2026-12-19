@@ -59,6 +59,9 @@ pub trait Storage {
     fn load(&self) -> Result<View>;
     /// Pin or abandon a private candidate with the journal transition.
     fn save(&self, revision: u64, next: &Queue) -> Result<()>;
+    fn release_id(&self, _view: &View) -> Result<String> {
+        Ok(uuid::Uuid::new_v4().simple().to_string())
+    }
     /// Static checks on the immutable tree and the owner's configured slot.
     fn plan(&self, view: &View, proposal: &Proposal, release: &str) -> Result<Spec>;
     /// Repeatable. Only fenced candidate writes in its private generation.
@@ -98,8 +101,17 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub(in crate::server) fn paused(&self) -> bool {
+        self.front()
+            .is_some_and(|index| self.reports[index].pauses_increments())
+    }
+
     pub fn candidate(&self) -> Option<&Candidate> {
         self.pending.as_ref().map(|p| &p.candidate)
+    }
+
+    pub(in crate::server) fn current(&self) -> Option<&Report> {
+        self.front().map(|i| &self.reports[i])
     }
 
     fn front(&self) -> Option<usize> {
@@ -189,14 +201,21 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
     }
 
     pub fn step(&self) -> Result<Option<Report>> {
+        self.step_for(None)
+    }
+
+    fn step_for(&self, target: Option<&super::helm::Target<'_>>) -> Result<Option<Report>> {
         let mut view = self.deliver()?;
         let Some(i) = view.queue.front() else {
             return Ok(None);
         };
         let mut report = view.queue.reports[i].clone();
+        if let Some(target) = target {
+            target.check(&report)?;
+        }
         report.diagnostic = None;
         let mut next = view.queue.clone();
-        if let Err(error) = self.advance(&mut view, &mut next, &mut report) {
+        if let Err(error) = self.advance(&mut view, &mut next, &mut report, target) {
             // An indeterminate repository or database outcome is never a
             // rejection. CAS also protects against a committed, lost reply.
             next = view.queue.clone();
@@ -220,13 +239,113 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         Ok(Some(report))
     }
 
-    fn advance(&self, view: &mut View, next: &mut Queue, report: &mut Report) -> Result<()> {
+    // A successful Job leaves Verified durable. Only the serving pod may
+    // retire this intent after proving its local SDK, export and PR identity.
+    fn opened(&self, view: &View, report: &Report) -> Result<bool> {
+        if report.phase != Phase::Verified {
+            return Ok(false);
+        }
+        let intent = report
+            .intent
+            .as_ref()
+            .ok_or("deploy: missing verified intent")?;
+        if intent.release != view.active.manifest.release {
+            return Ok(false);
+        }
+        let proposal = report
+            .proposal
+            .as_ref()
+            .ok_or("deploy: missing verified proposal")?;
+        let pending = view
+            .queue
+            .pending
+            .as_ref()
+            .ok_or("deploy: missing opened candidate")?;
+        if pending.verified.as_ref() != Some(&view.active)
+            || pending.candidate.proposal != *proposal
+            || pending.candidate.spec.layout != view.layout
+            || &pending.intent(&view.active, &intent.inputs) != intent
+            || self.repository.review(proposal)? != Review::Merged
+            || self.repository.main()? != proposal.merge
+        {
+            return Err("deploy: unconfirmed Snowflake handoff".into());
+        }
+        pending.candidate.confirm(&intent.inputs, &view.active)?;
+        Ok(true)
+    }
+
+    pub(in crate::server) fn stage_target(&self, target: &super::helm::Target<'_>) -> Result<()> {
+        if self.storage.load()?.queue.current().is_none() {
+            self.enqueue(target.number)?;
+        }
+        for _ in 0..12 {
+            let view = self.storage.load()?;
+            let report = view.queue.current().ok_or("deploy: missing stage ticket")?;
+            target.check(report)?;
+            if self.opened(&view, report)? {
+                return Ok(());
+            }
+            let next = self
+                .step_for(Some(target))?
+                .ok_or("deploy: missing stage result")?;
+            if matches!(next.phase, Phase::Rejected | Phase::Queued) {
+                return Err("deploy: rejected or changed proposal, see PR status".into());
+            }
+            if next.diagnostic.is_some() {
+                return Err("deploy: unresolved outcome, retry the same PR and image".into());
+            }
+        }
+        Err("deploy: retry the same PR and image".into())
+    }
+
+    pub(in crate::server) fn acknowledge(&self, head: &str, sdk: &str) -> Result<()> {
+        let view = self.storage.load()?;
+        if view.active.build.sdk != sdk {
+            return Err("deploy: active Snowflake release requires a different SDK".into());
+        }
+        let Some(report) = view.queue.current() else {
+            return Ok(());
+        };
+        if !self.opened(&view, report)? {
+            return Ok(());
+        }
+        super::helm::Target {
+            number: report.number,
+            head,
+            sdk,
+        }
+        .check(report)?;
+        let mut done = report.clone();
+        done.phase = Phase::Deployed;
+        done.diagnostic = None;
+        let mut queue = view.queue;
+        queue.record(queue.front().ok_or("deploy: missing queue head")?, done)?;
+        self.storage.save(view.revision, &queue)?;
+        if self.deliver().is_err() {
+            eprintln!("deploy: pending status retained in the outbox");
+        }
+        Ok(())
+    }
+
+    fn advance(
+        &self,
+        view: &mut View,
+        next: &mut Queue,
+        report: &mut Report,
+        target: Option<&super::helm::Target<'_>>,
+    ) -> Result<()> {
         if report.phase == Phase::Queued {
             let Some(proposal) = self.approved(report.number)? else {
                 report.phase = Phase::Rejected;
                 report.diagnostic = Some("pull request withdrawn".into());
                 return Ok(());
             };
+            if target.is_some_and(|t| !t.matches(&proposal)) {
+                report.phase = Phase::Rejected;
+                report.diagnostic =
+                    Some("deploy: reviewed head or SDK differs from the stage image".into());
+                return Ok(());
+            }
             if self.repository.main()? != proposal.base
                 || self.repository.review(&proposal)? != Review::Current
             {
@@ -286,7 +405,9 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
                 // A normal writer may already have advanced the live inputs.
                 // Recheck the immutable cut of the opening, not today's heads.
                 pending.candidate.confirm(&intent.inputs, &view.active)?;
-                report.phase = Phase::Deployed;
+                if target.is_none() {
+                    report.phase = Phase::Deployed;
+                }
                 return Ok(());
             }
         }
@@ -342,7 +463,7 @@ impl<S: Storage, R: PullRequests> Driver<'_, S, R> {
         if project_run.trim().is_empty() {
             return Err("deploy: missing project tests evidence".into());
         }
-        let release = uuid::Uuid::new_v4().simple().to_string();
+        let release = self.storage.release_id(view)?;
         let spec = self.storage.plan(view, proposal, &release)?;
         let (candidate, plan) = spec.assign(view, proposal, &release)?;
         next.reserved.extend(view.layout.schemas());

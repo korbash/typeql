@@ -151,9 +151,22 @@ fn plan(
     if plan.plan_id != input.plan_id || plan.definition.input.as_ref() != Some(&input.address) {
         return Err("server: proposal differs from the attested input".into());
     }
+    let proof = plan
+        .definition
+        .view
+        .then(|| crate::server::snowflake::view_proof(config, release, &plan))
+        .transpose()?;
     Ok(Proposal {
+        checks: crate::server::snowflake::downstream_checks(
+            config,
+            release,
+            &plan.definition.address,
+        )?,
         plan,
         jobs: Box::new(move |preview, generation, registry| {
+            if let Some(proof) = proof {
+                proof.accepts(registry)?;
+            }
             model.history_delivery(preview, generation, registry)
         }),
     })

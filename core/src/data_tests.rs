@@ -7,7 +7,7 @@ use crate::sql::fact_predicate::{self, FactCheck, FactCheckKind};
 use crate::storage::bindings::{
     declared_type, physical_columns,
     row_key::{requires_unit, unit_domain, RowKey, RowKeyRule},
-    BindingKind, Contract, Representation, Storage,
+    BindingKind, Contract, Representation, Storage, TableStorage,
 };
 use crate::storage::{cell_operation::Operation, CellId, Store};
 use crate::CoreError;
@@ -82,6 +82,7 @@ pub(crate) struct TestRelation<'a> {
     pub conditions: Vec<CellId>,
     /// Physical columns with their declared types.
     pub columns: BTreeMap<String, Type>,
+    pub documents: BTreeMap<String, crate::model::DocumentStorage>,
     /// Physical names of the row key.
     pub key: Vec<String>,
     /// State assertions on this publication, including those for which no
@@ -307,7 +308,7 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
         ReadAs::Opaque if clean.product_layout(&null)?.is_some() => {
             // A product can also contain a nominal key, Unit or a choice
             // of unrelated carriers. They have no fixed document codec.
-            return match crate::sql::document::validate_layout(&clean) {
+            return match crate::scalar::validate_document_layout(&clean) {
                 Ok(()) => Ok(Ok(true)),
                 Err(cause) if cause.invalidates_data_test() => Err(cause),
                 Err(_) => Ok(Err(format!(
@@ -375,9 +376,18 @@ impl<'a> TestRelation<'a> {
             .map(|part| part.column.clone())
             .collect::<Vec<_>>();
 
+        let mut documents = BTreeMap::new();
+        for (name, dtype) in &columns {
+            if dtype.has_product_type() {
+                if let Some(format) = representation.document_storage(store, name)? {
+                    documents.insert(name.clone(), format);
+                }
+            }
+        }
         Ok(Self {
             binding,
             representation,
+            documents,
             row_key: row_key.clone(),
             equations: representation.equations(store)?,
             conditions,
@@ -395,11 +405,12 @@ fn table_tests(
     tests: &mut Vec<DataTest>,
     mut batch: Option<&mut batch::Batch>,
 ) -> Result<()> {
-    let Storage::Table {
+    let Storage::Table(TableStorage {
         database,
         table,
         key: explicit,
-    } = &representation.storage
+        ..
+    }) = &representation.storage
     else {
         return Ok(());
     };

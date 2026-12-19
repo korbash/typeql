@@ -1,4 +1,41 @@
-# Local verification
+# SDK verification
+
+## Remote SDK PR gate
+
+All parallel SDK work integrates into local `development`. Request a local
+build at any time for early testing. When a batch is ready for release,
+fast-forward the authorized GitHub `development` branch to the reviewed SHA.
+Open or update the draft PR from `development` to `main` on `korbash/typeql`.
+Keep subsequent local work out of that PR until the next publication.
+
+The SDK GitHub App receives signed HTTPS webhooks. Its controller on SP
+also rescans open PRs periodically to recover from missed deliveries.
+It accepts PRs by the repository owner (`korbash`, verified by account ID)
+from the same repository into `main`. Forks, other authors and comments
+cannot request execution. The consumer project App has no role here.
+
+1. Open a draft for testing. The controller checks both parents of GitHub's
+   test merge and runs `typeql-dev gate` in a disposable Kubernetes Job.
+   The Job downloads the public archive by SHA. It has no application key,
+   GitHub token, database credentials or Kubernetes service account token.
+2. Follow `TypeQL / SP gate` on the head commit. A failed gate leaves the
+   PR open. Publish the fix to the same branch. An updated head or base
+   requires another check. Repeated deliveries reuse the same Job while
+   its result is retained.
+3. **Mark ready only when release is authorized.** The controller verifies
+   a successful Job for that PR and test merge, rechecks the owner, head,
+   base, ready state and mergeability, then requests a GitHub merge commit
+   with the expected head SHA. A draft can pass without merging. Pushing
+   to a ready PR can release the new batch as soon as its gate passes.
+4. The Job verifies a staged package and discards it. See the
+   [SDK store procedure](../README.md#local-sdk-store) for the actual
+   integrated revision. A model continues using its own `typeql.lock`.
+
+`TypeQL / manual gate` is an independent operator diagnostic. Its status
+does not authorize an automatic merge. Routine SDK work needs no SSH
+connection to SP.
+
+## Local verification
 
 Run the following commands at the root of a source SDK workspace. Install
 the [build prerequisites](../README.md#build-from-source), `cargo-nextest`
@@ -37,14 +74,13 @@ Compile affected code and run focused tests for the changes. After
 `workspace_unlock`, review the diff and submit the saved commit with the
 [standing user instruction](../AGENTS.md#before-editing-and-through-completion)
 as `force_reason`. Poll `submit_status` to completion. Build and verify a
-[local SDK release](../README.md#local-sdk-store) for the merged implementation.
+[local SDK release](../README.md#local-sdk-store) only on explicit request.
 
-Only a separate user request enables the full gate. For a requested gated
-submission, omit `force_reason`. The gate stages the matching SDK when
-`TYPEQL_SDK_STAGE_REVISION` is set and the queue promotes it after merging.
+The local queue targets `development`. An SDK PR gate runs independently on the
+server and never advances either bookmark.
 
-The equivalent `bookmark_set(name="main", revision=saved_commit, force_reason=instruction)`
-uses the same queue. It preserves FIFO order, conflict detection, fresh-main
+The equivalent `bookmark_set(name="development", revision=saved_commit, force_reason=instruction)`
+uses the same queue. It preserves FIFO order, conflict detection, fresh-tip
 checks and lease protection. The ticket records the caller and reason.
 
 ## Artifact retention

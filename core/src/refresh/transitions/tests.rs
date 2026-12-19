@@ -166,14 +166,16 @@ impl Model {
             optional: false,
             max_lag: None,
             scope: Default::default(),
-            storage: Storage::Table {
+            storage: Storage::Table(crate::storage::bindings::TableStorage {
                 database: "dwh".into(),
                 table: name.into(),
                 key: None,
-            },
+                json: Default::default(),
+            }),
             unused: vec![],
             row_inverse: vec![],
             fill: Fill::Changes(Changes {
+                view: false,
                 input: Address {
                     database: "raw".into(),
                     table: name.into(),

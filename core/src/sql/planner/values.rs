@@ -31,7 +31,18 @@ impl Planner<'_> {
                     return self.expr(formula, &plan.expression, rows);
                 };
                 let layout = self.selection_layout(&dtype.result)?;
-                let translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
+                let mut translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
+                // The row inverse is evaluated on the nullable carrier before
+                // the selected rows can rely on the column's declaration.
+                // Keep this widening local to the raw implementation cell.
+                if matches!(formula.operation, crate::storage::cell_operation::Operation::ImplementationColumn(_))
+                    && plan.properties.nullable
+                    && !translated.sql.nullable()
+                    && translated.sql.physical() != PhysicalType::Variant
+                {
+                    let ty = translated.sql.physical();
+                    translated.sql = translated.sql.typed_nullable(ty, true);
+                }
                 self.with_layout(translated, &dtype.result)
             }
             Plan::Literal { expression } => self.expr(formula, expression, rows),

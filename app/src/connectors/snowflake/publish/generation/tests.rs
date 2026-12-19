@@ -22,6 +22,41 @@ fn setup() -> (Rc<Server>, Db) {
 }
 
 #[test]
+fn a_named_slot_is_exclusive_even_after_a_crash_or_abandonment() {
+    let (_, mut db) = setup();
+    db.registry.database = "A.RAW".into();
+    let slot = |i: u64| Generation {
+        generation: format!("{i:032x}"),
+        writer_schema: "B.MODELS".into(),
+        reader_schema: db.schema.clone(),
+        runs_schema: Some(format!("B.MODELS.{i:032x}")),
+    };
+    let (a, b, c) = (slot(1), slot(2), slot(3));
+    let mut slots = Slots::default();
+    assert!(slots.reserve(&db, &a).is_err());
+    db.trusted = true;
+    slots.reserve(&db, &a).unwrap();
+    let route = slots.promote(&db, &a.generation, &a.generation).unwrap();
+    assert!(route.named_tables);
+    assert!(slots.promote(&db, &a.generation, &"d".repeat(32)).is_err());
+    slots.reserve(&db, &b).unwrap();
+    let mut recovered: Slots =
+        serde_json::from_str(&serde_json::to_string(&slots).unwrap()).unwrap();
+    recovered.abandon(&b).unwrap();
+    assert!(recovered.reserve(&db, &b).is_err());
+    assert_eq!(recovered.current, Some(a.clone()));
+    let mut invalid = c.clone();
+    invalid.runs_schema = a.runs_schema.clone();
+    assert!(recovered.reserve(&db, &invalid).is_err());
+    recovered.reserve(&db, &c).unwrap();
+    let next = recovered
+        .promote(&db, &c.generation, &c.generation)
+        .unwrap();
+    assert_eq!(next.predecessors, [a.generation]);
+    assert_ne!(route.generation, next.generation);
+}
+
+#[test]
 fn abandoning_a_candidate_burns_its_names_but_does_not_move_current() {
     let (_server, db) = setup();
     let mut slots = Slots::default();
@@ -107,17 +142,17 @@ fn losing_a_reservation_response_never_reissues_the_slot() {
     let (server, db) = setup();
     let first = slot(1);
     server.reply.set(Reply::CommitLost);
-    assert!(change(&db, PROJECT, 0, "prepared", &first, true).is_err());
+    assert!(change(&db, PROJECT, 0, "prepared", &first, Some(&[])).is_err());
     let prepared = server.state().unwrap();
     assert_eq!(prepared.slots.primary(), Some(&first));
     assert_eq!(prepared.generation.as_deref(), Some("r1"));
     assert_eq!(prepared.journal, "prepared");
     server.reply.set(Reply::Commit);
-    assert!(change(&db, PROJECT, 0, "duplicate", &first, true).is_err());
-    assert!(change(&db, PROJECT, 1, "duplicate", &first, true).is_err());
-    assert!(change(&db, PROJECT, 1, "wrong", &slot(2), false).is_err());
-    change(&db, PROJECT, 1, "cancelled", &first, false).unwrap();
-    assert!(change(&db, PROJECT, 2, "recycle", &first, true).is_err());
+    assert!(change(&db, PROJECT, 0, "duplicate", &first, Some(&[])).is_err());
+    assert!(change(&db, PROJECT, 1, "duplicate", &first, Some(&[])).is_err());
+    assert!(change(&db, PROJECT, 1, "wrong", &slot(2), None).is_err());
+    change(&db, PROJECT, 1, "cancelled", &first, None).unwrap();
+    assert!(change(&db, PROJECT, 2, "recycle", &first, Some(&[])).is_err());
     let retired = server.state().unwrap();
     assert!(retired.slots.primary().is_none());
     assert!(retired.generation.is_none());

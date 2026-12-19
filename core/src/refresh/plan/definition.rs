@@ -385,6 +385,7 @@ fn direct_key_proof(
 }
 
 struct Physical {
+    dtype: Type,
     column: Column,
     ty: PhysicalType,
 }
@@ -397,6 +398,16 @@ impl Physical {
             nullable: self.column.nullable,
             formula,
         }
+    }
+}
+
+// A document role can select rows even when no document column is returned.
+pub(super) fn document_population(rep: &Representation, population: String) -> Result<String> {
+    match &rep.storage {
+        bindings::Storage::Table(table) if !table.json.is_empty() => {
+            digest(&("document storage v1", &population, &table.json))
+        }
+        _ => Ok(population),
     }
 }
 
@@ -420,6 +431,16 @@ fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
 fn fits_carrier(stored: &Type, required: &Type) -> Result<bool> {
     let from = PhysicalType::logical(stored)?;
     let to = PhysicalType::logical(required)?;
+    // A fixed product binding declares the existing document codec.
+    // Text stays text in storage, receipts and hashes. The reader must
+    // still prove the full product contract on the original selected rows.
+    if from == PhysicalType::Text && to == PhysicalType::Variant && required.has_product_type() {
+        return match crate::scalar::validate_document_layout(required) {
+            Ok(()) => Ok(true),
+            Err(cause) if cause.invalidates_data_test() => Err(cause),
+            Err(_) => Ok(false),
+        };
+    }
     Ok(from == to || (from.conversion(to) == Conversion::Exact && stored.subtype(required)?))
 }
 
@@ -430,9 +451,25 @@ impl Table {
         dialect: &str,
         tables: &Tables,
     ) -> Result<Target> {
+        let (target, layout) = self.proposal_for(store, dialect, tables)?;
+        layout?;
+        Ok(target)
+    }
+
+    /// Preview can report an unsupported layout on the affected target.
+    /// All executable paths require a fully resolved, checked definition.
+    pub(super) fn proposal_for(
+        &self,
+        store: &Store,
+        dialect: &str,
+        tables: &Tables,
+    ) -> Result<(Target, Result<()>)> {
         use crate::sql::refresh_write::Dialect;
 
-        let mut target = self.resolve(store)?;
+        let (mut target, layout) = self.proposal(store)?;
+        if layout.is_err() {
+            return Ok((target, layout));
+        }
         let definition = &mut target.definition;
         if definition.mode == Mode::Ingest
             && dialect == Dialect::Sqlite.as_str()
@@ -454,7 +491,7 @@ impl Table {
                 store, &readers, definition, dialect, false,
             )?;
         }
-        Ok(target)
+        Ok((target, layout))
     }
 
     /// Only writer slots can be read through an ordinary alias. Technical
@@ -498,8 +535,10 @@ impl Table {
                 continue;
             };
             let stored = bindings::declared_type(store, source)?;
-            // Only promises on the same carrier can be discharged on
-            // actual rows. Never introduce an implicit cast or parse.
+            if required.has_product_type() {
+                read.document_storage(store, name)?;
+            }
+            // Use the same physical compatibility rule as reader_contracts.
             if !fits_carrier(&stored, &required)? {
                 conflicts.push(format!(
                     "refresh: incompatible column {}.{name} for read alias {} (expected {}, writer {} provides {})",
@@ -565,6 +604,7 @@ impl Table {
             Some(fixed) => digest(&(&population, fixed))?,
             None => population,
         };
+        let population = document_population(rep, population)?;
         result.push(ReadEquation {
             address: scan.clone(),
             formula: digest(&("membership", &rep.name))?,
@@ -632,10 +672,6 @@ impl Table {
         for (name, cell) in bindings::physical_columns(store, &self.representation)? {
             let (result, nullable) = bindings::physical_result(cell, &mut store.fetch())?;
             let ty = PhysicalType::logical(&result)?;
-            if ty == PhysicalType::Variant {
-                crate::sql::document::validate_layout(&result)
-                    .map_err(|e| format!("{}.{name}: {e}", self.representation.name))?;
-            }
             let column = Column {
                 physical: Some(name.clone()),
                 name,
@@ -644,13 +680,23 @@ impl Table {
                 physical_type: Some(ty),
                 ..Default::default()
             };
-            physical.push(Physical { column, ty });
+            physical.push(Physical {
+                dtype: result,
+                column,
+                ty,
+            });
         }
         physical.sort_by(|a, b| a.column.name.cmp(&b.column.name));
         Ok(physical)
     }
 
     pub fn resolve(&self, store: &Store) -> Result<Target> {
+        let (target, layout) = self.proposal(store)?;
+        layout?;
+        Ok(target)
+    }
+
+    fn proposal(&self, store: &Store) -> Result<(Target, Result<()>)> {
         let rep = &self.representation;
         // A state is addressed by its family, full ID and revision. Adding
         // a branch changes the accepted payload, not the identity of the
@@ -674,7 +720,7 @@ impl Table {
             ),
             Fill::Refresh(refresh) => (
                 match refresh.mode {
-                    RefreshMode::Full => Mode::Full,
+                    RefreshMode::View | RefreshMode::Full => Mode::Full,
                     RefreshMode::Incremental => Mode::Incremental,
                 },
                 None,
@@ -723,10 +769,23 @@ impl Table {
         let mut expressions = Vec::new();
         let mut slots = Vec::new();
         let null = Type::builtin(BuiltinKind::Null);
+        let mut layout = Ok(());
         for physical in self.physical(store)? {
             let name = &physical.column.name;
-            if physical.ty == PhysicalType::Variant && row_key.parts.iter().any(|p| &p.column == name) {
-                return Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
+            if physical.ty == PhysicalType::Variant && layout.is_ok() {
+                if row_key.parts.iter().any(|p| &p.column == name) {
+                    layout = Err(format!(
+                        "{}.{name}: a managed key needs scalar columns",
+                        rep.name
+                    )
+                    .into());
+                } else if let Err(error) = crate::scalar::validate_document_layout(&physical.dtype)
+                {
+                    if error.invalidates_data_test() {
+                        return Err(error);
+                    }
+                    layout = Err(format!("{}.{name}: {error}", rep.name).into());
+                }
             }
             let cell = equations
                 .remove(name)
@@ -781,6 +840,7 @@ impl Table {
         let definition = Definition {
             target: rep.name.clone(),
             refresh_semantics: Some(RefreshSemantics::V2),
+            view: rep.fill.view(),
             history,
             address: self.address.clone(),
             catalogs: BTreeMap::new(),
@@ -797,12 +857,13 @@ impl Table {
             every,
             max_lag: rep.max_lag,
         };
-        Ok(Target {
+        let target = Target {
             definition,
             reader_check: None,
             root,
             columns,
             expressions,
-        })
+        };
+        Ok((target, layout))
     }
 }

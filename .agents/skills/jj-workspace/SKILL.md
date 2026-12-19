@@ -13,8 +13,8 @@ saved snapshots. Acquire immediately before editing:
 ```
 
 Call `jj.workspace_lock`. If busy, use `wait_seconds` up to 30 or `parallel: true`.
-The primary checkout is the user's view of `main`: the lock returns a managed
-copy started from `main` (an idle one is reused). Use its returned workspace for
+The primary checkout follows the user's `development` bookmark. The lock returns
+a managed copy based on `development` (an idle one is reused). Use it for
 every write and test. Revalidate the inspected base, instructions and files. Do not provision a permanent copy per task or use
 the historical `jj-workspace-owner` helper. Each Codex child acquires under its
 own integration identity; never pass a model-managed lease token. A Claude Code
@@ -52,7 +52,7 @@ reserved; inspect its process before ending it.
 ## Finish
 
 Compile affected targets and test likely regressions. Review documentation
-and validate changed skills. Run the full gate only on separate user request.
+and validate changed skills. Run a local full gate only on separate user request.
 Then call `jj.workspace_unlock`:
 
 ```json
@@ -61,21 +61,23 @@ Then call `jj.workspace_unlock`:
 
 Report the saved result and checks. Unlock saves and releases; it does not merge
 or publish. Call submit(repo, revision=saved_commit, force_reason=instruction)
-with the exact standing instruction from AGENTS.md. Omit force_reason only for
-a separately requested gated submission. Keep the ticket and poll
+with the exact standing instruction from AGENTS.md. Confirm the configured
+destination is development. The [remote PR gate](../../../docs/merge-gate.md#remote-sdk-pr-gate)
+runs automatically on the owner's GitHub test merge, including drafts.
+Ready PRs can merge on success. Keep the ticket and poll
 submit_status(ticket, wait_seconds <= 30) until terminal. Only merged proves
-integration into main. On failed/conflict, acquire your own workspace, continue
+integration into development. On failed/conflict, acquire your own workspace, continue
 from the reported result, fix it and submit a new saved result. Do not retry a
 known failure unchanged. The equivalent call is
-bookmark_set(name="main", revision=saved_commit, force_reason=instruction).
+bookmark_set(name="development", revision=saved_commit, force_reason=instruction).
 Both use the same server queue without an active task lease and retain FIFO,
 conflict and ownership checks. Record the instruction, never infer it from an
-ordinary merge request. Main remains protected from normal bookmark_set, run and
-history rewrites. If tools are missing, report the client integration problem;
+ordinary merge request. Only the release PR may advance main after the gate.
+If tools are missing, report the client integration problem;
 do not create another backend or bypass ownership.
 
-After implementation changes, follow the [local SDK release procedure](../../../README.md#local-sdk-store)
-for the exact merged commit and verify the result. Other leases and
+Build and verify a [development package](../../../README.md#local-sdk-store)
+only on explicit request for a local build. Other leases and
 legacy quarantine remain protected. Resume interrupted workspace transitions
 only under the original executor identity after inspecting work and processes.
 Cleanup still requires proven integration and preserves local/ignored files;

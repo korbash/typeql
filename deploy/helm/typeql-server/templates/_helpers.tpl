@@ -20,7 +20,7 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 
 {{/*
 Include every claim on both pods for topology-aware binding: the journal,
-the export and either the SQLite input or, for the Snowflake test profile,
+the export and either the SQLite input or, for the Snowflake profile,
 the separate claim of owner.json. That file never shares the writable
 journal claim; on the export claim it reuses the export volume.
 */}}
@@ -87,7 +87,7 @@ capabilities:
 {{- end -}}
 
 {{/*
-Environment of the Snowflake test profile for the server and its init Job.
+Environment of the Snowflake server and its initialization and stage Jobs.
 Names that must agree with the configuration derive from it: the role is
 the writer's scope role, the schema is the control schema and the registry
 lies in the input schema. The connection comes only from existing Secrets.
@@ -98,19 +98,28 @@ lies in the input schema. The connection comes only from existing Secrets.
 - name: TYPEQL_SERVER_SNOWFLAKE
   value: {{ $sf.mode | quote }}
 - name: TYPEQL_SERVER_LOADERS
-  value: "guarded"
+  value: {{ ternary "trusted" "guarded" (eq $sf.mode "production") | quote }}
 - name: TYPEQL_REFRESH_SCOPE
   value: {{ dict "connection" $scope.connection "role" $scope.role "policy" $scope.policy | toJson | quote }}
 - name: TYPEQL_REFRESH_WRITERS
   value: "serialized"
 - name: TYPEQL_REFRESH_DELIVERY
   value: "coordinated"
+{{- if eq $sf.mode "production" }}
+- name: TYPEQL_REFRESH_BATCHES
+  value: {{ printf "%s.%s.BATCHES" $sf.input.database $sf.input.schema | quote }}
+- name: SNOWFLAKE_DATABASE
+  value: {{ $sf.tech.database | quote }}
+- name: SNOWFLAKE_SCHEMA
+  value: {{ $sf.tech.schema | quote }}
+{{- else }}
 - name: TYPEQL_REFRESH_BATCHES
   value: {{ printf "%s.BATCHES" $sf.source | quote }}
 - name: SNOWFLAKE_DATABASE
   value: {{ $sf.database | quote }}
 - name: SNOWFLAKE_SCHEMA
   value: {{ $sf.control | quote }}
+{{- end }}
 - name: SNOWFLAKE_ROLE
   value: {{ $scope.role | quote }}
 {{- range $pair := list (list "SNOWFLAKE_ACCOUNT" "account") (list "SNOWFLAKE_USER" "user") (list "SNOWFLAKE_WAREHOUSE" "warehouse") (list "SNOWFLAKE_PRIVATE_KEY" "privateKey") (list "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE" "privateKeyPassphrase") }}
@@ -127,7 +136,7 @@ lies in the input schema. The connection comes only from existing Secrets.
 {{/*
 Server configuration. Paths of the journal, the export and the listener are
 fixed by this chart; secrets are referenced only by environment names. For
-the Snowflake test profile the journal holds only the models' working files,
+the Snowflake profile the journal holds only the models' working files,
 the authority stays in the database, and data_tests is absent.
 */}}
 {{- define "typeql-server.config" -}}
@@ -162,11 +171,15 @@ the authority stays in the database, and data_tests is absent.
 {{- $sf := .Values.snowflake -}}
 {{- $slots := list -}}
 {{- range $sf.slots -}}
+{{- if eq $sf.mode "production" -}}
+{{- $slots = append $slots (dict "input" $sf.input "tech" $sf.tech "models" $sf.models "slot" .) -}}
+{{- else -}}
 {{- $slot := dict "database" $sf.database "control" $sf.control "source" $sf.source "writer" .writer "reader" .reader "runs_schema" nil -}}
 {{- with get . "runsSchema" -}}
 {{- $_ := set $slot "runs_schema" . -}}
 {{- end -}}
 {{- $slots = append $slots $slot -}}
+{{- end -}}
 {{- end -}}
 {{- $_ := set $config "snowflake_owner" "/etc/typeql-server/owner/owner.json" -}}
 {{- $_ := set $config "snowflake" $slots -}}
@@ -217,7 +230,7 @@ of the directories the chart owns.
 {{- end -}}
 {{- end -}}
 {{- $env := dict "TMPDIR" "the chart" "TYPEQL_REFRESH_RAW" "the chart" -}}
-{{- range list "TYPEQL_REFRESH_SQLITE" "TYPEQL_REFRESH_SCOPE" "TYPEQL_SERVER_JOURNAL" "TYPEQL_SERVER_TICKET" -}}
+{{- range list "TYPEQL_RELEASE_SDK" "TYPEQL_RELEASE_HEAD" "TYPEQL_REFRESH_SQLITE" "TYPEQL_REFRESH_SCOPE" "TYPEQL_SERVER_JOURNAL" "TYPEQL_SERVER_TICKET" -}}
 {{- $_ := set $env . "the server for each adapter process" -}}
 {{- end -}}
 {{- if $snowflake -}}
@@ -256,19 +269,16 @@ of the directories the chart owns.
 {{- end -}}
 
 {{/*
-The Snowflake profile is only for tests in a dedicated area. The server
-writes the journal claim; owner.json stays read-only on another claim or in
-its own directory of the export claim, outside the exported trees. Every
-slot has its own writer, reader and runs schemas, never the control or input
-schema.
+The owner attestation is always read-only. Production shares one physical
+schema across versioned tables. Test installations keep their legacy slots.
 */}}
 {{- define "typeql-server.validateSnowflake" -}}
 {{- $sf := get .Values "snowflake" -}}
 {{- if not $sf -}}
-{{- fail "server.profile snowflake is test-only and needs the snowflake block with mode test" -}}
+{{- fail "server.profile snowflake needs a snowflake block and an explicit mode" -}}
 {{- end -}}
-{{- if ne (toString $sf.mode) "test" -}}
-{{- fail "snowflake.mode: only test is available; this profile is not for production" -}}
+{{- if not (has $sf.mode (list "test" "production")) -}}
+{{- fail "snowflake.mode must be test or production" -}}
 {{- end -}}
 {{- if eq .Values.persistence.claim .Values.export.claim -}}
 {{- fail "persistence and export require distinct claims" -}}
@@ -286,7 +296,16 @@ schema.
 {{- fail "snowflake.owner.directory: an exported tree cannot hold owner.json" -}}
 {{- end -}}
 {{- end -}}
-{{- $schemas := list $sf.control $sf.source -}}
+{{- $schemas := list -}}
+{{- if eq $sf.mode "production" -}}
+{{- range $address := list $sf.input $sf.models $sf.tech -}}
+{{- if or (eq $address.schema "INFORMATION_SCHEMA") (eq $address.database "INFORMATION_SCHEMA") -}}
+{{- fail "snowflake.mode production requires non-system addresses" -}}
+{{- end -}}
+{{- $schemas = append $schemas (printf "%s.%s" $address.database $address.schema) -}}
+{{- end -}}
+{{- else -}}
+{{- $schemas = list $sf.control $sf.source -}}
 {{- range $sf.slots -}}
 {{- $schemas = append $schemas .writer -}}
 {{- $schemas = append $schemas .reader -}}
@@ -294,7 +313,8 @@ schema.
 {{- $schemas = append $schemas . -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
 {{- if ne (len (uniq $schemas)) (len $schemas) -}}
-{{- fail "snowflake: the control, input and every slot's writer, reader and runs schemas must be distinct" -}}
+{{- fail "snowflake: fully qualified input, models and technical or slot schemas must be distinct" -}}
 {{- end -}}
 {{- end -}}

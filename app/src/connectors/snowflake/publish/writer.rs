@@ -96,10 +96,12 @@ pub fn refresh(
     project: &str,
     fence: &Fence,
     plan: &RefreshPlan,
+    checks: Vec<Address>,
 ) -> std::result::Result<RefreshReceipt, RefreshError> {
-    let db = state::open(scope)
+    let mut db = state::open(scope)
         .and_then(|db| db.with_runs_schema(fence.operation.runs_schema.as_deref()))
         .map_err(|e| RefreshError::Failed(reason(e, UNKNOWN)))?;
+    db.view_checks = checks;
     run(&db, project, fence, plan)
 }
 

@@ -108,6 +108,8 @@ pub(crate) enum Operation {
         key: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        json: BTreeMap<String, crate::model::DocumentStorage>,
         /// Columns marked `tq.unused`: no expression reads them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unused: Vec<String>,
@@ -122,6 +124,13 @@ pub(crate) enum Operation {
         fill: crate::refresh::Fill,
     },
     ImplementationColumn(String),
+    /// Scalar role of a directly stored product on a physical row, before
+    /// its predicate. Inputs are the read, the column and the widened type.
+    ImplementationRole {
+        column: String,
+        roles: Vec<String>,
+        carrier: crate::model::PhysicalType,
+    },
     /// The value of a slot (semantics §5.3) on the read: the expression of
     /// its equation over the read columns (input 2), typed by its formula
     /// (the logical type never depends on the physical one).

@@ -53,6 +53,8 @@ pub(super) struct Program {
     pub(super) window_ms: Option<(u64, u64)>,
     ddl: Vec<String>,
     body: String,
+    commit_guard: Option<String>,
+    view_checks: Vec<String>,
     jobs: usize,
     totals: bool,
 }
@@ -80,7 +82,7 @@ fn accounting(plan: &RefreshPlan, before: u64) -> Result<String, &'static str> {
         format!("{written} <= {after}"),
         format!("{upd} + {ins} <= {written}"),
     ]);
-    if plan.definition.key.is_empty() {
+    if plan.definition.key.is_empty() && !plan.definition.view {
         checks.push(format!("{before} <= 1 AND ({ins}=0 OR {del}=0)"));
         checks.push(if plan.definition.single_row == Some(SingleRow::Required) {
             format!("{after}=1")
@@ -139,6 +141,18 @@ pub(super) struct Commit<'a> {
 }
 
 impl Program {
+    // Bind before the scripting block becomes a single quoted literal.
+    pub(super) fn bind_tables(&mut self, db: &super::Db) -> super::Result<()> {
+        if db.named_slot().is_some() {
+            for text in self.ddl.iter_mut().chain([&mut self.body]) {
+                if let std::borrow::Cow::Owned(bound) = db.routed(text)? {
+                    *text = bound;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn ddl(&mut self, sql: impl Into<String>) {
         self.ddl.push(sql.into());
     }
@@ -179,6 +193,10 @@ END IF;",
             lit(message)
         )
         .unwrap();
+    }
+
+    pub(super) fn check_views(&mut self, checks: &[super::Address]) {
+        self.view_checks.extend(checks.iter().map(super::table));
     }
 
     pub(super) fn job(&mut self, rows: impl Into<String>) {
@@ -254,6 +272,9 @@ END IF;",
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
     fn begin(&self, n: usize) -> Result<String, &'static str> {
+        if self.commit_guard.is_some() {
+            return Err("missing Snowflake commit admission");
+        }
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -308,6 +329,35 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
         )
         .unwrap();
         Ok(self.commit(sql))
+    }
+
+    // A real write, not a SELECT followed by an assumed exclusive right.
+    // The owner creates exactly one row. All named-slot publications and
+    // all administrative transitions take this lock in the same order.
+    pub(super) fn serialize(&mut self) {
+        self.dml("UPDATE _TQ_FENCE SET REV=REV+1");
+        self.affected(1);
+    }
+
+    /// Before generating any target work, move the complete admission
+    /// sequence (fence, CAS, approvals, log) to the publication boundary.
+    /// No transaction can return success without executing that sequence.
+    pub(super) fn defer_admission(&mut self) -> Result<(), &'static str> {
+        if self.jobs != 0
+            || !self.ddl.is_empty()
+            || self.commit_guard.is_some()
+            || self.body.is_empty()
+        {
+            return Err("invalid Snowflake admission sequence");
+        }
+        self.commit_guard = Some(std::mem::take(&mut self.body));
+        Ok(())
+    }
+
+    pub(super) fn admit(&mut self) {
+        if let Some(guard) = self.commit_guard.take() {
+            self.body.push_str(&guard);
+        }
     }
 
     pub(super) fn affected(&mut self, n: usize) {
@@ -367,6 +417,9 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         sql.push_str("tq_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());\n");
         writeln!(sql, "{};", commit.archive).unwrap();
         sql.push_str("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN RAISE tq_rejected; END IF;\n");
+        for relation in &self.view_checks {
+            writeln!(sql,"tq_ok := (SELECT COUNT(*)=0 FROM (SELECT 1 FROM {relation} LIMIT 1));\nIF (NOT COALESCE(tq_ok,FALSE)) THEN ROLLBACK; RETURN 'check: read_contracts view'; END IF;").unwrap();
+        }
         if let Some(limit) = commit.deadline {
             writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN ROLLBACK; RETURN 'stale: stage=commit reason=freshness_expired'; END IF;").unwrap();
         }

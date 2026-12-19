@@ -37,6 +37,11 @@ pub(crate) fn confirmed_bindings(
     status: &Status,
 ) -> Result<Bindings> {
     let record = Service::new(config)?.confirm(revision, status)?;
+    // Replays bypass planning. New deliveries use this exact revision
+    // again when committing, so a concurrent pause invalidates a plan.
+    if record.queue.paused() {
+        return Err("server: publication paused for deployment".into());
+    }
     let mut targets = BTreeMap::new();
     if let Some(active) = &record.active {
         for head in &active.snapshot.heads {
@@ -57,7 +62,7 @@ pub(crate) fn confirmed_bindings(
     }
     Ok(Bindings {
         revision,
-        build: record.current().ok_or("server: no trusted build")?.clone(),
+        build: super::serving_build(&record)?.clone(),
         release: record.active.map(|a| a.manifest.release),
         inputs: record.inputs,
         targets,
@@ -65,14 +70,14 @@ pub(crate) fn confirmed_bindings(
 }
 
 pub(crate) enum Change<'a> {
-    Pin(&'a Generation),
+    Pin(&'a Generation, Vec<String>),
     Abandon(&'a Generation),
     Save,
     Inputs,
     Check(&'a str, &'a str),
     Grant(&'a Fence),
     End(&'a Fence, &'a RefreshPlan, Option<&'a RefreshReceipt>),
-    Open(Release<'a>),
+    Open(Release<'a>, &'a ReleaseSnapshot),
 }
 
 /// A response lost after COMMIT can be proved by readback. A conflicting
@@ -170,7 +175,9 @@ impl Store for Live {
         let body = &next.journal;
         let inputs = || next.inputs.values().cloned().collect::<Vec<_>>();
         match change {
-            Change::Pin(slot) => publish::pin_candidate(scope, project, revision, body, slot)?,
+            Change::Pin(slot, reuse) => {
+                publish::pin_candidate(scope, project, revision, body, slot, &reuse)?
+            }
             Change::Abandon(slot) => {
                 publish::abandon_candidate(scope, project, revision, body, slot)?
             }
@@ -192,16 +199,37 @@ impl Store for Live {
                     return Ok(Reply::Conflict);
                 }
             }
-            Change::Open(release) => {
-                publish::open_release(scope, project, revision, body, &inputs(), &release)?
-            }
+            Change::Open(release, snapshot) => publish::open_verified(
+                scope,
+                project,
+                revision,
+                body,
+                &inputs(),
+                &release,
+                snapshot,
+            )?,
         }
         Ok(Reply::Applied)
     }
 
     fn execute(&self, fence: &Fence, plan: &RefreshPlan) -> Result<RefreshReceipt> {
-        publish::refresh(&self.config.scope, &self.config.project, fence, plan)
-            .map_err(|error| error.to_string())
+        let checks = if !plan.definition.view && plan.definition.input.is_none() {
+            super::authority::downstream_checks(
+                &self.config,
+                Some(&fence.operation.generation),
+                &plan.definition.address,
+            )?
+        } else {
+            vec![]
+        };
+        publish::refresh(
+            &self.config.scope,
+            &self.config.project,
+            fence,
+            plan,
+            checks,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn read(&self, request: AdapterRequest, runs: Option<&str>) -> Result<AdapterResponse> {
@@ -209,8 +237,7 @@ impl Store for Live {
     }
 }
 
-/// Every operation names its writer generation. The scheduler may still
-/// update the active one while a private PR generation is being prepared.
+/// The grant identifies one build, writer generation and operation.
 impl Record {
     pub(super) fn writer(&self, generation: &str) -> Result<&Generation> {
         self.used
@@ -258,7 +285,9 @@ impl Record {
         let mut schemas = BTreeSet::new();
         for used in &self.used {
             let schema = layout(config, used)?;
-            if !ids.insert(&used.generation) || !schemas.insert(&schema.writer) {
+            if !ids.insert(&used.generation)
+                || !schemas.insert(schema.slot().unwrap_or(&schema.writer))
+            {
                 return Err(MISMATCH.into());
             }
         }
@@ -342,6 +371,17 @@ impl Record {
 
 pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> Result<()> {
     plan.validate()?;
+    if plan.definition.view {
+        let slot = schema
+            .slot()
+            .ok_or("server: views require production slots")?;
+        if let Some(cut) = &plan.request.discovery {
+            let proof = super::authority::view_proof(config, Some(slot), plan)?;
+            if let Some(registry) = &cut.history {
+                proof.accepts(registry)?;
+            }
+        }
+    }
     let read =
         |a: &Address| schema.contains(&schema.source, a) || schema.contains(&schema.writer, a);
     let managed = |d: &typeql_protocol::refresh::Definition| {
@@ -455,14 +495,18 @@ impl<B: Store> Server<B> {
             .as_ref()
             .and_then(|v| v.first())
             .ok_or(MISMATCH)?;
+        if let Some(id) = first.slot() {
+            next.generation = id.into();
+        }
         let initial = slot(first, &next.generation);
         next.used.push(initial.clone());
-        if !self.commit(revision, &next, Change::Pin(&initial))? {
+        if !self.commit(revision, &next, Change::Pin(&initial, vec![]))? {
             return Err(CHANGED.into());
         }
         Ok(serde_json::json!({"initialized":true, "generation":next.generation}))
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch(
         &self,
         build: &Build,
@@ -470,11 +514,33 @@ impl<B: Store> Server<B> {
         predecessor: Option<&str>,
         plan: &RefreshPlan,
     ) -> Result<Fence> {
+        self.dispatch_for(build, generation, predecessor, plan, None)
+    }
+
+    pub(super) fn dispatch_for(
+        &self,
+        build: &Build,
+        generation: &str,
+        predecessor: Option<&str>,
+        plan: &RefreshPlan,
+        candidate: Option<&crate::server::deploy::snowflake::Candidate>,
+    ) -> Result<Fence> {
         if !plan.action.executable() || plan.request.discovery.is_none() {
             return Err("server: expected a bound plan".into());
         }
         let (revision, mut record) = self.initialized()?;
-        if record.operation.is_some()
+        // A pass may have planned just before Preparing became durable.
+        // Match the exact candidate even for a reused active generation.
+        let admitted = match candidate {
+            None => !record.queue.paused(),
+            Some(c) => {
+                record.queue.paused()
+                    && record.queue.candidate() == Some(c)
+                    && c.generation == generation
+            }
+        };
+        if !admitted
+            || record.operation.is_some()
             || !record.authorized(build, generation)
             || record.active.as_ref().map(|a| a.manifest.release.as_str()) != predecessor
         {

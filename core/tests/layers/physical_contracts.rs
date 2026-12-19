@@ -13,6 +13,7 @@ pub(super) fn variants(owner: &str) -> &'static [&'static str] {
             "ImplementationRead",
             "ImplementationRecovery",
             "ImplementationRepresentation",
+            "ImplementationRole",
             "ImplementationSlot",
             "ImplementationWriter",
         ],

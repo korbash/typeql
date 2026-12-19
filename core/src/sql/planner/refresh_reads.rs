@@ -549,6 +549,28 @@ fn numeric_choices(
 
 /// Append a raw formula projection to the caller's relational DAG. The
 /// caller keeps one relation::with_interning scope for all its operations.
+pub(crate) fn view_sql(
+    store: &Store,
+    root: &CellId,
+    columns: &[Column],
+    reads: &RefreshReads,
+) -> Result<String> {
+    relation::with_interning(|| {
+        let input = compile(
+            store,
+            &LocalCells::new(),
+            root,
+            columns,
+            reads,
+            &Independent::new(reads)?,
+        )?;
+        if !input.scans.iter().eq(reads.pins.keys()) {
+            return Err("view projection differs from its declared inputs".into());
+        }
+        relation::print_for(&input.ctes, &input.query, reads.dialect)
+    })
+}
+
 pub(in crate::sql) fn project(
     store: &Store,
     temporary: &LocalCells,

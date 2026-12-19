@@ -636,9 +636,9 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
         };
         // A catalog is named by its publication; its rows are in the model.
         let (database, table, rows) = match &rep.storage {
-            crate::storage::bindings::Storage::Table {
-                database, table, ..
-            } => (database.clone(), table.clone(), None),
+            crate::storage::bindings::Storage::Table(source) => {
+                (source.database.clone(), source.table.clone(), None)
+            }
             crate::storage::bindings::Storage::Finite { rows } => {
                 ("catalog".to_owned(), rep.name.clone(), Some(rows.len()))
             }
@@ -1022,9 +1022,7 @@ impl PublishedTable {
     fn header(&self, store: &Store) -> Result<metrics::TableHeader, CoreError> {
         use crate::storage::bindings::Storage;
         let storage = match &self.representation.storage {
-            Storage::Table {
-                database, table, ..
-            } => format!("{database}.{table}"),
+            Storage::Table(source) => format!("{}.{}", source.database, source.table),
             Storage::Finite { .. } => "catalog".into(),
         };
         let mut columns =
