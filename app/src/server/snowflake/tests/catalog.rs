@@ -415,7 +415,11 @@ return active
                 scope: None,
                 max_lag: None,
             };
-            let output = model
+            let saved::SavedReply::Compiled {
+                projection,
+                reads,
+                local: None,
+            } = model
                 .execute_saved(
                     SavedRequest::CompileRelease {
                         request: Box::new(display),
@@ -426,11 +430,44 @@ return active
                     || false,
                 )
                 .unwrap()
-                .wire()
-                .unwrap();
+            else {
+                panic!("missing release read plan")
+            };
+            let template = projection["sql"].as_str().unwrap();
+            assert!(!reads.is_empty());
             let sql = routes
-                .expand(output["sql"].as_str().expect("display SQL"))
+                .display(template, &reads, &manifest.bindings, true)
                 .unwrap();
+            let mut wide = reads.clone();
+            for read in &mut wide {
+                read.columns = None;
+            }
+            let unpruned = routes
+                .display(template, &wide, &manifest.bindings, true)
+                .unwrap();
+            assert!(unpruned.contains(r#"r."V""#));
+            let mut unrelated = manifest.bindings.clone();
+            unrelated
+                .iter_mut()
+                .find(|b| b.address == history.address)
+                .unwrap()
+                .definition = "wrong".into();
+            assert!(routes.display(template, &reads, &unrelated, true).is_err());
+            let mut unrelated = manifest.bindings.clone();
+            unrelated
+                .iter_mut()
+                .find(|b| b.address != history.address)
+                .unwrap()
+                .definition = "unused".into();
+            assert_eq!(
+                routes.display(template, &reads, &unrelated, true).unwrap(),
+                sql
+            );
+            let mut stale = reads.clone();
+            stale[0].start += 1;
+            assert!(routes
+                .display(template, &stale, &manifest.bindings, true)
+                .is_err());
             assert!(
                 sql.contains("MAX(")
                     && sql.contains("RAW_0")
@@ -458,7 +495,7 @@ return active
                         "TYPEQL_SNOWFLAKE_OWNER",
                         f.config.snowflake_owner.as_ref().unwrap(),
                     )
-                    .args(["sql", "active.lua"]);
+                    .args(["sql", "active.lua", "--json"]);
                 if let Some(slot) = slot {
                     cmd.env("TYPEQL_SNOWFLAKE_SLOT", slot);
                 }
@@ -470,7 +507,13 @@ return active
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let local = String::from_utf8(output.stdout).unwrap();
+            let cli_projection: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                cli_projection["result_columns"],
+                projection["result_columns"]
+            );
+            assert!(cli_projection.get("reads").is_none());
+            let local = cli_projection["sql"].as_str().unwrap();
             assert!(
                 local.contains(&format!("TQ_{id}___TQ_PARTS"))
                     && local.contains("RAW_0")
@@ -488,7 +531,7 @@ return active
                     "{no_slot:?}"
                 );
             }
-            replay_inline_prefix(&routes, &history.address, id);
+            replay_inline_prefix(&routes, &history.address, id, [local, &sql, &unpruned]);
             let query = format!(
                 r#"SELECT "s"."id" FROM "{}"."{}" AS "s""#,
                 history.address.database, history.address.table
@@ -518,6 +561,62 @@ return active
             );
         }
     }
+    if logical {
+        // Save after compilation but before consuming the slot proof.
+        // The reply must still bind the first SQL to its own equations.
+        let compile = || {
+            use typeql_core::read_model::{DisplayRequest, DisplayTarget};
+            let reply = model
+                .execute_saved(
+                    SavedRequest::CompileSql {
+                        request: Box::new(DisplayRequest {
+                            selector: DisplayTarget::File {
+                                path: crate::platform::normalized(&report),
+                            },
+                            scope: None,
+                            max_lag: None,
+                        }),
+                        budget_ms: None,
+                        bind_slot: true,
+                        statistics: None,
+                    },
+                    || false,
+                )
+                .unwrap();
+            let saved::SavedReply::Compiled {
+                projection,
+                reads,
+                local: Some((build, bindings)),
+            } = reply
+            else {
+                panic!("missing local read plan")
+            };
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].address, history.address);
+            (
+                projection["sql"].as_str().unwrap().to_owned(),
+                reads,
+                build,
+                bindings,
+            )
+        };
+        let (sql, reads, build, bindings) = compile();
+        let file = root.join("gauges.lua");
+        let changed = fs::read_to_string(&file)
+            .unwrap()
+            .replace("log.FORMAT_ID=", "log.FORMAT_CODE=");
+        fs::write(file, changed).unwrap();
+        let (next_sql, _, next_build, next_bindings) = compile();
+        assert_ne!(build, next_build);
+        assert_ne!(sql, next_sql);
+        let routes = crate::connectors::snowflake::inline::Routes::from_bytes(
+            &serde_json::to_vec(&value["owner"]).unwrap(),
+            &a.manifest.release,
+        )
+        .unwrap();
+        assert!(routes.display(&sql, &reads, &bindings, false).is_ok());
+        assert!(routes.display(&sql, &reads, &next_bindings, false).is_err());
+    }
     drop(model);
     drop(project);
 }
@@ -530,6 +629,7 @@ fn replay_inline_prefix(
     routes: &crate::connectors::snowflake::inline::Routes,
     history: &typeql_protocol::refresh::Address,
     id: &str,
+    displays: [&str; 3],
 ) {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     let parts = format!("TQ_{id}___TQ_PARTS");
@@ -538,11 +638,11 @@ fn replay_inline_prefix(
         ATTACH ':memory:' AS LANDING;
         CREATE TABLE LANDING.RAW_1(id,revision,_batch_id,V,TAG);
         CREATE TABLE LANDING.RAW_0(id,revision,_batch_id);
-        CREATE TABLE LANDING.BATCHES(SOURCE,BATCH_ID);
+        CREATE TABLE LANDING.BATCHES(SOURCE,BATCH_ID,PUBLISHED_AT);
         CREATE TABLE TECH."{parts}"(SOURCE,BATCH_ID,SCHEMA_VERSION);
         INSERT INTO LANDING.RAW_1 VALUES (7,1,1,'v1','A'),(7,2,2,'v2','B'),(7,4,4,'v4','ERROR'),(7,5,5,'v5','A');
         INSERT INTO LANDING.RAW_0 VALUES (7,3,3);
-        INSERT INTO LANDING.BATCHES SELECT 'EXAMPLE.LANDING.Gauge_1',column1 FROM (VALUES(1),(2),(3),(4));
+        INSERT INTO LANDING.BATCHES(SOURCE,BATCH_ID) SELECT 'EXAMPLE.LANDING.Gauge_1',column1 FROM (VALUES(1),(2),(3),(4));
         INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',1,2),('EXAMPLE.LANDING.Gauge_1',5,2);
     "#)).unwrap();
     let sql = format!(
@@ -554,6 +654,26 @@ fn replay_inline_prefix(
         .unwrap()
         .replace(r#""EXAMPLE"."#, "")
         .replace(r#""PHYSICAL"."#, "");
+    let check_displays = |expected: &[i64]| {
+        for sql in displays {
+            let query = sql
+                .trim()
+                .trim_end_matches(';')
+                .replace(r#""EXAMPLE"."#, "")
+                .replace(r#""PHYSICAL"."#, "");
+            let mut statement = db
+                .prepare(&query)
+                .unwrap_or_else(|e| panic!("{e}: {query}"));
+            let index = statement.column_index("device").unwrap();
+            let values = statement
+                .query_map([], |r| r.get::<_, i64>(index))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(values, expected, "{query}");
+        }
+    };
+    check_displays(&[7]);
     let selected = |tag: &str| {
         db.query_row(&format!(r#"SELECT COUNT(*) FROM (SELECT *,MAX(revision) OVER (PARTITION BY id) winner FROM ({query})) WHERE revision=winner AND "FORMAT_ID" IS NOT NULL AND "signal_2"=?1"#),[tag],|r|r.get::<_,i64>(0)).unwrap()
     };
@@ -562,11 +682,13 @@ fn replay_inline_prefix(
             r#"INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',2,2)"#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B")), (0, 1));
         db.execute_batch(&format!(
             r#"INSERT INTO TECH."{parts}" VALUES ('EXAMPLE.LANDING.Gauge_1',3,1)"#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B")), (0, 0));
         // An application error is another model-defined state. It cannot
         // make an older tag visible when the filter follows current().
@@ -576,6 +698,7 @@ fn replay_inline_prefix(
         "#
         ))
         .unwrap();
+        check_displays(&[]);
         assert_eq!((selected("A"), selected("B"), selected("ERROR")), (0, 0, 1));
     } else {
         assert_eq!((selected("A"), selected("B")), (1, 0));

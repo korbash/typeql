@@ -372,38 +372,54 @@ impl Routes {
                     .then(|| self.physical(a).map(|p| table(&p)))
                     .transpose()?);
             };
-            if stack.len() >= 64 || stack.iter().any(|n| n == base) || *budget == 0 {
-                return Err("recursive or excessive inline plan".into());
-            }
-            *budget -= 1;
-            stack.push(base.into());
-            let recipe = &v.recipe;
-            let body = if let Some(source) = &recipe.definition.input {
-                self.history(recipe, source, batches, &demand)?
-            } else {
-                if batches {
-                    return Err("formula has no history registry".into());
-                }
-                let query = narrow(
-                    trim(recipe.query.as_deref().ok_or("missing projection")?),
-                    &demand,
-                )?;
-                let body = self.expand_at(&query, stack, budget)?;
-                let mut fields = Vec::new();
-                for s in &recipe.definition.slots {
-                    if demand.wants(&s.name) {
-                        let q = quote(&s.name);
-                        fields.push(format!("CAST({q} AS {}) AS {q}", ty(s)?));
-                    }
-                }
-                if fields.is_empty() {
-                    fields.push("1 AS __TQ_PRESENT".into())
-                }
-                format!("SELECT {} FROM ({body}) src", fields.join(", "))
-            };
-            stack.pop();
-            Ok(Some(format!("({body})")))
+            self.projection(base, v, batches, &demand, stack, budget)
+                .map(Some)
         })
+    }
+
+    fn projection(
+        &self,
+        base: &str,
+        v: &Proof,
+        batches: bool,
+        demand: &Demand,
+        stack: &mut Vec<String>,
+        budget: &mut usize,
+    ) -> Result<String> {
+        if stack.len() >= 64 || stack.iter().any(|n| n == base) || *budget == 0 {
+            return Err("recursive or excessive inline plan".into());
+        }
+        *budget -= 1;
+        stack.push(base.into());
+        let recipe = &v.recipe;
+        let body = if let Some(source) = &recipe.definition.input {
+            self.history(recipe, source, batches, demand)?
+        } else {
+            if batches {
+                return Err("formula has no history registry".into());
+            }
+            let query = narrow(
+                trim(recipe.query.as_deref().ok_or("missing projection")?),
+                demand,
+            )?;
+            let body = self.expand_at(&query, stack, budget)?;
+            let mut fields = Vec::new();
+            for s in &recipe.definition.slots {
+                if demand.wants(&s.name) {
+                    let q = quote(&s.name);
+                    fields.push(format!("CAST({q} AS {}) AS {q}", ty(s)?));
+                }
+            }
+            if fields.is_empty() {
+                fields.push("1 AS __TQ_PRESENT".into())
+            }
+            format!("SELECT {} FROM ({body}) src", fields.join(", "))
+        };
+        stack.pop();
+        let mut sql = String::from("(");
+        placement::append(&mut sql, &body)?;
+        placement::append(&mut sql, ")")?;
+        Ok(sql)
     }
     fn history(
         &self,
@@ -426,7 +442,7 @@ impl Routes {
             ));
         }
         let h = d.history.as_ref().ok_or("missing history contract")?;
-        let mut union = Vec::new();
+        let mut union = String::new();
         for (id, schema) in &p.formats {
             let version = if schema.version == 0 {
                 "NULL".into()
@@ -453,9 +469,19 @@ impl Routes {
             if selected.is_empty() {
                 selected.push("1 AS __TQ_PRESENT".into())
             }
-            union.push(format!(r#"SELECT {} FROM {} r JOIN {parts} p ON p.SOURCE={family} AND p.SCHEMA_VERSION={id} AND r."_batch_id"=p.BATCH_ID JOIN {headers} b ON b.SOURCE=p.SOURCE AND b.BATCH_ID=p.BATCH_ID"#,selected.join(", "),table(&schema.address)));
+            if !union.is_empty() {
+                placement::append(&mut union, " UNION ALL ")?;
+            }
+            placement::append(
+                &mut union,
+                &format!(
+                    r#"SELECT {} FROM {} r JOIN {parts} p ON p.SOURCE={family} AND p.SCHEMA_VERSION={id} AND r."_batch_id"=p.BATCH_ID JOIN {headers} b ON b.SOURCE=p.SOURCE AND b.BATCH_ID=p.BATCH_ID"#,
+                    selected.join(", "),
+                    table(&schema.address)
+                ),
+            )?;
         }
-        Ok(union.join(" UNION ALL "))
+        Ok(union)
     }
 }
 
@@ -466,76 +492,11 @@ pub(crate) fn physical_name(physical: &str, name: &str) -> bool {
         .is_some_and(|(id, tail)| tail == name && typeql_protocol::read_manifest::generation_id(id))
 }
 
-pub(crate) fn cli_sql(
-    sql: &str,
-    bindings: impl FnOnce() -> std::result::Result<
-        Vec<typeql_protocol::read_manifest::ReadBinding>,
-        String,
-    >,
-) -> std::result::Result<String, String> {
-    let Some(slot) = std::env::var_os("TYPEQL_SNOWFLAKE_SLOT") else {
-        if sql.contains(&quote(typeql_protocol::read_manifest::HISTORY_DOMAIN)) {
-            return Err(
-                "SQL for a managed input requires TYPEQL_SNOWFLAKE_SLOT and TYPEQL_SNOWFLAKE_OWNER"
-                    .into(),
-            );
-        }
-        return Ok(sql.into());
-    };
-    let slot = slot.to_str().ok_or("invalid Snowflake slot")?;
-    let routes = Routes::file(slot)
-        .and_then(Routes::new)
-        .map_err(|e| e.to_string())?;
-    // CLI compilation uses the local model. Never redirect a logical key
-    // to an older or unrelated slot just because its input name matches.
-    for b in bindings()?.iter().filter(|b| b.managed) {
-        let m = routes
-            .entries
-            .get(&b.address.table)
-            .ok_or("missing managed binding")?;
-        if m.writer != b.address || m.binding.as_ref() != Some(&binding_key(b)) {
-            return Err("local reader differs from the selected slot".into());
-        }
-    }
-    routes
-        .expand(sql)
-        .map(Cow::into_owned)
-        .map_err(|e| e.to_string())
-}
+mod display;
+pub(crate) use display::{cli_sql, read_sql};
 
-pub(crate) fn read_sql(manifest: &ReadManifest, sql: &str) -> std::result::Result<String, String> {
-    if std::env::var_os("TYPEQL_SNOWFLAKE_OWNER").is_none() {
-        if manifest
-            .bindings
-            .iter()
-            .any(|b| typeql_protocol::read_manifest::stream_key(&b.address))
-        {
-            return Err("missing pinned Snowflake input routes".into());
-        }
-        return Ok(sql.into());
-    }
-    let run = || -> Result<String> {
-        let routes = Routes::new(Routes::file(&manifest.release)?)?;
-        for b in manifest.bindings.iter().filter(|b| b.managed) {
-            let m = routes
-                .entries
-                .get(&b.address.table)
-                .ok_or("missing pinned projection")?;
-            if m.writer != b.address
-                || m.reader != b.physical
-                || m.binding.as_ref() != Some(&binding_key(b))
-            {
-                return Err("reader manifest differs from inline routes".into());
-            }
-        }
-        Ok(routes.expand(sql)?.into_owned())
-    };
-    run().map_err(|e| format!("Snowflake read plan: {e}"))
-}
-
-// The printer quotes every physical identifier. Count identifiers from all
-// clauses, including predicates, joins and windows. A wildcard or a spelling
-// we cannot prove safe keeps the wider projection.
+// Text-only legacy recipes and refresh jobs predate typed source operands.
+// The display path takes the demand directly from each SELECT instead.
 struct Demand {
     names: BTreeSet<String>,
     all: bool,

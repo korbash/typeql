@@ -47,7 +47,9 @@ impl Model {
             .env("TYPEQL_EXPLORER_AUTOSTART", "0")
             .env("TYPEQL_EDITOR_BRIDGE", "0")
             .env_remove("TYPEQL_ROOT")
-            .env_remove("TYPEQL_STORE_FILE");
+            .env_remove("TYPEQL_STORE_FILE")
+            .env_remove("TYPEQL_SNOWFLAKE_OWNER")
+            .env_remove("TYPEQL_SNOWFLAKE_SLOT");
         for (name, value) in &self.environment {
             command.env(name, value);
         }
@@ -413,6 +415,105 @@ return out
         assert_eq!(sql(&m), cold);
         let fresh = Model::new(&[("report.lua", source)], &[]);
         assert_eq!(sql(&fresh), cold);
+    }
+}
+
+/// Report the cost of the request barrier separately from correctness
+/// assertions. Rotate tree order on the same warm project and CLI binary.
+#[test]
+#[ignore = "local inventory measurement"]
+fn measure_saved_tree_requests() {
+    let model = Model::new(&[("report.lua", "return tq.Unit")], &[]);
+    for i in 0..200 {
+        fs::create_dir_all(model.root.join(format!("target/dirs/{i}"))).unwrap();
+        for j in 0..20 {
+            model.write(&format!("target/files/{i}/{j}.txt"), b"x");
+        }
+    }
+    let run = || {
+        let start = std::time::Instant::now();
+        let reply = model.command(&model.root, &["sql", "report.lua"]);
+        let elapsed = start.elapsed().as_micros();
+        assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+        elapsed
+    };
+    let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+    let names = ["baseline", "dirs", "files"];
+    for round in 0..6 {
+        for step in 0..3 {
+            let index = (round + if round < 3 { step } else { 2 - step }) % 3;
+            let stored = model.root.join("target").join(names[index]);
+            let current = model.root.join("extra");
+            if index != 0 {
+                fs::rename(&stored, &current).unwrap();
+            }
+            run();
+            samples[index].extend((0..4).map(|_| run()));
+            if index != 0 {
+                fs::rename(&current, &stored).unwrap();
+            }
+        }
+    }
+    for (name, mut times) in names.into_iter().zip(samples) {
+        times.sort_unstable();
+        eprintln!("{name} median {} us over {} requests", (times[11] + times[12]) / 2, times.len());
+    }
+}
+
+#[test]
+fn caught_diagnostics_use_stable_model_labels() {
+    let source = r#"
+local key={}
+local ok,why=pcall(function() return _G[key] end)
+assert(not ok)
+local label=why:match("undeclared global .*$")
+local ok2,option=pcall(collectgarbage,key)
+assert(not ok2 and option:find(tostring(key),1,true))
+local out=tq.Unit:with_namespace(tq.namespace("out"))
+out.msg=label
+return out
+"#;
+    let sql = |m: &Model| {
+        let run = m.command(&m.root, &["sql", "report.lua"]);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let m = Model::new(&[("report.lua", source)], &[]);
+    let cold = sql(&m);
+    assert!(cold.contains("undeclared global table: #1"), "{cold}");
+    for i in 1..=3 {
+        m.write("report.lua", format!("-- rebuild {i}\n{source}").as_bytes());
+        assert_eq!(sql(&m), cold);
+        assert_eq!(sql(&Model::new(&[("report.lua", source)], &[])), cold);
+    }
+}
+
+#[test]
+fn managed_names_in_values_and_aliases_do_not_require_a_slot() {
+    let source = r#"
+local out=tq.Unit:with_namespace(tq.namespace("out"))
+out.label=[[x"__typeql_input"y]]
+out.__typeql_input=15
+return out
+"#;
+    let m = Model::new(&[("report.lua", source)], &[]);
+    for args in [
+        vec!["sql", "report.lua"],
+        vec!["sql", "report.lua", "--explain-cost"],
+    ] {
+        let run = m.command(&m.root, &args);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let sql = String::from_utf8(run.stdout).unwrap();
+        assert!(sql.contains(r#"x"__typeql_input"y"#), "{sql}");
+        assert!(sql.contains(r#"AS "__typeql_input""#), "{sql}");
     }
 }
 

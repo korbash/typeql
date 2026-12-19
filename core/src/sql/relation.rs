@@ -1344,7 +1344,7 @@ impl Select {
         moved
     }
 
-    fn require_inputs(&self, requirements: &mut HashMap<String, Columns>) {
+    fn input_columns(&self) -> InputColumns<'_> {
         let mut used = HashMap::<String, HashSet<String>>::new();
         let mut whole = HashSet::new();
         for value in &self.projection {
@@ -1367,7 +1367,16 @@ impl Select {
         for join in &self.joins {
             join.visit_columns(&mut require);
         }
+        for source in self.from.iter().chain(self.joins.iter().map(JoinClause::target)) {
+            if let RelationRef::Flatten(value) = &source.relation {
+                value.visit_columns(&mut require);
+            }
+        }
+        (used, whole)
+    }
 
+    fn require_inputs(&self, requirements: &mut HashMap<String, Columns>) {
+        let (mut used, whole) = self.input_columns();
         for input in self
             .from
             .iter()
@@ -1405,6 +1414,8 @@ impl Select {
         self.projection.iter().chain(self.clauses.iter().flat_map(Clause::expressions)).chain(joins)
     }
 }
+
+type InputColumns<'a> = (HashMap<String, HashSet<String>>, HashSet<&'a str>);
 
 #[derive(Default)]
 enum Columns {
@@ -2715,7 +2726,18 @@ impl Plan {
     }
 
     pub(super) fn print(&self) -> Result<String> {
-        printer::print_validated(&self.reversed_ctes, &self.output, &self.summary)
+        printer::print_validated(&self.reversed_ctes, &self.output, &self.summary, None)
+    }
+
+    pub(super) fn print_with_reads(&self) -> Result<(String, Vec<super::RelationRead>)> {
+        let mut reads = Vec::new();
+        let sql = printer::print_validated(
+            &self.reversed_ctes,
+            &self.output,
+            &self.summary,
+            (self.dialect() == Dialect::Snowflake).then_some(&mut reads),
+        )?;
+        Ok((sql, reads))
     }
 
     pub(super) fn weight(&self) -> usize {

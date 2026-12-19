@@ -152,12 +152,43 @@ impl PublishedModel {
     /// The issuer verifies the saved build and replaces logical addresses
     /// with retained physical ones before publishing this inventory.
     pub fn read_bindings(&self, profile: SchemaProfile) -> Result<(String, Vec<ReadBinding>)> {
+        self.bindings_for(profile, None)
+    }
+
+    /// The local display plan and the issuer use the same definition,
+    /// including every certified alias at a selected writer address.
+    pub fn query_bindings(
+        &self,
+        reads: &[crate::read_model::RelationRead],
+    ) -> Result<(String, Vec<ReadBinding>)> {
+        let scans = reads.iter().map(|read| read.scan.as_str()).collect();
+        self.bindings_for(SchemaProfile::Snowflake, Some(&scans))
+    }
+
+    fn bindings_for(
+        &self,
+        profile: SchemaProfile,
+        scans: Option<&BTreeSet<&str>>,
+    ) -> Result<(String, Vec<ReadBinding>)> {
         self.with_reader(|store| {
+            if scans.is_some_and(BTreeSet::is_empty) {
+                return Ok((store.saved_build()?, Vec::new()));
+            }
             let tables = Tables::collect(store, None, profile)?;
+            // A legacy stored formula has a serialized recipe, not a local
+            // source DAG. Keep the complete inventory for those recipes.
+            let scans = scans.filter(|used| !tables.publications().any(|t| {
+                used.contains(t.address.scan().as_str())
+                    && matches!(t.representation.fill, Fill::Refresh(_))
+                    && t.representation.fill.view()
+            }));
             let mut bindings = Vec::new();
             let mut readers = BTreeMap::<String, BTreeMap<String, String>>::new();
             for table in tables.publications() {
                 crate::interrupt::check()?;
+                if scans.is_some_and(|s| !s.contains(table.address.scan().as_str())) {
+                    continue;
+                }
                 let local = table.read_binding(store)?;
                 if !local.managed {
                     if let Some(writer) = tables.physical_writer(&local.address) {

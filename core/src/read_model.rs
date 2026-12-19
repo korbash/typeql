@@ -35,7 +35,7 @@ pub struct PublishedModel {
 mod request;
 pub use crate::dimension_display::{CompiledProjection, Projection};
 pub use crate::explorer::model::FormulaView;
-pub use crate::sql::CompiledQuery;
+pub use crate::sql::{CompiledQuery, RelationRead};
 pub use crate::storage::{CellName, CellNameKey, CellUser};
 pub use request::*;
 pub use typeql_protocol::protocol::SavedSource;

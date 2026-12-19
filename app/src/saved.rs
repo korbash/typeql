@@ -245,10 +245,11 @@ pub(crate) enum SavedRequest {
         slice: String,
         request: Box<VerificationRequest>,
     },
-    CompileWithCost {
+    CompileSql {
         request: Box<typeql_core::read_model::DisplayRequest>,
         statistics: Option<Box<StatisticsInput>>,
-        budget_ms: u64,
+        budget_ms: Option<u64>,
+        bind_slot: bool,
     },
     Explorer(Box<ExplorerRequest>),
     Lua(CliRequest),
@@ -262,6 +263,11 @@ pub(crate) enum SavedRequest {
     deny_unknown_fields
 )]
 pub(crate) enum SavedReply {
+    Compiled {
+        projection: Value,
+        reads: Vec<typeql_core::read_model::RelationRead>,
+        local: Option<(String, Vec<typeql_protocol::read_manifest::ReadBinding>)>,
+    },
     ReadBindings { build: String, bindings: Vec<typeql_protocol::read_manifest::ReadBinding> },
     // Presentation replies are encoded before crossing the workspace-owner channel.
     Editor(Value),
@@ -319,16 +325,26 @@ impl SavedRequest {
 
     pub fn original_manifest(&mut self) -> Option<&mut OriginalManifest> {
         match self {
-            Self::CompileWithCost { statistics: Some(input), .. } => input.original.as_mut(),
+            Self::CompileSql { statistics: Some(input), .. } => input.original.as_mut(),
             _ => None,
         }
     }
 }
 
 impl SavedReply {
+    pub(crate) fn compiled(
+        mut result: typeql_core::read_model::CompiledProjection,
+        local: Option<&typeql_core::PublishedModel>,
+    ) -> Result<Self, RequestFailure> {
+        let reads = std::mem::take(&mut result.query.reads);
+        let local = local.map(|model| model.query_bindings(&reads)).transpose()?;
+        Ok(Self::Compiled { projection: wire(result)?, reads, local })
+    }
+
     pub(crate) fn wire(self) -> Result<Value, String> {
         match self {
-            Self::Editor(reply)
+            Self::Compiled { projection: reply, .. }
+            | Self::Editor(reply)
             | Self::Lua(reply)
             | Self::Inspection(reply)
             | Self::ModelInspection(reply)

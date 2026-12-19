@@ -405,7 +405,7 @@ mod tests {
             "scope": {"connection": "c", "role": "current", "policy": "p"},
             "slice": "current", "run": run, "max_age": 900
         });
-        let request = SavedRequest::CompileWithCost {
+        let request = SavedRequest::CompileSql {
             request: Box::new(typeql_core::read_model::DisplayRequest {
                 selector: typeql_core::read_model::DisplayTarget::File {
                     path: "project.lua".into(),
@@ -413,20 +413,22 @@ mod tests {
                 scope: None,
                 max_lag: Some(0),
             }),
-            budget_ms: 750,
+            budget_ms: Some(750),
+            bind_slot: true,
             statistics: Some(serde_json::from_value(input.clone()).unwrap()),
         };
         let packet = saved::wire(request).unwrap();
-        let SavedRequest::CompileWithCost {
+        let SavedRequest::CompileSql {
             request,
             statistics: Some(stats),
             budget_ms,
+            bind_slot: true,
         } = serde_json::from_value(packet).unwrap()
         else {
             panic!("missing cost request")
         };
         assert_eq!(request.max_lag, Some(0));
-        assert_eq!(budget_ms, 750);
+        assert_eq!(budget_ms, Some(750));
         assert_eq!(stats.max_age, Some(900));
         assert_eq!(stats.scope.role, "current");
         assert_eq!(stats.run.scope.role, "old");

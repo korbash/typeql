@@ -211,8 +211,24 @@ pub struct Parameter {
     pub encoding: Option<ParameterEncoding>,
 }
 
+/// One source operand of a normalized SELECT. The UTF-8 byte range covers
+/// only the relation, never an alias, predicate or user value. A batches
+/// read refers to its owner. None requests the whole row, Some(empty) its
+/// multiplicity only.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RelationRead {
+    pub scan: String,
+    pub batches: bool,
+    pub columns: Option<std::collections::BTreeSet<String>>,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct CompiledQuery {
+    /// Carried only by the internal saved-read response, not the public UI.
+    #[serde(skip)]
+    pub reads: Vec<RelationRead>,
     pub dialect: String,
     pub sql: String,
     pub parameters: Vec<Parameter>,

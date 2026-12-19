@@ -1250,6 +1250,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn directory_moves_across_the_module_boundary_need_no_notification() {
+        let fixture = Fixture::with_watcher(false);
+        let hidden = fixture.root.join("target");
+        let visible = fixture.root.join("nested");
+        std::fs::create_dir_all(hidden.join("child")).unwrap();
+        std::fs::write(hidden.join("child/probe.lua"), "error('moved module')").unwrap();
+        let errors = || fixture.model.check(|| false).unwrap()["errors"].clone();
+        assert_eq!(errors(), json!([]));
+        std::fs::rename(&hidden, &visible).unwrap();
+        assert!(errors().to_string().contains("moved module"));
+        std::fs::rename(&visible, &hidden).unwrap();
+        assert_eq!(errors(), json!([]));
+        std::fs::rename(&hidden, &visible).unwrap();
+        assert!(errors().to_string().contains("moved module"));
+    }
+
+    #[test]
     fn recreated_saved_file_is_discovered_without_a_notification() {
         let fixture = Fixture::with_watcher(false);
         let path = fixture.root.join("project.lua");

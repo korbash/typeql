@@ -98,27 +98,34 @@ impl App {
         // Include the pin in the queue key as well as bypassing the core
         // physical plan pool. Two overlapping requests may see different heads.
         let key = self.request_key(&request)?;
-        let mut result = self
+        let manifest = pin.manifest.clone();
+        let result = self
             .queue
             .run(key, move |contexts| {
-                contexts
+                let reply = contexts
                     .workspace
                     .evaluate_saved(&contexts.settings.root, request)
-                    .map_err(worker_error)?
-                    .wire()
-                    .map_err(ApiError::internal)
+                    .map_err(worker_error)?;
+                let crate::saved::SavedReply::Compiled {
+                    mut projection,
+                    reads,
+                    ..
+                } = reply
+                else {
+                    return Err(ApiError::new(503, "Missing saved SQL plan"));
+                };
+                if manifest.profile == SchemaProfile::Snowflake {
+                    let sql = projection["sql"]
+                        .as_str()
+                        .ok_or_else(|| ApiError::new(503, "Missing saved SQL"))?;
+                    let expanded =
+                        crate::connectors::snowflake::inline::read_sql(&manifest, sql, &reads)
+                            .map_err(|e| ApiError::new(503, e))?;
+                    projection["sql"] = Value::String(expanded);
+                }
+                Ok(projection)
             })
             .await?;
-        if pin.manifest.profile == SchemaProfile::Snowflake {
-            if let Some(sql) = result.get_mut("sql").filter(|s| s.is_string()) {
-                let expanded = crate::connectors::snowflake::inline::read_sql(
-                    &pin.manifest,
-                    sql.as_str().unwrap(),
-                )
-                .map_err(|e| ApiError::new(503, e))?;
-                *sql = Value::String(expanded);
-            }
-        }
         Ok((result, Some(pin)))
     }
 }

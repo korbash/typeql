@@ -285,13 +285,6 @@ fn compile_saved(
     request: DisplayRequest,
 ) -> std::result::Result<SavedSql, saved::RequestFailure> {
     let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
-    execute_sql(model, request)
-}
-
-fn execute_sql(
-    model: &crate::model_builder::ModelBuilder,
-    request: SavedRequest,
-) -> std::result::Result<SavedSql, saved::RequestFailure> {
     let SavedReply::Explorer(result) = model.execute_saved(request, || false)? else {
         return Err("Unexpected saved SQL response".into());
     };
@@ -339,20 +332,17 @@ struct SqlArgs<'a> {
 
 impl SqlArgs<'_> {
     fn request(&self, request: DisplayRequest) -> Result<SavedRequest> {
-        if !self.explain_cost && self.budget_ms.is_none() && self.statistics.run.is_none() {
-            return Ok(SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(
-                request,
-            ))));
-        }
+        let cost = self.explain_cost || self.budget_ms.is_some() || self.statistics.run.is_some();
         let statistics = self
             .statistics
             .run
             .map(|file| self.statistics.input(file))
             .transpose()?;
-        Ok(SavedRequest::CompileWithCost {
+        Ok(SavedRequest::CompileSql {
             request: Box::new(request),
             statistics,
-            budget_ms: self.budget_ms.unwrap_or(5000),
+            budget_ms: cost.then_some(self.budget_ms.unwrap_or(5000)),
+            bind_slot: std::env::var_os("TYPEQL_SNOWFLAKE_SLOT").is_some(),
         })
     }
 }
@@ -444,20 +434,15 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             scope: None,
         })?;
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        check_declarations(&model)?;
-        let mut compiled = execute_sql(&model, request)?;
+        let SavedReply::Compiled { projection, reads, local } =
+            model.execute_saved(request, || false)? else {
+                return Err("unexpected saved SQL response".into());
+            };
+        let mut compiled: SavedSql = serde_json::from_value(projection).map_err(|e| e.to_string())?;
         if compiled.query.dialect == "snowflake" {
-            compiled.query.sql =
-                crate::connectors::snowflake::inline::cli_sql(&compiled.query.sql, || {
-                    let profile = typeql_protocol::refresh::SchemaProfile::Snowflake;
-                    let SavedReply::ReadBindings { bindings, .. } = model
-                        .execute_saved(SavedRequest::ReadBindings { profile }, || false)
-                        .map_err(|e| e.to_string())?
-                    else {
-                        return Err("unexpected saved read bindings".into());
-                    };
-                    Ok(bindings)
-                })?;
+            compiled.query.sql = crate::connectors::snowflake::inline::cli_sql(
+                &compiled.query.sql, &reads, local,
+            )?;
         }
         if let Some(search) = &compiled.query.search {
             typeql_protocol::contract::validate("SearchReport", &saved::wire(search)?)?;
@@ -734,14 +719,14 @@ mod tests {
         };
         let args = ["--json", "--max-lag", "15m"].map(String::from);
         let ordinary = sql_args(&args).unwrap().request(request()).unwrap();
-        assert!(matches!(ordinary, SavedRequest::Explorer(_)));
+        assert!(matches!(ordinary, SavedRequest::CompileSql { budget_ms: None, .. }));
         let args = ["report.lua", "--json", "--explain-cost", "--max-lag", "2h"].map(String::from);
         let cost = sql_args(&args).unwrap();
         assert_eq!(cost.max_lag, Some(7200));
         assert!(matches!(
             cost.request(request()).unwrap(),
-            SavedRequest::CompileWithCost {
-                budget_ms: 5000,
+            SavedRequest::CompileSql {
+                budget_ms: Some(5000),
                 statistics: None,
                 ..
             }
@@ -750,7 +735,7 @@ mod tests {
         let zero = sql_args(&args).unwrap().request(request()).unwrap();
         assert!(matches!(
             zero,
-            SavedRequest::CompileWithCost { budget_ms: 0, .. }
+            SavedRequest::CompileSql { budget_ms: Some(0), .. }
         ));
     }
 

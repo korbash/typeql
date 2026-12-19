@@ -6,14 +6,15 @@ use super::{
 use super::{Binary, Dialect};
 use crate::interrupt::{count_work_units, planning_charge, WorkKind};
 use crate::model::PhysicalType as P;
+use crate::sql::RelationRead;
 use std::collections::HashMap;
-use std::fmt;
+use std::fmt::{self, Write};
 use typeql_protocol::protocol::MAX_MESSAGE_BYTES;
 
-#[path = "printer/sqlite_time.rs"]
-mod sqlite_time;
 #[path = "printer/document.rs"]
 mod document;
+#[path = "printer/sqlite_time.rs"]
+mod sqlite_time;
 
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
@@ -26,16 +27,25 @@ pub fn qualified(value: &str) -> String {
 /// byte for byte.
 #[cfg(test)]
 pub(in crate::sql) fn indent(sql: &str) -> String {
-    indent_for(sql, Dialect::Snowflake)
+    indent_for(sql, Dialect::Snowflake, &mut [], 0)
 }
 
-fn indent_for(sql: &str, dialect: Dialect) -> String {
+fn indent_for(sql: &str, dialect: Dialect, reads: &mut [RelationRead], base: usize) -> String {
     let sql = sql.strip_suffix('\n').unwrap_or(sql);
     let mut result = String::with_capacity(sql.len() + 2);
     let mut quote: Option<char> = None;
     let mut escaped = false;
     result.push_str("  ");
-    for c in sql.chars() {
+    let mut reads = reads.iter_mut().peekable();
+    for (offset, c) in sql.char_indices() {
+        // Relation names are single quoted operands. Indentation is
+        // inserted only outside them, including for multiline literals.
+        if reads.peek().is_some_and(|r| r.start == offset) {
+            let read = reads.next().unwrap();
+            let shift = base + result.len() - offset;
+            read.start += shift;
+            read.end += shift;
+        }
         match quote {
             Some('\'') if escaped => escaped = false,
             Some('\'') if dialect == Dialect::Snowflake && c == '\\' => escaped = true,
@@ -160,36 +170,20 @@ impl Render for RelationRef {
     }
 }
 
-impl Render for From {
-    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.relation.render(d, out)?;
-        // A CTE read under its own name needs no alias.
-        match (&self.relation, &self.alias) {
-            (RelationRef::Cte(name), Some(alias)) if name == alias => {}
-            (_, Some(alias)) => write!(out, " AS {}", quote(alias))?,
-            (_, None) => {}
-        }
-        Ok(())
-    }
-}
+// The relation is emitted separately so that the printer can record
+// its exact position for the final binding step.
+struct Constraint<'a>(&'a JoinClause);
 
-impl Render for JoinClause {
+impl Render for Constraint<'_> {
     fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cross(target) | Self::Role(target) => {
-                write!(out, "CROSS JOIN {}", d.show(target))
-            }
-            Self::Equal {
-                target,
-                keys,
-                inner,
-            } => {
+        match self.0 {
+            JoinClause::Cross(_) | JoinClause::Role(_) => Ok(()),
+            JoinClause::Equal { target, keys, .. } => {
                 let alias = target
                     .alias
                     .as_ref()
                     .expect("equality join has a named target");
-                let kind = if *inner { "INNER" } else { "LEFT" };
-                write!(out, "{kind} JOIN {} ON ", d.show(target))?;
+                out.write_str(" ON ")?;
                 print_predicates(out, keys, true, &|out, key| {
                     let operator = if key.null_safe {
                         "IS NOT DISTINCT FROM"
@@ -205,11 +199,11 @@ impl Render for JoinClause {
                     )
                 })
             }
-            Self::On { target, condition } => {
-                write!(out, "INNER JOIN {} ON ", d.show(target))?;
+            JoinClause::On { condition, .. } => {
+                out.write_str(" ON ")?;
                 print_predicates(out, condition, true, &|out, part| part.render(d, out))
             }
-            Self::Temporal { .. } => Err(fmt::Error),
+            JoinClause::Temporal { .. } => Err(fmt::Error),
         }
     }
 }
@@ -282,8 +276,50 @@ fn print_group_keys(d: Dialect, out: &mut fmt::Formatter<'_>, keys: &[Sql]) -> f
     Ok(())
 }
 
-impl Render for Query {
-    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+struct Output<'a> {
+    text: String,
+    failure: Option<crate::CoreError>,
+    remaining: usize,
+    reads: Option<&'a mut Vec<RelationRead>>,
+}
+
+impl Output<'_> {
+    fn source(
+        &mut self,
+        d: Dialect,
+        from: &From,
+        columns: &mut Option<super::InputColumns<'_>>,
+    ) -> fmt::Result {
+        let start = self.text.len();
+        write!(self, "{}", d.show(&from.relation))?;
+        let alias = from.alias.as_deref();
+        match &from.relation {
+            RelationRef::Table(scan) | RelationRef::Batches(scan) => {
+                if let (Some(reads), Some((used, whole))) = (&mut self.reads, columns) {
+                    let name = alias.unwrap_or_else(|| scan.rsplit('.').next().unwrap());
+                    let all = whole.contains(name) || whole.contains("") || used.contains_key("");
+                    reads.push(RelationRead {
+                        scan: scan.clone(),
+                        batches: matches!(from.relation, RelationRef::Batches(_)),
+                        columns: (!all)
+                            .then(|| used.remove(name).unwrap_or_default().into_iter().collect()),
+                        start,
+                        end: self.text.len(),
+                    });
+                }
+            }
+            RelationRef::Cte(name) if alias == Some(name.as_str()) => return Ok(()),
+            _ => {}
+        }
+        if let Some(alias) = alias {
+            write!(self, " AS {}", quote(alias))?;
+        }
+        Ok(())
+    }
+}
+
+impl Query {
+    fn render(&self, d: Dialect, out: &mut Output<'_>) -> fmt::Result {
         match self.0.as_ref() {
             Node::Select(select) => {
                 out.write_str(if select.distinct {
@@ -291,18 +327,28 @@ impl Render for Query {
                 } else {
                     "SELECT"
                 })?;
-                if select.inline {
-                    out.write_str(" ")?;
-                    print_list(d, out, &select.projection, ", ")?;
-                } else {
-                    out.write_str("\n  ")?;
-                    print_list(d, out, &select.projection, ",\n  ")?;
+                let line = if select.inline { " " } else { "\n  " };
+                out.write_str(line)?;
+                for (i, value) in select.projection.iter().enumerate() {
+                    if i != 0 {
+                        write!(out, ",{line}")?;
+                    }
+                    write!(out, "{}", d.show(value))?;
                 }
+                let mut columns = out.reads.is_some().then(|| select.input_columns());
                 if let Some(from) = &select.from {
-                    write!(out, "\nFROM {}", d.show(from))?;
+                    out.write_str("\nFROM ")?;
+                    out.source(d, from, &mut columns)?;
                 }
                 for join in &select.joins {
-                    write!(out, "\n{}", d.show(join))?;
+                    out.write_str(match join {
+                        JoinClause::Cross(_) | JoinClause::Role(_) => "\nCROSS JOIN ",
+                        JoinClause::Equal { inner: false, .. } => "\nLEFT JOIN ",
+                        JoinClause::Equal { .. } | JoinClause::On { .. } => "\nINNER JOIN ",
+                        JoinClause::Temporal { .. } => return Err(fmt::Error),
+                    })?;
+                    out.source(d, join.target(), &mut columns)?;
+                    write!(out, "{}", d.show(&Constraint(join)))?;
                 }
                 for clause in &select.clauses {
                     let inline = select.inline
@@ -328,36 +374,36 @@ fn output_limit() -> crate::CoreError {
     crate::CoreError::Limit(crate::interrupt::sql_output_limit_message())
 }
 
-fn render_query(d: Dialect, query: &Query, remaining: usize) -> Result<String> {
-    use std::fmt::Write;
-    // fmt cannot return CoreError. Keep cancellation in the local sink;
-    // output byte count does not consume translation work.
-    struct Output {
-        text: String,
-        failure: Option<crate::CoreError>,
-        remaining: usize,
-    }
-    impl Write for Output {
-        fn write_str(&mut self, text: &str) -> fmt::Result {
-            if let Err(error) = crate::interrupt::planning_charge(0) {
-                self.failure = Some(error);
-                return Err(fmt::Error);
-            }
-            let Some(remaining) = self.remaining.checked_sub(text.len()) else {
-                self.failure = Some(output_limit());
-                return Err(fmt::Error);
-            };
-            self.remaining = remaining;
-            self.text.push_str(text);
-            Ok(())
+impl Write for Output<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if let Err(error) = crate::interrupt::planning_charge(0) {
+            self.failure = Some(error);
+            return Err(fmt::Error);
         }
+        let Some(remaining) = self.remaining.checked_sub(text.len()) else {
+            self.failure = Some(output_limit());
+            return Err(fmt::Error);
+        };
+        self.remaining = remaining;
+        self.text.push_str(text);
+        Ok(())
     }
+}
+
+fn render_query(
+    d: Dialect,
+    query: &Query,
+    remaining: usize,
+    reads: Option<&mut Vec<RelationRead>>,
+) -> Result<String> {
+    // fmt cannot return CoreError. Keep cancellation in the local sink.
     let mut output = Output {
         text: String::new(),
         failure: None,
         remaining,
+        reads,
     };
-    write!(&mut output, "{}", d.show(query)).map_err(|_| {
+    query.render(d, &mut output).map_err(|_| {
         output
             .failure
             .take()
@@ -712,7 +758,7 @@ fn print_cast(
 #[cfg(test)]
 pub(super) fn print_query(reversed_ctes: &[(String, Query)], query: &Query) -> Result<String> {
     let summary = preflight(reversed_ctes, query, Dialect::Snowflake)?;
-    print_validated(reversed_ctes, query, &summary)
+    print_validated(reversed_ctes, query, &summary, None)
 }
 
 pub(super) struct Summary {
@@ -752,6 +798,7 @@ pub(super) fn print_validated(
     reversed_ctes: &[(String, Query)],
     query: &Query,
     summary: &Summary,
+    mut reads: Option<&mut Vec<RelationRead>>,
 ) -> Result<String> {
     let d = summary.dialect;
     let size = summary.size;
@@ -773,7 +820,12 @@ pub(super) fn print_validated(
             let remaining = MAX_MESSAGE_BYTES
                 .checked_sub(sql.len() + prefix.len() + 2)
                 .ok_or_else(output_limit)?;
-            let body = indent_for(&render_query(d, input, remaining)?, d);
+            let first = reads.as_ref().map_or(0, |v| v.len());
+            let body = render_query(d, input, remaining, reads.as_deref_mut())?;
+            let operands = reads
+                .as_deref_mut()
+                .map_or(&mut [][..], |v| &mut v[first..]);
+            let body = indent_for(&body, d, operands, sql.len() + prefix.len());
             if body.len() > remaining {
                 return Err(output_limit());
             }
@@ -786,7 +838,15 @@ pub(super) fn print_validated(
     let remaining = MAX_MESSAGE_BYTES
         .checked_sub(sql.len())
         .ok_or_else(output_limit)?;
-    sql.push_str(&render_query(d, query, remaining)?);
+    let first = reads.as_ref().map_or(0, |v| v.len());
+    let body = render_query(d, query, remaining, reads.as_deref_mut())?;
+    if let Some(reads) = reads {
+        for read in &mut reads[first..] {
+            read.start += sql.len();
+            read.end += sql.len();
+        }
+    }
+    sql.push_str(&body);
     count_work_units(WorkKind::SqlPrintedNodes, size.nodes as u64);
     Ok(sql)
 }
@@ -1079,6 +1139,70 @@ fn function_name(function: Call) -> &'static str {
         Call::Trim => "TRIM",
         Call::Typeof => "TYPEOF",
         Call::Upper => "UPPER",
+    }
+}
+
+#[test]
+fn source_operands_are_scoped_per_select_including_registry_and_join_keys() {
+    use super::{Operator, Select};
+    let col = |key| Sql::column("s", key, P::Int, false);
+    let source = RelationRef::Table("DB.A".into());
+    let mut left = Select::new(vec![
+        Sql::text("текст\nFROM \"DB\".\"A\"").aliased("name"),
+        col("x").aliased("same"),
+    ]);
+    left.from = Some(From::aliased(source.clone(), "s"));
+    left.joins.push(JoinClause::equal(
+        RelationRef::Batches("DB.A".into()),
+        "b",
+        col("seq"),
+        "BATCH_ID",
+    ));
+    let mut right = Select::new(vec![Sql::call(Call::Max, [col("y")]).aliased("same")]);
+    right.from = Some(From::aliased(source.clone(), "s"));
+    right.clauses.push(Clause::Where(vec![Sql::binary(
+        Operator::Equal,
+        col("flag"),
+        Sql::int(1),
+        false,
+    )]));
+    let ctes = vec![("two".into(), right.query()), ("one".into(), left.query())];
+    let mut output = Select::new(vec![Sql::all_columns("s")]);
+    output.from = Some(From::aliased(source, "s"));
+    output.joins.push(JoinClause::Cross(From::aliased(
+        RelationRef::Cte("two".into()),
+        "t",
+    )));
+    let output = output.query();
+    let summary = preflight(&ctes, &output, Dialect::Snowflake).unwrap();
+    let mut reads = Vec::new();
+    let sql = print_validated(&ctes, &output, &summary, Some(&mut reads)).unwrap();
+    assert_eq!(sql, print_query(&ctes, &output).unwrap());
+    assert_eq!(reads.len(), 4);
+    let fields = |i: usize| {
+        reads[i]
+            .columns
+            .as_ref()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fields(0), ["seq", "x"]);
+    assert_eq!(fields(1), ["BATCH_ID"]);
+    assert_eq!(fields(2), ["flag", "y"]);
+    assert_eq!(reads[3].columns, None);
+    for (i, read) in reads.iter().enumerate() {
+        assert_eq!(read.scan, "DB.A");
+        assert_eq!(read.batches, i == 1);
+        assert_eq!(
+            &sql[read.start..read.end],
+            if i == 1 {
+                r#""DB"."A__typeql_batches""#
+            } else {
+                r#""DB"."A""#
+            }
+        );
     }
 }
 
@@ -1575,24 +1699,39 @@ mod dialect_tests {
     fn numeric_string_roles_check_the_whole_decimal_in_both_profiles() {
         use crate::sql::document::Op;
         let text = Sql::parameter("v", PhysicalType::Text, true);
-        let checks = [false, true].map(|integer| {
-            Sql::call(Call::Document(Op::NumericText { integer }), [text.clone()])
-        });
+        let checks = [false, true]
+            .map(|integer| Sql::call(Call::Document(Op::NumericText { integer }), [text.clone()]));
         let query = Select::new(checks.to_vec()).query();
         let snow = print_for(&[], &query, Dialect::Snowflake).unwrap();
-        assert!(snow.contains("TRY_TO_DECFLOAT(") && snow.contains("FLOOR("), "{snow}");
+        assert!(
+            snow.contains("TRY_TO_DECFLOAT(") && snow.contains("FLOOR("),
+            "{snow}"
+        );
         let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
         let db = sqlite();
         let mut stmt = db.prepare(&sql).unwrap();
         for (text, number, integer) in [
-            ("7", true, true), ("0.25", true, false), (" -3.00 ", true, true),
-            ("1.20e1", true, true), ("2E-3", true, false), ("1e-500", true, false),
-            ("9007199254740992.1", true, false), ("+01.0", true, true),
-            ("-0e-80", true, true), (".", false, false), ("1e-", false, false),
-            ("xyz", false, false), ("1foo", false, false), ("1e2.3", false, false),
-            ("1\0x", false, false), ("2e+2e+2", false, false), ("1e500", false, false),
+            ("7", true, true),
+            ("0.25", true, false),
+            (" -3.00 ", true, true),
+            ("1.20e1", true, true),
+            ("2E-3", true, false),
+            ("1e-500", true, false),
+            ("9007199254740992.1", true, false),
+            ("+01.0", true, true),
+            ("-0e-80", true, true),
+            (".", false, false),
+            ("1e-", false, false),
+            ("xyz", false, false),
+            ("1foo", false, false),
+            ("1e2.3", false, false),
+            ("1\0x", false, false),
+            ("2e+2e+2", false, false),
+            ("1e500", false, false),
         ] {
-            let pair: (bool, bool) = stmt.query_row([text], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            let pair: (bool, bool) = stmt
+                .query_row([text], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
             assert_eq!(pair, (number, integer), "{text}");
         }
     }

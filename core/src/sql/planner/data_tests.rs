@@ -213,6 +213,7 @@ pub(crate) fn compile_test(
             Ok(CompiledQuery {
                 dialect: plan.dialect().as_str().into(),
                 sql: plan.print()?,
+                reads: Vec::new(),
                 parameters: std::mem::take(&mut planner.parameters),
                 result_columns,
                 materializations: Vec::new(),

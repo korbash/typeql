@@ -58,9 +58,11 @@ pub(super) struct Plan {
 
 impl Plan {
     fn print(&self) -> Result<CompiledQuery> {
+        let (sql, reads) = self.relation.print_with_reads()?;
         Ok(CompiledQuery {
             dialect: self.relation.dialect().as_str().into(),
-            sql: self.relation.print()?,
+            sql,
+            reads,
             parameters: self.parameters.clone(),
             result_columns: self.result_columns.clone(),
             materializations: self.materializations.clone(),

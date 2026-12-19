@@ -695,7 +695,7 @@ impl Worker {
                     &predecessors,
                     &database,
                 )?;
-                Ok(SavedReply::Explorer(crate::saved::wire(projection)?))
+                SavedReply::compiled(projection, None)
             }
             SavedRequest::RefreshRelease {
                 scope,
@@ -735,13 +735,19 @@ impl Worker {
                 let plan = host.published()?.verification_manifest(&request, &context)?;
                 Ok(SavedReply::VerificationManifest(Box::new(plan)))
             }
-            SavedRequest::CompileWithCost {
+            SavedRequest::CompileSql {
                 request,
                 statistics,
                 budget_ms,
+                bind_slot,
             } => {
-                // Both acceptance and planning see exactly the same saved model.
+                // Diagnostics, statistics, planning and slot proofs must all
+                // see the same saved revision, even across a concurrent save.
                 let model = host.published()?;
+                let errors = model.diagnostics(None)?;
+                if !errors.is_empty() {
+                    return Err(crate::saved::wire(errors)?.to_string().into());
+                }
                 let snapshot = match statistics {
                     Some(input) => {
                         let (current, context) = input.current(&model)?;
@@ -764,11 +770,18 @@ impl Worker {
                     }
                     None => Default::default(),
                 };
-                let result = model.explorer_with_cost(
-                    typeql_core::read_model::ExplorerRequest::Compile(*request),
-                    typeql_core::statistics::PlanningOptions { snapshot, budget_ms },
-                )?;
-                Ok(SavedReply::Explorer(crate::saved::wire(result)?))
+                let request = typeql_core::read_model::ExplorerRequest::Compile(*request);
+                let result = match budget_ms {
+                    Some(budget_ms) => model.explorer_with_cost(
+                        request, typeql_core::statistics::PlanningOptions { snapshot, budget_ms },
+                    )?,
+                    None => model.explorer(request)?,
+                };
+                let typeql_core::read_model::ExplorerOutput::Compiled(projection) = result else {
+                    return Err("unexpected display response".into());
+                };
+                let bind = bind_slot && projection.query.dialect == "snowflake";
+                SavedReply::compiled(*projection, bind.then_some(&model))
             }
             SavedRequest::Explorer(request) => host
                 .published()?
