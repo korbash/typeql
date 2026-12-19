@@ -144,6 +144,18 @@ fn check_failure_with_id(rows: &db::Rows, query_id: Option<&str>) -> Result<()> 
 
 fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     let d = &plan.definition;
+    if let Some((_, id)) = db.named_slot() {
+        if !d.view
+            && db.physical(&d.address)?.table
+                != typeql_protocol::read_manifest::generation_table(id, &d.address.table)?
+            && (plan.action != Action::Verify || !plan.jobs.is_empty())
+        {
+            return Err(
+                "refresh: retained result is read-only, provision an independent writer slot"
+                    .into(),
+            );
+        }
+    }
     let bound = plan
         .request
         .discovery
@@ -359,6 +371,11 @@ fn render_commit(
     let values = history
         .map(|h| h.values)
         .unwrap_or_else(|| vec![0; plan.jobs.len() + 5]);
+    if d.view && d.history.is_some() && plan.action != Action::Verify {
+        if let Some(routes) = &db.inline {
+            routes.confirm(&mut p, d, bound)?;
+        }
+    }
     let receipt = receipt(plan, bound, publication, &values, started, started)?;
     let counters = if d.history.is_some() {
         plan.accept(&receipt)?;

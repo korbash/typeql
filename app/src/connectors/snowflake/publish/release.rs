@@ -183,6 +183,23 @@ fn switch(db: &Db, state: &mut State, p: &mut Program, release: &Release) -> Res
         .map(|g| g.route(db, &state.slots.predecessors));
     let route = state.slots.promote(db, release.generation, &m.release)?;
     route.check_bindings(m, &db.database, &db.schema)?;
+    if route.named_tables {
+        for b in m.bindings.iter().filter(|b| b.managed) {
+            if b.physical.table
+                != typeql_protocol::read_manifest::generation_table(
+                    &route.generation,
+                    &b.address.table,
+                )?
+                && !release
+                    .expected
+                    .is_some_and(|old| old.sdk == m.sdk && old.bindings.contains(b))
+            {
+                return Err(
+                    "release: retained physical target differs from the active binding".into(),
+                );
+            }
+        }
+    }
     generation::set_primary(state);
     let route_text = lit(&serde_json::to_string(&route)?);
     let manifest = lit(&serde_json::to_string(m)?);

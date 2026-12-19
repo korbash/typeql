@@ -8,7 +8,9 @@ mod bridge;
 mod checks;
 mod deploy;
 mod provision;
+mod routing;
 pub use provision::provision;
+pub use routing::{reconcile_views, retain};
 mod record;
 mod schedule;
 #[cfg(test)]
@@ -82,6 +84,16 @@ impl Service {
     pub(crate) fn new(config: &Config) -> Result<Self> {
         config.validate()?;
         let first = authority::admit(config, |key| std::env::var(key).ok())?;
+        if first.slot().is_some()
+            && std::env::var_os("TYPEQL_SNOWFLAKE_OWNER")
+                .as_deref()
+                .map(std::path::Path::new)
+                != config.snowflake_owner.as_deref()
+        {
+            return Err(
+                "server: TYPEQL_SNOWFLAKE_OWNER must match the configured owner path".into(),
+            );
+        }
         if !config.adapter.is_file() {
             return Err("server: invalid adapter path".into());
         }

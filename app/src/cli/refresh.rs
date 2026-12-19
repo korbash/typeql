@@ -1,8 +1,12 @@
 //! Plan against the saved model, discover through the consumer, then bind
 //! against the current saved model. A preview is never an execution input.
 use super::{statistics::value, Result};
-pub(crate) use crate::refresh::saved_plan;
-use crate::{model_builder::ModelBuilder, refresh::prepare, refresh_runner, workspace::Workspace};
+use crate::{
+    model_builder::ModelBuilder,
+    refresh::{prepare, saved_plan},
+    refresh_runner,
+    workspace::Workspace,
+};
 use std::{
     fs,
     path::Path,

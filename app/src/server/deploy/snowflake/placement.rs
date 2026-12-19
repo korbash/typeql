@@ -158,6 +158,12 @@ impl Layout {
         }
     }
     pub fn contains(&self, schema: &str, address: &Address) -> bool {
+        if self.slot().is_some()
+            && schema == self.writer
+            && typeql_protocol::read_manifest::stream_key(address)
+        {
+            return true;
+        }
         let path = if schema.contains('.') {
             schema.into()
         } else {
@@ -300,7 +306,17 @@ impl Spec {
             if b.managed {
                 if missing.remove(&b.name).as_ref() != Some(&b.address)
                     || !layout.contains(&layout.reader, &b.physical)
-                    || b.physical.table != layout.reader_table(&b.address.table)?
+                    || (b.physical.table != layout.reader_table(&b.address.table)?
+                        && !(layout.slot().is_some()
+                            && old.manifest.sdk == m.sdk
+                            && old.manifest.bindings.contains(b)
+                            && old.snapshot.heads.iter().any(|h| {
+                                h.definition.target == b.name
+                                    && !h.definition.view
+                                    && h.definition.every.is_none()
+                                    && h.definition.mode == typeql_protocol::refresh::Mode::Full
+                                    && self.definitions.get(&b.name) == Some(&h.definition)
+                            })))
                 {
                     return Err("deploy: unmanaged or misdirected generation address".into());
                 }
@@ -319,6 +335,9 @@ impl Spec {
             // role types, order or nullability before attempting a switch.
             for old_head in &old.snapshot.heads {
                 let prior = &old_head.definition;
+                if prior.view {
+                    continue;
+                }
                 let Some(next) = self
                     .definitions
                     .values()
@@ -326,7 +345,8 @@ impl Spec {
                 else {
                     return Err("deploy: retiring a stable view requires owner migration".into());
                 };
-                if prior.key != next.key
+                if next.view
+                    || prior.key != next.key
                     || prior.history.is_some() != next.history.is_some()
                     || !prior
                         .slots
@@ -404,9 +424,15 @@ impl Spec {
             if !self.layout.schemas().is_disjoint(&view.queue.reserved) {
                 return Err("deploy: retired or abandoned generation cannot be reused".into());
             }
-            // Every address moves for an isolated release, including the
-            // complete dependency closure. Keep all earlier readers pinned.
-            plan.affected.extend(self.definitions.keys().cloned());
+            for b in self.manifest.bindings.iter().filter(|b| b.managed) {
+                if self.layout.slot().is_some() && old.manifest.bindings.contains(b) {
+                    plan.reused.push(b.name.clone());
+                } else {
+                    plan.affected.push(b.name.clone());
+                }
+            }
+            plan.reused.sort();
+            plan.affected.sort();
             plan.isolated.clone_from(&plan.affected);
             plan.retired.extend(
                 old.snapshot

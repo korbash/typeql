@@ -147,6 +147,7 @@ impl Bridge for Live {
         let layouts = self.config.snowflake.as_deref().unwrap_or_default();
         let layout = deploy::for_release(layouts, request, release)?;
         let database = &layout.database;
+        let retained = super::routing::addresses(&self.config, layout, release)?;
         let locate = |address: &Address| {
             if !layout.contains(&layout.writer, address) {
                 return Err(
@@ -159,7 +160,10 @@ impl Bridge for Live {
                 } else {
                     layout.reader.clone()
                 },
-                table: layout.reader_table(&address.table)?,
+                table: retained
+                    .get(address)
+                    .cloned()
+                    .unwrap_or(layout.reader_table(&address.table)?),
             })
         };
         crate::release::read_manifest(

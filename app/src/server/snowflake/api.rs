@@ -179,6 +179,12 @@ impl Store for Live {
                 publish::pin_candidate(scope, project, revision, body, slot, &reuse)?
             }
             Change::Abandon(slot) => {
+                super::routing::require_complete(
+                    &self.config,
+                    next.active.as_ref().map(|m| m.release.as_str()),
+                    &slot.generation,
+                    true,
+                )?;
                 publish::abandon_candidate(scope, project, revision, body, slot)?
             }
             Change::Check(id, archive) => {
@@ -199,15 +205,23 @@ impl Store for Live {
                     return Ok(Reply::Conflict);
                 }
             }
-            Change::Open(release, snapshot) => publish::open_verified(
-                scope,
-                project,
-                revision,
-                body,
-                &inputs(),
-                &release,
-                snapshot,
-            )?,
+            Change::Open(release, snapshot) => {
+                super::routing::require_complete(
+                    &self.config,
+                    release.expected.map(|m| m.release.as_str()),
+                    release.generation,
+                    false,
+                )?;
+                publish::open_verified(
+                    scope,
+                    project,
+                    revision,
+                    body,
+                    &inputs(),
+                    &release,
+                    snapshot,
+                )?
+            }
         }
         Ok(Reply::Applied)
     }
@@ -371,6 +385,18 @@ impl Record {
 
 pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> Result<()> {
     plan.validate()?;
+    if typeql_protocol::read_manifest::stream_key(&plan.definition.address)
+        && (!plan.definition.view
+            || plan
+                .definition
+                .input
+                .as_ref()
+                .map(typeql_protocol::read_manifest::stream)
+                .as_ref()
+                != Some(&plan.definition.address))
+    {
+        return Err("server: invalid implicit history address".into());
+    }
     if plan.definition.view {
         let slot = schema
             .slot()

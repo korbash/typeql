@@ -102,7 +102,7 @@ end,'materialized_as')
 ---@field optional? boolean Only available for unmanaged tables.
 ---@field json? table<string, 'text'|'variant'> Physical format by column for stored products on unmanaged tables.
 ---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
----@field view? boolean Publish a Snowflake view over accepted history or computed rows. Excludes refresh.
+---@field view? boolean Migration only. Resolve an existing logical binding inline.
 ---@field changes? TypeQLChanges Accept batches for a complete history. Excludes refresh.
 ---@field refresh? TypeQLRefresh Compute from formulas. Excludes changes.
 
@@ -110,6 +110,12 @@ end,'materialized_as')
 function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end
+---Bind one versioned input. No output table is requested.
+---@param contract TypeQLChanges
+function methods.changes(receiver,site,_,contract)
+  return materialized_as(receiver,{changes=contract,view=true},site)
+end
+
 local publish=require('typeql.native').file_access(function(path,receiver,name,value,site)
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   local q=qualified[receiver];local domain=q and q.receiver or receiver

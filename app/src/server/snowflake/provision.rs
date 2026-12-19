@@ -64,14 +64,34 @@ impl<B: super::Bridge> Server<B> {
             .ok_or("server: expected production slots")?;
         let mut catalog = sql::Catalog::parse(schemas.unwrap_or(b"[]"), &layouts[0].source)?;
         let spec = self.compile_spec(model, build, first, |plan| catalog.observe(plan))?;
-        render(
+        let mut plan = render(
             build,
             &spec.request.ordinary,
             spec.definitions.values(),
             layouts,
             self.config.snowflake_queue,
             &catalog,
-        )
+        )?;
+        let keys = spec
+            .manifest
+            .bindings
+            .iter()
+            .filter(|b| b.managed)
+            .map(|b| {
+                (
+                    b.address.clone(),
+                    crate::connectors::snowflake::inline::binding_key(b),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for owner in plan["owner"].as_array_mut().unwrap() {
+            for item in owner["bindings"].as_array_mut().unwrap() {
+                let address: Address =
+                    serde_json::from_value(item["writer"].clone()).map_err(|e| e.to_string())?;
+                item["binding"] = json!(keys.get(&address).ok_or("missing read binding")?);
+            }
+        }
+        Ok(plan)
     }
 }
 
@@ -103,7 +123,7 @@ pub(super) fn render<'a>(
             bindings: vec![],
         });
     }
-    let mut views = Vec::new();
+
     let mut targets = Vec::new();
     let mut inputs = BTreeSet::new();
     let mut logical_views = Vec::new();
@@ -134,16 +154,27 @@ pub(super) fn render<'a>(
             targets.push(item);
         }
         for relation in relations {
-            let mut branches = Vec::new();
             for (slot, entry) in slots.iter_mut().zip(&mut owner) {
-                let mut physical = relation
+                let physical = relation
                     .physical(&tech, entry.layout.reader_table(&relation.address.table)?)?;
                 if physical.kind == "target" {
                     entry.bindings.push(Mapping {
+                        binding: None,
+                        result: (!d.view).then(|| super::routing::Physical {
+                            definition: d.clone(),
+                            reads: catalog.reads(d).to_vec(),
+                            compiler: typeql_core::ENGINE_HASH.into(),
+                        }),
                         writer: d.address.clone(),
                         reader: physical.address.clone(),
                         history_registry: d.history.is_some(),
                         view: d.view.then(|| authority::ViewProof {
+                            recipe: crate::connectors::snowflake::inline::Recipe {
+                                definition: d.clone(),
+                                formats: catalog.formats(d).cloned().unwrap_or_default(),
+                                query: catalog.query(d).cloned(),
+                                check: catalog.check(d).cloned(),
+                            },
                             definition: fingerprint(d),
                             reads: catalog.reads(d).to_vec(),
                             check: catalog.check(d).map(fingerprint),
@@ -157,31 +188,27 @@ pub(super) fn render<'a>(
                         }),
                     });
                 }
-                branches.push((slot.slot.clone(), physical.address.clone()));
-                if d.view {
-                    catalog.render(&mut physical, d, &slot.slot, &first.source, &first.writer)?;
-                    let guard = if relation.kind == "target" {
-                        catalog.guard(d, &physical.address, &slot.slot)?
-                    } else {
-                        None
-                    };
-                    slot.views.push(physical);
-                    slot.views.extend(guard);
-                } else {
+                if !d.view {
+                    if relation.kind == "target" {
+                        slot.views
+                            .push(relation.view(&first.writer, &physical.address));
+                    }
                     slot.tables.push(physical);
                 }
             }
-            if relation.kind != "changes" {
-                views.push(relation.view(&first.writer, &tech, &branches));
-            }
+        }
+    }
+    if !logical_views.is_empty() || !targets.is_empty() {
+        for slot in &mut slots {
+            slot.tables.push(sql::parts(&tech, &slot.slot)?);
         }
     }
     if targets.is_empty() && logical_views.is_empty() {
         return Err("server: no managed targets in the export".into());
     }
     Ok(
-        json!({"version":1,"build":build,"ordinary":ordinary,"targets":targets,"logical_views":logical_views,
+        json!({"version":2,"build":build,"ordinary":ordinary,"targets":targets,"logical_views":logical_views,
         "input_registries":sql::registries(&first.source)?,"control":sql::control(&tech,queue)?,
-        "slots":slots,"owner":owner,"views":views}),
+        "slots":slots,"owner":owner}),
     )
 }

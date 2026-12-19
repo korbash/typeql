@@ -5,6 +5,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const VERSION: u32 = 1;
+
+/// Internal relation key for a supplier with no persisted output. The
+/// compiler and writer recompute this key from the actual source.
+pub const HISTORY_DOMAIN: &str = "__typeql_input";
+pub fn stream(input: &Address) -> Address {
+    Address {
+        database: HISTORY_DOMAIN.into(),
+        table: format!("H_{}", crate::refresh::fingerprint(input)),
+    }
+}
+pub fn stream_key(a: &Address) -> bool {
+    a.database == HISTORY_DOMAIN
+        && a.table.strip_prefix("H_").is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        })
+}
 /// A report-only release may still point to the previous writer generation.
 /// Read both pointers in one snapshot, before opening any generation file.
 pub const FETCH_SQLITE: &str = "SELECT r.release, r.manifest, s.installation, g.release
@@ -171,9 +189,16 @@ impl SnowflakeRoute {
                     b.address.table.clone()
                 };
                 !b.address.table.contains('.')
-                    && expected == b.physical.table
-                    && logical.strip_prefix(&writer) == Some(b.address.table.as_str())
-                    && physical.strip_prefix(&reader) == Some(expected.as_str())
+                    && (expected == b.physical.table
+                        || self.named_tables
+                            && !stream_key(&b.address)
+                            && self.predecessors.iter().any(|id| {
+                                generation_table(id, &b.address.table).ok().as_ref()
+                                    == Some(&b.physical.table)
+                            }))
+                    && (logical.strip_prefix(&writer) == Some(b.address.table.as_str())
+                        || self.named_tables && stream_key(&b.address))
+                    && physical.strip_prefix(&reader) == Some(b.physical.table.as_str())
             } else {
                 logical == physical
                     && !b.address.table.contains('.')
