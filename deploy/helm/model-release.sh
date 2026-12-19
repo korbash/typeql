@@ -41,15 +41,24 @@ values=$(jq -cen --slurpfile pins "$lock" --slurpfile catalogs "$catalog" \
   | select($r.lock==$pin and ($r.digest|test("^sha256:[0-9a-f]{64}$"))
       and ($r.repository|type=="string" and length>0))
   | {image:{repository:$r.repository,digest:$r.digest},
-     modelRelease:{sdk:$pin.revision,head:$head,number:$number}}') || die 'no approved image for this exact lock'
+     modelRelease:{sdk:$pin.revision,head:$head,number:$number,snowflake:($r.snowflake==true)}}') || die 'no approved image for this exact lock'
 if [[ $mode == values && $# == 5 ]]; then printf '%s\n' "$values"; exit 0; fi
 [[ $mode == upgrade && $# == 7 && $number != 0 ]] || die 'use values for initial adoption'
 ns=$6 release=$7
 [[ $ns =~ ^[a-z0-9][a-z0-9-]*$ && $release =~ ^[a-z0-9][a-z0-9-]*$ ]] || die 'invalid Helm target'
 current=$(helm get values "$release" -n "$ns" -o json)
 jq -e '.modelRelease.sdk|test("^[0-9a-f]{40}$")' <<<"$current" >/dev/null || die 'adopt managed releases first'
+# The capability belongs to the publisher's record for this exact digest.
+# Refuse before calling Helm, including when a previous release set it true
+# and --reuse-values would otherwise retain that flag.
+if jq -e '.server.profile=="snowflake" or .snowflake!=null' <<<"$current" >/dev/null; then
+    jq -e '.server.profile=="snowflake" and .snowflake.mode=="production"' <<<"$current" >/dev/null ||
+        die 'managed releases require a production Snowflake installation'
+    jq -e '.modelRelease.snowflake==true' <<<"$values" >/dev/null ||
+        die 'image is not approved for Snowflake releases'
+fi
 if jq -e --argjson selected "$values" '
-  .modelRelease == $selected.modelRelease and
+  (.modelRelease + {snowflake:(.modelRelease.snowflake==true)}) == $selected.modelRelease and
   .image.repository == $selected.image.repository and
   .image.digest == $selected.image.digest' <<<"$current" >/dev/null; then
     # A previously interrupted Helm rollout still needs repair.

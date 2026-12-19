@@ -22,14 +22,59 @@ grep -Fq '"--stage-pr", "17", "'$head'"' "$tmp/objects"
 [[ $(grep -cF "value: \"$sdk\"" "$tmp/objects") == 2 ]]
 awk '/^---/{stage=0} /kind: Job/{stage=1} stage{print}' "$tmp/objects" >"$tmp/job"
 grep -q 'restartPolicy: Never' "$tmp/job"
+# pre-upgrade cannot read the still-active ConfigMap with the candidate image.
+grep -q 'name: typeql-typeql-server-stage-1$' "$tmp/job"
+if grep -q 'name: typeql-typeql-server-config$' "$tmp/job"; then exit 1; fi
+awk '/^---/{save=0} /kind: ConfigMap/{save=1} save{print}' "$tmp/objects" >"$tmp/configmaps"
+grep -q 'name: typeql-typeql-server-stage-1$' "$tmp/configmaps"
+grep -q 'helm.sh/hook-weight: "-10"' "$tmp/configmaps"
+grep -q '^immutable: true$' "$tmp/configmaps"
+[[ $(grep -c 'config.json: |' "$tmp/configmaps") == 2 ]]
+for key in TYPEQL_RELEASE_HEAD TYPEQL_RELEASE_SDK; do
+    if render --is-upgrade --set "env[0].name=$key,env[0].value=spoof" >/dev/null 2>&1; then exit 1; fi
+done
 if grep -Eq 'secretKeyRef:|readinessProbe:|startupProbe:|livenessProbe:' "$tmp/job"; then exit 1; fi
 if render >/dev/null 2>&1; then exit 1; fi
 if render --is-upgrade --set server.pullRequests= >/dev/null 2>&1; then exit 1; fi
+# Check both rendered pods against the production SDK's layout contract.
+prod() {
+    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake.yaml" \
+        -f "$here/tests/snowflake-production.yaml" -f "$tmp/selected" --is-upgrade "$@"
+}
+if prod >/dev/null 2>&1; then exit 1; fi
+prod --set modelRelease.snowflake=true >"$tmp/prod-objects"
+for value in production trusted TECH INPUT.BATCHES; do
+    [[ $(grep -Fc "value: \"$value\"" "$tmp/prod-objects") == 2 ]]
+done
+awk '/^  config\.json: \|/ {cfg=1; next} cfg && /^    / {print substr($0,5); next} {cfg=0}' \
+    "$tmp/prod-objects" | jq -se '
+    length == 2 and .[0] == .[1] and all(.[];
+        .snowflake == (["0123456789abcdef0123456789abcdef", "ffeeddccbbaa99887766554433221100"]
+            | map({database:"EXAMPLE", input:"INPUT", models:"MODELS", tech:"TECH", slot:.}))
+        and .snowflake_owner == "/etc/typeql-server/owner/owner.json")' >/dev/null
+awk '/^---/{stage=0} /kind: Job/{stage=1} stage{print}' "$tmp/prod-objects" >"$tmp/prod-job"
+grep -Fq '"--stage-pr", "17", "'$head'"' "$tmp/prod-job"
+grep -q 'name: SNOWFLAKE_PRIVATE_KEY' "$tmp/prod-job"
+if grep -Eq 'typeql-input-token|typeql-server.sqlite|guarded|snapshot|TQ_RAW__' "$tmp/prod-job"; then exit 1; fi
+for bad in 'models=null' 'models=INPUT' 'source=INFORMATION_SCHEMA' 'mode=test' 'slots[0]=abcd' \
+        'slots[0]=0123456789abcdef0123456789abcdeF' 'slots[1]=0123456789abcdef0123456789abcdef'; do
+    if prod --set modelRelease.snowflake=true --set "snowflake.$bad" >/dev/null 2>&1; then exit 1; fi
+done
 for field in manifest_sha256 version source revision; do
     jq --arg key "$field" '.[$key]="changed"' "$tmp/lock" >"$tmp/bad"
     if values "$tmp/bad" 17 >/dev/null 2>&1; then exit 1; fi
 done
 values "$tmp/lock" 0 >"$tmp/selected"
+bootstrap() {
+    helm template typeql "$here/typeql-server" -f "$here/tests/snowflake.yaml" \
+        -f "$here/tests/snowflake-production.yaml" --set initialize=true "$@"
+}
+if bootstrap >/dev/null 2>&1 || bootstrap -f "$tmp/selected" >/dev/null 2>&1; then exit 1; fi
+bootstrap -f "$tmp/selected" --set modelRelease.snowflake=true >"$tmp/bootstrap"
+grep -q '"--init"' "$tmp/bootstrap"
+[[ $(grep -cF "value: \"$sdk\"" "$tmp/bootstrap") == 2 ]]
+if grep -q -- '--stage-pr' "$tmp/bootstrap"; then exit 1; fi
+if bootstrap -f "$tmp/selected" --set modelRelease.snowflake=true,modelRelease.number=17 >/dev/null 2>&1; then exit 1; fi
 render --is-upgrade >"$tmp/adopt"
 if grep -q 'kind: Job' "$tmp/adopt"; then exit 1; fi
 # Simulate a trusted wake-up. A repeated event must not start another Job.
@@ -68,8 +113,32 @@ reconcile
 reconcile
 [[ $(wc -l <"$tmp/actions") == 1 ]]
 cmp <(values "$tmp/lock" 17) "$tmp/current"
+# Servers installed with the previous chart lack a Snowflake capability.
+# A duplicate SQLite event still must not start another rollout.
+jq 'del(.modelRelease.snowflake)' "$tmp/current" >"$tmp/legacy"
+cp "$tmp/legacy" "$tmp/current"
+reconcile
+[[ $(wc -l <"$tmp/actions") == 1 ]]
 jq '.lock.source="unapproved"' "$tmp/next" >"$tmp/replaced"
 mv "$tmp/replaced" "$tmp/next"
 if reconcile 2>/dev/null; then exit 1; fi
 [[ $(wc -l <"$tmp/actions") == 1 ]]
-echo 'pinned image, pre-upgrade job, adoption, invalid locks and duplicate events passed'
+# Old records and a PR-supplied feature flag cannot authorize a Snowflake image.
+jq '.server.profile="snowflake"|.snowflake.mode="production"|.modelRelease.snowflake=true' "$tmp/current" >"$tmp/sf-current"
+cp "$tmp/sf-current" "$tmp/current"
+jq --slurpfile pins "$tmp/lock" '.lock=$pins[0] | .snowflake=true | .number=18' "$tmp/next" >"$tmp/prod"
+cp "$tmp/prod" "$tmp/next"
+if reconcile 2>/dev/null; then exit 1; fi
+jq 'map_values(.snowflake="true")' "$tmp/catalog" >"$tmp/record"
+cp "$tmp/record" "$tmp/catalog"
+if reconcile 2>/dev/null; then exit 1; fi
+[[ $(wc -l <"$tmp/actions") == 1 ]]
+jq 'map_values(.snowflake=true)' "$tmp/catalog" >"$tmp/record"
+cp "$tmp/record" "$tmp/catalog"
+reconcile
+[[ $(wc -l <"$tmp/actions") == 2 ]]
+jq -e '.modelRelease.snowflake==true and .modelRelease.number==18' "$tmp/current" >/dev/null
+jq '.snowflake.mode="test"' "$tmp/sf-current" >"$tmp/current"
+if reconcile 2>/dev/null; then exit 1; fi
+[[ $(wc -l <"$tmp/actions") == 2 ]]
+echo 'pinned image, pre-upgrade config and job, adoption, Snowflake approval, invalid locks and duplicate events passed'

@@ -1,0 +1,15 @@
+# Local rendering overlay for tests/snowflake.yaml. These identifiers are synthetic.
+server:
+  pullRequests: /opt/queue/trusted-pr
+  loaders:
+    - tokenEnv: TYPEQL_INPUT_TOKEN
+      sources: [INPUT.USERS]
+      secret: {name: typeql-input-token, key: token}
+snowflake:
+  mode: production
+  control: TECH
+  source: INPUT
+  models: MODELS
+  slots:
+    - "0123456789abcdef0123456789abcdef"
+    - "ffeeddccbbaa99887766554433221100"

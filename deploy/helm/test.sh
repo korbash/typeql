@@ -712,9 +712,9 @@ refuses_on "$sf" snowflake-invalid-queue 'publishQueue' <<'EOF'
 snowflake:
   publishQueue: "true"
 EOF
-refuses_on "$sf" snowflake-production-mode 'mode' <<'EOF'
+refuses_on "$sf" snowflake-invalid-mode 'mode' <<'EOF'
 snowflake:
-  mode: production
+  mode: live
 EOF
 refuses_on "$sf" snowflake-inline-key 'privateKey' <<'EOF'
 snowflake:

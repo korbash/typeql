@@ -63,7 +63,7 @@
   },
   "allOf": [
     {
-      "description": "The snowflake block selects the test-only Snowflake profile; without it the installation uses SQLite.",
+      "description": "The snowflake block selects Snowflake. The default profile uses SQLite.",
       "if": {"required": ["snowflake"]},
       "then": {
         "properties": {
@@ -101,7 +101,8 @@
       "properties": {
         "sdk": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
         "head": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
-        "number": {"type": "integer", "minimum": 0}
+        "number": {"type": "integer", "minimum": 0},
+        "snowflake": {"description": "Trusted image catalog confirms production Snowflake handoff with immutable producer batches.", "type": "boolean"}
       }
     },
     "image": {
@@ -153,7 +154,7 @@
       "properties": {
         "project": {"$ref": "#/definitions/identifier"},
         "profile": {
-          "description": "sqlite by default; snowflake only for tests, together with the snowflake block.",
+          "description": "SQLite by default. Snowflake requires the snowflake block and an explicit mode.",
           "enum": ["sqlite", "snowflake"]
         },
         "scope": {"$ref": "#/definitions/accessScope"},
@@ -162,7 +163,7 @@
           "$ref": "#/definitions/accessScope"
         },
         "adapter": {
-          "description": "Refresh executor inside the container; the image packages /opt/typeql/sdk/bin/typeql-refresh-sqlite and, for the Snowflake test profile, /opt/typeql/sdk/bin/typeql-refresh-snowflake.",
+          "description": "Refresh executor inside the container; the image packages /opt/typeql/sdk/bin/typeql-refresh-sqlite and, for the Snowflake profile, /opt/typeql/sdk/bin/typeql-refresh-snowflake.",
           "$ref": "#/definitions/absolutePath"
         },
         "bindAddress": {"enum": ["0.0.0.0", "::"]},
@@ -194,7 +195,7 @@
           }
         },
         "dataTests": {
-          "description": "Absolute path of the data-tests executor for SQLite; the image includes /opt/typeql/sdk/bin/typeql-data-tests-sqlite. Empty for the Snowflake test profile.",
+          "description": "Absolute path of the data-tests executor for SQLite; the image includes /opt/typeql/sdk/bin/typeql-data-tests-sqlite. Empty for the Snowflake profile.",
           "type": "string"
         },
         "github": {
@@ -253,7 +254,7 @@
       }
     },
     "raw": {
-      "description": "SQLite supplier database; claim stays empty for the Snowflake test profile.",
+      "description": "SQLite supplier database; claim stays empty for the Snowflake profile.",
       "type": "object",
       "additionalProperties": false,
       "required": ["claim", "file"],
@@ -263,14 +264,25 @@
       }
     },
     "snowflake": {
-      "description": "Test-only Snowflake profile with server.profile snowflake. Not for production use.",
+      "description": "Snowflake. Production uses versioned tables in the control schema and stable views in models.",
       "type": "object",
       "additionalProperties": false,
       "required": ["mode", "database", "control", "source", "slots", "owner", "credentials"],
+      "if": {"properties": {"mode": {"const": "production"}}},
+      "then": {
+        "required": ["models"],
+        "properties": {
+          "slots": {"items": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "uniqueItems": true}
+        }
+      },
+      "else": {
+        "not": {"required": ["models"]},
+        "properties": {"slots": {"items": {"type": "object"}}}
+      },
       "properties": {
         "mode": {
-          "description": "Only test, passed to the server as TYPEQL_SERVER_SNOWFLAKE.",
-          "enum": ["test"]
+          "description": "Explicit deployment mode, passed to the server as TYPEQL_SERVER_SNOWFLAKE.",
+          "enum": ["test", "production"]
         },
         "publishQueue": {
           "description": "Enable the owner-provisioned asynchronous publication queue on all replicas.",
@@ -278,6 +290,7 @@
           "default": false
         },
         "database": {"$ref": "#/definitions/snowflakeName"},
+        "models": {"$ref": "#/definitions/snowflakeName"},
         "control": {
           "description": "Control schema, also SNOWFLAKE_SCHEMA.",
           "$ref": "#/definitions/snowflakeName"
@@ -287,11 +300,11 @@
           "$ref": "#/definitions/snowflakeName"
         },
         "slots": {
-          "description": "Data slots in the same database, control and input schemas.",
+          "description": "Production takes preallocated generation IDs. Test mode takes separate writer and reader schemas.",
           "type": "array",
           "minItems": 1,
           "items": {
-            "type": "object",
+            "type": ["object", "string"],
             "additionalProperties": false,
             "required": ["writer", "reader"],
             "properties": {

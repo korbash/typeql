@@ -94,7 +94,7 @@ containers:
 volumes:
   - name: config
     configMap:
-      name: {{ include "typeql-server.fullname" . }}-config
+      name: {{ include "typeql-server.fullname" . }}-{{ if $stage }}stage-{{ .Release.Revision }}{{ else }}config{{ end }}
   {{- include "typeql-server.volumes" (dict "Values" .Values "init" false) | nindent 2 }}
   - name: tmp
     emptyDir:

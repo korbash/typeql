@@ -1,11 +1,36 @@
+{{- $production := and (eq .Values.server.profile "snowflake") (eq .Values.snowflake.mode "production") }}
+{{- if and $production (not .Values.modelRelease) }}
+{{- fail "production requires modelRelease from the trusted SDK catalog" }}
+{{- end }}
 {{- if .Values.modelRelease }}
-{{- if or (ne .Values.server.profile "sqlite") .Values.initialize (not (or .Values.server.github .Values.server.pullRequests)) }}
-{{- fail "modelRelease requires an existing SQLite installation with a PR adapter" }}
+{{- $bootstrap := and $production (not .Release.IsUpgrade) (eq (int .Values.modelRelease.number) 0) }}
+{{- if or (and .Values.initialize (not $bootstrap)) (not (or .Values.server.github .Values.server.pullRequests)) }}
+{{- fail "modelRelease requires a PR adapter and an existing installation or Snowflake bootstrap with number 0" }}
+{{- end }}
+{{- if eq .Values.server.profile "snowflake" }}
+{{- if or (ne .Values.snowflake.mode "production") (not .Values.modelRelease.snowflake) }}
+{{- fail "modelRelease requires production mode and a trusted Snowflake release image" }}
+{{- end }}
 {{- end }}
 {{- if gt (int .Values.modelRelease.number) 0 }}
 {{- if not .Release.IsUpgrade }}
 {{- fail "staging a PR requires helm upgrade" }}
 {{- end }}
+# pre-upgrade runs before Helm updates the serving ConfigMap. Freeze the
+# candidate's config separately; the active pod must retain its old config.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "typeql-server.fullname" . }}-stage-{{ .Release.Revision }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+immutable: true
+data:
+  config.json: |
+    {{- include "typeql-server.config" . | nindent 4 }}
+---
 # The previous server continues serving. The stage pod has no Service
 # selector, listener, loader credentials or cluster API access.
 apiVersion: batch/v1
