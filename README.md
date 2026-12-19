@@ -43,8 +43,10 @@ See the [refresh contract](docs/materialization-refresh.md),
 **Snowflake refresh.** Select `--dialect snowflake` explicitly. The default is
 SQLite, independently of Explorer settings. See the
 [adapter setup](docs/materialization-refresh-snowflake-adapter.md).
-[End-to-end verification on Snowflake](docs/materialization-refresh-snowflake.md#4-сквозная-проверка-на-snowflake)
-remains open. Running translated SQL on SQLite only checks the emulation.
+The [R9 refresh run](docs/typeql-server-snowflake-results.md#отдельная-проверка-r9)
+passed on Snowflake on 16 December 2026 at `6052ffba8065`. It covered the
+SDK and adapter. The HTTP queue, server roles and Helm rollout require
+separate acceptance tests. Translated SQL on SQLite only checks the emulation.
 
 ### Primary facts and their history
 
@@ -587,7 +589,7 @@ The store root is `TYPEQL_SDK_STORE`, else `$XDG_DATA_HOME/typeql/sdk`, else
 `~/.local/share/typeql/sdk`:
 
 ```text
-install.sh            consumer installer (sh, cp, sha256sum; no Cargo or npm)
+install.sh            installer (sh, GNU coreutils, find, awk, grep, jq and flock)
 main -> REVISION      compatibility link to the latest local development package
 consumers             typeql.lock files registered by install.sh
 .staging/REVISION/    built and verified, awaiting promotion
@@ -603,8 +605,11 @@ revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.
 `SHA256SUMS` in the SDK store also covers the executables and editor files.
 
 Pruning keeps `main`, the five most recently promoted revisions (`--keep N`)
-and every revision pinned by a registered `typeql.lock`; stale staging entries
-are removed after a day. `typeql-dev sdk list`, `verify REVISION` and `prune`
+and every revision pinned by a registered `typeql.lock`. Stale, unpinned
+staging entries expire after a day. Missing, unreadable or malformed registered
+locks stop cleanup before it removes any revision. Restore the lock, or remove
+only its exact line from `consumers` if the project was retired. Serialize manual
+edits with the same exclusive `flock` on the store directory. `typeql-dev sdk list`, `verify REVISION` and `prune`
 inspect and maintain the store.
 
 Install the revision pinned by a consumer:
@@ -613,10 +618,14 @@ Install the revision pinned by a consumer:
 ~/.local/share/typeql/sdk/install.sh --lock typeql.lock .typeql/sdk-main
 ```
 
-The installer verifies every file against `SHA256SUMS` and that nothing is
-unlisted, copies the package next to the destination and renames it into place,
-then registers the lock file so pruning keeps its revision. It builds nothing:
-a revision that is not in the store is an error listing the revisions that are.
+Installation, promotion and cleanup use the same exclusive store lock.
+The installer checks `SHA256SUMS` and the SDK revision, prepares a copy next
+to the destination and registers the consumer before replacing its directory.
+A failed replacement restores the previous SDK. If restoration fails too,
+the installer prints the preserved backup path. After a hard interruption,
+check the sibling `.typeql-sdk-install.*/old` directory before retrying.
+A registered lock can conservatively retain a revision after a failed install.
+The installer never builds missing revisions.
 
 ### Install a pinned source revision
 

@@ -371,5 +371,10 @@ mod tests {
             }
         }
         assert!(named > 0, "no deployment file names a packaged executable");
+        let build = fs::read_to_string(root.join("deploy/image/build.sh")).unwrap();
+        let packaged = RELEASE_BINARIES.map(|(_, name)| name).join(" ");
+        assert!(build
+            .lines()
+            .any(|line| line == format!("required=({packaged})")));
     }
 }

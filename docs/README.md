@@ -60,8 +60,10 @@
   среза и содержит самостоятельный запрос SQLite.
 - [Настройка исполнителя Snowflake](materialization-refresh-snowflake-adapter.md).
   Для `typeql refresh` выберите `--dialect snowflake`. По умолчанию используется
-  SQLite независимо от настроек Explorer. Сквозная проверка обновлений
-  на настоящем Snowflake остаётся открытой.
+  SQLite независимо от настроек Explorer. [Проверка R9](typeql-server-snowflake-results.md#отдельная-проверка-r9)
+  прошла на Snowflake 16 декабря 2026 года для SDK и адаптера ревизии
+  `6052ffba8065`. Очередь HTTP, роли сервера и развёртывание через Helm
+  требуют отдельной приёмки.
 - [План R1–R9](materialization-refresh-plan.md) и [задание по Snowflake](materialization-refresh-snowflake.md)
   задают порядок реализации и критерии приёмки.
 - [Оценка объёма](materialization-refresh-volume.md) и [замеры](materialization-refresh-benchmarks.md)

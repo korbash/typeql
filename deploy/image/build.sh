@@ -4,6 +4,7 @@
 #   build.sh build --revision REV --base-image NAME@sha256:DIGEST [--tag NAME]
 #   build.sh build --revision REV --host-runtime [--tag NAME]
 #   build.sh check --revision REV --image REF
+#   build.sh verify --revision REV       (offline package check only)
 #
 # REV is the full commit of a revision promoted to the local SDK store
 # (TYPEQL_SDK_STORE, else $XDG_DATA_HOME/typeql/sdk, else
@@ -22,7 +23,7 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 # Executables the image and the chart start. Every file in the package's bin/
 # is a release executable (typeql-dev RELEASE_BINARIES) and is checked too.
-required=(typeql typeql-server typeql-refresh-sqlite typeql-data-tests-sqlite)
+required=(typeql typeql-check typeql-refresh-snowflake typeql-server typeql-refresh-sqlite typeql-data-tests-sqlite)
 # Environment names that must never come from the image configuration.
 credential='(TOKEN|SECRET|PASSW|PASSPHRASE|PRIVATE|CREDENTIAL|API_?KEY)'
 
@@ -37,6 +38,7 @@ usage() {
     echo "usage: $0 build --revision REV --base-image NAME@sha256:DIGEST [--tag NAME]" >&2
     echo "       $0 build --revision REV --host-runtime [--tag NAME]" >&2
     echo "       $0 check --revision REV --image REF" >&2
+    echo "       $0 verify --revision REV" >&2
     exit 2
 }
 
@@ -65,11 +67,13 @@ verify_entry() {
     listed=$(wc -l <"$entry/SHA256SUMS")
     present=$(cd "$entry" && find sdk -type f | wc -l)
     ((listed == present)) || die "$entry has files missing from SHA256SUMS"
-    grep -Eq "^  \"revision\": \"$revision\",?\$" "$entry/sdk/sdk.json" ||
-        die "$entry/sdk/sdk.json is not stamped with revision $revision"
-    grep -Eq '^  "development": false,?$' "$entry/sdk/sdk.json" ||
-        die "$entry/sdk/sdk.json describes a development build"
-    case $(sed -n 's/^  "platform": "\([^"]*\)",\{0,1\}$/\1/p' "$entry/sdk/sdk.json") in
+    local sdk_platform
+    sdk_platform=$(jq -ser --arg rev "$revision" '
+        select(length==1) | .[0] | objects |
+        select(.revision==$rev and .development==false) | .platform | strings |
+        select(.=="linux-x86_64" or .=="linux-aarch64")
+    ' "$entry/sdk/sdk.json") || die "invalid revision, development flag or platform in $entry/sdk/sdk.json"
+    case $sdk_platform in
     linux-x86_64) platform=linux/amd64 ;;
     linux-aarch64) platform=linux/arm64 ;;
     *) die "the package in $entry is not built for Linux on x86_64 or aarch64" ;;
@@ -194,8 +198,14 @@ while (($#)); do
     esac
     shift 2
 done
-[[ $action == build || $action == check ]] || usage
+[[ $action == build || $action == check || $action == verify ]] || usage
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || die "--revision must be a full 40-character lowercase commit id"
+if [[ $action == verify ]]; then
+    [[ -z $base && -z $image && -z $tag ]] || usage
+    verify_entry
+    printf '%s\n' "$platform"
+    exit 0
+fi
 for tool in docker sha256sum sqlite3 curl jq; do
     command -v "$tool" >/dev/null || die "$tool is required"
 done
