@@ -295,14 +295,20 @@ mod tests {
             ("BODY".to_owned(), DocumentStorage::Variant),
             ("META".to_owned(), DocumentStorage::Text),
         ]);
-        let writer = Fill::Refresh(Refresh { mode: RefreshMode::Full, every: None });
-        let changes = |on_schema_change| Fill::Changes(Changes {
-            input: Address {
-                database: "db".into(),
-                table: "history".into(),
-            },
-            on_schema_change,
+        let writer = Fill::Refresh(Refresh {
+            mode: RefreshMode::Full,
+            every: None,
         });
+        let changes = |on_schema_change| {
+            Fill::Changes(Changes {
+                view: false,
+                input: Address {
+                    database: "db".into(),
+                    table: "history".into(),
+                },
+                on_schema_change,
+            })
+        };
         // Readers of managed slots infer their format, so their saved map
         // is empty even for a product. In particular, keep the following key.
         for (fill, key, json) in [
@@ -349,12 +355,7 @@ mod tests {
                 fill: rep.fill,
             };
             let row = encode(&operation).unwrap();
-            for key in [
-                "operation",
-                "literals",
-                "catalog_rows",
-                "max_lag",
-            ] {
+            for key in ["operation", "literals", "catalog_rows", "max_lag"] {
                 assert!(!row.windows(key.len()).any(|part| part == key.as_bytes()));
             }
             assert_eq!(decode::<Operation>(&row).unwrap(), operation);

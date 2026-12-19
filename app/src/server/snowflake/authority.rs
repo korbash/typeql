@@ -87,6 +87,193 @@ pub(super) struct Mapping {
     pub(super) writer: Address,
     pub(super) reader: Address,
     pub(super) history_registry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) view: Option<ViewProof>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::server) struct ViewProof {
+    pub(super) definition: String,
+    pub(super) reads: Vec<Address>,
+    pub(super) check: Option<String>,
+    pub(super) query: Option<String>,
+    pub(super) formats: BTreeMap<u64, String>,
+}
+
+impl ViewProof {
+    fn verify(&self, plan: &typeql_protocol::refresh::RefreshPlan) -> Result<()> {
+        if self.definition != fingerprint(&plan.definition)
+            || self.query != plan.view_query.as_ref().map(fingerprint)
+            || self.reads != plan.reads
+            || self.check != plan.view_check.as_ref().map(fingerprint)
+            || self.formats.is_empty() == plan.definition.history.is_some()
+        {
+            return Err("server: view differs from the owner projection".into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::server) fn accepts(
+        &self,
+        registry: &typeql_protocol::refresh::HistoryRegistry,
+    ) -> Result<()> {
+        if registry
+            .formats
+            .iter()
+            .any(|(id, format)| self.formats.get(id) != Some(&fingerprint(format)))
+        {
+            return Err("server: input format outside the provisioned history view".into());
+        }
+        Ok(())
+    }
+}
+
+// Compare the entire projection graph before reserving a slot. In
+// particular, the first source cannot publish with a missing dependent
+// reader check. Read the owner file once for all views of this proposal.
+pub(super) fn verify_projections<'a>(
+    config: &'a Config,
+    release: &'a str,
+) -> impl FnMut(&typeql_protocol::refresh::RefreshPlan) -> Result<()> + 'a {
+    let mut proofs = None;
+    move |plan| {
+        if !plan.definition.view {
+            return Ok(());
+        }
+        if proofs.is_none() {
+            let owner = attestations(config)?.remove(release).ok_or(MISMATCH)?;
+            proofs = Some(
+                owner
+                    .bindings
+                    .into_iter()
+                    .filter_map(|m| m.view.map(|v| (m.writer, v)))
+                    .collect::<BTreeMap<_, _>>(),
+            );
+        }
+        proofs
+            .as_ref()
+            .and_then(|v| v.get(&plan.definition.address))
+            .ok_or(MISMATCH)?
+            .verify(plan)
+    }
+}
+
+pub(in crate::server) fn view_proof(
+    config: &Config,
+    generation: Option<&str>,
+    plan: &typeql_protocol::refresh::RefreshPlan,
+) -> Result<ViewProof> {
+    let id = generation
+        .or_else(|| config.snowflake.as_ref()?.first()?.slot())
+        .ok_or(MISMATCH)?;
+    let owner = attestations(config)?.remove(id).ok_or(MISMATCH)?;
+    let proof = owner
+        .bindings
+        .into_iter()
+        .find(|m| m.writer == plan.definition.address)
+        .and_then(|m| m.view)
+        .ok_or(MISMATCH)?;
+    proof.verify(plan)?;
+    Ok(proof)
+}
+
+/// Reuse evidence only when the old writer and every reader contract
+/// survive unchanged. New physical formats may extend the old catalogue.
+pub(super) fn reusable_histories(
+    config: &Config,
+    old: &ReadManifest,
+    new: &ReadManifest,
+) -> Result<Vec<String>> {
+    if old.sdk != new.sdk || old.scope != new.scope || old.profile != new.profile {
+        return Ok(vec![]);
+    }
+    let entries = attestations(config)?;
+    let previous = entries.get(&old.release).ok_or(MISMATCH)?;
+    let next = entries.get(&new.release).ok_or(MISMATCH)?;
+    let mut names = vec![];
+    for b in &new.bindings {
+        if !b.managed
+            || !old.bindings.iter().any(|a| {
+                a.managed
+                    && a.address == b.address
+                    && a.name == b.name
+                    && a.definition == b.definition
+                    && a.readers == b.readers
+            })
+        {
+            continue;
+        }
+        let proof = |entry: &Attestation| {
+            entry
+                .bindings
+                .iter()
+                .find(|m| m.writer == b.address && m.history_registry)
+                .and_then(|m| m.view.clone())
+        };
+        if let (Some(before), Some(after)) = (proof(previous), proof(next)) {
+            if before.definition == after.definition
+                && !before.formats.is_empty()
+                && before
+                    .formats
+                    .iter()
+                    .all(|(id, v)| after.formats.get(id) == Some(v))
+            {
+                names.push(b.name.clone());
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Follow only dependencies selected by this slot's compiler. Physical
+/// publications form boundaries; their readers change when they are written.
+pub(in crate::server) fn downstream_checks(
+    config: &Config,
+    generation: Option<&str>,
+    source: &Address,
+) -> Result<Vec<Address>> {
+    let Some(layout) = config.snowflake.as_ref().and_then(|layouts| {
+        layouts
+            .iter()
+            .find(|l| l.slot().is_some() && generation.is_none_or(|id| l.slot() == Some(id)))
+    }) else {
+        if config
+            .snowflake
+            .iter()
+            .flatten()
+            .any(|l| l.slot().is_some())
+        {
+            return Err(MISMATCH.into());
+        }
+        return Ok(vec![]);
+    };
+    let slot = layout.slot().ok_or(MISMATCH)?;
+    let owner = attestations(config)?.remove(slot).ok_or(MISMATCH)?;
+    let mut dirty = BTreeSet::from([source]);
+    let mut checks = vec![];
+    loop {
+        let count = dirty.len();
+        for m in &owner.bindings {
+            let Some(proof) = &m.view else { continue };
+            if m.history_registry
+                || dirty.contains(&m.writer)
+                || !proof.reads.iter().any(|a| dirty.contains(a))
+            {
+                continue;
+            }
+            dirty.insert(&m.writer);
+            if proof.check.is_some() {
+                checks.push(crate::connectors::snowflake::provision::check_address(
+                    &m.reader, slot, &m.writer,
+                )?);
+            }
+        }
+        if count == dirty.len() {
+            break;
+        }
+    }
+    Ok(checks)
 }
 
 fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {
@@ -165,6 +352,10 @@ pub(super) fn authorize(
                 m.writer == d.address
                     && m.reader == b.physical
                     && m.history_registry == d.history.is_some()
+                    && m.view.is_some() == d.view
+                    && m.view.as_ref().is_none_or(|v| {
+                        v.definition == fingerprint(&d) && v.query.is_some() == d.history.is_none()
+                    })
             })
         {
             return Err(MISMATCH.into());
@@ -285,6 +476,11 @@ fn check(
         if binding.name != head.definition.target
             || binding.physical != mapping.reader
             || mapping.history_registry != head.definition.history.is_some()
+            || mapping.view.is_some() != head.definition.view
+            || mapping
+                .view
+                .as_ref()
+                .is_some_and(|v| v.definition != fingerprint(&head.definition))
         {
             return Err(MISMATCH.into());
         }

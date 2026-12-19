@@ -2,6 +2,7 @@
 //! tables retain multiplicity and exact carriers until every row is checked.
 use super::*;
 use std::collections::BTreeMap;
+mod view;
 
 pub(super) fn build(
     p: &mut Program,
@@ -19,6 +20,12 @@ pub(super) fn build(
     let [input] = discovery.intervals.as_slice() else {
         return Err("expected one history source".into());
     };
+    if d.view {
+        if !trusted {
+            return Err("refresh: virtual history requires immutable trusted inputs".into());
+        }
+        return view::validate(p, plan, discovery, &input.to.generation, contract);
+    }
     let target = table(&d.address);
 
     if !plan.migration.copies.is_empty() {

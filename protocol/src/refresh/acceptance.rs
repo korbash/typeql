@@ -74,9 +74,12 @@ impl Definition {
         // Only the empty key has one possible identity. Two different
         // explicit keys can produce a deletion and insertion in one batch.
         require(
-            self.valid_size(counts.rows_after)
-                && (!self.key.is_empty()
-                    || (counts.rows_before <= 1 && (counts.deleted == 0 || counts.inserted == 0))),
+            (if self.view && self.history.is_none() {
+                counts.rows_after == 0 && counts.rows_before == 0
+            } else {
+                self.valid_size(counts.rows_after)
+            }) && (!self.key.is_empty()
+                || (counts.rows_before <= 1 && (counts.deleted == 0 || counts.inserted == 0))),
             "inconsistent single-row refresh counters",
         )
     }
@@ -164,6 +167,26 @@ impl RefreshPlan {
             "invalid context-dependent publication aliases",
         )?;
         let ingest = self.definition.mode == Mode::Ingest;
+        if self.definition.view {
+            require(
+                profile == SchemaProfile::Snowflake
+                    && !req.reset
+                    && self.definition.every.is_none()
+                    && (ingest || self.definition.mode == Mode::Full)
+                    && (ingest
+                        || !self.action.executable()
+                        || self
+                            .view_query
+                            .as_ref()
+                            .is_some_and(|sql| !sql.trim().is_empty())),
+                "invalid Snowflake view plan",
+            )?;
+        }
+        require(
+            (self.view_query.is_none() && self.view_check.is_none())
+                || (self.definition.view && !ingest),
+            "unexpected view projection",
+        )?;
         require(
             (self.read_strategy == ReadStrategy::Automatic || !ingest)
                 && (self.read_strategy != ReadStrategy::Managed || !self.reads.is_empty())
@@ -633,6 +656,12 @@ impl RefreshPlan {
         }
         // Older sealed plans prove uniqueness via candidates and two
         // lookups. Keep the two complete sequences distinct on replay.
+        if self.definition.view && !source {
+            return require(
+                self.jobs.iter().all(|job| job.role == JobRole::Check),
+                "a formula view may only validate rows",
+            );
+        }
         let pair_checks: &[JobRole] = if self.jobs.iter().any(|j| j.role == JobRole::PairCandidates)
         {
             &JobRole::LEGACY_PAIR_CHECKS

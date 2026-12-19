@@ -79,6 +79,7 @@ fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<P
     assert_eq!(input.plan_id, plan.plan_id);
     assert_eq!(status.inputs.get(SOURCE), Some(input));
     Ok(Proposal {
+        checks: vec![],
         plan,
         jobs: Box::new(|_, _, registry| {
             let [batch] = registry.batches.as_slice() else {
@@ -770,6 +771,45 @@ fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
     assert!(release::guard_cut(&db, &mut p, &[], &cut).is_err());
     cut.heads[0].positions[0].generation = "wrong".into();
     assert!(release::guard_cut(&db, &mut p, &inputs, &cut).is_err());
+}
+
+#[test]
+fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
+    let source = record();
+    let row = previous_run(&source).unwrap();
+    let mut plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
+    plan.definition.view = true;
+    plan.seal();
+    let mut db = Rc::new(Fixture::default()).db();
+    assert!(check_plan(&db, &plan, None).is_err());
+    db.trusted = true;
+    db.registry.database = "DB.raw".into();
+    let id = "f".repeat(32);
+    db.set_runs_schema(Some(&format!("DB.DWH.{id}"))).unwrap();
+    let mut p = Program::default();
+    p.serialize();
+    p.check_views(&[Address {
+        database: "DB.CONTROL".into(),
+        table: "READER_CHECK".into(),
+    }]);
+    append(&mut p, &source).unwrap();
+    let sql = fixture::unescape(&execute::history_transaction(&db, &plan, 20123, p, None).unwrap());
+    assert!(!sql.contains("CREATE TEMPORARY TABLE") && !sql.contains("Sales_CHANGES"));
+    assert!(!sql.contains(&format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales")));
+    fixture::ordered(
+        &sql,
+        &[
+            "CREATE TEMPORARY VIEW",
+            "BEGIN TRANSACTION;",
+            "UPDATE _TQ_FENCE",
+            "INSERT INTO _TQ_BATCH_LOG",
+            "INSERT INTO \"DB\".\"raw\".\"BATCHES\"",
+            &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}___TQ_RUNS\""),
+            "READER_CHECK",
+            "check: read_contracts view",
+            "COMMIT;",
+        ],
+    );
 }
 
 #[test]

@@ -101,7 +101,7 @@ impl Store for Memory {
         assert_eq!(next.revision, db.revision + 1);
         let pending = db.status.as_ref().and_then(|s| s.fence.clone());
         match change {
-            Change::Pin(slot) => {
+            Change::Pin(slot, _) => {
                 assert!(db.status.is_none());
                 assert_eq!(next.candidate.as_ref(), Some(slot));
                 assert_eq!(next.used, [slot.clone()]);

@@ -150,10 +150,17 @@ impl Cycle<'_> {
             if plan.reads.iter().any(|a| failed.contains(a)) {
                 return Err("blocked by a failed input".into());
             }
+            if plan.definition.view && plan.action == Action::Verify {
+                return Ok(advanced);
+            }
             if source && plan.action == Action::Verify && !explicit {
                 return Ok(advanced);
             }
-            if !source && !candidate && !explicit && !plan.schedule.as_ref().is_some_and(|s| s.due)
+            if !source
+                && !plan.definition.view
+                && !candidate
+                && !explicit
+                && !plan.schedule.as_ref().is_some_and(|s| s.due)
             {
                 return Ok(advanced);
             }
@@ -192,9 +199,33 @@ impl Cycle<'_> {
             if !self.candidate && (self.bootstrap || plan.definition.mode == Mode::Ingest) {
                 continue;
             }
-            if explicit.is_none_or(|t| t == target) {
+            if explicit.is_none_or(|t| t == target) || plan.definition.view {
                 plans.push(plan);
             }
+        }
+        if !self.candidate {
+            // Views are live. Revalidate their metadata only for the
+            // selected physical work, in dependency order.
+            let mut selected = BTreeSet::new();
+            for plan in &plans {
+                if explicit == Some(plan.definition.target.as_str())
+                    || (!plan.definition.view && plan.definition.every.is_some())
+                {
+                    selected.insert(plan.definition.address.clone());
+                }
+            }
+            loop {
+                let count = selected.len();
+                for plan in &plans {
+                    if selected.contains(&plan.definition.address) {
+                        selected.extend(plan.reads.iter().cloned());
+                    }
+                }
+                if selected.len() == count {
+                    break;
+                }
+            }
+            plans.retain(|p| !p.definition.view || selected.contains(&p.definition.address));
         }
         let mut derived = plans;
         let mut tasks = Vec::new();

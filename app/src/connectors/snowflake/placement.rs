@@ -55,87 +55,94 @@ impl Db {
         if self.named_slot().is_none() {
             return Ok(Cow::Borrowed(sql));
         }
-        let b = sql.as_bytes();
-        let mut i = 0;
-        let mut last = 0;
-        let mut out = String::new();
-        let mut relation = false;
-        let mut distinct = false;
-        let mut table_ddl = false;
-        while i < b.len() {
-            let start = i;
-            match b[i] {
-                c if c.is_ascii_whitespace() => {
-                    i += 1;
-                    continue;
-                }
-                b'\'' => i = end(b, i)?,
-                b'"' => {
-                    i = end(b, i)?;
-                    if relation {
-                        let mut parts = vec![&sql[start + 1..i - 1]];
-                        while b.get(i..i + 2) == Some(b".\"") {
-                            let j = i + 1;
-                            i = end(b, j)?;
-                            parts.push(&sql[j + 1..i - 1]);
-                        }
-                        if parts.len() >= 2 {
-                            let name = parts.pop().unwrap().replace("\"\"", "\"");
-                            let address = Address {
-                                database: parts.join(".").replace("\"\"", "\""),
-                                table: name,
-                            };
-                            let mapped = self.physical(&address)?;
-                            if mapped != address {
-                                out.push_str(&sql[last..start]);
-                                out.push_str(&table(&mapped));
-                                last = i;
-                            }
-                        }
-                    }
-                }
-                c if c.is_ascii_alphanumeric() || c == b'_' => {
-                    i += 1;
-                    while b
-                        .get(i)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
-                    {
-                        i += 1;
-                    }
-                    let word = sql[start..i].to_ascii_uppercase();
-                    relation = match word.as_str() {
-                        "FROM" => !distinct,
-                        "LIKE" => table_ddl,
-                        "JOIN" | "INTO" | "UPDATE" | "TABLE" | "USING" => true,
-                        _ => false,
-                    };
-                    distinct = word == "DISTINCT";
-                    table_ddl = word == "TABLE";
-                    continue;
-                }
-                b'-' if b.get(i + 1) == Some(&b'-') => {
-                    return Err("refresh: unexpected SQL comment".into())
-                }
-                b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => {
-                    return Err("refresh: unexpected SQL comment".into())
-                }
-                b'$' if b.get(i + 1) == Some(&b'$') => {
-                    return Err("refresh: unexpected SQL delimiter".into())
-                }
-                _ => i += 1,
-            }
-            if !(table_ddl && relation && b[start] == b'"') {
-                table_ddl = false;
-            }
-            relation = false;
-            distinct = false;
-        }
-        if last == 0 {
-            return Ok(Cow::Borrowed(sql));
-        }
-        out.push_str(&sql[last..]);
-        Ok(Cow::Owned(out))
+        route(sql, |a| self.physical(a))
     }
+}
+
+pub(super) fn route<'a>(
+    sql: &'a str,
+    physical: impl Fn(&Address) -> Result<Address>,
+) -> Result<Cow<'a, str>> {
+    let b = sql.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    let mut out = String::new();
+    let mut relation = false;
+    let mut distinct = false;
+    let mut table_ddl = false;
+    while i < b.len() {
+        let start = i;
+        match b[i] {
+            c if c.is_ascii_whitespace() => {
+                i += 1;
+                continue;
+            }
+            b'\'' => i = end(b, i)?,
+            b'"' => {
+                i = end(b, i)?;
+                if relation {
+                    let mut parts = vec![&sql[start + 1..i - 1]];
+                    while b.get(i..i + 2) == Some(b".\"") {
+                        let j = i + 1;
+                        i = end(b, j)?;
+                        parts.push(&sql[j + 1..i - 1]);
+                    }
+                    if parts.len() >= 2 {
+                        let name = parts.pop().unwrap().replace("\"\"", "\"");
+                        let address = Address {
+                            database: parts.join(".").replace("\"\"", "\""),
+                            table: name,
+                        };
+                        let mapped = physical(&address)?;
+                        if mapped != address {
+                            out.push_str(&sql[last..start]);
+                            out.push_str(&table(&mapped));
+                            last = i;
+                        }
+                    }
+                }
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                i += 1;
+                while b
+                    .get(i)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    i += 1;
+                }
+                let word = sql[start..i].to_ascii_uppercase();
+                relation = match word.as_str() {
+                    "FROM" => !distinct,
+                    "LIKE" => table_ddl,
+                    "JOIN" | "INTO" | "UPDATE" | "TABLE" | "USING" => true,
+                    _ => false,
+                };
+                distinct = word == "DISTINCT";
+                table_ddl = word == "TABLE";
+                continue;
+            }
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                return Err("refresh: unexpected SQL comment".into())
+            }
+            b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => {
+                return Err("refresh: unexpected SQL comment".into())
+            }
+            b'$' if b.get(i + 1) == Some(&b'$') => {
+                return Err("refresh: unexpected SQL delimiter".into())
+            }
+            _ => i += 1,
+        }
+        if !(table_ddl && relation && b[start] == b'"') {
+            table_ddl = false;
+        }
+        relation = false;
+        distinct = false;
+    }
+    if last == 0 {
+        return Ok(Cow::Borrowed(sql));
+    }
+    out.push_str(&sql[last..]);
+    Ok(Cow::Owned(out))
 }
 
 fn end(b: &[u8], start: usize) -> Result<usize> {

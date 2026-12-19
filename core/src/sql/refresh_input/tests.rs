@@ -24,6 +24,7 @@ pub(super) fn batch(rows: u64) -> Batch {
 
 pub(super) fn contract() -> Changes {
     Changes {
+        view: false,
         input: Address {
             database: "raw".into(),
             table: "stream".into(),

@@ -13,7 +13,9 @@ struct Column {
 }
 
 // Ordinary serde map decoding keeps only the last value of a repeated key.
-fn unique<T: serde::de::DeserializeOwned>(json: &str) -> Result<BTreeMap<String, T>> {
+pub(in super::super) fn unique<T: serde::de::DeserializeOwned>(
+    json: &str,
+) -> Result<BTreeMap<String, T>> {
     struct Fields<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Fields<T> {
         type Value = BTreeMap<String, T>;
@@ -60,7 +62,7 @@ fn canonical(ty: &str) -> String {
     .to_owned()
 }
 
-pub(super) fn parse_layout(json: &str) -> Result<Layout> {
+pub(in super::super) fn parse_layout(json: &str) -> Result<Layout> {
     Ok(unique::<Column>(json)?
         .into_iter()
         .map(|(name, col)| {

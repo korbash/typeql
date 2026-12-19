@@ -103,6 +103,9 @@ struct Inputs {
 
 impl Planner<'_> {
     fn build(&mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
+        if self.target.definition.view && (request.dialect != "snowflake" || request.reset) {
+            return Err("view requires a named Snowflake slot without reset".into());
+        }
         let mut proposed = request.clone();
         proposed.discovery = None;
         let mut plan = self.decision(&proposed, &[])?;
@@ -190,6 +193,8 @@ impl Planner<'_> {
             d.diagnostics.push(change.to_string());
         }
         Ok(RefreshPlan {
+            view_query: None,
+            view_check: None,
             version: if definition.history.is_some() {
                 HISTORY_VERSION
             } else {
@@ -263,6 +268,10 @@ impl Planner<'_> {
         }
         plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
+        if plan.definition.view && plan.definition.input.is_none() {
+            plan.view_query = Some(self.view_sql(plan)?);
+            plan.view_check = self.target.reader_check.as_ref().map(|job| job.sql.clone());
+        }
         // Inverse checks read the winning rows from the same history.
         // Its own target is not a second source position.
         if !inputs.current.is_empty() {
@@ -345,7 +354,9 @@ impl Planner<'_> {
 
     fn jobs(&self, plan: &mut RefreshPlan, inputs: &Inputs, state: &Discovery) -> Result<()> {
         let Fill::Changes(_) = &self.table.representation.fill else {
-            self.derived(plan, state, inputs)?;
+            if !plan.definition.view {
+                self.derived(plan, state, inputs)?;
+            }
             if plan.action.executable() && plan.action != Action::Verify {
                 plan.jobs.extend(self.target.reader_check.iter().cloned());
             }

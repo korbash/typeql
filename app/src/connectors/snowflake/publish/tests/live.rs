@@ -162,6 +162,7 @@ fn live_snowflake_guarded_snapshot() {
         assert_eq!(p, &input);
         let model = f.model.clone();
         Ok(Proposal {
+            checks: vec![],
             plan: plan(&f, &scope, None),
             jobs: Box::new(move |preview, generation, registry| {
                 model.history_delivery(preview, generation, registry)

@@ -114,6 +114,9 @@ fn check_companions<'a>(
 
 fn check_plan(db: &Db, plan: &RefreshPlan, discovery: Option<&Discovery>) -> Result<()> {
     let d = &plan.definition;
+    if d.view && (!db.trusted || db.named_slot().is_none()) {
+        return Err("refresh: views require a trusted production slot".into());
+    }
     let inputs = std::iter::once(&d.address)
         .chain(&plan.reads)
         .chain(

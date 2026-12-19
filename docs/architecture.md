@@ -362,7 +362,13 @@ names.users:  NameKey | MetricFamily(namespace, name) | NamespaceMembers(namespa
    приём до записи. `identity.User` и `shop.User` могут вычисляться по запросу
    либо иметь обычные реализации с `refresh`. Запись текущего среза
    не заменяет хранение истории или доказательство существования
-   удалённых ключей.
+   удалённых ключей. В [профиле Snowflake](typeql-server-snowflake-production.md)
+   явный `view = true` оставляет у писателя адрес, контракты и свидетельство
+   выбранных входов. Планировщик выводит SQL из того же плана проекции,
+   что при полном вычислении. Владелец создаёт обычное представление внутри
+   слота. Изменяемая граница истории определяется квитанцией этого слота.
+   У вычисляемого представления нет журнала дельт. Для старого состояния
+   истории достаточно границы предыдущей подтверждённой партии.
 5. Исполнитель закрепляет все части [поставки](materialization-refresh.md#формат-и-порядок)
    и передаёт описания в Rust. Проверить соответствие варианта и формата,
    общий порядок ревизий, уникальность каждой пары (id, revision) во всех
@@ -412,7 +418,7 @@ tables: (namespace, name) → {
   row: physical name → row.COL cell (t:row, declared physical type),
   slots: label → (expression over row.COL cells, formula cell),
   row_key, row_inverse, declared_constraints, max_lag?,
-  population: none | changes(history_input, on_schema_change?) | refresh(mode, every?)
+  population: none | changes(history_input, on_schema_change?, view?) | refresh(mode, every?) | view
 }
 requirements: list of (target_domain, target_view, from?, max_lag?)
 recoveries: (target_domain, target_view) → {

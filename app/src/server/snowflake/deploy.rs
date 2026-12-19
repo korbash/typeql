@@ -93,7 +93,12 @@ impl<B: Bridge> Server<B> {
     /// Check every static proposal, including its inputs and check reads,
     /// before pinning a private generation or attempting an executor write.
     pub(super) fn spec(&self, model: &B::Model, build: &Build, release: &str) -> Result<Spec> {
-        let spec = self.planned_spec(model, build, release)?;
+        let spec = self.compile_spec(
+            model,
+            build,
+            release,
+            super::authority::verify_projections(&self.config, release),
+        )?;
         super::authority::authorize(
             &self.config,
             &spec.layout,
@@ -104,11 +109,22 @@ impl<B: Bridge> Server<B> {
     }
 
     /// The owner's offline plan stops before reading any attestation or opening a connection.
+    #[cfg(test)]
     pub(super) fn planned_spec(
         &self,
         model: &B::Model,
         build: &Build,
         release: &str,
+    ) -> Result<Spec> {
+        self.compile_spec(model, build, release, |_| Ok(()))
+    }
+
+    pub(super) fn compile_spec(
+        &self,
+        model: &B::Model,
+        build: &Build,
+        release: &str,
+        mut observe: impl FnMut(&typeql_protocol::refresh::RefreshPlan) -> Result<()>,
     ) -> Result<Spec> {
         let request = self.request(model, build)?;
         let schema = for_release(
@@ -128,6 +144,7 @@ impl<B: Bridge> Server<B> {
             {
                 return Err("deploy: static target differs from the saved model".into());
             }
+            observe(&plan)?;
             definitions.insert(target.clone(), plan.definition);
         }
         Ok(Spec {
@@ -266,7 +283,16 @@ impl<B: Bridge> Storage for Server<B> {
                 }
                 reserved = api::slot(&candidate.spec.layout, &candidate.generation);
                 record.used.push(reserved.clone());
-                Change::Pin(&reserved)
+                let reuse = if candidate.spec.layout.slot().is_some() {
+                    super::authority::reusable_histories(
+                        &self.config,
+                        &current.manifest,
+                        &candidate.spec.manifest,
+                    )?
+                } else {
+                    vec![]
+                };
+                Change::Pin(&reserved, reuse)
             }
             (Some(candidate), None) => {
                 reserved = record.writer(&candidate.generation)?.clone();

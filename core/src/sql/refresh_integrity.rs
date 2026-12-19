@@ -61,7 +61,14 @@ pub(crate) fn readers(
         let mut query = Select::new(vec![
             Sql::native_case(None, failures.clone(), None).aliased("violation")
         ]);
-        query.from = Some(From::aliased(RelationRef::Table(sql.stage(source)), "d"));
+        query.from = Some(From::aliased(
+            RelationRef::Table(if definition.view && definition.history.is_none() {
+                definition.address.scan()
+            } else {
+                sql.stage(source)
+            }),
+            "d",
+        ));
         query.clauses.push(Clause::Where(vec![Sql::predicates(
             false,
             true,

@@ -426,7 +426,7 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
                 Ok(state(&build, pinned, release_id))
             },
             |delivery, planner| {
-                let Proposal { plan, jobs } = planner(REV, pinned, &snapshot(pinned)).unwrap();
+                let Proposal { plan, jobs, .. } = planner(REV, pinned, &snapshot(pinned)).unwrap();
                 assert_eq!(plan.plan_id, pinned.plan_id);
                 assert_eq!(plan.request.target, pinned.target);
                 assert_eq!(plan.request.dialect, "snowflake");

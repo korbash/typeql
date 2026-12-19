@@ -54,6 +54,7 @@ pub(super) struct Program {
     ddl: Vec<String>,
     body: String,
     commit_guard: Option<String>,
+    view_checks: Vec<String>,
     jobs: usize,
     totals: bool,
 }
@@ -81,7 +82,7 @@ fn accounting(plan: &RefreshPlan, before: u64) -> Result<String, &'static str> {
         format!("{written} <= {after}"),
         format!("{upd} + {ins} <= {written}"),
     ]);
-    if plan.definition.key.is_empty() {
+    if plan.definition.key.is_empty() && !plan.definition.view {
         checks.push(format!("{before} <= 1 AND ({ins}=0 OR {del}=0)"));
         checks.push(if plan.definition.single_row == Some(SingleRow::Required) {
             format!("{after}=1")
@@ -192,6 +193,10 @@ END IF;",
             lit(message)
         )
         .unwrap();
+    }
+
+    pub(super) fn check_views(&mut self, checks: &[super::Address]) {
+        self.view_checks.extend(checks.iter().map(super::table));
     }
 
     pub(super) fn job(&mut self, rows: impl Into<String>) {
@@ -412,6 +417,9 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;",
         sql.push_str("tq_ms := DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP());\n");
         writeln!(sql, "{};", commit.archive).unwrap();
         sql.push_str("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN RAISE tq_rejected; END IF;\n");
+        for relation in &self.view_checks {
+            writeln!(sql,"tq_ok := (SELECT COUNT(*)=0 FROM (SELECT 1 FROM {relation} LIMIT 1));\nIF (NOT COALESCE(tq_ok,FALSE)) THEN ROLLBACK; RETURN 'check: read_contracts view'; END IF;").unwrap();
+        }
         if let Some(limit) = commit.deadline {
             writeln!(sql, "IF (DATE_PART(EPOCH_SECOND, CURRENT_TIMESTAMP()) > {limit}) THEN ROLLBACK; RETURN 'stale: stage=commit reason=freshness_expired'; END IF;").unwrap();
         }

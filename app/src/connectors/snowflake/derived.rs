@@ -23,6 +23,9 @@ pub(super) fn layout(d: &Definition) -> Result<Layout> {
             return Err("duplicate or reserved Snowflake refresh column".into());
         }
     }
+    if d.view && d.history.is_none() {
+        fields.remove("UPDATED_AT");
+    }
     Ok(fields)
 }
 
@@ -224,6 +227,25 @@ fn prior_input(db: &Db, p: &mut Program, i: &Interval) -> Result<()> {
     let Some(from) = &i.from else { return Ok(()) };
     if from.generation != i.to.generation || from.version > i.to.version {
         return Err("invalid Snowflake journal interval".into());
+    }
+    if d.view {
+        let h = d
+            .history
+            .as_ref()
+            .ok_or("formula views have no delta journal")?;
+        let through = inputs::history_bound(db, from, d)?;
+        let prior = stage(Stage::Before(&d.address));
+        let changed = stage(Stage::Changed(&d.address));
+        let upper = stage(Stage::At(&d.address));
+        let keys = list(&d.key, |k| quote(k));
+        let batch = quote(&h.batch_id);
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {prior} AS SELECT * FROM {upper} WHERE {batch}<={through}"
+        ));
+        p.ddl(format!(
+            "CREATE TEMPORARY VIEW {changed} AS SELECT {keys} FROM {upper} WHERE {batch}>{through}"
+        ));
+        return Ok(());
     }
     let old = inputs::prior_input(db, from)?;
     let address = &i.to.address;
@@ -450,6 +472,24 @@ pub(super) fn build(
         .as_ref()
         .ok_or("missing bound Snowflake discovery")?;
     let current = table(&d.address);
+    if d.view {
+        if let Some(cardinality) = d.single_row {
+            let comparison = if cardinality == SingleRow::Required {
+                "=1"
+            } else {
+                "<=1"
+            };
+            p.contract(format!("SELECT COUNT(*){comparison} FROM {current}"));
+        }
+        for job in &plan.jobs {
+            if job.role != JobRole::Check {
+                return Err("unexpected formula view write".into());
+            }
+            p.check(&d.target, &job.id, job.sql.trim().trim_end_matches(';'));
+        }
+        p.unchanged(0);
+        return Ok(());
+    }
     let baseline = stage(Stage::Old);
     let old = bound
         .previous

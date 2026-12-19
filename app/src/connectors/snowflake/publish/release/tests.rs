@@ -267,7 +267,7 @@ fn promotion_binds_both_schemas_and_preserves_every_previous_address() {
         reader_schema: "READ_2".into(),
         runs_schema: Some("RUNS_2".into()),
     };
-    generation::change(&db, PROJECT, 8, "prepared", &next, true).unwrap();
+    generation::change(&db, PROJECT, 8, "prepared", &next, Some(&[])).unwrap();
     let _ = server.blocks.take();
     let promote = |m: &ReadManifest| {
         open(

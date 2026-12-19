@@ -1,8 +1,10 @@
 //! Pure owner-side SQL. No credentials, execution path or schema discovery.
 use super::{derived, inputs, lit, quote, registry, table};
+mod views;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use typeql_protocol::refresh::{Address, Definition, SchemaColumn};
+pub(crate) use views::{check_address, Catalog};
 
 type Columns = BTreeMap<String, SchemaColumn>;
 type Result<T> = std::result::Result<T, String>;

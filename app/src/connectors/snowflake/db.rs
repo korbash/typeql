@@ -97,6 +97,7 @@ pub(super) fn loader_mode() -> Result<bool> {
 }
 
 pub(super) struct Db {
+    pub(super) view_checks: Vec<Address>,
     /// The producer declares submitted deliveries immutable before admission.
     pub(super) trusted: bool,
     pub(super) scope: AccessScope,
@@ -120,6 +121,7 @@ impl Db {
     #[cfg(test)]
     pub(super) fn mock(scope: AccessScope, run: Box<dyn Fn(&str) -> Result<Rows>>) -> Self {
         Self {
+            view_checks: vec![],
             scope,
             trusted: false,
             database: "DB".into(),
@@ -160,6 +162,7 @@ impl Db {
         };
         let (run, timeout_seconds) = transport(config.clone())?;
         let db = Self {
+            view_checks: vec![],
             scope,
             trusted: loader_mode()?,
             database: config.database.clone(),

@@ -70,7 +70,7 @@ pub(crate) fn confirmed_bindings(
 }
 
 pub(crate) enum Change<'a> {
-    Pin(&'a Generation),
+    Pin(&'a Generation, Vec<String>),
     Abandon(&'a Generation),
     Save,
     Inputs,
@@ -175,7 +175,9 @@ impl Store for Live {
         let body = &next.journal;
         let inputs = || next.inputs.values().cloned().collect::<Vec<_>>();
         match change {
-            Change::Pin(slot) => publish::pin_candidate(scope, project, revision, body, slot)?,
+            Change::Pin(slot, reuse) => {
+                publish::pin_candidate(scope, project, revision, body, slot, &reuse)?
+            }
             Change::Abandon(slot) => {
                 publish::abandon_candidate(scope, project, revision, body, slot)?
             }
@@ -211,8 +213,23 @@ impl Store for Live {
     }
 
     fn execute(&self, fence: &Fence, plan: &RefreshPlan) -> Result<RefreshReceipt> {
-        publish::refresh(&self.config.scope, &self.config.project, fence, plan)
-            .map_err(|error| error.to_string())
+        let checks = if !plan.definition.view && plan.definition.input.is_none() {
+            super::authority::downstream_checks(
+                &self.config,
+                Some(&fence.operation.generation),
+                &plan.definition.address,
+            )?
+        } else {
+            vec![]
+        };
+        publish::refresh(
+            &self.config.scope,
+            &self.config.project,
+            fence,
+            plan,
+            checks,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn read(&self, request: AdapterRequest, runs: Option<&str>) -> Result<AdapterResponse> {
@@ -354,6 +371,17 @@ impl Record {
 
 pub(super) fn validate(config: &Config, schema: &Layout, plan: &RefreshPlan) -> Result<()> {
     plan.validate()?;
+    if plan.definition.view {
+        let slot = schema
+            .slot()
+            .ok_or("server: views require production slots")?;
+        if let Some(cut) = &plan.request.discovery {
+            let proof = super::authority::view_proof(config, Some(slot), plan)?;
+            if let Some(registry) = &cut.history {
+                proof.accepts(registry)?;
+            }
+        }
+    }
     let read =
         |a: &Address| schema.contains(&schema.source, a) || schema.contains(&schema.writer, a);
     let managed = |d: &typeql_protocol::refresh::Definition| {
@@ -472,7 +500,7 @@ impl<B: Store> Server<B> {
         }
         let initial = slot(first, &next.generation);
         next.used.push(initial.clone());
-        if !self.commit(revision, &next, Change::Pin(&initial))? {
+        if !self.commit(revision, &next, Change::Pin(&initial, vec![]))? {
             return Err(CHANGED.into());
         }
         Ok(serde_json::json!({"initialized":true, "generation":next.generation}))

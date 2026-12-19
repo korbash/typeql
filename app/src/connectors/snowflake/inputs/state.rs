@@ -48,13 +48,13 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
 }
 
 pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
-    let mut tables = vec![
-        (d.address.clone(), derived::layout(d)?),
-        (
+    let mut tables = vec![(d.address.clone(), derived::layout(d)?)];
+    if !d.view {
+        tables.push((
             companion(&d.address, "_CHANGES"),
             derived::journal_layout(d)?,
-        ),
-    ];
+        ));
+    }
     if d.history.is_some() {
         let columns = [
             ("GENERATION", "VARCHAR"),
@@ -81,6 +81,11 @@ pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>
 }
 
 pub(in super::super) fn state_hash(d: &Definition, position: &Position) -> Result<String> {
+    if d.view {
+        // There is no delta journal. The sealed plan and its receipt
+        // authenticate the prefix. Never hash a moving view as a snapshot.
+        return Ok(lit(&fingerprint(&("view_cut_v1", d, position))));
+    }
     let patch = format!(
         "{} WHERE GENERATION = {} AND VERSION = {}",
         journal(d),
@@ -103,8 +108,28 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
     let d = &plan.definition;
     let old = saved.map(layouts).transpose()?;
     for (a, expected) in layouts(d)? {
-        if registry::schema(db, &a)? != expected {
+        let mut actual = registry::schema(db, &a)?;
+        if d.view {
+            if !db.trusted || db.named_slot().is_none() {
+                return Err("refresh: untrusted view layout".into());
+            }
+            // DESCRIBE does not preserve NOT NULL on view expressions.
+            // Types and names remain exact. Required values are verified
+            // by the ingestion and reader checks against actual rows.
+            for (name, column) in &mut actual {
+                if let Some(slot) = expected.get(name) {
+                    column.nullable = slot.nullable;
+                }
+            }
+        }
+        if actual != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
+        }
+        if d.view {
+            if saved.is_some_and(|prior| prior != d) {
+                return Err("refresh: view definition changed in place".into());
+            }
+            continue;
         }
         let relation = table(&a);
         let invalid = if let Some(old) = &old {
@@ -144,6 +169,14 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
     let Some(archive) = saved else { return Ok(()) };
     let head = &archive.head;
     for run in &archive.writes {
+        if d.view {
+            if run.receipt.definition != *d
+                || run.hash != fingerprint(&("view_cut_v1", d, &run.receipt.publication))
+            {
+                return Err("refresh: changed Snowflake view cut".into());
+            }
+            continue;
+        }
         let hash = state_hash(&run.receipt.definition, &run.receipt.publication)?;
         if scalar(db, &format!("SELECT {hash}"))? != run.hash {
             return Err("refresh: changed Snowflake journal".into());
@@ -151,6 +184,20 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
     }
     if d.history.is_some() {
         let catalog = table(&companion(&d.address, "__typeql_batches"));
+        // A release audit compares all confirmed headers in one read per
+        // view. Never issue one SQL statement per historical delivery.
+        let mut headers = if d.view {
+            Some(
+                db.query(&format!(
+                    r#"SELECT GENERATION,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),"ROWS",CONTENT_HASH
+                FROM {catalog} ORDER BY BATCH_ID"#
+                ))?
+                .into_iter(),
+            )
+        } else {
+            None
+        };
         let mut count = 0u64;
         for run in &archive.writes {
             let input = run
@@ -168,6 +215,21 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                     .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
                     .ok_or("missing recorded delivery")?
                     .content_hash();
+                if let Some(rows) = &mut headers {
+                    let expected = [
+                        input.to.generation.clone(),
+                        batch.batch_id.to_string(),
+                        batch.breaking.to_string(),
+                        at.to_string(),
+                        batch.rows.to_string(),
+                        hash,
+                    ]
+                    .map(Some);
+                    if rows.next().as_deref() != Some(expected.as_slice()) {
+                        return Err("refresh: changed Snowflake batch reference".into());
+                    }
+                    continue;
+                }
                 let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND CONTENT_HASH={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&hash),lit(&input.to.generation),batch.batch_id,batch.breaking);
                 if scalar(db, &sql)? != "1" {
                     return Err("refresh: changed Snowflake batch reference".into());
@@ -175,9 +237,16 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                 count += 1;
             }
         }
-        if scalar(db, &format!("SELECT COUNT(*) FROM {catalog}"))? != count.to_string() {
+        let extra = match headers {
+            Some(mut rows) => rows.next().is_some(),
+            None => scalar(db, &format!("SELECT COUNT(*) FROM {catalog}"))? != count.to_string(),
+        };
+        if extra {
             return Err("refresh: unexpected Snowflake batch reference".into());
         }
+    }
+    if d.view {
+        return Ok(());
     }
     let state = table(&d.address);
     let mut matching = d

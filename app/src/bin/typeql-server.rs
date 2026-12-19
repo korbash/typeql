@@ -13,7 +13,7 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--snowflake-plan COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--first-release BASE|--github-init-pr BASE NUMBER HEAD|--open-first-pr NUMBER HEAD|--github-init SHA|--github-resume SHA]";
+    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--snowflake-plan COMMIT DIRECTORY [--schemas FILE]|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--first-release BASE|--github-init-pr BASE NUMBER HEAD|--open-first-pr NUMBER HEAD|--github-init SHA|--github-resume SHA]";
     if args == ["--sdk-revision"] {
         println!("{}", Workspace::BUILD_REVISION.unwrap_or_default());
         return Ok(());
@@ -34,11 +34,21 @@ async fn run() -> Result<()> {
     }
     Workspace::verify_executable()?;
     let config = Config::load(Path::new(file))?;
-    if let [op, commit, root] = options {
+    if let [op, commit, root, extra @ ..] = options {
         if op == "--snowflake-plan" {
+            let schemas = match extra {
+                [] => None,
+                [flag, file] if flag == "--schemas" => Some(file.clone()),
+                _ => return Err(usage.into()),
+            };
             let (commit, root) = (commit.clone(), root.clone());
             let plan = tokio::task::spawn_blocking(move || {
-                server::snowflake::provision(&config, &commit, Path::new(&root))
+                server::snowflake::provision(
+                    &config,
+                    &commit,
+                    Path::new(&root),
+                    schemas.as_deref().map(Path::new),
+                )
             })
             .await
             .map_err(|_| "Snowflake planning failed".to_string())??;

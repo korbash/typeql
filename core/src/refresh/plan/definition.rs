@@ -680,7 +680,11 @@ impl Table {
                 physical_type: Some(ty),
                 ..Default::default()
             };
-            physical.push(Physical { dtype: result, column, ty });
+            physical.push(Physical {
+                dtype: result,
+                column,
+                ty,
+            });
         }
         physical.sort_by(|a, b| a.column.name.cmp(&b.column.name));
         Ok(physical)
@@ -716,7 +720,7 @@ impl Table {
             ),
             Fill::Refresh(refresh) => (
                 match refresh.mode {
-                    RefreshMode::Full => Mode::Full,
+                    RefreshMode::View | RefreshMode::Full => Mode::Full,
                     RefreshMode::Incremental => Mode::Incremental,
                 },
                 None,
@@ -770,8 +774,13 @@ impl Table {
             let name = &physical.column.name;
             if physical.ty == PhysicalType::Variant && layout.is_ok() {
                 if row_key.parts.iter().any(|p| &p.column == name) {
-                    layout = Err(format!("{}.{name}: a managed key needs scalar columns", rep.name).into());
-                } else if let Err(error) = crate::scalar::validate_document_layout(&physical.dtype) {
+                    layout = Err(format!(
+                        "{}.{name}: a managed key needs scalar columns",
+                        rep.name
+                    )
+                    .into());
+                } else if let Err(error) = crate::scalar::validate_document_layout(&physical.dtype)
+                {
                     if error.invalidates_data_test() {
                         return Err(error);
                     }
@@ -831,6 +840,7 @@ impl Table {
         let definition = Definition {
             target: rep.name.clone(),
             refresh_semantics: Some(RefreshSemantics::V2),
+            view: rep.fill.view(),
             history,
             address: self.address.clone(),
             catalogs: BTreeMap::new(),

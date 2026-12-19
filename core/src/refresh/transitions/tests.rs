@@ -175,6 +175,7 @@ impl Model {
             unused: vec![],
             row_inverse: vec![],
             fill: Fill::Changes(Changes {
+                view: false,
                 input: Address {
                     database: "raw".into(),
                     table: name.into(),

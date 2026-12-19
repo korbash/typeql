@@ -101,6 +101,7 @@ pub(super) fn guard_sql(source: &str, generation: &str) -> String {
 /// The static proposal and the one-delivery compiler are derived from
 /// the same attested build. Neither is supplied by a loader.
 pub struct Proposal {
+    pub checks: Vec<Address>,
     pub plan: RefreshPlan,
     pub jobs: Box<Compile>,
 }
@@ -224,7 +225,7 @@ fn submit(
     if req.batch.batch_id > 1 && !accepted(db, req.source, req.batch.batch_id - 1)? {
         return Err(PublishError::PredecessorNotAccepted.into());
     }
-    let Proposal { plan, jobs } = planner(rev, input, &status)?;
+    let Proposal { plan, jobs, checks } = planner(rev, input, &status)?;
     plan.validate()?;
     if plan.plan_id != input.plan_id
         || input.target != plan.request.target
@@ -342,6 +343,7 @@ fn submit(
         pending.retain(|id| !registry.confirmations.contains(id));
     }
     let mut p = Program::default();
+    p.check_views(&checks);
     if db.trusted {
         // A stage may have paused or replaced the writer after planning.
         // Lock before the predecessor check and keep it through COMMIT.

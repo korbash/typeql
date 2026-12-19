@@ -164,6 +164,9 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
         p.serialize();
     }
     p.guard(&guard.condition, guard.refusal);
+    if plan.action != Action::Verify && !d.view {
+        p.check_views(&db.view_checks);
+    }
     let address = lit(&SchemaProfile::Snowflake.resolved_key(&d.address, &db.database));
     let target = lit(&d.target);
     let runs = db.runs_table()?;
@@ -331,6 +334,21 @@ fn render_commit(
     // targets. Check the exact writer and predecessor under the shared
     // fence. A pause, switch or competing commit rolls all work back.
     p.admit();
+    // Formula views read live slot-local inputs. Never acknowledge a cut
+    // if any of their managed dependencies advanced during evaluation.
+    for i in &bound.intervals {
+        if i.definition
+            .as_ref()
+            .is_some_and(|v| v.view && v.input.is_none())
+            || (d.view && d.input.is_none())
+        {
+            for proof in &i.publications {
+                let pos = &proof.publication;
+                let key = lit(&SchemaProfile::Snowflake.resolved_key(&pos.address, &db.database));
+                p.require(format!("SELECT COUNT(*)=1 FROM {runs} WHERE ADDRESS={key} AND GENERATION={} AND VERSION={} AND WRITTEN AND RUN_SEQ=(SELECT MAX(RUN_SEQ) FROM {runs} WHERE ADDRESS={key} AND WRITTEN)",lit(&pos.generation),pos.version));
+            }
+        }
+    }
     if let Some(history) = &history {
         // A private rebuild consumes the immutable registry. Only an
         // admission may publish a new source header.

@@ -70,6 +70,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     let definition = Definition {
         history: None,
         target: "dwh.Deals".into(),
+        view: false,
         refresh_semantics: None,
         address: address("Deals"),
         key: vec!["ID".into()],
@@ -104,6 +105,8 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
             discovery: None,
         },
         definition: definition.clone(),
+        view_query: None,
+        view_check: None,
         read_strategy: ReadStrategy::Automatic,
         input_issue: None,
         potential_aliases: vec![],
@@ -264,6 +267,43 @@ fn followup(batches: &[(u64, u64)]) -> (RefreshPlan, RefreshReceipt) {
     plan.seal();
     receipt.plan_id = plan.plan_id.clone();
     (plan, receipt)
+}
+
+#[test]
+fn formula_view_validates_its_cut_without_reporting_stored_rows() {
+    let (mut plan, mut receipt) = ingest();
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Full;
+    plan.definition.view = true;
+    plan.mode = Mode::Full;
+    plan.action = Action::Initial;
+    plan.request.dialect = "snowflake".into();
+    plan.request.discovery.as_mut().unwrap().intervals[0]
+        .batches
+        .clear();
+    plan.view_query = Some("SELECT ID FROM dwh.raw".into());
+    plan.jobs.truncate(1);
+    plan.seal();
+    receipt.plan_id = plan.plan_id.clone();
+    receipt.definition = plan.definition.clone();
+    receipt.counters = Counters::default();
+    receipt.results.truncate(1);
+    plan.accept(&receipt).unwrap();
+
+    let mut invalid = receipt.clone();
+    invalid.results[0].rows = 1;
+    assert!(plan.accept(&invalid).is_err());
+    receipt.counters.inserted = 1;
+    receipt.counters.written = 1;
+    receipt.counters.rows_after = 1;
+    assert!(plan.accept(&receipt).is_err());
+    let mut missing = plan.clone();
+    missing.view_query = None;
+    missing.seal();
+    assert!(missing.validate().is_err());
+    plan.jobs[0].role = JobRole::Patch { batch: None };
+    plan.seal();
+    assert!(plan.validate().is_err());
 }
 
 #[test]

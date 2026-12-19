@@ -83,7 +83,7 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
     f.build.build_id = crate::release::request(&f.config, model, None)
         .unwrap()
         .build;
-    let value = server.owner_plan(model, &f.build).unwrap();
+    let value = server.owner_plan(model, &f.build, None).unwrap();
     assert_eq!(value["targets"].as_array().unwrap().len(), 4);
     assert_eq!(value["views"].as_array().unwrap().len(), 6);
     assert_eq!(value["input_registries"].as_array().unwrap().len(), 2);
@@ -152,6 +152,7 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
         many.iter(),
         std::slice::from_ref(&first),
         false,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(large["targets"].as_array().unwrap().len(), 512);
@@ -166,7 +167,163 @@ fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
     );
     let mut wrong = f.build.clone();
     wrong.build_id = "other".into();
-    assert!(server.owner_plan(model, &wrong).is_err());
+    assert!(server.owner_plan(model, &wrong, None).is_err());
+}
+
+#[test]
+fn view_catalog_separates_results_and_keeps_each_cut_private() {
+    use super::super::Server;
+    use serde_json::json;
+    let root = std::env::temp_dir().join(format!("typeql-view-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(root.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
+    let source = MODEL
+        .replace("FAMILIES", "1")
+        .replace("1,40", "1,1")
+        .replace("tq.Integer | nil", "tq.String | nil")
+        .replace(",changes=", ",view=true,changes=")
+        .replace("refresh={mode=\"incremental\"}", "view=true")
+        + r#"
+stations.Selected=tq.dimension()
+local selected=stations.Selected
+selected:declare("id",tq.Integer,{inverse=true})
+selected:declare("reading",tq.product{station=tq.String})
+local alias=selected:materialized_as{database="EXAMPLE.STORE",table="Gauge_1",key={"GAUGE_ID"}}
+alias.GAUGE_ID=selected.id
+alias.signal_1=selected.reading
+alias:with_inverse(function(r) return r:filter(r.GAUGE_ID:eq(7)) end)
+store.Selected=alias
+"#;
+    fs::write(root.join("gauges.lua"), source).unwrap();
+    let project = Project(Workspace::load(&root).unwrap());
+    let model = ModelBuilder::shared(Workspace::load(&root).unwrap()).unwrap();
+    let mut f = Fixture::new();
+    let slot = |id: &str| {
+        serde_json::from_value(json!({
+            "input":{"database":"EXAMPLE","schema":"LANDING"},
+            "models":{"database":"EXAMPLE","schema":"STORE"},
+            "tech":{"database":"PHYSICAL","schema":"TECH"},
+            "slot":id.repeat(32)
+        }))
+        .unwrap()
+    };
+    f.config.snowflake = Some(vec![slot("a"), slot("b")]);
+    let first = f.config.snowflake.as_ref().unwrap()[0].clone();
+    let server = Server::with(
+        &f.config,
+        first.clone(),
+        Live {
+            config: f.config.clone(),
+        },
+    );
+    f.build.build_id = crate::release::request(&f.config, &model, None)
+        .unwrap()
+        .build;
+    let required = json!({"type":"NUMBER(38,0)","nullable":false});
+    let mut formats = vec![];
+    for version in [0, 1] {
+        let mut layout = json!({"id":required,"revision":required,"_batch_id":required});
+        let mut columns = json!({"id":"id"});
+        if version == 1 {
+            layout["V"] = json!({"type":"VARCHAR","nullable":true});
+            columns["signal_1"] = json!("V");
+        }
+        formats.push(json!({"source":"EXAMPLE.LANDING.Gauge_1","schema_version":version+1,"version":version,"input_table":format!("RAW_{version}"),"layout":layout,"columns":columns}));
+    }
+    let render = |schemas: &[Value]| {
+        server.owner_plan(
+            &model,
+            &f.build,
+            Some(&serde_json::to_vec(schemas).unwrap()),
+        )
+    };
+    assert!(render(&formats[..1]).is_err());
+    let mut invalid = formats.clone();
+    invalid[1]["input_table"] = invalid[0]["input_table"].clone();
+    assert!(render(&invalid).is_err());
+    invalid[1]["input_table"] = json!("RAW_1");
+    invalid[1]["layout"]["V"]["type"] = json!("NUMBER(38,0)");
+    assert!(render(&invalid).is_err());
+    let value = render(&formats).unwrap();
+    // Allow offline operator tooling to consume this synthetic two-slot
+    // example with --nocapture, without a pinned SDK or a warehouse.
+    if std::env::var_os("TYPEQL_PRINT_VIEW_PLAN").is_some() {
+        println!("SYNTHETIC_VIEW_PLAN={value}");
+    }
+    assert_eq!(value["logical_views"].as_array().unwrap().len(), 2);
+    assert_eq!(value["targets"], json!([]));
+    assert_eq!(value["ordinary"], json!([]));
+    let mut incomplete = value["owner"].clone();
+    incomplete[0]["bindings"][1]["view"]["check"] = Value::Null;
+    f.write_owner(incomplete);
+    assert!(server
+        .spec(&model, &f.build, first.slot().unwrap())
+        .is_err());
+    f.write_owner(value["owner"].clone());
+    let a = server
+        .spec(&model, &f.build, first.slot().unwrap())
+        .unwrap();
+    let b = server.spec(&model, &f.build, &"b".repeat(32)).unwrap();
+    let reuse =
+        super::super::authority::reusable_histories(&f.config, &a.manifest, &b.manifest).unwrap();
+    assert_eq!(reuse.len(), 1);
+    let history = &a.definitions[&reuse[0]];
+    assert!(history.history.is_some());
+    let checks =
+        super::super::authority::downstream_checks(&f.config, first.slot(), &history.address)
+            .unwrap();
+    assert_eq!(checks.len(), 1);
+    let mut mismatch = b.manifest.clone();
+    mismatch
+        .bindings
+        .iter_mut()
+        .find(|r| r.name == reuse[0])
+        .unwrap()
+        .definition = "modified".into();
+    assert!(
+        super::super::authority::reusable_histories(&f.config, &a.manifest, &mismatch)
+            .unwrap()
+            .is_empty()
+    );
+    for slot in value["slots"].as_array().unwrap() {
+        let id = slot["slot"].as_str().unwrap();
+        assert_eq!(slot["tables"].as_array().unwrap().len(), 1);
+        let views = slot["views"].as_array().unwrap();
+        assert_eq!(views.len(), 4);
+        for view in views {
+            let sql = view["ddl"].as_str().unwrap();
+            let parsed =
+                sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::SnowflakeDialect {}, sql)
+                    .unwrap_or_else(|e| panic!("{e}: {sql}"));
+            assert_eq!(parsed.len(), 1);
+        }
+        let guard = views[3]["ddl"].as_str().unwrap();
+        assert!(
+            guard.contains("TRY_PARSE_JSON")
+                && guard.contains("GAUGE_ID")
+                && guard.contains(&format!("TQ_{id}__Gauge_1\""))
+                && !guard.contains("SYSTEM$TYPEOF"),
+            "{guard}"
+        );
+        assert!(views[0]["ddl"].as_str().unwrap().contains("positions[0]"));
+        let history = views[1]["ddl"].as_str().unwrap();
+        assert!(
+            history.contains("UNION ALL") && history.contains("RAW_0") && history.contains("RAW_1")
+        );
+        assert!(history.contains("_TQ_BATCH_LOG") && history.contains("doc:formats"));
+        let formula = views[2]["ddl"].as_str().unwrap();
+        assert!(
+            formula.contains(&format!("TQ_{id}__Gauge_1_Log")) && !formula.contains("\"STORE\""),
+            "{formula}"
+        );
+        assert!(
+            formula.contains("MAX(") && formula.contains("GAUGE_ID"),
+            "{formula}"
+        );
+    }
+    drop(model);
+    drop(project);
 }
 
 impl Drop for Project {

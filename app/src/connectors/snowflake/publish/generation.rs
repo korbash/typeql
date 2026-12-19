@@ -218,7 +218,7 @@ pub(super) fn change(
     rev: u64,
     next: &str,
     slot: &Generation,
-    reserve: bool,
+    reserve: Option<&[String]>,
 ) -> Result<()> {
     state::transition(db, project, rev, |state, p| {
         if state.operation.is_some() {
@@ -227,8 +227,49 @@ pub(super) fn change(
         if state.slots.used.is_empty() && (state.generation.is_some() || state.release.is_some()) {
             return Err("server: cannot replace a legacy writer pin".into());
         }
-        if reserve {
+        if let Some(reuse) = reserve {
             state.slots.reserve(db, slot)?;
+            if !reuse.is_empty() {
+                let current = state
+                    .slots
+                    .current
+                    .as_ref()
+                    .ok_or("server: missing active slot")?;
+                if !db.trusted
+                    || !slot.named()
+                    || !current.named()
+                    || current.writer_schema != slot.writer_schema
+                {
+                    return Err("server: incompatible history view slots".into());
+                }
+                let archive = |s: &Generation| -> Result<String> {
+                    Ok(super::super::table(&Address {
+                        database: format!("{}.{}", db.database, db.schema),
+                        table: typeql_protocol::read_manifest::generation_table(
+                            &s.generation,
+                            "_TQ_RUNS",
+                        )?,
+                    }))
+                };
+                let source = archive(current)?;
+                let dest = archive(slot)?;
+                let names = reuse
+                    .iter()
+                    .map(|name| lit(name))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                // Same transaction as reservation and writer pause. An
+                // interrupted attempt cannot leave a half-seeded archive.
+                p.require(format!("SELECT COUNT(*)=0 FROM {dest}"));
+                let columns = "RUN_SEQ,TARGET,ADDRESS,GENERATION,VERSION,PLAN_ID,PLAN,RECEIPT,WRITTEN,STATE_HASH";
+                p.dml(format!(
+                    "INSERT INTO {dest} ({columns}) SELECT {columns} FROM {source} WHERE TARGET IN ({names})"
+                ));
+                p.require(format!(
+                    "SELECT COUNT(DISTINCT TARGET)={} FROM {dest} WHERE WRITTEN",
+                    reuse.len()
+                ));
+            }
             p.require(format!(
                 "SELECT COUNT(*)=0 FROM TQ_SERVER_RELEASES WHERE RELEASE={}",
                 lit(&slot.generation)
@@ -249,9 +290,10 @@ pub fn pin_candidate(
     rev: u64,
     next: &str,
     slot: &Generation,
+    reuse: &[String],
 ) -> std::result::Result<(), String> {
     state::open(scope)
-        .and_then(|db| change(&db, project, rev, next, slot, true))
+        .and_then(|db| change(&db, project, rev, next, slot, Some(reuse)))
         .map_err(|e| reason(e, "server: reload Snowflake state before retry"))
 }
 
@@ -263,7 +305,7 @@ pub fn abandon_candidate(
     slot: &Generation,
 ) -> std::result::Result<(), String> {
     state::open(scope)
-        .and_then(|db| change(&db, project, rev, next, slot, false))
+        .and_then(|db| change(&db, project, rev, next, slot, None))
         .map_err(|e| reason(e, "server: reload Snowflake state before retry"))
 }
 

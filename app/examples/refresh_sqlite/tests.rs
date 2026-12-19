@@ -75,6 +75,7 @@ impl Fixture {
             definition: Definition {
                 target,
                 on_schema_change: SchemaPolicy::Compatible,
+                view: false,
                 refresh_semantics: None,
                 history: None,
                 address: address("dwh", "T"),
@@ -93,6 +94,8 @@ impl Fixture {
             },
             mode: Mode::Ingest,
             action: Action::Ingest,
+            view_query: None,
+            view_check: None,
             read_strategy: ReadStrategy::Automatic,
             input_issue: None,
             potential_aliases: vec![],

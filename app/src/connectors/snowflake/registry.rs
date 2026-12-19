@@ -9,8 +9,8 @@ pub(super) mod draft;
 mod formats;
 pub use digest::fixture_hash_sql;
 pub(super) use digest::{digest_sql, table_fingerprint};
-use formats::parse_layout;
-pub(super) use formats::{schema, REGISTRIES};
+pub(super) use formats::parse_layout;
+pub(super) use formats::{schema, unique, REGISTRIES};
 
 type Layout = BTreeMap<String, SchemaColumn>;
 type Row = Vec<Option<String>>;

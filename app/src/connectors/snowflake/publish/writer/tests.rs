@@ -208,7 +208,7 @@ fn the_writer_generation_is_pinned_once() {
     let server = Rc::new(Server::default());
     let (plan, receipt) = inputs::tests::publication();
     let db = server.db(receipt.scope);
-    generation::change(&db, PROJECT, 0, "pinned", &slot(), true).unwrap();
+    generation::change(&db, PROJECT, 0, "pinned", &slot(), Some(&[])).unwrap();
     let [block] = <[String; 1]>::try_from(server.blocks.take()).unwrap();
     ordered(
         &block,
@@ -227,10 +227,10 @@ fn the_writer_generation_is_pinned_once() {
             generation: generation.into(),
             ..slot()
         };
-        assert!(generation::change(&db, PROJECT, 1, "moved", &other, true).is_err());
+        assert!(generation::change(&db, PROJECT, 1, "moved", &other, Some(&[])).is_err());
     }
     begin(&db, PROJECT, 1, "granted", &operation("attempt-1", &plan)).unwrap();
-    assert!(generation::change(&db, PROJECT, 2, "gone", &slot(), false).is_err());
+    assert!(generation::change(&db, PROJECT, 2, "gone", &slot(), None).is_err());
     assert_eq!(server.blocks.take().len(), 1);
 }
 
@@ -250,7 +250,7 @@ fn a_state_written_before_the_server_api_loads_and_keeps_its_fields() {
         }
     );
     assert_eq!(state::view(old).fence, None);
-    generation::change(&db, PROJECT, 0, "pinned", &slot(), true).unwrap();
+    generation::change(&db, PROJECT, 0, "pinned", &slot(), Some(&[])).unwrap();
     let fence = begin(&db, PROJECT, 1, "granted", &operation("attempt-1", &plan)).unwrap();
     assert!(state::save_state(&db, PROJECT, 2, "saved", None).is_err());
     let saved = server.state().unwrap();
