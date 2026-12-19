@@ -436,3 +436,110 @@ fn cli_and_server_preserve_the_entire_owner_catalog() {
         reject(reply, "duplicate check ID");
     }
 }
+
+#[test]
+fn cli_and_server_propose_the_same_saved_refresh() {
+    use typeql_protocol::refresh::RefreshRequest;
+
+    let root = std::env::temp_dir().join(format!("typeql-proposal-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    fs::write(
+        root.join("typeql.json"),
+        serde_json::json!({"library":sdk}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("gauges.lua"),
+        MODEL.replace("FAMILIES", "1").replace("1,40", "1,1"),
+    )
+    .unwrap();
+    let project = Project(Workspace::load(&root).unwrap());
+    let model = ModelBuilder::shared(Workspace::load(&root).unwrap()).unwrap();
+    let live = Live {
+        config: Fixture::new().config.clone(),
+    };
+    let request = RefreshRequest {
+        target: "warehouse.Gauge_1".into(),
+        dialect: "snowflake".into(),
+        scope: Some(live.config.scope.clone()),
+        discovery: None,
+        full: false,
+        reset: false,
+    };
+    let proposal = live.proposal(&model, &request.target).unwrap();
+    let mut elapsed = std::time::Duration::ZERO;
+    let cli = crate::cli::refresh::prepare_plan(&model, request, None, &mut elapsed).unwrap();
+    assert_eq!(cli, proposal);
+    drop(model);
+    drop(project);
+}
+
+#[test]
+fn managed_retry_discards_old_pins_and_does_not_retry_adapter_errors() {
+    use typeql_protocol::refresh::{InputIssue, ReadStrategy, RefreshPlan};
+    let template = Fixture::new().plan();
+    let mut attempts = Vec::new();
+    let result = crate::refresh::prepare(
+        template.request.clone(),
+        Some(|plan: &RefreshPlan| {
+            let mut observed = template.request.discovery.clone().unwrap();
+            observed.pin = plan.plan_id.clone();
+            Ok(Some(observed))
+        }),
+        |request, base_only| {
+            attempts.push((base_only, request.discovery.as_ref().map(|d| d.pin.clone())));
+            assert!(attempts.len() <= 4);
+            let mut plan = template.clone();
+            plan.request = request.clone();
+            plan.read_strategy = if base_only {
+                ReadStrategy::BaseOnly
+            } else {
+                ReadStrategy::Managed
+            };
+            plan.plan_id = if base_only { "new" } else { "old" }.into();
+            if !base_only && request.discovery.is_some() {
+                plan.input_issue = Some(InputIssue::InconsistentLineage);
+            }
+            Ok(plan)
+        },
+    )
+    .unwrap();
+    assert_eq!(result.read_strategy, ReadStrategy::BaseOnly);
+    assert_eq!(
+        attempts,
+        [
+            (false, None),
+            (false, Some("old".into())),
+            (true, None),
+            (true, Some("new".into())),
+        ]
+    );
+
+    let mut candidate = template;
+    candidate.read_strategy = ReadStrategy::Managed;
+    let mut proposals = Vec::new();
+    let refusal = crate::refresh::prepare(
+        candidate.request.clone(),
+        Some(|_: &RefreshPlan| Ok(None)),
+        |request, base_only| {
+            assert!(request.discovery.is_none());
+            proposals.push(base_only);
+            assert!(proposals.len() <= 2);
+            Ok(candidate.clone())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(refusal, "unexpected refresh discovery refusal");
+    assert_eq!(proposals, [false, true]);
+    let error = crate::refresh::prepare(
+        candidate.request.clone(),
+        Some(|_: &RefreshPlan| Err("adapter failed".into())),
+        |_, base_only| {
+            assert!(!base_only);
+            Ok(candidate.clone())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, "adapter failed");
+}

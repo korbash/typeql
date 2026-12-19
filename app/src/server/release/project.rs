@@ -135,7 +135,7 @@ pub fn request(
     model: &ModelBuilder,
     snapshot: Option<ReleaseSnapshot>,
 ) -> Result<ReleaseRequest> {
-    crate::cli::refresh::release::saved(model, &config.scope, config.profile.as_str(), snapshot)
+    crate::refresh::saved_release(model, &config.scope, config.profile.as_str(), snapshot)
 }
 
 /// Called by the trusted exporter, never by a loader or a branch reader.

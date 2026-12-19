@@ -5,7 +5,7 @@ use super::{
     pinned_generation, refresh_sqlite::Settings, writer::db, Build, Config, ConsumerRepository,
     Journal, Result,
 };
-use crate::{cli::refresh::saved_plan, release};
+use crate::{refresh::saved_plan, release};
 use rusqlite::{params, Connection, OpenFlags, Transaction};
 use std::path::Path;
 use typeql_protocol::refresh::{

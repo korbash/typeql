@@ -10,7 +10,8 @@ pub use checks::{prepare_verification, CheckOutcome, CheckReport, PreparedVerifi
 pub use status::status;
 
 use super::{generation, pinned_generation, Build, Config, Database, Journal, Result, Runner};
-use crate::{cli::refresh::release as barrier, model_builder::ModelBuilder};
+use crate::{model_builder::ModelBuilder, refresh::saved_release};
+pub(super) use refresh::ReceiptStatus;
 pub use refresh::Task;
 pub(crate) use refresh::Writer;
 use refresh::{Cycle, Local};
@@ -36,7 +37,7 @@ fn release(
     build: &Build,
     snapshot: Option<ReleaseSnapshot>,
 ) -> Result<ReleaseRequest> {
-    let request = barrier::saved(model, &config.scope, config.profile.as_str(), snapshot)?;
+    let request = saved_release(model, &config.scope, config.profile.as_str(), snapshot)?;
     if request.build != build.build_id {
         return Err("stale: scheduler requires the pinned saved build".into());
     }

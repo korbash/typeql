@@ -20,7 +20,7 @@ pub(super) fn record(
     let build = &selection.build.build_id;
     let db = selection.db.to_str().ok_or("invalid generation path")?;
     for task in tasks {
-        if task.error.is_some() && task.plan_id.is_none() {
+        if task.observed_receipt().is_none() {
             let previous: Option<String> = tx
                 .query_row(
                     "SELECT task FROM tq_server_schedule
@@ -159,6 +159,17 @@ mod tests {
         assert_eq!(failed[0].deadline, Some(15));
         assert!(failed[0].overdue_seconds.unwrap() > 0);
         assert!(failed[0].error.is_some());
+
+        let mut newer = [Task {
+            plan_id: Some("new".into()),
+            completed_at: Some(20),
+            deadline: Some(30),
+            ..empty()
+        }];
+        record(&tx, &selected, &mut newer).unwrap();
+        assert_eq!(newer[0].plan_id.as_deref(), Some("new"));
+        assert_eq!(newer[0].completed_at, Some(20));
+        assert_eq!(newer[0].deadline, Some(30));
 
         selected.db = "second".into();
         let mut failed = [empty()];

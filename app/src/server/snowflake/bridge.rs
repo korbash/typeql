@@ -2,9 +2,9 @@
 //! Only the control store may grant write access to one of these plans.
 use super::{api::Store, deploy};
 use crate::{
-    cli::refresh::saved_plan,
     connectors::snowflake::{data_tests, publish::Input},
     model_builder::ModelBuilder,
+    refresh::saved_plan,
     saved::{SavedReply, SavedRequest},
     server::{
         scheduler::{self, Task, Writer},

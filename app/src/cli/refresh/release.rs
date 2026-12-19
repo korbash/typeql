@@ -2,12 +2,13 @@
 //! and immutable through the atomic switch. A report never authorizes a
 //! different snapshot and cannot reserve a mutable path.
 use super::{
-    read_scope, refresh_runner, value, AccessScope, ModelBuilder, Path, Result, SavedReply,
-    SavedRequest, Workspace, REFRESH_USAGE,
+    read_scope, refresh_runner, value, ModelBuilder, Path, Result, Workspace, REFRESH_USAGE,
 };
-use typeql_protocol::refresh::{
-    fingerprint, Position, ReleaseRequest, ReleaseSnapshot, SchemaProfile,
+use crate::{
+    refresh::saved_release,
+    saved::{SavedReply, SavedRequest},
 };
+use typeql_protocol::refresh::{fingerprint, Position, SchemaProfile};
 
 struct Options<'a> {
     program: &'a Path,
@@ -43,30 +44,6 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
     })
 }
 
-pub(crate) fn saved(
-    model: &ModelBuilder,
-    scope: &AccessScope,
-    dialect: &str,
-    snapshot: Option<ReleaseSnapshot>,
-) -> Result<ReleaseRequest> {
-    let operation = SavedRequest::RefreshRelease {
-        scope: scope.clone(),
-        dialect: dialect.into(),
-        snapshot: snapshot.map(Box::new),
-    };
-    let SavedReply::RefreshRelease(request) = model.execute_saved(operation, || false)? else {
-        return Err("unexpected saved release response".into());
-    };
-    request.validate()?;
-    if request.scope != *scope
-        || request.dialect != dialect
-        || request.compiler != typeql_core::ENGINE_HASH
-    {
-        return Err("refresh: release scope, dialect or compiler mismatch".into());
-    }
-    Ok(*request)
-}
-
 /// Offline inventory only. History witnesses may still depend on the
 /// supplier's pinned registry, so this cannot issue a release ID.
 pub(super) fn preflight(workspace: Workspace, args: &[String]) -> Result<i32> {
@@ -83,7 +60,7 @@ pub(super) fn preflight(workspace: Workspace, args: &[String]) -> Result<i32> {
     let scope = read_scope(file)?;
     let dialect = super::dialect(profile)?.as_str();
     let model = ModelBuilder::shared(workspace)?;
-    let request = saved(&model, &scope, dialect, None)?;
+    let request = saved_release(&model, &scope, dialect, None)?;
     let SavedReply::StatisticsManifest(manifest) = model.execute_saved(
         SavedRequest::StatisticsManifest {
             scope: scope.clone(),
@@ -95,7 +72,7 @@ pub(super) fn preflight(workspace: Workspace, args: &[String]) -> Result<i32> {
     else {
         return Err("unexpected statistics manifest response".into());
     };
-    if saved(&model, &scope, dialect, None)? != request || read_scope(file)? != scope {
+    if saved_release(&model, &scope, dialect, None)? != request || read_scope(file)? != scope {
         return Err("stale: saved build or scope changed during preflight".into());
     }
     let missing: Vec<_> = manifest
@@ -135,7 +112,7 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
     let dialect = dialect.as_str();
     let scope = read_scope(file)?;
     let model = ModelBuilder::shared(workspace)?;
-    let request = saved(&model, &scope, dialect, None)?;
+    let request = saved_release(&model, &scope, dialect, None)?;
     let snapshot = refresh_runner::inspect_release(program, &request)?;
     let release_id = fingerprint(&snapshot);
     let heads = snapshot
@@ -147,7 +124,9 @@ pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
             plan_id: head.plan_id.clone(),
         })
         .collect::<Vec<_>>();
-    if saved(&model, &scope, dialect, Some(snapshot))? != request || read_scope(file)? != scope {
+    if saved_release(&model, &scope, dialect, Some(snapshot))? != request
+        || read_scope(file)? != scope
+    {
         return Err("stale: saved build or scope changed during verification".into());
     }
     if expected.is_some_and(|id| id != release_id) {
