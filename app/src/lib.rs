@@ -1,3 +1,4 @@
+mod adapter_process;
 pub mod cli;
 pub mod connectors;
 mod data_test_runner;

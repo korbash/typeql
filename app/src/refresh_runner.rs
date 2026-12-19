@@ -1,12 +1,11 @@
 //! The CLI and server launch the consumer outside the project owner. Each process receives a single request.
 //! Only a lost reply to Execute can trigger one read-only recovery.
-use crate::{protocol::MAX_MESSAGE_BYTES, tool_bridge::Result};
-use std::{
-    io::{BufWriter, Read, Write},
-    path::Path,
-    process::{Command, Stdio},
-    thread,
+use crate::{
+    adapter_process::{self, Limits},
+    protocol::MAX_MESSAGE_BYTES,
+    tool_bridge::Result,
 };
+use std::{io::Write, path::Path, process::Command};
 use typeql_protocol::refresh::{
     AdapterRequest, AdapterResponse, Discovery, RecoveryRequest, RefreshPlan, RefreshReceipt,
     RefreshRequest, HISTORY_VERSION,
@@ -72,43 +71,25 @@ fn exchange<'a>(
             .map_err(|_| Failure::Rejected("invalid refresh scope".into()))?;
         command.env("TYPEQL_REFRESH_SCOPE", json);
     }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| Failure::Rejected(format!("cannot start refresh adapter: {error}")))?;
-    let stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    // Drain concurrently even on early rejection of a large SQL program.
-    let (bytes, status) = thread::scope(|scope| {
-        let writer = scope.spawn(move || {
-            let mut input = BufWriter::new(stdin);
-            serde_json::to_writer(&mut input, request)
-                .map_err(|_| "cannot send refresh request")?;
-            input.flush().map_err(|_| "cannot flush refresh request")
-        });
-        let mut bytes = Vec::new();
-        let read = stdout
-            .take(MAX_MESSAGE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() > MAX_MESSAGE_BYTES {
-            let _ = child.kill();
+    let seconds = if matches!(request, AdapterRequest::Execute(_)) {
+        60 * 60
+    } else {
+        15 * 60
+    };
+    let limits = Limits::configured(
+        "TYPEQL_REFRESH_ADAPTER_TIMEOUT_SECONDS",
+        seconds,
+        MAX_MESSAGE_BYTES,
+    )
+    .map_err(Failure::Rejected)?;
+    let (bytes, status) = adapter_process::exchange(command, request, limits).map_err(|error| {
+        let message = error.message("refresh");
+        match error {
+            adapter_process::Failure::Start => Failure::Rejected(message),
+            // Once launched, a failed exchange cannot prove rollback. Only
+            // Execute may ask for the original receipt; never replay a write.
+            _ => Failure::Interrupted(message),
         }
-        let status = child
-            .wait()
-            .map_err(|_| Failure::Interrupted("cannot wait for refresh adapter".into()))?;
-        if bytes.len() > MAX_MESSAGE_BYTES {
-            return Err(Failure::Rejected(
-                "oversized refresh adapter response".into(),
-            ));
-        }
-        writer
-            .join()
-            .unwrap_or(Err("cannot send refresh request"))
-            .map_err(|message| Failure::Rejected(message.into()))?;
-        read.map_err(|_| Failure::Interrupted("unreadable refresh adapter response".into()))?;
-        Ok((bytes, status))
     })?;
     // Never echo raw replies, parser errors or driver logs.
     match serde_json::from_slice(&bytes) {
