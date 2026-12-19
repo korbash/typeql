@@ -429,7 +429,9 @@ impl Printer<'_> {
         use Operation::*;
         let text = match &f.operation {
             Formula { .. } | DisplayFormula | LiftLiteral => return self.input(f, 1, depth),
-            Refine(_) | PreparedFields(_) => return self.input(f, 0, depth),
+            Refine(_) | PreparedFields(_) | CheckFieldDestination { .. } => {
+                return self.input(f, 0, depth)
+            }
             Dimension { declaration } => self.object(&declaration.namespace, &declaration.name),
             NamedValue { key, .. } => match key.member() {
                 Some((namespace, name)) => self.object(&namespace.to_string(), name),

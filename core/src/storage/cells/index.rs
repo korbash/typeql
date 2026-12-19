@@ -158,6 +158,17 @@ impl NameIndex {
             .filter_map(|(slot, name)| Some((slot, name?.cell)))
     }
 
+    // The Object range precedes metrics. A saved type graph needs neither
+    // metric publications nor declaration metadata outside its component.
+    pub(super) fn public_object_cells(&self) -> Vec<(NameKey, CellId)> {
+        self.rows
+            .range(NameKey::object("", "")..)
+            .take_while(|(key, _)| matches!(key, NameKey::Object { .. }))
+            .filter(|(key, _)| key.public_export())
+            .filter_map(|(key, row)| Some((key.clone(), row.0.as_ref()?.cell)))
+            .collect()
+    }
+
     pub(super) fn buckets(&self, prefix: &[u8]) -> Option<&Buckets> {
         self.prefixes.get(prefix)
     }

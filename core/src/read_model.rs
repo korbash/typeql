@@ -21,6 +21,7 @@ pub use accesses::SourceAccess;
 mod description;
 pub use description::*;
 mod formula;
+mod hierarchy;
 mod metrics;
 use metrics::metric_packet;
 pub(crate) use metrics::selection_binding;
@@ -1054,7 +1055,14 @@ fn open_saved(
         .map(|options| options.formula_view)
         .unwrap_or_default();
     formula::present(store, &candidate, &address.namespace, view, &mut doc)?;
-    crate::explorer::open(doc, &address.url(), &version, document_url, options)
+    let mut graph = crate::explorer::document_graph(&doc, &address.url(), document_url);
+    if let Some(options) = options.as_ref().filter(|o| o.kind == "types") {
+        options.validate()?;
+        if kind == LinkKind::Dimension {
+            hierarchy::populate(store, candidate.cell, &mut doc, &mut graph, &options.disabled)?;
+        }
+    }
+    crate::explorer::open_graph(doc, graph, &version, options)
 }
 /// A table published in a namespace (architecture §3.10 `tables`).
 pub(crate) struct PublishedTable {

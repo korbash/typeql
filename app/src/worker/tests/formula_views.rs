@@ -41,9 +41,11 @@ pub(super) fn address_in(host: &Host, namespace: &str, name: &str) -> Value {
             .then_some((key, declaration))
         })
         .unwrap_or_else(|| panic!("missing {namespace}.{name}"));
-    json!({
-        "name": name, "namespace": namespace, "cell": declaration.cell.to_string(),
-        "domain": key.split_once('\0').map(|(_, domain)| domain),
+    json!(crate::protocol::SavedAddress {
+        name: name.into(),
+        namespace: namespace.into(),
+        cell: declaration.cell.to_string(),
+        domain: key.split_once('\0').map(|(_, domain)| domain.into()),
     })
 }
 
@@ -59,6 +61,208 @@ pub(super) fn open(
     }
     let input = json!({"args":["--explorer",request.to_string()]});
     crate::requests::evaluate_explorer(worker, &fixture.root, &input).unwrap()
+}
+
+fn types(
+    fixture: &Fixture,
+    worker: &mut Worker,
+    address: &Value,
+    direction: &str,
+    depth: u8,
+) -> Value {
+    let request = json!({
+        "method":"open", "selector":{"saved":address},
+        "options":{"kind":"types", "direction":direction, "depth":depth}
+    });
+    let input = json!({"args":["--explorer",request.to_string()]});
+    crate::requests::evaluate_explorer(worker, &fixture.root, &input).unwrap()
+}
+
+fn inclusions(packet: &Value) -> Vec<(String, String)> {
+    let view = &packet["view"];
+    let name = |id: &Value| {
+        let n = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == *id)
+            .unwrap();
+        assert_eq!(n["saved"]["name"], n["name"], "{n}");
+        assert!(
+            n["url"].as_str().is_some_and(|url| url.starts_with("/c/")),
+            "{n}"
+        );
+        n["name"].as_str().unwrap().to_string()
+    };
+    let mut edges = view["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            assert_eq!(edge["name"], "⊆");
+            (name(&edge["source"]), name(&edge["target"]))
+        })
+        .collect::<Vec<_>>();
+    edges.sort();
+    edges
+}
+
+#[test]
+fn saved_union_keeps_its_formula_branch_addresses_and_metric_graph() {
+    let fixture = Fixture::new();
+    let source = r#"local n = tq.namespace("shop")
+tq.use(n)
+n.First = tq.dimension()
+n.Second = tq.dimension()
+n.All = tq.one_of{n.First, n.Second}
+n.All:with_namespace(n).rank = 1
+return true
+"#;
+    fs::write(fixture.root.join(FILE), source).unwrap();
+    let mut worker = fixture.worker();
+    let _ = fixture.hover_at(&mut worker, FILE, "All =");
+    let host = worker.runtime.as_ref().unwrap().host.clone();
+    let all = address(&host, "All");
+    let before = host.published().unwrap().cells().unwrap();
+    let packet = types(&fixture, &mut worker, &all, "both", 1);
+    let doc = &packet["document"];
+    assert_eq!(doc["cellFormula"]["operation"], "check-field-destination");
+    // The stored union canonicalizes its inputs by CellId.
+    assert!(
+        matches!(
+            doc["formula"]["code"].as_str(),
+            Some("tq.one_of{First, Second}" | "tq.one_of{Second, First}")
+        ),
+        "{doc}"
+    );
+    assert_eq!(doc["saved"], all);
+    assert_eq!(packet["view"]["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        inclusions(&packet),
+        [
+            ("First".into(), "All".into()),
+            ("Second".into(), "All".into())
+        ]
+    );
+    for name in ["First", "Second"] {
+        let node = packet["view"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == name)
+            .unwrap();
+        assert_eq!(node["saved"], address(&host, name));
+        let branch = types(&fixture, &mut worker, &node["saved"], "out", 1);
+        assert_eq!(inclusions(&branch), [(name.into(), "All".into())]);
+    }
+    let metric = open(&fixture, &mut worker, &all, Some("expanded"));
+    assert_eq!(metric["document"]["formula"], doc["formula"]);
+    let edges = metric["view"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["saved"], address(&host, "rank"));
+    let author = open(&fixture, &mut worker, &all, Some("source"));
+    assert_eq!(
+        author["document"]["sourceCode"]["code"],
+        "n.All = tq.one_of{n.First, n.Second}"
+    );
+    assert_eq!(host.published().unwrap().cells().unwrap(), before);
+}
+
+#[test]
+fn saved_inclusions_follow_structural_witnesses_without_reversing_predicates() {
+    let fixture = Fixture::new();
+    let source = r#"local n = tq.namespace("shop")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Base = tq.dimension()
+n.Base:declare("rank", tq.Integer)
+n.Child = tq.dimension(n.Base)
+n.Low = n.Base:filter(n.Base.rank:lt(5))
+n.High = n.Base:filter(n.Base.rank:gt(5))
+n.Other = tq.dimension()
+n.Group = tq.one_of{n.Child, n.Other}
+n.All = tq.one_of{n.Low, n.Group}
+n.Part = tq.one_of{n.Other, n.Base:filter(n.Base.rank:eq(5))}
+return true
+"#;
+    fs::write(fixture.root.join(FILE), source).unwrap();
+    let mut worker = fixture.worker();
+    let _ = fixture.hover_at(&mut worker, FILE, "All =");
+    let host = worker.runtime.as_ref().unwrap().host.clone();
+    let all = address(&host, "All");
+    let nested = types(&fixture, &mut worker, &all, "in", 2);
+    assert_eq!(
+        inclusions(&nested),
+        [
+            ("Child".into(), "Group".into()),
+            ("Group".into(), "All".into()),
+            ("Low".into(), "All".into()),
+            ("Other".into(), "Group".into()),
+        ]
+    );
+    let base = types(&fixture, &mut worker, &address(&host, "Base"), "both", 1);
+    assert_eq!(
+        inclusions(&base),
+        [
+            ("Child".into(), "Base".into()),
+            ("High".into(), "Base".into()),
+            ("Low".into(), "Base".into()),
+        ]
+    );
+    let part = types(&fixture, &mut worker, &address(&host, "Part"), "both", 1);
+    assert_eq!(inclusions(&part), [("Other".into(), "Part".into())]);
+    let low = types(&fixture, &mut worker, &address(&host, "Low"), "out", 1);
+    assert_eq!(
+        inclusions(&low),
+        [("Low".into(), "All".into()), ("Low".into(), "Base".into()),]
+    );
+}
+
+#[test]
+fn saved_type_navigation_keeps_the_selected_alias_and_excludes_disabled_branches() {
+    let fixture = Fixture::new();
+    let source = r#"local n = tq.namespace("shop")
+local extra = tq.namespace("extra")
+n.Event = tq.dimension()
+extra.Event = tq.dimension()
+n.Alias = n.Event
+local variants = {n.Alias, extra.Event}
+n.All = tq.one_of(variants)
+return true
+"#;
+    fs::write(fixture.root.join(FILE), source).unwrap();
+    let mut worker = fixture.worker();
+    let _ = fixture.hover_at(&mut worker, FILE, "All =");
+    let host = worker.runtime.as_ref().unwrap().host.clone();
+    let all = address(&host, "All");
+    let packet = types(&fixture, &mut worker, &all, "both", 1);
+    let links = packet["document"]["related"]["narrower"]
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 2);
+    let alias = address(&host, "Alias");
+    assert!(links
+        .iter()
+        .any(|link| link["saved"] == address_in(&host, "extra", "Event")));
+    let branch = links.iter().find(|link| link["saved"] == alias).unwrap();
+    let request = |worker: &mut Worker, options: Value| {
+        let request = json!({"method":"open", "selector":{"saved":all}, "options":options});
+        let input = json!({"args":["--explorer",request.to_string()]});
+        crate::requests::evaluate_explorer(worker, &fixture.root, &input).unwrap()
+    };
+    let focused = request(
+        &mut worker,
+        json!({
+            "kind":"types", "direction":"out", "focusLink":{"reference":branch["reference"]}
+        }),
+    );
+    assert_eq!(inclusions(&focused), [("Alias".into(), "All".into())]);
+    let hidden = request(
+        &mut worker,
+        json!({"kind":"types","direction":"both","disabled":[FILE]}),
+    );
+    assert!(inclusions(&hidden).is_empty());
+    assert_eq!(hidden["view"]["nodes"].as_array().unwrap().len(), 1);
 }
 
 #[test]

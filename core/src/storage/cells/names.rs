@@ -2535,6 +2535,11 @@ impl Store {
             .collect())
     }
 
+    /// Public object roots on the pinned revision, excluding draft changes.
+    pub(crate) fn saved_object_cells(&self) -> Vec<(NameKey, CellId)> {
+        self.revision_index.borrow().names.public_object_cells()
+    }
+
     pub(crate) fn cell_names(&self) -> Result<Vec<(NameKey, Name)>> {
         self.cell_name_prefix(&[])
     }

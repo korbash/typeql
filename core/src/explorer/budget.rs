@@ -133,7 +133,8 @@ impl Budget {
             self.document(reference);
         }
         if let Some(related) = &mut doc.related {
-            for items in self.map(related) {
+            // RelatedModels has four required keys. Only the lists may shrink.
+            for items in related.values_mut() {
                 for item in self.vec(items, EDGES) {
                     self.link(&mut item.link);
                     for metric in self.vec(&mut item.metrics, EDGES) {
