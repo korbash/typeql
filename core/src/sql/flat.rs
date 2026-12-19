@@ -2936,34 +2936,13 @@ impl LookupStages {
                 }
                 select.expressions().for_each(carry);
             }
-            let reserved = operands.values().cloned().collect::<HashSet<_>>();
-            let carried = super::carried_names(read, &reserved);
-
-            let mut map = Sql::column_mapper(|column| {
-                carried
-                    .get(column)
-                    .map(|name| column.at(&stage_alias, name))
-            });
+            let projection = super::share::LookupProjection::new(read, operands);
+            let mut map = projection.mapper(&stage_alias);
             for (_, value) in values.iter_mut() {
                 value.rewrite_scalars(&mut map);
             }
             select.expressions_mut(map);
-
-            let mut projection = carried
-                .into_iter()
-                .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name))
-                .collect::<Vec<_>>();
-            projection.extend(
-                operands
-                    .into_iter()
-                    .map(|(value, name)| value.aliased(&name)),
-            );
-            let mut stage = Select::new(projection);
-            stage.from = select.from.take();
-            stage.joins = preceding;
-            if !conditions.is_empty() {
-                stage.clauses.push(Clause::Where(conditions));
-            }
+            let stage = projection.stage(select, preceding, conditions);
             select.from = Some(From::aliased(
                 self.stage("lookup_probes", stage),
                 &stage_alias,

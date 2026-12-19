@@ -411,16 +411,46 @@ pub(super) fn document_population(rep: &Representation, population: String) -> R
     }
 }
 
+// The manifest and the refresh receipt describe the same key and row
+// predicate, but use distinct, versioned tuple layouts. Keep the encoders
+// separate so neither changes the other's field order or optional fields.
+impl Table {
+    pub(super) fn population_key(
+        &self,
+        store: &Store,
+        missing: &'static str,
+    ) -> Result<(row_key::RowKey, Vec<CellId>)> {
+        let key = store.row_key(&self.binding)?.ok_or(missing)?;
+        Ok((key, row_inverse(store, &self.representation)?))
+    }
+}
+
+pub(super) fn key_parts(key: &row_key::RowKey) -> impl serde::Serialize + '_ {
+    key.parts
+        .iter()
+        .map(|p| {
+            (
+                &p.column,
+                p.metric,
+                &p.role,
+                &p.role_name,
+                p.dtype.identity(),
+            )
+        })
+        .collect::<Vec<_>>()
+}
+
+fn row_inverse(store: &Store, rep: &Representation) -> Result<Vec<CellId>> {
+    rep.row_inverse.iter().map(|c| c.cell(store)).collect()
+}
+
 fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
     digest(&(
         rep.domain.cell(store)?,
         rep.selection.cell(store)?,
         rep.row.as_ref().map(|c| c.cell(store)).transpose()?,
         rep.slots.as_ref().map(|c| c.cell(store)).transpose()?,
-        rep.row_inverse
-            .iter()
-            .map(|c| c.cell(store))
-            .collect::<Result<Vec<_>>>()?,
+        row_inverse(store, rep)?,
         &rep.storage,
         rep.optional,
         &rep.fill,
@@ -564,27 +594,7 @@ impl Table {
         crate::interrupt::check()?;
         let scan = &writer.address;
         let rep = &self.representation;
-        let key = store
-            .row_key(&self.binding)?
-            .ok_or("missing input row key")?;
-        let parts = key
-            .parts
-            .iter()
-            .map(|p| {
-                (
-                    &p.column,
-                    p.metric,
-                    &p.role,
-                    &p.role_name,
-                    p.dtype.identity(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let inverse = rep
-            .row_inverse
-            .iter()
-            .map(|c| c.cell(store))
-            .collect::<Result<Vec<_>>>()?;
+        let (key, inverse) = self.population_key(store, "missing input row key")?;
         // Even COUNT(*) depends on enumeration, recovered identity and the
         // row predicate. Neither the observation count nor the SQL text is
         // evidence for unchanged membership.
@@ -594,7 +604,7 @@ impl Table {
             rep.domain.cell(store)?,
             rep.optional,
             key.rule.name(),
-            parts,
+            key_parts(&key),
             &key.premises,
             inverse,
         ))?;

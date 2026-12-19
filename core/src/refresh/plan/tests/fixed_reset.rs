@@ -1,6 +1,66 @@
 //! A literal tenant and a stored tenant occupy the same role across resets.
 use super::*;
 
+#[test]
+fn population_fingerprints_preserve_both_encodings() -> Result<()> {
+    let filtered = |bound: i32| {
+        model_with_records(
+            true,
+            false,
+            |table| {
+                table["storage"]["entries"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("s:refresh");
+                table["row_inverse"] = json!([{"reference":"@typeql:filter"}]);
+            },
+            |records| {
+                let idx = records
+                    .iter()
+                    .position(|v| v["ref"] == "@typeql:events")
+                    .unwrap();
+                let location = records[idx]["location"].clone();
+                records.insert(idx, json!({"kind":"call","ref":"@typeql:filter","callee":"@typeql:id",
+                    "method":"gte","arguments":[{"value":bound}],"location":location}));
+            },
+        )
+    };
+    // The deployed manifest and the receipt each have a persistent v1
+    // encoding. These pairs were captured before sharing their key inputs.
+    for (m, read, refresh) in [
+        (
+            model(true)?,
+            "4a3d85bea82107a68fb85f27a5637a82f4e7834758f0d46494bb81e13245f27d",
+            "0136735e55b5cb88f40bbe4c99eb8f2bbc6fff33605ec0e2be14401c0446df44",
+        ),
+        (
+            source(None)?,
+            "d9a0aa1998876da588d26ef10a8083bc8c2b9a216ad1bd6d286f4de299395aa5",
+            "9bc9ac709ecb383ad0850ce760acdbdc65d23e4e20d386973cc0494df965328b",
+        ),
+        (
+            source(Some("example"))?,
+            "718aff5669b46cd6c99059bd0aacb7bfa9709523401dd387306e9766963ce800",
+            "5932400633cf2941ee32fa4425715a72c0f7f4223e2405ce8505021b46637bff",
+        ),
+        (
+            filtered(1)?,
+            "3cbf50a9c7bd80b334455b1926266ee5d6755056a483fe904b51b7a241802ae4",
+            "1831c4b2a39b28e6ed04c09007480f15f58c44143b349c16f2c55f3b5353a634",
+        ),
+        (
+            filtered(2)?,
+            "886be425281350113ba85d614f647992a86007c5f0113e27388b87e123238849",
+            "9aca62107ee5b15ddd8e188c128f3ebba270a623b8584d07da9e58b1e5a387a8",
+        ),
+    ] {
+        let (population, membership) = m.population_fingerprints("orders.events")?;
+        assert_eq!(population, read);
+        assert_eq!(membership, refresh);
+    }
+    Ok(())
+}
+
 fn source(tenant: Option<&str>) -> Result<PublishedModel> {
     model_with_records(
         true,

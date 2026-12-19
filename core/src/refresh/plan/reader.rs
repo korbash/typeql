@@ -40,25 +40,7 @@ fn read_definition(
 impl Table {
     fn read_binding(&self, store: &Store) -> Result<ReadBinding> {
         let rep = &self.representation;
-        let key = store.row_key(&self.binding)?.ok_or("missing read key")?;
-        let parts = key
-            .parts
-            .iter()
-            .map(|p| {
-                (
-                    &p.column,
-                    p.metric,
-                    &p.role,
-                    &p.role_name,
-                    p.dtype.identity(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let inverse = rep
-            .row_inverse
-            .iter()
-            .map(|x| x.cell(store))
-            .collect::<Result<Vec<_>>>()?;
+        let (key, inverse) = self.population_key(store, "missing read key")?;
         let history = if matches!(rep.fill, Fill::Changes(_)) {
             Some((&rep.fill, bindings::history::contract(store, rep)?))
         } else {
@@ -71,7 +53,7 @@ impl Table {
             rep.domain.cell(store)?,
             rep.optional,
             key.rule.name(),
-            parts,
+            super::definition::key_parts(&key),
             &key.premises,
             &key.fixed,
             inverse,
@@ -147,13 +129,26 @@ fn mismatch(
         }
         return Some("population, key, predicate or history changed");
     }
-    if max_lag.is_some_and(|limit| deployed.max_lag.is_none_or(|lag| lag > limit)) {
+    if !bindings::meets_lag(deployed.max_lag, max_lag) {
         return Some("deployed max_lag not established");
     }
     None
 }
 
 impl PublishedModel {
+    #[cfg(test)]
+    pub(crate) fn population_fingerprints(&self, name: &str) -> Result<(String, String)> {
+        self.with_reader(|store| {
+            let tables = Tables::load(store, name)?;
+            let table = tables.target(name)?;
+            let read = table.read_binding(store)?;
+            let scan = table.address.scan();
+            let membership = tables.read_equations(store, &scan, None, "sqlite")?.remove(0);
+            assert!(membership.columns.is_empty());
+            Ok((read.population, membership.fingerprint))
+        })
+    }
+
     /// The issuer verifies the saved build and replaces logical addresses
     /// with retained physical ones before publishing this inventory.
     pub fn read_bindings(&self, profile: SchemaProfile) -> Result<(String, Vec<ReadBinding>)> {
@@ -273,7 +268,7 @@ impl ReadPin {
                 if !local.managed
                     && b.managed
                     && b.readers.get(&local.name) == Some(&local.definition)
-                    && max_lag.is_none_or(|limit| b.max_lag.is_some_and(|lag| lag <= limit))
+                    && bindings::meets_lag(b.max_lag, max_lag)
                     && b.definition
                         == read_definition(&b.population, &b.equations, &b.readers, b.max_lag)?
                 {
