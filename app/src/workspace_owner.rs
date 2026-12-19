@@ -228,6 +228,7 @@ impl Client {
         startup.lock().map_err(|e| e.to_string())?;
         let metadata = directory.join("workspace-owner.json");
         let mut launched = false;
+        let (notify_exit, exited) = std::sync::mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(bytes) = fs::read(&metadata) {
@@ -277,6 +278,10 @@ impl Client {
             if !launched {
                 let lock = private_file(&directory.join("workspace-owner.lock"))?;
                 if lock.try_lock().is_ok() {
+                    // Fail before spawning or waiting when the owner cannot
+                    // publish an address. Existing owners use discovery above.
+                    #[cfg(unix)]
+                    socket_address(&directory)?;
                     drop(lock);
                     let log = fs::OpenOptions::new()
                         .create(true)
@@ -313,11 +318,16 @@ impl Client {
                         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
                     }
                     let mut child = command.spawn().map_err(|e| e.to_string())?;
+                    let notify_exit = notify_exit.clone();
                     std::thread::spawn(move || {
-                        let _ = child.wait();
+                        let _ = notify_exit.send(child.wait());
                     });
                     launched = true;
                 }
+            }
+            if let Ok(status) = exited.try_recv() {
+                let status = status.map_err(|e| format!("Cannot wait for workspace owner: {e}"))?;
+                return Err(format!("Workspace owner exited during startup ({status}). Inspect .typeql/workspace-owner.log."));
             }
             if Instant::now() >= deadline {
                 return Err("Workspace owner did not start; inspect .typeql/workspace-owner.log. An existing owner is never stopped automatically.".into());
@@ -818,17 +828,13 @@ fn handle(
 fn socket_address(directory: &Path) -> Result<String, String> {
     #[cfg(unix)]
     {
-        Ok(
-            local_transport::socket_path(directory, "workspace-owner.sock")?
-                .to_string_lossy()
-                .into_owned(),
-        )
+        local_transport::socket_path(directory, "workspace-owner.sock")
     }
     #[cfg(windows)]
     {
         Ok(format!(
             r"\\.\pipe\typeql-owner-{}",
-            crate::web::settings::hash(directory.to_string_lossy().as_bytes())
+            local_transport::endpoint_hash(directory.to_string_lossy().as_bytes())
         ))
     }
 }
