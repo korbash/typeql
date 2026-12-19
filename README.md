@@ -529,6 +529,14 @@ and reopen Explorer. The model owner and LSP stay available. Stopping the
 owner also closes its Explorer. Local discovery uses the private
 `.typeql/explorer.json` while the client is running.
 
+For a configured Snowflake client, **Данные → Обновить подключение** creates
+a fresh HTTP client and authorization cache with the current settings.
+Running queries keep their client. If local setup fails, Explorer keeps the
+previous client for new requests too. The action sends no SQL and leaves
+external secret lookup and database access checks until the next request.
+To load changed environment variables, use `typeql --web-stop` and reopen
+Explorer with the new environment.
+
 Inspection addresses a saved file's returned dimension or a namespace-qualified
 name. Use a returned filtered dimension to inspect a subset. The legacy
 `--filter` flag and Explorer benchmark were removed.

@@ -165,6 +165,15 @@ impl Auth {
             }),
         }
     }
+    /// Validate inline credentials before replacing a working client. External
+    /// secret references stay lazy, exactly as they are at initial startup.
+    pub(super) fn check_local(&self) -> ApiResult<()> {
+        let pem = self.config.private_key.trim();
+        if !pem.starts_with("op://") {
+            load_key(pem, &self.config.passphrase)?;
+        }
+        Ok(())
+    }
     pub async fn token(&self) -> ApiResult<String> {
         self.at(SystemTime::now()
             .duration_since(UNIX_EPOCH)

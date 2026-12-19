@@ -137,6 +137,10 @@ export class AppComponent implements OnDestroy {
   running = signal(false);
   sqlVisible = signal(false);
   maxRows = signal(500);
+  canRefreshConnection = signal(false);
+  refreshing = signal(false);
+  connectionStatus = signal('');
+  connectionError = signal('');
   private controller?: AbortController;
   private generation = 0;
   private popstate = () => { if(this.restoreSessionLocation())return;this.selectedView.set(locationView()); if(this.graphVisible() && this.graph?.restoreLocation()) { this.codeBrowser.visible.set(false); return; } void this.openLocation(); };
@@ -166,7 +170,9 @@ export class AppComponent implements OnDestroy {
   ngOnDestroy() { window.removeEventListener('popstate', this.popstate); this.controller?.abort(); clearTimeout(this.copyTimer); }
   async initialize() {
     try {
-      this.maxRows.set((await this.api.session()).maxRows || 500);
+      const session = await this.api.session();
+      this.maxRows.set(session.maxRows || 500);
+      this.canRefreshConnection.set(session.canRefreshConnection === true);
       await this.openLocation();
     } catch (error) { this.error.set(this.message(error)); this.loading.set(false); }
   }
@@ -266,8 +272,24 @@ export class AppComponent implements OnDestroy {
     await this.openLocation();
   }
   home() { history.pushState({}, '', '/'); void this.openLocation(); }
+  async refreshConnection() {
+    if (!this.canRefreshConnection() || this.refreshing()) return;
+    this.refreshing.set(true);
+    this.connectionStatus.set('');
+    this.connectionError.set('');
+    try {
+      await this.api.request('/connection/refresh', {});
+      this.connectionStatus.set('Клиент обновлён. Доступ к БД проверится при следующем запросе.');
+    } catch (error) {
+      this.connectionError.set(this.message(error));
+    } finally {
+      this.refreshing.set(false);
+    }
+  }
   async run(limit?: number) {
     const preview = this.preview(); if (!preview || this.running()) return;
+    this.connectionStatus.set('');
+    this.connectionError.set('');
     this.error.set(''); this.copied.set(false);
     if(limit===undefined)this.result.set(null);
     this.running.set(true);

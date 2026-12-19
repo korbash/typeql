@@ -361,11 +361,11 @@ async fn two_branches_execute_against_one_release_even_during_a_switch() {
     let old_app = app(&old);
     let current_app = app(&current);
     let (a, pin_a) = old_app
-        .compile_release(old.display(None), CancellationToken::new())
+        .compile_release(old.display(None), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let (b, pin_b) = current_app
-        .compile_release(current.display(Some(60)), CancellationToken::new())
+        .compile_release(current.display(Some(60)), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let sql = a["sql"].as_str().unwrap();
@@ -377,7 +377,7 @@ async fn two_branches_execute_against_one_release_even_during_a_switch() {
     let old_result = run(pin_a.unwrap(), a).await.unwrap();
     let new_result = run(pin_b.unwrap(), b).await.unwrap();
     let (c, pin_c) = old_app
-        .compile_release(old.display(None), CancellationToken::new())
+        .compile_release(old.display(None), CancellationToken::new(), Arc::new(NoNetwork))
         .await
         .unwrap();
     let next = run(pin_c.unwrap(), c).await.unwrap();

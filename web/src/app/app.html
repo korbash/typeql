@@ -48,9 +48,15 @@
       <div class="data-title"><div><small>{{inspection()?.kind==='metric' ? 'Метрика' : inspection() ? 'Измерение' : 'Запрос'}}</small><h1>{{ inspectionPath() }}</h1></div>
         <div class="data-actions">
           @if (!inspection() && preview()?.selector?.path) { <button class="catalog-refresh" (click)="openSourceFile()">Открыть файл</button> }
-          <button class="catalog-refresh" (click)="openLocation()" [disabled]="loading()||running()">↻ Обновить</button>
+          @if (canRefreshConnection()) {
+            <button type="button" class="catalog-refresh" (click)="refreshConnection()" [disabled]="refreshing()"
+              title="Создать новый клиент Snowflake с текущими настройками. Запросы продолжат выполняться.">{{ refreshing() ? 'Обновляем подключение…' : 'Обновить подключение' }}</button>
+          }
+          <button class="catalog-refresh" (click)="openLocation()" [disabled]="loading()||running()">↻ Обновить данные</button>
         </div>
       </div>
+      @if (connectionStatus()) { <p class="connection-status" role="status">{{ connectionStatus() }}</p> }
+      @if (connectionError()) { <div class="alert error" role="alert">{{ connectionError() }}</div> }
     }
     @if (mode() === 'description' && explorer.error()) {
       <div class="alert error" role="alert"><span>{{ explorer.error() }}</span><button type="button" class="query-action" (click)="openLocation()">Повторить загрузку</button></div>

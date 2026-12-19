@@ -37,6 +37,7 @@ impl App {
         &self,
         request: DisplayRequest,
         cancel: CancellationToken,
+        backend: Arc<dyn QueryBackend>,
     ) -> ApiResult<(Value, Option<Pin>)> {
         let scope = self
             .settings
@@ -51,7 +52,6 @@ impl App {
                     .map_err(ApiError::internal)??;
             (pin, Vec::new())
         } else {
-            let backend = self.backend.clone();
             let database = self.settings.snowflake.database.clone();
             self.sql_tasks
                 .spawn(async move {
