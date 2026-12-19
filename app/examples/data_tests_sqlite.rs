@@ -7,14 +7,14 @@
 //! with TYPEQL_DATA_TESTS_SQLITE_FIXTURE=users. It reads managed.db and
 //! prior.db in the isolated test project. No path comes from the manifest.
 //! The server passes a separate scope, slice and pinned database paths.
-#[path = "support/data_tests.rs"]
+#[path = "../src/connectors/sqlite/data_tests.rs"]
 mod data_tests;
 #[allow(dead_code)]
-#[path = "support/sql.rs"]
-mod sql_execution;
+#[path = "../src/connectors/sqlite/dialect.rs"]
+mod dialect;
 
 use rusqlite::Connection;
-use sql_execution::fixture_database;
+use dialect::fixture_database;
 use std::{
     collections::BTreeMap,
     io,

@@ -132,6 +132,26 @@ fn interrupted_processing_keeps_metadata_and_rows_at_the_same_cut() {
 }
 
 #[test]
+fn committed_write_timeout_recovers_once_and_releases_the_next_writer() {
+    let c = initial();
+    let target = "BUYER_TOTALS";
+    let output = c.invoke(target, &["--full"], Some("after_commit_timeout"));
+    assert!(output.status.success(), "{output:?}");
+    let run: Run = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan_id(&output), run.plan.plan_id);
+    run.plan.accept(&run.receipt).unwrap();
+    assert_eq!(run.receipt, head(&c, target));
+    assert_eq!(run.receipt.publication.version, 2);
+
+    let next = c.run(target, &["--full"]);
+    assert_eq!(next.receipt.publication.version, 3);
+    assert_eq!(
+        c.run(target, &["--recover", &run.plan.plan_id]).receipt,
+        run.receipt
+    );
+}
+
+#[test]
 fn full_recovery_survives_process_loss_and_later_publications() {
     let c = initial();
     let target = "BUYER_TOTALS";

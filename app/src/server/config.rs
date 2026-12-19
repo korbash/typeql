@@ -115,7 +115,6 @@ impl Config {
             "TYPEQL_REFRESH_PAUSED_AT",
             "TYPEQL_REFRESH_SCHEMA_APPROVALS",
             "TYPEQL_REFRESH_DELIVERY",
-            "TYPEQL_REFRESH_FAIL",
         ]
         .iter()
         {

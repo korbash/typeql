@@ -33,7 +33,7 @@ set -euo pipefail
 sdk=$PWD
 cargo build --locked --manifest-path app/Cargo.toml --example refresh_sqlite
 adapter="$sdk/app/target/debug/examples/refresh_sqlite"
-unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_REFRESH_FAIL TYPEQL_REFRESH_PAUSED_AT
+unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_REFRESH_PAUSED_AT
 unset TYPEQL_REFRESH_SCHEMA_APPROVALS TYPEQL_REFRESH_DELIVERY
 work=$(mktemp -d /tmp/tqh.XXXXXXXX)
 cd "$work"
@@ -52,7 +52,7 @@ refresh_local() {
 }
 ```
 
-[Исполнитель SQLite](../app/examples/refresh_sqlite/main.rs) читает
+[Исполнитель SQLite](../app/src/connectors/sqlite/mod.rs) читает
 `raw.db` и пишет в `managed.db`. Идентификаторы подключения, роли и
 политики он получает в переменной окружения. CLI получает тот же JSON
 через файл. Данные для подключения в этот файл не входят.

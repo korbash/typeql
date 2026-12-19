@@ -1,6 +1,6 @@
 //! Independent SQLite producer for the multipart protocol used in examples
 //! and tests. The CLI discovers the batches through the registries.
-#[path = "history_hash.rs"]
+#[path = "../../src/connectors/sqlite/history_hash.rs"]
 mod history_hash;
 use rusqlite::{params, Connection};
 

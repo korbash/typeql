@@ -242,6 +242,20 @@ fn archive(conn: &Connection, request: &ReleaseRequest) -> Result<()> {
     Ok(())
 }
 
+/// Exercise the normal reservation and transfer with a fixture's pinned
+/// plan, without exposing either internal step outside the server.
+#[cfg(test)]
+pub(crate) fn transfer_fixture(
+    config: &Config,
+    source: &Settings,
+    build: &Build,
+    request: &ReleaseRequest,
+    plans: impl FnOnce(&ReleaseSnapshot) -> Result<Vec<RefreshPlan>>,
+) -> Result<()> {
+    let journal = reserve(config)?;
+    transfer(&journal, config, source, build, request, plans)
+}
+
 pub(super) fn transfer(
     journal: &Journal,
     config: &Config,

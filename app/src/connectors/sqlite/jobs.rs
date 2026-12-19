@@ -59,7 +59,7 @@ pub(super) fn execute_jobs(
                 rows
             }
         };
-        settings.fail_at("during_prepare")?;
+        (settings.progress)(Checkpoint::JobFinished)?;
         results.push(JobResult {
             id: job.id.clone(),
             rows,
