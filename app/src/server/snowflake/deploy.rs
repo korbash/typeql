@@ -93,6 +93,23 @@ impl<B: Bridge> Server<B> {
     /// Check every static proposal, including its inputs and check reads,
     /// before pinning a private generation or attempting an executor write.
     pub(super) fn spec(&self, model: &B::Model, build: &Build, release: &str) -> Result<Spec> {
+        let spec = self.planned_spec(model, build, release)?;
+        super::authority::authorize(
+            &self.config,
+            &spec.layout,
+            &spec.manifest,
+            &spec.definitions,
+        )?;
+        Ok(spec)
+    }
+
+    /// The owner's offline plan stops before reading any attestation or opening a connection.
+    pub(super) fn planned_spec(
+        &self,
+        model: &B::Model,
+        build: &Build,
+        release: &str,
+    ) -> Result<Spec> {
         let request = self.request(model, build)?;
         let schema = for_release(
             self.config.snowflake.as_deref().unwrap_or_default(),
@@ -113,7 +130,6 @@ impl<B: Bridge> Server<B> {
             }
             definitions.insert(target.clone(), plan.definition);
         }
-        super::authority::authorize(&self.config, schema, &manifest, &definitions)?;
         Ok(Spec {
             layout: schema.clone(),
             request,

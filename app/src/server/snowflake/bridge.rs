@@ -25,6 +25,9 @@ pub(crate) trait Bridge: Store {
     fn proposal(&self, model: &Self::Model, target: &str) -> Result<RefreshPlan>;
     /// Attestation of the protected main.
     fn main(&self) -> Result<Build>;
+    fn initial_build(&self) -> Result<Build> {
+        self.main()
+    }
     /// Verifies the export tree, SDK and saved build of the attestation.
     fn model(&self, build: &Build) -> Result<Self::Model>;
     fn release(
@@ -101,6 +104,9 @@ impl Bridge for Live {
         self.config.repository.main()
     }
 
+    fn initial_build(&self) -> Result<Build> {
+        crate::server::deploy::github::bootstrap_build(&self.config)
+    }
     fn model(&self, build: &Build) -> Result<Self::Model> {
         crate::release::model(&self.config, build)
     }

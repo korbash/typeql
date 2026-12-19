@@ -6,6 +6,8 @@ mod authority;
 mod bridge;
 mod checks;
 mod deploy;
+mod provision;
+pub use provision::provision;
 mod record;
 mod schedule;
 #[cfg(test)]
@@ -60,6 +62,22 @@ pub(crate) struct Server<B> {
 pub(crate) type Service = Server<Live>;
 
 impl Service {
+    pub(in crate::server) fn validate_bootstrap(&self, build: &Build) -> Result<()> {
+        let (_, record) = self.initialized()?;
+        if record.current().is_some()
+            || record.operation.is_some()
+            || !record.inputs.is_empty()
+            || record.queue.current().is_some()
+            || record.used.len() != 1
+        {
+            return Err("server: first PR requires an empty initialized generation".into());
+        }
+        let model = self.bridge.model(build)?;
+        self.spec(&model, build, &record.generation)?;
+        self.inputs(build, None)?;
+        Ok(())
+    }
+
     pub(crate) fn new(config: &Config) -> Result<Self> {
         config.validate()?;
         let first = authority::admit(config, |key| std::env::var(key).ok())?;
@@ -237,11 +255,13 @@ impl<B: Bridge> Server<B> {
                 }
                 return Ok(record);
             }
-            let main = self.bridge.main()?;
+            let main = self.bridge.initial_build()?;
             let model = self.bridge.model(&main)?;
             let spec = self.spec(&model, &main, &record.generation)?;
             let writer = record.writer(&record.generation)?;
-            if api::layout(&self.config, writer)? != &spec.layout || self.bridge.main()? != main {
+            if api::layout(&self.config, writer)? != &spec.layout
+                || self.bridge.initial_build()? != main
+            {
                 return Err(MOVED.into());
             }
             let inputs = self.inputs(&main, None)?;
@@ -264,14 +284,34 @@ impl<B: Bridge> Server<B> {
     /// Always confirm the saved tree, the measured cut and the owner views
     /// before the single atomic activation visible to readers.
     pub fn open_first(&self) -> Result<Opened> {
+        self.open_checked(None, |_| self.bridge.main())
+    }
+
+    pub(in crate::server) fn open_checked(
+        &self,
+        candidate: Option<&Build>,
+        confirm: impl FnOnce(&Opened) -> Result<Build>,
+    ) -> Result<Opened> {
         let _guard = self.lock()?;
         let initial = self.ready()?;
-        let main = self.bridge.main()?;
+        if let Some(active) = initial.active {
+            if active.build != self.bridge.main()?
+                || candidate.is_some_and(|c| {
+                    c.tree != active.build.tree
+                        || c.build_id != active.build.build_id
+                        || c.sdk != active.build.sdk
+                })
+            {
+                return Err(MOVED.into());
+            }
+            return Ok(active);
+        }
+        let main = match candidate {
+            Some(c) => c.clone(),
+            None => self.bridge.main()?,
+        };
         if initial.current() != Some(&main) {
             return Err(MOVED.into());
-        }
-        if let Some(active) = initial.active {
-            return Ok(active);
         }
         let model = self.bridge.model(&main)?;
         let spec = self.spec(&model, &main, &initial.generation)?;
@@ -325,7 +365,7 @@ impl<B: Bridge> Server<B> {
                 candidate: true,
             },
         )?;
-        let opened = Opened {
+        let mut opened = Opened {
             build: main.clone(),
             generation: initial.generation,
             manifest: spec.manifest.clone(),
@@ -356,6 +396,16 @@ impl<B: Bridge> Server<B> {
         next.bind(&inputs)?;
         next.retain_owner(&self.config)?;
         next.opening_tasks(&opened, &tasks)?;
+        // The merge commit may differ from the tested commit, but the
+        // attested export, SDK, saved build and measured cut must not.
+        let actual = confirm(&opened)?;
+        if candidate.is_some() {
+            opened.build.commit = actual.commit.clone();
+            opened.manifest.commit = actual.commit.clone();
+        }
+        if opened.build != actual {
+            return Err(MOVED.into());
+        }
         next.active = Some(opened.clone());
         next.pinned = None;
         next.opening = next.candidate_check.take();
@@ -365,7 +415,7 @@ impl<B: Bridge> Server<B> {
             generation: &opened.generation,
             manifest: &opened.manifest,
         };
-        if self.bridge.main()? != main
+        if self.bridge.main()? != opened.build
             || !self.commit(revision, &next, Change::Open(release, &opened.snapshot))?
         {
             return Err(MOVED.into());
@@ -570,8 +620,16 @@ pub fn command(config: &Config, options: &[String]) -> Result<()> {
             super::http::credentials(config)?;
             return service.start();
         }
-        ["--open-first"] => {
-            let opened = service.open_first()?;
+        ["--open-first"] | ["--open-first-pr", _, _] => {
+            let opened = match options.as_slice() {
+                [_, number, head] => super::deploy::github::open_pr(
+                    config,
+                    &service,
+                    number.parse().map_err(|_| "invalid PR number")?,
+                    head,
+                )?,
+                _ => service.open_first()?,
+            };
             json!({
                 "release": opened.manifest.release, "commit": opened.build.commit,
                 "slice": opened.slice_id, "run_id": opened.run_id,

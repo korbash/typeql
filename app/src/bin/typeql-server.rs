@@ -13,7 +13,7 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--github-init SHA|--github-resume SHA]";
+    let usage = "usage: typeql-server --config FILE [--init|--check|--status|--attest COMMIT DIRECTORY|--snowflake-plan COMMIT DIRECTORY|--adopt-sqlite FILE|--open-first|--once|--refresh NAMESPACE.NAME|--enqueue-pr NUMBER|--pr-status TICKET|--deploy-once|--stage-pr NUMBER HEAD|--next-release|--first-release BASE|--github-init-pr BASE NUMBER HEAD|--open-first-pr NUMBER HEAD|--github-init SHA|--github-resume SHA]";
     if args == ["--sdk-revision"] {
         println!("{}", Workspace::BUILD_REVISION.unwrap_or_default());
         return Ok(());
@@ -34,6 +34,18 @@ async fn run() -> Result<()> {
     }
     Workspace::verify_executable()?;
     let config = Config::load(Path::new(file))?;
+    if let [op, commit, root] = options {
+        if op == "--snowflake-plan" {
+            let (commit, root) = (commit.clone(), root.clone());
+            let plan = tokio::task::spawn_blocking(move || {
+                server::snowflake::provision(&config, &commit, Path::new(&root))
+            })
+            .await
+            .map_err(|_| "Snowflake planning failed".to_string())??;
+            println!("{plan}");
+            return Ok(());
+        }
+    }
     if server::deploy::managed()
         && options
             .first()
@@ -41,7 +53,31 @@ async fn run() -> Result<()> {
     {
         return Err("deploy: managed releases must use the pinned Helm hook".into());
     }
+    if let [op, base, number, head] = options {
+        if op == "--github-init-pr" {
+            let (base, number, head) = (
+                base.clone(),
+                number.parse::<u64>().map_err(|_| "invalid PR number")?,
+                head.clone(),
+            );
+            return tokio::task::spawn_blocking(move || {
+                server::deploy::github::init_pr(&config, &base, number, &head)
+            })
+            .await
+            .map_err(|_| "GitHub first PR initialization failed".to_string())?;
+        }
+    }
     if let [op, sha] = options {
+        if op == "--first-release" {
+            let base = sha.clone();
+            let next = tokio::task::spawn_blocking(move || {
+                server::deploy::github::first_release(&config, &base)
+            })
+            .await
+            .map_err(|_| "GitHub first PR selection failed".to_string())??;
+            println!("{next}");
+            return Ok(());
+        }
         if matches!(op.as_str(), "--github-init" | "--github-resume") {
             let (op, sha) = (op.clone(), sha.clone());
             return tokio::task::spawn_blocking(move || {

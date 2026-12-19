@@ -8,7 +8,7 @@ pub(super) use draft::draft;
 mod state;
 use archive::Archive;
 pub(super) use archive::{prior_input, replay};
-pub(super) use state::state_hash;
+pub(super) use state::{layouts, state_hash};
 
 /// One statement for all active ingest targets. Only the local operator
 /// uses this observation. It is never a proof for a write or release.

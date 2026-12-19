@@ -785,6 +785,10 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
     let block = |admitting: bool| {
         let mut p = Program::default();
         p.serialize();
+        p.require("SELECT COUNT(*)=1 FROM _TQ_SERVER");
+        if admitting {
+            append(&mut p, &source).unwrap();
+        }
         let drafts = registry::drafts(&db);
         fixture::unescape(
             &execute::history_transaction(&db, &plan, 20123, p, (!admitting).then_some(&drafts))
@@ -796,9 +800,13 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
         &initial,
         &[
             "BEGIN TRANSACTION;",
-            "UPDATE _TQ_FENCE",
             "FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1",
             &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales_CHANGES\""),
+            "tq_state_hash IS NOT NULL",
+            "UPDATE _TQ_FENCE",
+            "SELECT COUNT(*)=1 FROM _TQ_SERVER",
+            "INSERT INTO _TQ_BATCH_LOG",
+            "COALESCE(MAX(BATCH_ID),0)=0",
             "INSERT INTO \"DB\".\"raw\".\"BATCHES\"",
             &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}___TQ_RUNS\""),
             "COMMIT;",
@@ -811,6 +819,10 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
             sql.matches("FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1")
                 .count(),
             1
+        );
+        assert_eq!(sql.matches("UPDATE _TQ_FENCE").count(), 1);
+        assert!(
+            sql.find("tq_state_hash IS NOT NULL").unwrap() < sql.find("UPDATE _TQ_FENCE").unwrap()
         );
         assert!(!sql.contains("_tq_part_"));
         assert!(!sql.contains("DIGEST = "));

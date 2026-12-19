@@ -63,8 +63,8 @@ fn list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
     items.iter().map(f).collect::<Vec<_>>().join(", ")
 }
 
-fn temporary(p: &mut Program, name: &str, layout: &Layout) {
-    let columns = layout
+pub(super) fn column_list(layout: &Layout) -> String {
+    layout
         .iter()
         .map(|(name, c)| {
             format!(
@@ -75,7 +75,11 @@ fn temporary(p: &mut Program, name: &str, layout: &Layout) {
             )
         })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(", ")
+}
+
+fn temporary(p: &mut Program, name: &str, layout: &Layout) {
+    let columns = column_list(layout);
     p.ddl(format!("CREATE TEMPORARY TABLE {name} ({columns})"));
 }
 

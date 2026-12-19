@@ -75,18 +75,18 @@ pub(super) fn layout<'a>(config: &'a Config, slot: &Generation) -> Result<&'a La
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Attestation {
-    generation: String,
-    layout: Layout,
-    bindings: Vec<Mapping>,
+pub(super) struct Attestation {
+    pub(super) generation: String,
+    pub(super) layout: Layout,
+    pub(super) bindings: Vec<Mapping>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Mapping {
-    writer: Address,
-    reader: Address,
-    history_registry: bool,
+pub(super) struct Mapping {
+    pub(super) writer: Address,
+    pub(super) reader: Address,
+    pub(super) history_registry: bool,
 }
 
 fn attestations(config: &Config) -> Result<BTreeMap<String, Attestation>> {

@@ -1,6 +1,9 @@
 //! Private GitHub App for consumer projects. Read main directly even while
 //! the release queue is idle or blocked in a long verification.
 mod api;
+mod first;
+pub(in crate::server) use first::{bootstrap_build, open_pr};
+pub use first::{first_release, init_pr};
 mod export;
 mod state;
 #[cfg(test)]
@@ -120,6 +123,7 @@ struct Feedback {
     state: Option<String>,
     commit_id: Option<String>,
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct Admission {
     head: String,
     base: String,
@@ -263,21 +267,32 @@ impl<A: Remote> GitHub<'_, A> {
     }
     fn matches_merge(&self, attempt: &Attempt, sha: &str) -> Result<bool> {
         let p = &attempt.proposal;
+        self.matches_pr(p.number, &p.base.commit, &p.head, &attempt.git_tree, sha)
+    }
+
+    fn matches_pr(
+        &self,
+        number: u64,
+        base: &str,
+        head: &str,
+        tree: &str,
+        sha: &str,
+    ) -> Result<bool> {
         let actual = self.commit(sha)?;
-        if actual.tree.sha != attempt.git_tree
+        if actual.tree.sha != tree
             || !actual
                 .parents
                 .iter()
-                .map(|p| &p.sha)
-                .eq([&p.base.commit, &p.head])
+                .map(|p| p.sha.as_str())
+                .eq([base, head])
         {
             return Ok(false);
         }
-        let pr = self.pull(p.number)?;
+        let pr = self.pull(number)?;
         Ok(pr.merged
             && pr.state == "closed"
             && pr.base.name == "main"
-            && pr.head.sha == p.head
+            && pr.head.sha == head
             && pr.merge_commit_sha.as_deref() == Some(sha)
             && pr.merged_by.is_some_and(|actor| {
                 actor.id == self.settings.bot_id && actor.kind.as_deref() == Some("Bot")
@@ -286,7 +301,7 @@ impl<A: Remote> GitHub<'_, A> {
     pub(super) fn main(&self) -> Result<Build> {
         self.control(|s| {
             self.observe(s)?;
-            Ok(s.trusted.clone())
+            s.main().cloned()
         })
     }
     pub(super) fn approved(&self, n: u64) -> Result<Option<Proposal>> {
@@ -324,7 +339,7 @@ impl<A: Remote> GitHub<'_, A> {
                 if last.number == p.number
                     && last.head == p.head
                     && last.base == p.base
-                    && s.trusted == p.merge
+                    && s.main()? == &p.merge
                 {
                     return Ok(Review::Merged);
                 }
@@ -332,7 +347,7 @@ impl<A: Remote> GitHub<'_, A> {
                     return Ok(Review::MergedWithNewSha);
                 }
             }
-            if s.trusted == p.base && self.current(p)?.is_some() {
+            if s.main()? == &p.base && self.current(p)?.is_some() {
                 return Ok(Review::Current);
             }
             if s.pending.as_ref().is_some_and(|a| a.proposal == *p) {
@@ -344,7 +359,7 @@ impl<A: Remote> GitHub<'_, A> {
     pub(super) fn merge_if_current(&self, p: &Proposal) -> Result<()> {
         self.control(|s| {
             self.observe(s)?;
-            if s.trusted != p.base || s.pending.as_ref().is_some_and(|a| a.proposal != *p) {
+            if s.main()? != &p.base || s.pending.as_ref().is_some_and(|a| a.proposal != *p) {
                 return Err("deploy: GitHub merge predecessor changed".into());
             }
             let attempt = self
@@ -368,7 +383,7 @@ impl<A: Remote> GitHub<'_, A> {
                 self.save(s)?;
             }
             self.observe(s)?;
-            if s.trusted == p.base {
+            if s.main()? == &p.base {
                 return Err(result
                     .err()
                     .unwrap_or_else(|| "deploy adapter: merge not yet confirmed".into()));
@@ -503,7 +518,7 @@ pub(in crate::server) fn mark_staged(config: &Config, number: u64, head: &str) -
         .filter(|a| a.head == head)
         .ok_or("deploy: PR approval or head changed")?;
     repo.control(|s| {
-        if a.base != s.trusted.commit {
+        if a.base != s.main()?.commit {
             return Err("deploy: base changed before staging".into());
         }
         s.admitted.insert(number, a.request);
@@ -526,7 +541,7 @@ pub async fn check(config: &Config) -> Result<()> {
         return Ok(());
     }
     let settings = config.clone();
-    tokio::task::spawn_blocking(move || client(&settings)?.main().map(drop))
+    tokio::task::spawn_blocking(move || client(&settings)?.observe_current())
         .await
         .map_err(|_| "server: GitHub guard failed".to_string())?
 }

@@ -53,6 +53,7 @@ pub(super) struct Program {
     pub(super) window_ms: Option<(u64, u64)>,
     ddl: Vec<String>,
     body: String,
+    commit_guard: Option<String>,
     jobs: usize,
     totals: bool,
 }
@@ -266,6 +267,9 @@ END IF;",
     /// The caller prepares all persistent objects on a closed schema. Temporary
     /// DDL must precede BEGIN TRANSACTION since it commits an open transaction.
     fn begin(&self, n: usize) -> Result<String, &'static str> {
+        if self.commit_guard.is_some() {
+            return Err("missing Snowflake commit admission");
+        }
         let mut sql = String::from(
             "DECLARE
 tq_rejected EXCEPTION (-20001, 'TypeQL publication rejected');
@@ -328,6 +332,27 @@ IF (NOT tq_ok) THEN RAISE tq_rejected; END IF;"
     pub(super) fn serialize(&mut self) {
         self.dml("UPDATE _TQ_FENCE SET REV=REV+1");
         self.affected(1);
+    }
+
+    /// Before generating any target work, move the complete admission
+    /// sequence (fence, CAS, approvals, log) to the publication boundary.
+    /// No transaction can return success without executing that sequence.
+    pub(super) fn defer_admission(&mut self) -> Result<(), &'static str> {
+        if self.jobs != 0
+            || !self.ddl.is_empty()
+            || self.commit_guard.is_some()
+            || self.body.is_empty()
+        {
+            return Err("invalid Snowflake admission sequence");
+        }
+        self.commit_guard = Some(std::mem::take(&mut self.body));
+        Ok(())
+    }
+
+    pub(super) fn admit(&mut self) {
+        if let Some(guard) = self.commit_guard.take() {
+            self.body.push_str(&guard);
+        }
     }
 
     pub(super) fn affected(&mut self, n: usize) {

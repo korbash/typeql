@@ -14,7 +14,7 @@ const VERSION: u8 = 1;
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_REPLY: u64 = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
-const TEST_TIMEOUT: Duration = Duration::from_secs(300);
+const TEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const INVALID: &str = "deploy adapter: invalid or mismatched response";
 
 #[derive(Serialize)]
@@ -23,6 +23,22 @@ struct Request<'a> {
     project: &'a str,
     id: &'a str,
     request: Operation<'a>,
+}
+
+// The first base has an authenticated Git identity but no runnable SDK.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum TestBase<'a> {
+    Main(&'a Build),
+    Initial { commit: &'a str },
+}
+
+#[derive(Serialize)]
+pub(super) struct TestProposal<'a> {
+    pub number: u64,
+    pub base: TestBase<'a>,
+    pub head: &'a str,
+    pub merge: &'a Build,
 }
 
 #[derive(Serialize)]
@@ -39,7 +55,7 @@ enum Operation<'a> {
         proposal: &'a Proposal,
     },
     ProjectTests {
-        proposal: &'a Proposal,
+        proposal: TestProposal<'a>,
     },
     Publish {
         event: i64,
@@ -156,6 +172,28 @@ impl<'a> Adapter<'a> {
             github,
         })
     }
+    pub(super) fn check_project(&self, proposal: TestProposal<'_>) -> Result<String> {
+        let expected = &proposal.merge.commit;
+        match self.call(Operation::ProjectTests { proposal })? {
+            Response::ProjectTests {
+                commit,
+                passed,
+                run_id,
+            } if &commit == expected
+                && !run_id.trim().is_empty()
+                && run_id.len() <= 256
+                && !run_id.chars().any(char::is_control) =>
+            {
+                if passed {
+                    Ok(run_id)
+                } else {
+                    Err("deploy: project tests failed".into())
+                }
+            }
+            _ => Err(INVALID.into()),
+        }
+    }
+
     fn call(&self, operation: Operation<'_>) -> Result<Response> {
         let timeout = if matches!(operation, Operation::ProjectTests { .. }) {
             TEST_TIMEOUT
@@ -317,24 +355,12 @@ impl PullRequests for Adapter<'_> {
         }
     }
     fn project_tests(&self, proposal: &Proposal) -> Result<String> {
-        match self.call(Operation::ProjectTests { proposal })? {
-            Response::ProjectTests {
-                commit,
-                passed,
-                run_id,
-            } if commit == proposal.merge.commit
-                && !run_id.trim().is_empty()
-                && run_id.len() <= 256
-                && !run_id.chars().any(char::is_control) =>
-            {
-                if passed {
-                    Ok(run_id)
-                } else {
-                    Err("deploy: project tests failed".into())
-                }
-            }
-            _ => Err(INVALID.into()),
-        }
+        self.check_project(TestProposal {
+            number: proposal.number,
+            head: &proposal.head,
+            base: TestBase::Main(&proposal.base),
+            merge: &proposal.merge,
+        })
     }
     fn publish(&self, event: i64, report: &Report) -> Result<()> {
         if let Some(repo) = &self.github {
@@ -536,6 +562,19 @@ printf '{"id":"%s","project":"test","version":1,"response":%s}\n' "$id" "$reply"
         let p = adapter.approved(17).unwrap().unwrap();
         assert_eq!(adapter.review(&p).unwrap(), Review::Current);
         assert_eq!(adapter.project_tests(&p).unwrap(), "job1");
+        assert_eq!(
+            adapter
+                .check_project(TestProposal {
+                    number: p.number,
+                    base: TestBase::Initial {
+                        commit: &p.base.commit
+                    },
+                    head: &p.head,
+                    merge: &p.merge
+                })
+                .unwrap(),
+            "job1"
+        );
         assert!(adapter.merge_if_current(&p).is_err());
         fs::write(
             &local.config.repository,

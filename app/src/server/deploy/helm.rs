@@ -18,7 +18,7 @@ fn oid(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn revision(config: &Config) -> Result<String> {
+pub(super) fn revision(config: &Config) -> Result<String> {
     let sdk = std::env::var("TYPEQL_RELEASE_SDK").unwrap_or_default();
     if (config.profile == SchemaProfile::Snowflake
         && !config

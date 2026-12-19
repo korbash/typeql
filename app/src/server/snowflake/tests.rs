@@ -28,6 +28,7 @@ use typeql_protocol::{
 struct Database {
     status_reads: usize,
     model: Option<opening::Model>,
+    first_pr: bool,
     inspections: usize,
     move_on: Option<usize>,
     violations: u64,

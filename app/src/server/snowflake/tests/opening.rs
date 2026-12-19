@@ -55,6 +55,12 @@ impl Bridge for Memory {
         Ok(plan)
     }
     fn main(&self) -> Result<Build> {
+        if self.0.lock().unwrap().first_pr {
+            return Err("no attested main".into());
+        }
+        self.initial_build()
+    }
+    fn initial_build(&self) -> Result<Build> {
         Ok(self.0.lock().unwrap().model.as_ref().unwrap().build.clone())
     }
     fn model(&self, build: &Build) -> Result<Model> {
@@ -313,6 +319,75 @@ fn first_open_survives_lost_replies_and_checks_private_evidence_on_restart() {
     });
     assert!(f.server().start().is_err());
     assert!(f.server().open_first().is_err());
+}
+
+#[test]
+fn empty_install_pins_the_approved_candidate_without_a_main_file() {
+    let f = prepared();
+    let service = f.server();
+    let (rev, mut record) = service.initialized().unwrap();
+    record.pinned = None;
+    assert!(service.commit(rev, &record, Change::Inputs).unwrap());
+    f.db.change(|db| db.first_pr = true);
+    service.start().unwrap();
+    assert_eq!(
+        service.initialized().unwrap().1.pinned.as_ref(),
+        Some(&f.build)
+    );
+    assert!(service.open_first().is_err());
+    f.db.change(|db| assert!(db.reader.is_none()));
+    let opened = service
+        .open_checked(Some(&f.build), |tested| {
+            f.db.change(|db| db.first_pr = false);
+            Ok(tested.build.clone())
+        })
+        .unwrap();
+    assert_eq!(opened.build, f.build);
+}
+
+#[test]
+fn first_pr_only_confirms_a_verified_cut_and_allows_only_a_commit_change() {
+    let f = prepared();
+    f.db.change(|db| db.violations = 1);
+    assert!(f
+        .server()
+        .open_checked(Some(&f.build), |_| panic!("bad cut"))
+        .is_err());
+    let f = prepared();
+    assert!(f
+        .server()
+        .open_checked(Some(&f.build), |_| {
+            let mut wrong = f.build.clone();
+            wrong.tree = "unrelated".into();
+            Ok(wrong)
+        })
+        .is_err());
+    f.db.change(|db| assert!(db.reader.is_none()));
+    let f = prepared();
+    let service = f.server();
+    let opened = service
+        .open_checked(Some(&f.build), |tested| {
+            let mut actual = tested.build.clone();
+            actual.commit = "merged".into();
+            f.db.change(|db| {
+                assert!(db.reader.is_none());
+                assert!(!db.evidence.is_empty());
+                let model = db.model.as_mut().unwrap();
+                model.build = actual.clone();
+                model.manifest.commit = actual.commit.clone();
+            });
+            Ok(actual)
+        })
+        .unwrap();
+    assert_eq!(opened.build.commit, "merged");
+    assert_eq!(opened.manifest.commit, "merged");
+    assert_eq!(
+        service
+            .open_checked(Some(&f.build), |_| panic!("second merge"))
+            .unwrap(),
+        opened
+    );
+    service.start().unwrap();
 }
 
 #[test]

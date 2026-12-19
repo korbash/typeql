@@ -47,7 +47,7 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
     Err("refresh: expected a single Snowflake aggregate".into())
 }
 
-fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
+pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
     let mut tables = vec![
         (d.address.clone(), derived::layout(d)?),
         (

@@ -56,6 +56,119 @@ end
 
 struct Project(Workspace);
 
+// Use the real saved compiler bridge, without an adapter, a running server
+// or a pre-existing owner file. Then feed the exact output back to admission.
+fn check_owner_plan(model: &std::sync::Arc<ModelBuilder>) {
+    use super::super::{authority, Server};
+    use serde_json::json;
+    let mut f = Fixture::new();
+    let slot = |id: &str| {
+        serde_json::from_value(json!({
+            "input":{"database":"EXAMPLE","schema":"LANDING"},
+            "models":{"database":"EXAMPLE","schema":"STORE"},
+            "tech":{"database":"PHYSICAL","schema":"TECH"},
+            "slot":id.repeat(32)
+        }))
+        .unwrap()
+    };
+    f.config.snowflake = Some(vec![slot("a"), slot("b")]);
+    let first = f.config.snowflake.as_ref().unwrap()[0].clone();
+    let server = Server::with(
+        &f.config,
+        first.clone(),
+        Live {
+            config: f.config.clone(),
+        },
+    );
+    f.build.build_id = crate::release::request(&f.config, model, None)
+        .unwrap()
+        .build;
+    let value = server.owner_plan(model, &f.build).unwrap();
+    assert_eq!(value["targets"].as_array().unwrap().len(), 4);
+    assert_eq!(value["views"].as_array().unwrap().len(), 6);
+    assert_eq!(value["input_registries"].as_array().unwrap().len(), 2);
+    assert_eq!(value["control"].as_array().unwrap().len(), 8);
+    assert_eq!(value["slots"].as_array().unwrap().len(), 2);
+    assert_eq!(value["owner"].as_array().unwrap().len(), 2);
+    assert!(!value.to_string().contains("_TQ_GUARDS"));
+    for view in value["views"].as_array().unwrap() {
+        let sql = view["ddl"].as_str().unwrap();
+        assert_eq!(sql.matches("UNION ALL").count(), 1);
+        assert_eq!(sql.matches("TQ_SERVER_ACTIVE").count(), 2);
+        assert!(sql.starts_with(r#"CREATE VIEW "EXAMPLE"."STORE"."#));
+        assert!(!sql.contains("SELECT *"));
+    }
+    f.write_owner(value["owner"].clone());
+    for slot in value["slots"].as_array().unwrap() {
+        let id = slot["slot"].as_str().unwrap();
+        let tables = slot["tables"].as_array().unwrap();
+        assert_eq!(tables.len(), 11);
+        assert_eq!(tables.iter().filter(|t| t["kind"] == "changes").count(), 4);
+        assert_eq!(
+            tables
+                .iter()
+                .filter(|t| t["kind"] == "history_registry")
+                .count(),
+            2
+        );
+        assert_eq!(tables.iter().filter(|t| t["kind"] == "archive").count(), 1);
+        for t in tables {
+            assert!(t["ddl"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!(r#"CREATE TABLE "PHYSICAL"."TECH"."TQ_{id}__"#)));
+            if t["kind"] == "target" {
+                assert_eq!(
+                    t["columns"]["UPDATED_AT"],
+                    json!({"ty":"TIMESTAMP_TZ","nullable":false})
+                );
+                assert_eq!(t["columns"]["signal_1"]["nullable"], true);
+            }
+        }
+        let spec = server.spec(model, &f.build, id).unwrap();
+        authority::authorize(&f.config, &spec.layout, &spec.manifest, &spec.definitions).unwrap();
+    }
+    // Stress just the DDL renderer independently of model compilation.
+    // Preserve both physical layouts while giving each family its own
+    // target names and input. This also covers large JSON output.
+    let spec = server
+        .planned_spec(model, &f.build, first.slot().unwrap())
+        .unwrap();
+    let mut many = Vec::new();
+    for n in 0..128 {
+        for d in spec.definitions.values() {
+            let mut item = d.clone();
+            item.target.push_str(&format!("_{n}"));
+            item.address.table.push_str(&format!("_{n}"));
+            if let Some(input) = &mut item.input {
+                input.table.push_str(&format!("_{n}"));
+            }
+            many.push(item);
+        }
+    }
+    let large = super::super::provision::render(
+        &f.build,
+        &spec.request.ordinary,
+        many.iter(),
+        std::slice::from_ref(&first),
+        false,
+    )
+    .unwrap();
+    assert_eq!(large["targets"].as_array().unwrap().len(), 512);
+    assert_eq!(large["slots"][0]["tables"].as_array().unwrap().len(), 1281);
+    assert_eq!(large["views"].as_array().unwrap().len(), 768);
+    let bytes = serde_json::to_vec(&large).unwrap();
+    let owner: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(owner["owner"][0]["bindings"].as_array().unwrap().len(), 512);
+    assert_eq!(
+        owner["owner"][0]["bindings"][511]["writer"]["table"],
+        many[511].address.table
+    );
+    let mut wrong = f.build.clone();
+    wrong.build_id = "other".into();
+    assert!(server.owner_plan(model, &wrong).is_err());
+}
+
 impl Drop for Project {
     fn drop(&mut self) {
         if let Err(message) = workspace_owner::stop(&self.0) {
@@ -117,6 +230,9 @@ fn cli_and_server_preserve_the_entire_owner_catalog() {
         assert!(original == &packet, "catalog contents changed");
     };
     let model = ModelBuilder::shared(Workspace::load(&root).unwrap()).unwrap();
+    if count == 2 {
+        check_owner_plan(&model);
+    }
     let server = live.statistics(&model, slice, vec![]).unwrap();
     compare(saved::wire(server).unwrap());
     let output = Command::new(crate::platform::worker_binary().unwrap())

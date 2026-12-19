@@ -8,6 +8,7 @@ mod ingest;
 mod inputs;
 mod placement;
 mod program;
+pub(crate) mod provision;
 pub mod publish;
 pub(crate) mod queue;
 pub mod registry;
