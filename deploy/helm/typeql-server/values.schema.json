@@ -328,7 +328,7 @@
           }
         },
         "owner": {
-          "description": "Existing claim with owner.json, mounted read-only at /etc/typeql-server/owner.",
+          "description": "Existing claim mounted read-only at /etc/typeql-server/owner for owner.json and, in production, the schema owner's readback.json.",
           "type": "object",
           "additionalProperties": false,
           "required": ["claim"],

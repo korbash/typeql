@@ -147,6 +147,9 @@ extraVolumeMounts: []
 #   models: {database: ANALYTICS, schema: MODELS}
 #   tech:   {database: RUNTIME, schema: TECH}
 #   slots: ["0123456789abcdef0123456789abcdef"]
+#   owner: {claim: typeql-owner}
+# The schema owner maintains owner.json and publishes readback.json here
+# after confirming the direct views. Both are read-only to the server.
 # The three databases can coincide. Use distinct database/schema pairs.
 # The server connects to tech and resolves BATCHES against input.
 # Set all addresses explicitly, including the database for each schema.

@@ -3,9 +3,8 @@ One-time initialization, step 2: "typeql-server --init" on the journal claim,
 once per helm install and never on upgrade. --init refuses a volume that
 holds any typeql-server.* or tq_release_* file, so a retry can neither
 overwrite an installation nor recreate a lost journal over remaining state.
-The Job gets no loader tokens: --init does not read them. For the Snowflake
-test profile it gets the server's Snowflake settings, the connection from
-the same existing Secrets and owner.json read-only.
+The Job gets no loader tokens. Both Snowflake profiles use the server's
+connection Secrets and mount the schema owner's directory read-only.
 */ -}}
 {{- if and .Release.IsInstall .Values.initialize }}
 apiVersion: batch/v1
