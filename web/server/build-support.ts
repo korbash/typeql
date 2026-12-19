@@ -20,12 +20,11 @@ function fingerprint(root: string, paths: string[]): string {
 }
 
 export const buildStampPath = (root: string) => resolve(root, 'web/dist/explorer/.typeql-build.json');
-export const dependencyRevision = (root: string) => fingerprint(root, ['web/package.json', 'web/package-lock.json', 'web/vendor']);
-export const frontendRevision = (root: string) => fingerprint(root, [
-  'web/src', 'web/shared', 'web/angular.json', 'web/tsconfig.json',
-  'web/package.json', 'web/package-lock.json', 'web/vendor',
-  'protocol/explorer.schema.json',
-]);
+const inputs: {dependencies: string[]; sources: string[]} = JSON.parse(
+  readFileSync(new URL('../../tools/frontend-assets/inputs.json', import.meta.url), 'utf8'),
+);
+export const dependencyRevision = (root: string) => fingerprint(root, inputs.dependencies);
+export const frontendRevision = (root: string) => fingerprint(root, [...inputs.sources, ...inputs.dependencies]);
 
 export function run(command: string, args: string[], cwd: string): Promise<void> {
   return new Promise((accept, reject) => {
