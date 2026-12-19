@@ -502,6 +502,42 @@ fn saved_source_must_match_the_scanned_hash_even_if_the_stamp_matches() {
 }
 
 #[test]
+fn command_rechecks_observed_content_even_when_the_file_stamp_matches() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "typeql-command-stamp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("input.lua");
+    for (replacement, conflict) in [("return  1", false), ("return 2 ", true)] {
+        let store = Store::memory()?;
+        std::fs::write(&path, "return 1 ").unwrap();
+        store.prepare(root.to_str().unwrap(), crate::ENGINE_HASH)?;
+        store.observe_loaded_file(path.to_str().unwrap(), Some("return 1 "))?;
+        std::fs::write(&path, replacement).unwrap();
+        // Simulate two writes in one filesystem clock tick, including Unix
+        // ctime. Keep the original digests and the new bytes on disk.
+        {
+            let mut inputs = store.inputs.borrow_mut();
+            let snapshot = Rc::make_mut(inputs.snapshot.as_mut().unwrap());
+            snapshot.files.get_mut(&path).unwrap().stamp = crate::inputs::Stamp::at(&path);
+        }
+        let result = store.commit();
+        if conflict {
+            assert!(matches!(result, Err(crate::CoreError::InputConflict(_))));
+        } else {
+            result?;
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}
+
+#[test]
 fn caught_input_errors_cannot_commit_a_stale_graph() {
     let path = std::env::temp_dir().join(format!(
         "typeql-input-{}-{:?}.lua",

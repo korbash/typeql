@@ -969,16 +969,18 @@ impl Visitor for Profile {
     }
 }
 
+/// Measure expression work for the planner's linear-growth tests. Grouping
+/// parentheses have no operation of their own. Visit all of their children.
 pub fn expression_nodes(sql: &str) -> usize {
     let statements = parse_sql(sql).expect("SQL expression count parse");
-    count_expression_nodes(&statements)
+    count_expression_nodes(&statements, |expr| !matches!(expr, Expr::Nested(_)))
 }
 
-fn count_expression_nodes(statements: &[Statement]) -> usize {
+fn count_expression_nodes(statements: &[Statement], include: impl Fn(&Expr) -> bool) -> usize {
     let mut count = 0;
     for statement in statements {
-        let _ = visit_expressions(statement, |_| {
-            count += 1;
+        let _ = visit_expressions(statement, |expr| {
+            count += usize::from(include(expr));
             ControlFlow::<()>::Continue(())
         });
     }
@@ -1694,7 +1696,7 @@ impl ProbeQuery {
             metrics[key] = json!(value);
         }
         if count_growth_nodes {
-            metrics["nodes"] = json!(count_expression_nodes(&self.statements));
+            metrics["nodes"] = json!(count_expression_nodes(&self.statements, |_| true));
         }
         metrics
     }
@@ -1974,6 +1976,17 @@ mod tests {
         install_probe_timeout(&db, PROBE_SQL_TIMEOUT)?;
         assert_eq!(count()?, 5000);
         Ok(())
+    }
+
+    #[test]
+    fn expression_work_counts_repetitions_but_not_grouping_parentheses() {
+        let flat = expression_nodes("SELECT a AND b AND c AND d");
+        let grouped = "SELECT (a AND b) AND (c AND d)";
+        assert_eq!(expression_nodes(grouped), flat);
+        assert_eq!(expression_nodes("SELECT (a AND b) AND (a AND b)"), flat);
+        assert_eq!(expression_nodes("SELECT (a AND b) AND (c AND d) AND a"), flat + 2);
+        let parsed = parse_sql(grouped).unwrap();
+        assert_eq!(count_expression_nodes(&parsed, |_| true), flat + 2);
     }
 
     #[test]
