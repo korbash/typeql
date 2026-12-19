@@ -38,11 +38,12 @@ pub(crate) fn cli_sql(
 }
 
 pub(crate) fn read_sql(
+    owner: Option<&std::path::Path>,
     manifest: &ReadManifest,
     sql: &str,
     reads: &[RelationRead],
 ) -> std::result::Result<String, String> {
-    if std::env::var_os("TYPEQL_SNOWFLAKE_OWNER").is_none() {
+    let Some(file) = owner else {
         let used: BTreeSet<_> = reads.iter().map(|r| r.scan.as_str()).collect();
         if manifest
             .bindings
@@ -52,8 +53,8 @@ pub(crate) fn read_sql(
             return Err("missing pinned Snowflake input routes".into());
         }
         return Ok(sql.into());
-    }
-    Routes::file(&manifest.release)
+    };
+    Routes::from_path(file, &manifest.release)
         .and_then(Routes::new)
         .and_then(|routes| routes.display(sql, reads, &manifest.bindings, true))
         .map_err(|e| format!("Snowflake read plan: {e}"))

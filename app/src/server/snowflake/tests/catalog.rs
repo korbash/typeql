@@ -13,6 +13,8 @@ use crate::{
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
+mod explorer;
+
 const MODEL: &str = r#"
 local stations = tq.namespace("stations")
 local store = tq.namespace("warehouse")
@@ -234,6 +236,13 @@ local active=out.Active:with_namespace(out)
 active.device=out.Active.id
 return active
 "#,
+        )
+        .unwrap();
+        // signal_1 is covered by the ordinary materialization in the same
+        // release. Only the signal_2 report needs the history route.
+        fs::write(
+            root.join("ordinary.lua"),
+            fs::read_to_string(&report).unwrap().replace("signal_2", "signal_1"),
         )
         .unwrap();
     }
@@ -532,6 +541,12 @@ return active
                 );
             }
             replay_inline_prefix(&routes, &history.address, id, [local, &sql, &unpruned]);
+            explorer::check(
+                &root,
+                f.config.snowflake_owner.as_deref().unwrap(),
+                manifest,
+                &sql,
+            );
             let query = format!(
                 r#"SELECT "s"."id" FROM "{}"."{}" AS "s""#,
                 history.address.database, history.address.table

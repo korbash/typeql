@@ -118,9 +118,13 @@ impl App {
                     let sql = projection["sql"]
                         .as_str()
                         .ok_or_else(|| ApiError::new(503, "Missing saved SQL"))?;
-                    let expanded =
-                        crate::connectors::snowflake::inline::read_sql(&manifest, sql, &reads)
-                            .map_err(|e| ApiError::new(503, e))?;
+                    let expanded = crate::connectors::snowflake::inline::read_sql(
+                        contexts.settings.snowflake_owner.as_deref(),
+                        &manifest,
+                        sql,
+                        &reads,
+                    )
+                    .map_err(|e| ApiError::new(503, e))?;
                     projection["sql"] = Value::String(expanded);
                 }
                 Ok(projection)

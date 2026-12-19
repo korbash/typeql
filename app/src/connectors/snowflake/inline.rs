@@ -146,7 +146,10 @@ impl Routes {
     fn file(id: &str) -> Result<Entry> {
         let file = std::env::var_os("TYPEQL_SNOWFLAKE_OWNER")
             .ok_or("server: missing TYPEQL_SNOWFLAKE_OWNER")?;
-        if !Path::new(&file).is_absolute() {
+        Self::from_path(Path::new(&file), id)
+    }
+    fn from_path(file: &Path, id: &str) -> Result<Entry> {
+        if !file.is_absolute() {
             return Err("server: require absolute owner file".into());
         }
         Self::entry(&std::fs::read(file)?, id)

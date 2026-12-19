@@ -117,8 +117,8 @@ impl Settings {
             .map_err(|error| ApiError::new(500, error))?;
         let root = workspace.root;
         let library = workspace.library;
-        // The connector reads the approved slot manifest from the process
-        // environment. A project's dotenv files cannot select this route.
+        // Only the launching process may select the approved slot manifest.
+        // A project's dotenv files cannot select this route.
         let snowflake_owner = environment.get("TYPEQL_SNOWFLAKE_OWNER").map(PathBuf::from);
         if snowflake_owner
             .as_ref()
@@ -281,7 +281,13 @@ mod tests {
         fs::write(project.join("typeql.json"), r#"{"library":".."}"#).unwrap();
         let sdk = sdk.canonicalize().unwrap();
         let project = project.canonicalize().unwrap();
+        fs::write(
+            project.join(".env"),
+            "TYPEQL_SNOWFLAKE_OWNER=untrusted.json",
+        )
+        .unwrap();
         let settings = Settings::with_environment(&sdk, HashMap::new()).unwrap();
+        assert!(settings.snowflake_owner.is_none());
         assert_eq!(settings.root, project);
         assert_eq!(settings.library, sdk.canonicalize().unwrap());
         assert_eq!(settings.preview_dir, project.join(".typeql/previews"));
