@@ -158,6 +158,12 @@ impl Lookup {
 }
 
 impl Sql {
+    /// A lookup guard may discard a whole target only when there are no
+    /// selecting rows. Keep fallible guards in their evaluation order.
+    pub(in crate::sql) fn excludes_lookup(&self) -> Result<bool> {
+        Ok(!self.may_raise() && Coverage::default().true_rows(self)? == Region::EMPTY)
+    }
+
     /// The column `name` of the row `lookup` finds; null where none is found.
     pub(in crate::sql) fn found(lookup: &Arc<Lookup>, name: &str, physical: PhysicalType) -> Self {
         Self::new(Expression::Found(

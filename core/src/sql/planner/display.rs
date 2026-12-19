@@ -28,18 +28,20 @@ fn type_error<T>() -> Result<T> {
 
 /// The text of a scalar shown in its own kind.
 pub(super) fn text_of(value: Sql) -> Result<Sql> {
-    text(value.clone(), &[scalar_kind(&value)])
-}
-
-/// Escape the one declared scalar-text value; retain the typed input only
-/// to select JSON number/boolean versus string encoding after flattening.
-fn json_text_value(value: Sql) -> Result<Sql> {
+    // A mixed carrier retains each leaf's own kind. Keep full timestamps
+    // without promoting dates from other alternatives to timestamps.
     let kind = if value.physical() == PhysicalType::Variant {
         StorageKind::DateTime
     } else {
         scalar_kind(&value)
     };
-    let text = crate::sql::scalar_display_text(&value, &[kind], false)?;
+    Ok(crate::sql::scalar_display_text(&value, &[kind], false)?)
+}
+
+/// Escape the one declared scalar-text value; retain the typed input only
+/// to select JSON number/boolean versus string encoding after flattening.
+fn json_text_value(value: Sql) -> Result<Sql> {
+    let text = text_of(value.clone())?;
     Ok(Sql::value(ValueOp::JsonScalar, [value, text]))
 }
 

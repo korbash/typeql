@@ -9,6 +9,8 @@ mod from_sets;
 mod independent_bases;
 #[path = "support/inverse_rules.rs"]
 mod inverse_rules;
+#[path = "support/mixed_inverse.rs"]
+mod mixed_inverse;
 #[path = "support/module_diagnostics.rs"]
 mod module_diagnostics;
 #[path = "support/physical_bindings.rs"]

@@ -1295,16 +1295,39 @@ pub(super) fn lookup_keys(planner: &mut Planner<'_>, target: &Value, probe: &Val
         return Ok(None);
     }
     for (stored, value) in pairs {
+        // Equality uses the common scalar carrier, not the set of
+        // possible casts. For example, turning 9 into "9" is lossless
+        // but does not make the two values the same key.
+        let disjoint = tuple
+            && value.physical() != PhysicalType::Variant
+            && stored.physical() != PhysicalType::Variant
+            && value.physical().common(stored.physical()) == PhysicalType::Variant;
         if stored.constant().is_some() {
-            conditions.push(Sql::value(ValueOp::Equal(false), [value, stored]));
+            if disjoint {
+                return Ok(None);
+            }
+            // Test a part's discriminator before constructing its join.
+            // A guard on the result cannot protect a comparison of keys
+            // from different scalar families in the ON clause.
+            let matches = Sql::value(ValueOp::Equal(false), [value, stored]);
+            if matches.excludes_lookup()? {
+                return Ok(None);
+            }
+            conditions.push(matches);
             continue;
         }
         let Some(column) = stored.as_column().cloned() else {
             return defect("an inverse of a computed key component");
         };
-        // An exact conversion to the stored kind; otherwise SQL compares the
-        // values as they are.
-        let value = if tuple
+        let value = if disjoint {
+            // Different carriers can meet only on the null components of
+            // two present tuples. Do not compare the original payloads.
+            if !column.nullable || !value.nullable() {
+                return Ok(None);
+            }
+            conditions.push(value.is_null(false));
+            scalar::typed_null(column.physical)
+        } else if tuple
             && value.physical() == PhysicalType::Variant
             && column.physical != PhysicalType::Variant
         {

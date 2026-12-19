@@ -2716,6 +2716,35 @@ fn non_year_temporal_to_number_is_rejected_at_declaration() {
 }
 
 #[test]
+fn tuple_inverse_disjoint_scalar_roles_can_only_match_on_two_nulls() {
+    rows(
+        r#"
+s.Pair = tq.dimension()
+local p = s.Pair:with_namespace(s)
+p:declare("key", tq.product{rack=tq.Integer,slot=tq.Integer|nil}, {inverse=true})
+p:declare("label", tq.String)
+local t = tq.catalog{schema=s.Pair, rows={{R=1,S=9,L="number"},{R=1,L="missing"}}}
+t.R=p.key.rack
+t.S=p.key.slot
+t.L=p.label
+dwh.PAIRS=t
+local D,d = base("Input",tq.Integer,{rack=tq.Integer,slot=tq.String|nil},{
+    {ID=1,RACK=1,SLOT="9"},{ID=2,RACK=1},{ID=3,RACK=1,SLOT="text"},{ID=4,RACK=2}
+})
+local found = p.key:inverse(tq.tuple{rack=d.rack,slot=d.slot})
+local out = D:with_namespace(O)
+out.id = d.id
+out.label = found:with_namespace(s).label
+return out
+"#,
+        json!([
+            {"id":1,"label":null},{"id":2,"label":"missing"},
+            {"id":3,"label":null},{"id":4,"label":null}
+        ]),
+    );
+}
+
+#[test]
 fn tuple_inverse_is_null_outside_the_image_including_nullable_components() {
     rows(
         r#"

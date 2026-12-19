@@ -672,7 +672,17 @@ impl FilterAssumptions {
             match expr {
                 Expr::Input(id) => Ok(dtype.restrict(&input(id)?)?),
                 Expr::Node(node) => match &node.kind {
-                    ExpressionKind::Literal { value } => Ok(dtype.literal(value)?),
+                    ExpressionKind::Literal { value } => {
+                        // A literal role read through an optional row has
+                        // the row's absence in its range. Only the present
+                        // arm supplies the literal's scalar carrier.
+                        let present = dtype.without_null(&null)?;
+                        if present.is_empty()? {
+                            return Ok(dtype);
+                        }
+                        let literal = present.literal(value)?;
+                        Ok(if dtype == present { literal } else { literal.union(&null)? })
+                    }
                     ExpressionKind::Null {} => Ok(null),
                     _ => {
                         if let Some(fields) = &node.meta.named_fields {

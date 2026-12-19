@@ -64,7 +64,9 @@ impl Planner<'_> {
                     }
                 }
                 let source = arg(0)?.physical();
-                if target == PhysicalType::Text && source == PhysicalType::Date {
+                if target == PhysicalType::Text && matches!(source, PhysicalType::Date | PhysicalType::Variant) {
+                    // A cast on a flat union selects a payload of that kind.
+                    // to_string() must instead format each present scalar.
                     super::display::text_of(arg(0)?.clone())?
                 } else {
                     scalar::model_cast(arg(0)?, source, target, None)?
