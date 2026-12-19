@@ -30,3 +30,24 @@ test('windows keep exact numeric text, nulls and sampling metadata',()=>{
   assert.ok(!chartable(rows[0][0]) && !chartable('0.100000000000000001'));
   assert.ok(chartable(null) && chartable(0) && chartable(0.1));
 });
+
+test('Decimal ordering preserves sign, exponent and significant digits',()=>{
+  const ordered = [
+    '-1e+99999','-9007199254740993','-9007199254740992','-1.00000000000000002e-1',
+    '-1.00000000000000001e-1','-0.1','-2e-500','-1e-500',0,'1e-500','2e-500',
+    '0.0000001000000000000000001','0.0000001000000000000000002',
+    0.1,'1.00000000000000001e-1','1.00000000000000002e-1',
+    '9007199254740992','9007199254740993','1e+99999',
+  ];
+  assert.deepEqual([...ordered].reverse().sort(compareNumbers),ordered);
+  for (const equivalent of ['+001.000e-1','.1000','10.E-2','0.1']) {
+    assert.equal(compareNumbers(equivalent,0.1),0);
+    assert.ok(chartable(equivalent));
+  }
+  assert.equal(compareNumbers('-0.00e+100',0),0);
+  assert.ok(compareNumbers(null,'-1e+99999')<0);
+  for(const value of ordered.filter(v=>typeof v==='string' && v!=='-0.1'))assert.ok(!chartable(value),String(value));
+  for(const bad of ['', ' ', '.', '+', '0x10', '1e-', '1.2.3', 'NaN', 'Infinity', false, undefined]) {
+    assert.ok(!chartable(bad),String(bad));
+  }
+});

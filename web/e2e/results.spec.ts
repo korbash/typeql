@@ -54,3 +54,42 @@ for(const blocked of ['read','write']){
     expect(executes).toBe(2);
   });
 }
+
+test('Decimal cells sort exactly and only lossless values can be plotted',async({page})=>{
+  const ordered = [
+    '-2e-500','-1e-500','1e-500','2e-500',
+    '0.0000001000000000000000001','0.0000001000000000000000002',
+    '1.00000000000000001e-1','1.00000000000000002e-1',
+    '9007199254740992','9007199254740993',
+  ];
+  // Check each pair in its own column. An unsafe integer must not mask
+  // a regression in the fractional or scientific-notation cases.
+  const columns=['Точно','Формат','Цена','Малые','Дробные','С экспонентой','Целые'];
+  const rows=ordered.map((value,i)=>[
+    value, i===0 ? '0x10' : '0', [null,0,0.1][i%3],
+    i<4 ? value : null, i===4||i===5 ? value : null,
+    i===6||i===7 ? value : null, i>=8 ? value : null,
+  ]).reverse();
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/session')return route.fulfill({json:{maxRows:1000, token:'a'.repeat(64)}});
+    if(path==='/api/compile')return route.fulfill({json:{selector:{path:'report.lua'},title:'report',generation:'1',sql:'SELECT 1',parameters:[]}});
+    if(path==='/api/execute')return route.fulfill({json:{
+      database:'snowflake',elapsedMs:1,rowCount:rows.length,truncated:false,executedSql:'SELECT 1',
+      columns:columns.map(displayName=>({displayName,type:'type/Decimal'})), rows,
+    }});
+    return route.fulfill({json:[]});
+  });
+  await page.goto('/m/report.lua#typeql-token='+'a'.repeat(64));
+  await page.getByRole('columnheader',{name:/Точно/}).click();
+  for(const [index,value] of ordered.entries()){
+    await expect(page.locator('.ag-row[row-index="'+index+'"] .ag-cell[col-id=c0]')).toHaveText(value);
+  }
+  const search=page.getByRole('searchbox',{name:'Поиск в результате'});
+  await search.fill(ordered[6]);
+  await expect(page.locator('.ag-cell[col-id=c0]')).toHaveText(ordered[6]);
+  await search.clear();
+  await page.getByRole('button',{name:/График/}).click();
+  await expect(page.getByLabel('Значение графика').locator('option')).toHaveText(['Цена']);
+  await expect(page.locator('query-chart canvas')).toBeVisible();
+});
