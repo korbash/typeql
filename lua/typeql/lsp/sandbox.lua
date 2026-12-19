@@ -30,60 +30,77 @@ local function unavailable(name)
 end
 local raw_tostring,raw_format,raw_type,raw_getmetatable,raw_get,find=tostring,string.format,type,debug.getmetatable,rawget,string.find
 local addressed={table=true,['function']=true,thread=true,userdata=true}
--- An object without __tostring or __name is labelled by the order in which
--- the module first shows it, never by its address.
+-- Display order is local to the module and independent of key comparisons.
+-- __name replaces just the prefix; even a named object has an address in
+-- Lua's default tostring. Preserve explicit __tostring implementations.
 local function ordinal_tostring()
-  local labels=setmetatable({},{__mode='k'})
-  local ordinals=setmetatable({},{__mode='k'})
-  local count=0
-  local function ordinal(value)
-    local number=ordinals[value]
-    if not number then count=count+1;number=count;ordinals[value]=number end
-    return number
-  end
+  local fallback={}
   return function(...)
     local value=...
     local kind=raw_type(value)
     if select('#',...)==0 or not addressed[kind] then return raw_tostring(...) end
-    local metatable=raw_getmetatable(value)
-    if raw_type(metatable)=='table' and (raw_get(metatable,'__tostring')~=nil or raw_get(metatable,'__name')~=nil) then
-      return raw_tostring(value)
-    end
-    local label=labels[value]
-    if not label then label=kind..': #'..ordinal(value);labels[value]=label end
-    return label
-  end,ordinal
+    local mt=raw_getmetatable(value)
+    if mt and raw_get(mt,'__tostring')~=nil then return raw_tostring(value) end
+    local name=mt and raw_get(mt,'__name')
+    local number=require('typeql.runtime.definitions').display_ordinal(value,fallback)
+    return (raw_type(name)=='string' and name or kind)..': #'..number
+  end
 end
--- Lua orders string keys by a hash seeded per process and object keys by
--- address. Model code iterates keys in a fixed order instead: numbers, then
--- strings, then false and true, each ascending, then other values in the
--- order the module first shows or iterates them (semantics §3.3).
+
+-- Library functions without upvalues and the main thread can predate our
+-- allocator. Give them a fixed order before objects created by model code.
 local raw_next,raw_pairs,raw_sort=next,pairs,table.sort
-local key_rank={number=1,string=2,boolean=3}
-local function key_order(ordinal)
-  return function(a,b)
-    local ra,rb=key_rank[raw_type(a)] or 4,key_rank[raw_type(b)] or 4
-    if ra~=rb then return ra<rb end
-    if ra==1 or ra==2 then return a<b end
-    if ra==3 then return a==false and b==true end
-    return ordinal(a)<ordinal(b)
+local native_order=debug.getregistry()['typeql.object_order']
+local builtins={}
+do
+  local index=math.mininteger
+  local function register(value)
+    if addressed[raw_type(value)] and not builtins[value] then
+      index=index+1;builtins[value]=index
+    end
   end
+  for _,name in ipairs(base_functions) do register(base[name]) end
+  for _,name in ipairs(pure_libraries) do
+    local names={}
+    for key in raw_next,base[name] do names[#names+1]=key end
+    raw_sort(names)
+    for _,key in ipairs(names) do register(base[name][key]) end
+  end
+  register(coroutine.running())
+  register(ipairs({}))
+  register(utf8.codes(''))
+  register(utf8.codes('',true))
 end
-local function ordered_iteration(ordinal)
-  local before=key_order(ordinal)
-  local function keys(t)
-    local list,key={},raw_next(t)
-    while key~=nil do list[#list+1]=key;key=raw_next(t,key) end
-    raw_sort(list,before)
-    return list
-  end
-  local function custom(t)
-    local metatable=raw_getmetatable(t)
-    return raw_type(t)~='table' or (raw_type(metatable)=='table' and raw_get(metatable,'__pairs')~=nil)
-  end
+local function object_order(value)
+  return builtins[value] or (native_order and native_order(value))
+    or error('missing Lua object order; rebuild the SDK with its matching worker',0)
+end
+-- Raw hash iteration is process-dependent. Both sides of a comparison must
+-- already have an order, even if neither object has ever been shown.
+local key_rank={number=1,string=2,boolean=3}
+local function before(a,b)
+  local ra,rb=key_rank[raw_type(a)] or 4,key_rank[raw_type(b)] or 4
+  if ra~=rb then return ra<rb end
+  if ra==1 or ra==2 then return a<b end
+  if ra==3 then return a==false and b==true end
+  return object_order(a)<object_order(b)
+end
+function M.ordered_keys(t)
+  local list,key={},raw_next(t)
+  while key~=nil do list[#list+1]=key;key=raw_next(t,key) end
+  raw_sort(list,before)
+  return list
+end
+local function ordered_iteration()
   local function pairs(t)
-    if custom(t) then return raw_pairs(t) end
-    local list,i=keys(t),0
+    local mt=raw_getmetatable(t)
+    if raw_type(t)~='table' or (mt and raw_get(mt,'__pairs')~=nil) then
+      local step,state,first=raw_pairs(t)
+      if step~=raw_next then return step,state,first end
+      -- A read-only SDK proxy exposes its backing table through pairs().
+      t=state
+    end
+    local list,i=M.ordered_keys(t),0
     local function step()
       while true do
         i=i+1
@@ -99,7 +116,9 @@ local function ordered_iteration(ordinal)
   -- The smallest key after `key`, in the same order as pairs.
   local function next(t,key)
     if raw_type(t)~='table' then return raw_next(t,key) end
-    if key~=nil and raw_get(t,key)==nil then return raw_next(t,key) end
+    -- Validate invalid keys, but never take Lua's hash-order successor of
+    -- a key that has just been deleted.
+    if key~=nil and raw_get(t,key)==nil then raw_next(t,key) end
     local best,candidate=nil,raw_next(t)
     while candidate~=nil do
       if (key==nil or before(key,candidate)) and (best==nil or before(candidate,best)) then best=candidate end
@@ -110,10 +129,29 @@ local function ordered_iteration(ordinal)
   end
   return pairs,next
 end
+-- String methods use the VM's shared library, including inside a coroutine.
+-- Keep the active module's labels for both string.format and (fmt):format.
+local format_show=ordinal_tostring()
 local function deterministic_format(text,...)
-  if raw_type(text)=='string' and find(text,'%%[-+ #0]*%d*%.?%d*p') then
-    error("string.format('%p') is unavailable to model code: a module result depends only on saved sources",2)
+  if raw_type(text)~='string' or not find(text,'%%[-+ #0]*%d*%.?%d*[ps]') then
+    return raw_format(text,...)
   end
+  local args,index=nil,0
+  for spec in text:gmatch('%%[-+ #0]*%d*%.?%d*(.)') do
+    if spec=='p' then
+      error("string.format('%p') is unavailable to model code: a module result depends only on saved sources",2)
+    elseif spec~='%' then
+      index=index+1
+      if spec=='s' then
+        local value=select(index,...)
+        if addressed[raw_type(value)] then
+          args=args or table.pack(...)
+          args[index]=format_show(value)
+        end
+      end
+    end
+  end
+  if args then return raw_format(text,table.unpack(args,1,args.n)) end
   return raw_format(text,...)
 end
 -- Strings index the process string table: `('%p'):format(t)` is covered too.
@@ -170,9 +208,8 @@ function M.environment(values)
     if option==nil or option=='collect' then raw_collect('collect');return 0 end
     error("collectgarbage('"..tostring(option).."') is unavailable to model code: a module result depends only on saved sources",2)
   end
-  local ordinal
-  env.tostring,ordinal=ordinal_tostring()
-  env.pairs,env.next=ordered_iteration(ordinal)
+  env.tostring=ordinal_tostring()
+  env.pairs,env.next=ordered_iteration()
   env._G=env
   env.load=function(chunk,name,_,environment)
     return load_text(chunk,name,'t',environment or env)
