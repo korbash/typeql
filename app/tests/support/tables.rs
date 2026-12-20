@@ -38,12 +38,12 @@ const ENTRY: &str =
 const DEALS_SCHEMA: &str = r#"
 
 local users=tq.namespace('users')
-users.User=tq.dimension()
-users.User:with_namespace(users):declare('id',tq.Number,{inverse=true})
+users.User=tq.dimension{key=tq.Number}
+users.User:with_namespace(users).identifier=users.User:with_namespace(users).id.key[1]
 local deals=tq.namespace('deals')
-deals.Deal=tq.dimension()
+deals.Deal=tq.dimension{key=tq.Number}
 local deal=deals.Deal:with_namespace(deals)
-deal:declare('id',tq.Number,{inverse=true})
+deal.identifier=deal.id.key[1]
 deal:declare('amount',tq.Number)
 deal:declare('buyer',users.User|nil)
 return true
@@ -56,12 +56,12 @@ local users=tq.use('users')
 local deals=tq.use('deals')
 local dwh=tq.namespace('dwh')
 local u=users.User:materialized_as{database='dwh',table='USERS'}
-u.USER_ID=u.id
+u.USER_ID=u.id.key[1]
 dwh.USERS=u
 local t=deals.Deal:materialized_as{database='dwh',table='DEALS'}
-t.DEAL_ID=t.id
+t.DEAL_ID=t.id.key[1]
 t.AMOUNT=t.amount
-t.BUYER_ID=t.buyer.id
+t.BUYER_ID=t.buyer.id.key[1]
 t.RAW_FLAG=tq.unused
 EXTRA
 dwh.DEALS=t
@@ -79,7 +79,7 @@ deals.Deal:require_storage{from={SOURCES}}
 local shown=tq.namespace('deals_shown')
 local view=deals.Deal:with_namespace(shown)
 view.amount=deals.Deal.amount
-view.buyer_id=deals.Deal.buyer.id
+view.buyer_id=deals.Deal.buyer.id.key[1]
 return deals.Deal:with_namespace(shown)
 "#;
 
@@ -112,7 +112,7 @@ fn deals_table_is_keyed_by_deal_id_and_recovers_id_amount_and_buyer() {
     assert!(shape.occurrences("function:ROW_NUMBER") == 0, "{sql}");
     assert!(shape.occurrences("function:PACK_READ") == 0, "{sql}");
     assert!(shape.occurrences("column:RAW_FLAG") == 0, "{sql}");
-    // A dangling BUYER_ID is outside the image of User.id: the buyer is null.
+    // A dangling BUYER_ID is outside the image of User.id.key[1]: the buyer is null.
     let fixture = json!({"tables":[
         {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"}],
          "rows":[{"USER_ID":7}]},
@@ -129,7 +129,7 @@ fn deals_table_is_keyed_by_deal_id_and_recovers_id_amount_and_buyer() {
     assert_eq!(
         table["row_key"],
         json!({"rule":"injective metric","columns":["DEAL_ID"],
-            "premises":["Deal.id: inverse = true"]})
+            "premises":["Deal.id.key: inverse = true"]})
     );
     assert_eq!(table["unused"], json!(["RAW_FLAG"]));
     assert_eq!(
@@ -143,7 +143,7 @@ fn deals_table_is_keyed_by_deal_id_and_recovers_id_amount_and_buyer() {
     );
     assert_eq!(
         table["recoveries"],
-        json!([{"target":"Deal","identity":"id",
+        json!([{"target":"Deal","identity":"id.key",
             "sources":{"dwh.DEALS":"dwh.DEALS"},
             "enumerators":["dwh.DEALS"],
             "fields":[
@@ -151,14 +151,14 @@ fn deals_table_is_keyed_by_deal_id_and_recovers_id_amount_and_buyer() {
                  "columns":["AMOUNT"],"row_key":["DEAL_ID"],"premises":[]},
                 {"field":"buyer","rule":"reference","source":"dwh.DEALS",
                  "columns":["BUYER_ID"],"row_key":["DEAL_ID"],
-                 "premises":["User.id: inverse = true",
-                    "User.id восстанавливается из материализаций User"]},
-                {"field":"id","rule":"direct read","source":"dwh.DEALS",
+                 "premises":["User.id.key: inverse = true",
+                    "User.id.key восстанавливается из материализаций User"]},
+                {"field":"id.key","rule":"direct read","source":"dwh.DEALS",
                  "columns":["DEAL_ID"],"row_key":["DEAL_ID"],"premises":[]}],
             "stored":[
                 {"formula":"amount","kind":"whole","slot":"AMOUNT","table":"dwh.DEALS"},
-                {"formula":"buyer.id","kind":"whole","slot":"BUYER_ID","table":"dwh.DEALS"},
-                {"formula":"id","kind":"whole","slot":"DEAL_ID","table":"dwh.DEALS"}]}])
+                {"formula":"buyer.id.key","kind":"whole","slot":"BUYER_ID","table":"dwh.DEALS"},
+                {"formula":"id.key","kind":"whole","slot":"DEAL_ID","table":"dwh.DEALS"}]}])
     );
 }
 
@@ -190,9 +190,9 @@ fn a_view_narrows_the_requirement_but_preserves_the_full_schema() {
     let recovery = DEALS_RECOVERY
         .replace(
             "deals.Deal:require_storage{from={SOURCES}}",
-            "deals.Deal:with_namespace(deals:only{'id','amount'}):require_storage{from={dwh.DEALS}}",
+            "deals.Deal:with_namespace(deals:only{'identifier','amount'}):require_storage{from={dwh.DEALS}}",
         )
-        .replace("view.buyer_id=deals.Deal.buyer.id\n", "");
+        .replace("view.buyer_id=deals.Deal.buyer.id.key[1]\n", "");
     let model = Model::new(&[
         ("demo/model.lua", ENTRY),
         ("demo/schema.lua", DEALS_SCHEMA),
@@ -212,7 +212,7 @@ fn a_view_narrows_the_requirement_but_preserves_the_full_schema() {
             .iter()
             .map(|field| field["field"].clone())
             .collect::<Vec<_>>(),
-        ["amount", "buyer", "id"]
+        ["amount", "buyer", "id.key"]
     );
 }
 
@@ -245,7 +245,7 @@ fn a_column_cannot_be_written_to_a_published_table() {
 #[test]
 fn an_unpublished_table_cannot_be_selected_in_from() {
     let model = deals(
-        "local hidden=deals.Deal:materialized_as{database='dwh',table='HIDDEN'}\nhidden.DEAL_ID=hidden.id\ndeals.Deal:require_storage{from={hidden}}",
+        "local hidden=deals.Deal:materialized_as{database='dwh',table='HIDDEN'}\nhidden.DEAL_ID=hidden.id.key[1]\ndeals.Deal:require_storage{from={hidden}}",
         "",
         "dwh.DEALS",
     );
@@ -295,7 +295,7 @@ fn storage_rejects_builders_extra_arguments_and_named_entries_in_from() {
 #[test]
 fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     let storage = DEALS_STORAGE
-        .replace("t.DEAL_ID=t.id\n", "")
+        .replace("t.DEAL_ID=t.id.key[1]\n", "")
         .replace("EXTRA", "")
         .replace("AFTER", "");
     let model = Model::new(&[
@@ -331,7 +331,7 @@ fn independent_storage_requirements_report_each_missing_publication() {
     let model = deals(
         "",
         "",
-        "dwh.DEALS}}\ndeals.Deal:require_storage{from={dwh.ABSENT}}\ndeals.Deal:with_namespace(deals:only{'id','amount'}):require_storage{from={dwh.OTHER",
+        "dwh.DEALS}}\ndeals.Deal:require_storage{from={dwh.ABSENT}}\ndeals.Deal:with_namespace(deals:only{'identifier','amount'}):require_storage{from={dwh.OTHER",
     );
     assert_errors(
         &model.rebuild(),
@@ -345,9 +345,9 @@ fn independent_storage_requirements_report_each_missing_publication() {
 const DAILY_SCHEMA: &str = r#"
 
 local deals=tq.namespace('deals')
-deals.Deal=tq.dimension()
+deals.Deal=tq.dimension{key=tq.Integer}
 local deal=deals.Deal:with_namespace(deals)
-deal:declare('id',tq.Integer,{inverse=true})
+
 deal:declare('amount',tq.Number)
 deal:declare('country',tq.String)
 deal:declare('created_at',tq.Time)
@@ -432,28 +432,28 @@ const PARTIES: &str = r#"
 
 local ns=tq.namespace('parties')
 tq.use(ns)
-ns.User=tq.dimension()
-ns.User:with_namespace(ns):declare('id',tq.Number,{inverse=true})
-ns.Bot=tq.dimension()
-ns.Bot:with_namespace(ns):declare('id',tq.Number,{inverse=true})
+ns.User=tq.dimension{key=tq.Number}
+
+ns.Bot=tq.dimension{key=tq.Number}
+
 ns.Actor=tq.one_of{ns.User,ns.Bot}
 local Actor=ns.Actor
 local keys=tq.namespace('actor_keys')
-Actor:with_namespace(keys).key=Actor:case{{Actor:is(ns.User),ns.User.id},{Actor:is(ns.Bot),ns.Bot.id}}
+Actor:with_namespace(keys).key=Actor:case{{Actor:is(ns.User),ns.User.id.key[1]},{Actor:is(ns.Bot),ns.Bot.id.key[1]}}
 tq.use(keys)
-ns.Order=tq.dimension()
+ns.Order=tq.dimension{key=tq.Number}
 local order=ns.Order:with_namespace(ns)
-order:declare('id',tq.Number,{inverse=true})
+
 order:declare('party',Actor|nil)
 local dwh=tq.namespace('dwh')
 local users=ns.User:materialized_as{database='main',table='USERS'}
-users.ID=users.id
+users.ID=users.id.key[1]
 dwh.USERS=users
 local bots=ns.Bot:materialized_as{database='main',table='BOTS'}
-bots.ID=bots.id
+bots.ID=bots.id.key[1]
 dwh.BOTS=bots
 local orders=ns.Order:materialized_as{database='main',table='ORDERS'}
-orders.ORDER_ID=orders.id
+orders.ORDER_ID=orders.id.key[1]
 orders.PARTY_ID=orders.party.key
 DISCRIMINATOR
 dwh.ORDERS=orders
@@ -462,7 +462,7 @@ ns.Bot:require_storage{from={dwh.BOTS}}
 ns.Order:require_storage{from={dwh.ORDERS}}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
-view.id=ns.Order.id
+view.identifier=ns.Order.id.key[1]
 view.user=ns.Order.party:is(ns.User)
 view.bot=ns.Order.party:is(ns.Bot)
 return ns.Order:with_namespace(shown)
@@ -495,8 +495,8 @@ fn a_union_reference_with_overlapping_ids_needs_a_branch_discriminator_column() 
                  {"ORDER_ID":2,"PARTY_ID":42,"PARTY_IS_BOT":true},
                  {"ORDER_ID":3,"PARTY_ID":7,"PARTY_IS_BOT":false}]}],
         "queries":[{"name":"discriminated parties","sql":sql,"parameters":[],"expected":[
-            {"id":1,"user":true,"bot":false},{"id":2,"user":false,"bot":true},
-            {"id":3,"user":false,"bot":false}]}]});
+            {"identifier":1,"user":true,"bot":false},{"identifier":2,"user":false,"bot":true},
+            {"identifier":3,"user":false,"bot":false}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -553,9 +553,9 @@ const KINDS: &str = r#"
 
 local kinds=tq.namespace('kinds')
 tq.use(kinds)
-kinds.Kind=tq.dimension()
+kinds.Kind=tq.dimension{key=tq.String}
 local kind=kinds.Kind:with_namespace(kinds)
-kind:declare('id',tq.String,{inverse=true})
+kind.identifier=kind.id.key[1]
 kind:declare('title',tq.String)
 kind:declare('enabled',tq.Bool|nil)
 local dwh=tq.namespace('dwh')
@@ -563,7 +563,7 @@ local c=tq.catalog{schema=kinds.Kind,rows={
   {ID='worker',TITLE='Worker',ENABLED=false},
   {ID='interactive',TITLE=''},
 }}
-c.ID=c.id
+c.ID=c.id.key[1]
 c.TITLE=c.title
 c.ENABLED=c.enabled
 dwh.KINDS=c
@@ -583,8 +583,8 @@ fn a_catalog_is_a_table_keyed_by_the_record_number() {
     );
     let fixture = json!({"tables":[],
         "queries":[{"name":"catalog kinds","sql":sql,"parameters":[],"expected":[
-            {"id":"worker","title":"Worker","enabled":false},
-            {"id":"interactive","title":"","enabled":null}]}]});
+            {"identifier":"worker","title":"Worker","enabled":false},
+            {"identifier":"interactive","title":"","enabled":null}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
     let catalog = schema_table(&model, "dwh.KINDS");
     assert_eq!(catalog["schema"], "catalog");
@@ -682,29 +682,29 @@ const PEOPLE: &str = r#"
 
 local ns=tq.namespace('shop')
 tq.use(ns)
-ns.Person=tq.dimension()
+ns.Person=tq.dimension{key=tq.Number}
 local person=ns.Person:with_namespace(ns)
 person:declare('uid',tq.String,{inverse=true})
-person:declare('id',tq.Number,{inverse=true})
+
 ns.Member=tq.dimension(ns.Person)
-ns.Order=tq.dimension()
+ns.Order=tq.dimension{key=tq.Number}
 local order=ns.Order:with_namespace(ns)
-order:declare('id',tq.Number,{inverse=true})
+
 order:declare('buyer',REFTYPE)
 local dwh=tq.namespace('dwh')
 local function people(name,table,set)
   local t=set:materialized_as{database='main',table=table}
-  t.ID=t.id; t.UID=t.uid; dwh[name]=t
+  t.ID=t.id.key[1]; t.UID=t.uid; dwh[name]=t
 end
 people('PEOPLE','people',ns.Person)
 people('ARCHIVE','archived_people',ns.Person)
 people('MEMBERS','members',ns.Member)
 local o=ns.Order:materialized_as{database='main',table='orders'}
-o.ID=o.id; o.BUYER=o.buyer.uid; dwh.ORDERS=o
+o.ID=o.id.key[1]; o.BUYER=o.buyer.uid; dwh.ORDERS=o
 FROM
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
-view.id=ns.Order.id
+view.identifier=ns.Order.id.key[1]
 view.buyer=ns.Order.buyer
 return ns.Order:with_namespace(shown)
 "#;
@@ -754,7 +754,7 @@ fn rule_four_reads_the_key_through_the_storage_of_its_set() {
     assert_eq!(
         people_result(
             &compile(&model),
-            json!([{"id":10,"buyer":1},{"id":11,"buyer":2},{"id":12,"buyer":null}])
+            json!([{"identifier":10,"buyer":1},{"identifier":11,"buyer":2},{"identifier":12,"buyer":null}])
         ),
         1
     );
@@ -773,7 +773,7 @@ fn a_subset_and_a_non_null_reference_are_recovered_through_the_key() {
     assert_eq!(
         people_result(
             &compile(&member),
-            json!([{"id":10,"buyer":null},{"id":11,"buyer":2},{"id":12,"buyer":null}])
+            json!([{"identifier":10,"buyer":null},{"identifier":11,"buyer":2},{"identifier":12,"buyer":null}])
         ),
         1
     );
@@ -790,7 +790,7 @@ fn a_tuple_key_stored_by_its_components_is_the_row_key() {
         "demo/model.lua",
         r#"
  local ns=tq.namespace('k'); tq.use(ns)
-ns.Item=tq.dimension(); local item=ns.Item:with_namespace(ns)
+ns.Item=tq.dimension{key=tq.Integer}; local item=ns.Item:with_namespace(ns)
 item:declare('key',tq.product{source=tq.String,native=tq.String|nil},{inverse=true})
 local dwh=tq.namespace('dwh')
 local t=ns.Item:materialized_as{database='main',table='ITEMS'}
@@ -812,7 +812,7 @@ return true
 fn a_catalog_without_a_schema_is_reported_once() {
     let model = Model::new(&[(
         "demo/model.lua",
-        " local dwh=tq.namespace('dwh')\nlocal c=tq.catalog{database='x'}\nc.ID=c.id\ndwh.C=c\nreturn true",
+        " local dwh=tq.namespace('dwh')\nlocal c=tq.catalog{database='x'}\nc.ID=c.id.key[1]\ndwh.C=c\nreturn true",
     )]);
     assert_errors(&model.rebuild(), &["catalog requires a dimension schema"]);
 }
@@ -823,20 +823,20 @@ fn a_non_null_reference_inside_a_tuple_is_recovered_through_its_key() {
         "demo/model.lua",
         r#"
  local ns=tq.namespace('m'); tq.use(ns)
-ns.Currency=tq.dimension(); ns.Currency:with_namespace(ns):declare('id',tq.String,{inverse=true})
-ns.B=tq.dimension(); local b=ns.B:with_namespace(ns)
-b:declare('id',tq.String,{inverse=true})
+ns.Currency=tq.dimension{key=tq.String}; 
+ns.B=tq.dimension{key=tq.String}; local b=ns.B:with_namespace(ns)
+
 b:declare('price',tq.product{amount=tq.Number,currency=ns.Currency})
 local dwh=tq.namespace('dwh')
-local c=ns.Currency:materialized_as{database='main',table='currencies'}; c.ID=c.id; dwh.C=c
+local c=ns.Currency:materialized_as{database='main',table='currencies'}; c.ID=c.id.key[1]; dwh.C=c
 local t=ns.B:materialized_as{database='main',table='b'}
-t.ID=t.id; t.AMOUNT=t.price.amount; t.CURRENCY=t.price.currency.id; dwh.B=t
+t.ID=t.id.key[1]; t.AMOUNT=t.price.amount; t.CURRENCY=t.price.currency.id.key[1]; dwh.B=t
 ns.Currency:require_storage{from={dwh.C}}
 ns.B:require_storage{from={dwh.B}}
 local shown=tq.file_namespace('shown')
 local view=ns.B:with_namespace(shown)
 view.amount=ns.B.price.amount
-view.currency=ns.B.price.currency.id
+view.currency=ns.B.price.currency.id.key[1]
 return ns.B:with_namespace(shown)
 "#,
     )]);

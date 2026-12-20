@@ -4,7 +4,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -52,7 +52,7 @@
       "reads": {
         "inline:6d47a92f81ee": 1,
         "inline:975bc0449e3f": 1,
-        "inline:cdb05686cdd3": 1
+        "inline:3b703e0c248f": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -65,7 +65,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -113,7 +113,7 @@
       "reads": {
         "inline:6d47a92f81ee": 1,
         "inline:975bc0449e3f": 1,
-        "inline:cdb05686cdd3": 1
+        "inline:3b703e0c248f": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -136,7 +136,7 @@
         "type": "Day"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       }
@@ -160,7 +160,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:b7ad48f8dda7": 1
+        "inline:4c5e7ac24031": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -183,7 +183,7 @@
         "type": "Number"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       }
@@ -207,7 +207,7 @@
     ],
     "metrics": {
       "reads": {
-        "inline:ac63291e0820": 1
+        "inline:aa4d7b71838a": 1
       },
       "joins": 0,
       "grouping_sets": 0,
@@ -220,7 +220,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -265,7 +265,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:d1dc53988ad7":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:d6db39525caf":1},
       "joins": 3,
       "grouping_sets": 0,
       "aggregations": 1,
@@ -352,7 +352,7 @@
         "type": "Bool"
       },
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -405,7 +405,7 @@
       ]
     ],
     "metrics": {
-      "reads": {"inline:975bc0449e3f":2,"inline:d1dc53988ad7":1},
+      "reads": {"inline:975bc0449e3f":2,"inline:d6db39525caf":1},
       "joins": 2,
       "grouping_sets": 0,
       "aggregations": 0,

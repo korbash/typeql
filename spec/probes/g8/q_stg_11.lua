@@ -37,9 +37,9 @@ n[2] = P:case{{p.c, p.y}, default = p.y}
 n[3] = n[2]:gt(1)
 n[4] = p.c:or_(n[3])
 n[5] = P:case{{n[3], q2}, {p.b, n[1]}}
-n[6] = n[2]:lag{order_by = p.id}
+n[6] = n[2]:lag{order_by = p.id.key[1]}
 n[7] = n[4]:coalesce(p.b)
-n[8] = p.x:lag{partition_by = p.g, order_by = p.id}
+n[8] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[9] = p.b:not_()
 n[10] = P:case{{p.b, n[1]}, {n[7], q2}}
 n[11] = n[10]:coalesce(n[5], D0)

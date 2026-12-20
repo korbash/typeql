@@ -31,7 +31,7 @@ pub(super) fn model() -> String {
 const KNOWN: &str = r#"
 local known = identity.Deal:materialized_as{
     database="dwh", table="KNOWN_DEALS", refresh={mode="incremental"}}
-known.ID = identity.Deal.id
+known.ID = identity.Deal.id.key[1]
 known.N = H:count{by=H.key}
 dwh.KNOWN_DEALS = known
 "#;
@@ -383,8 +383,8 @@ local live = tq.namespace("live")
 shop:with_fields_in(live).User = history.User:current()
 local keys = identity.User:materialized_as{
     database="dwh", table="KNOWN_USERS", refresh={mode="incremental"}}
-keys.ID = identity.User.id
-keys.LIVE_ID = identity.User:with_namespace(live).id
+keys.ID = identity.User.id.key[1]
+keys.LIVE_ID = identity.User:with_namespace(live).id.key[1]
 dwh.KNOWN_USERS = keys
 "#,
     );

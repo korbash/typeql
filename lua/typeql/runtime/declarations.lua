@@ -511,23 +511,31 @@ local function virtual_dimension(where,args)
   local D=require('typeql.dimensions.core')
   local ref=token();local value=D.sets.symbol('',where)
   remember(value,ref);D.symbol_dimension(value,{})
+  -- Capture the constructor argument now, including a key type which may
+  -- refer to a deferred product. An exported factory keeps the same inputs
+  -- when its nominal declaration is instantiated in another Lua execution.
+  local parent=args.n==1 and D.is(args[1]) and args[1] or nil
+  local options=args.n==1 and not parent and argument(args[1]) or nil
+  if options and options.kind=='table' and not getmetatable(args[1]) then
+    local saved={}
+    for key,entry in next,args[1] do saved[key]=entry end
+    args[1]=saved
+  end
   local declaration={ref=ref,location=location(where),prototype={where=where,args=args}}
   declaration.bind=function(namespace,name,export_location)
     D.sets.state(value).name=name
-    local parent=args[1]
     append{kind='dimension',ref=ref,namespace=namespace,name=name,arguments=args.n,
-      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,
+      parent=parent and record_reference(parent,'type') or nil,options=options,
       parent_location=dimension_location(parent),location=location(export_location),anchor=export_location.anchor}
   end
   -- A local subset can refer to an earlier unpublished root (§4.1).
-  -- Send the zero-argument form too, without assigning a nominal key.
+  -- Validate the local key without assigning a nominal identity.
   declaration.unpublished=function()
     if declaration.referenced then
       return prepared{kind='sdk',name='unpublished_dimension',ref=ref,location=declaration.location}
     end
-    local parent=args[1]
     return prepared{kind='sdk',name='local_dimension',ref=ref,arguments=args.n,
-      parent=args.n==1 and D.is(parent) and record_reference(parent,'type') or nil,location=location(where)}
+      parent=parent and record_reference(parent,'type') or nil,options=options,location=location(where)}
   end
   unbound[value]=declaration
   nominal_channel().hold(declaration)

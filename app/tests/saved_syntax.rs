@@ -5,11 +5,11 @@ use typeql_lsp::platform::file_uri;
 
 const PROVIDER: &str = "\n\
 local ns=tq.namespace('bad');tq.set_default_namespace(ns);tq.use(ns)\n\
-ns.Item=tq.dimension();local Item=ns.Item\n\
-Item:declare('id',tq.Number,{inverse=true})\n\
+ns.Item=tq.dimension{key=tq.Number};local Item=ns.Item\n\
+Item.identifier=Item.id.key[1]\n\
 Item:declare('field',tq.String)\n\
-local view=ns:only{'id','field'};local target=Item:with_namespace(view)\n\
-local source=ns.Item:materialized_as{database='main',table='items'};source.id=source.id;source.field=source.field\n\
+local view=ns:only{'identifier','field'};local target=Item:with_namespace(view)\n\
+local source=ns.Item:materialized_as{database='main',table='items'};source.id=source.id.key[1];source.field=source.field\n\
 tq.namespace('dwh').ITEMS=source;target:require_storage{from={tq.namespace('dwh').ITEMS}}\n";
 const READER: &str = "\n\
 local ns=tq.use('bad');tq.set_default_namespace(ns)\n\
@@ -19,7 +19,7 @@ Item.following=i.mirror\n\
 return true\n";
 const GOOD: &str = "\n\
 local ns=tq.namespace('good');tq.use(ns);tq.set_default_namespace(ns)\n\
-ns.Safe=tq.dimension();ns.Safe:declare('safe',tq.Number,{inverse=true})\n\
+ns.Safe=tq.dimension{key=tq.Number};ns.Safe:declare('safe',tq.Number,{inverse=true})\n\
 local source=tq.catalog{schema=ns.Safe,rows={{SAFE=1}}};source.SAFE=ns.Safe.safe\n\
 tq.namespace('dwh').SAFE=source;ns.Safe:require_storage{from={tq.namespace('dwh').SAFE}}\n\
 local safe=ns.Safe.safe\nreturn ns.Safe\n";

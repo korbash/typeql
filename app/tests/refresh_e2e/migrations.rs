@@ -140,7 +140,7 @@ fn filter_overload_and_grouping_changes_propagate_without_an_input_event() {
                    FROM live_deals WHERE STATUS<>'paid' GROUP BY BUYER_ID";
     verify_change(&c, other, doubled, false);
 
-    c.revise(&specific.replace("local key = Paid.buyer.id", "local key = Paid.buyer.id + 3"));
+    c.revise(&specific.replace("local key = Paid.buyer.id.key[1]", "local key = Paid.buyer.id.key[1] + 3"));
     let shifted = "SELECT BUYER_ID+3 id,SUM(AMOUNT*2) amount,COUNT(*) n
                    FROM live_deals WHERE STATUS<>'paid' GROUP BY BUYER_ID";
     verify_change(&c, doubled, shifted, true);
@@ -307,7 +307,7 @@ tq.use(shop)
 tq.set_default_namespace(shop)
 
 local function catalog(name,rows)
-    shop[name]=tq.dimension()
+    shop[name]=tq.dimension{key=tq.String}
     local D=shop[name]
     D:declare("code",tq.String,{inverse=true})
     D:declare("label",tq.String)
@@ -382,32 +382,31 @@ dwh.COUNTRIES=copy
 fn ordinary_dimension_without_history_widens_only_its_slot() {
     let model = example::model()
         + r#"
-shop.Reader=tq.dimension()
+shop.Reader=tq.dimension{key=tq.Integer}
 local Deal=shop.Reader
-Deal:declare("id",tq.Integer,{inverse=true})
 Deal:declare("amount",tq.Number | nil)
 local alias=Deal:materialized_as{database="dwh",table="DEALS"}
-alias.ID=Deal.id
+alias.ID=Deal.id.key[1]
 alias.AMOUNT=Deal.amount
 dwh.ALIAS=alias
 Deal:declare("country", tq.String | nil)
 local geography = Deal:materialized_as{
     database="dwh", table="GEOGRAPHY", optional=true}
-geography.ID = Deal.id
+geography.ID = Deal.id.key[1]
 geography.COUNTRY = Deal.country
 dwh.GEOGRAPHY = geography
 
 local report = Deal:materialized_as{
     database="dwh", table="REPORT", refresh={mode="incremental"}}
-report.ID = Deal.id
+report.ID = Deal.id.key[1]
 report.AMOUNT = Deal.amount
 report.COUNTRY = Deal.country
 dwh.REPORT = report
 
-local selected = Deal:filter(Deal.id:gt(0))
+local selected = Deal:filter(Deal.id.key[1]:gt(0))
 local child = selected:materialized_as{
     database="dwh", table="CHILD", refresh={mode="incremental"}}
-child.ID = selected.id
+child.ID = selected.id.key[1]
 child.AMOUNT = selected.amount
 child.COUNTRY = selected.country
 dwh.CHILD = child

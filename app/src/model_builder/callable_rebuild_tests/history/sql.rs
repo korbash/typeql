@@ -7,27 +7,27 @@ const STORAGE: &str = r#"
 local dwh=tq.namespace("physical")
 local U=history.User
 local users=U:materialized_as{database="dwh",table="PEOPLE"}
-users.id=U.id
+users.id=U.key.id.key[1]
 users.revision=U.revision
 users.V=U.version
 users.G=U.batch.generation
-users.B=U.batch.id
+users.B=U.batch.batch_id
 users.NAME=U.name
 dwh.People=users
 local H=history.Deal
 local t=H:materialized_as{database="dwh",table="EVENTS"}
-t.id=H.id
+t.id=H.key.id.key[1]
 t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
-t.B=H.batch.id
-t.WHO=H.buyer.id
+t.B=H.batch.batch_id
+t.WHO=H.buyer.id.key[1]
 t.A=H.amount
 t.D=H.discount
 t.C=H.currency
 dwh.Events=t
-Deal.buyer_id=Deal.buyer.id
-H.delivering_batch=H.batch.id
+Deal.buyer_id=Deal.buyer.id.key[1]
+H.delivering_batch=H.batch.batch_id
 "#;
 
 fn database() -> Connection {
@@ -120,8 +120,8 @@ fn deleted_states_keep_identity_and_references_but_have_no_live_payload() {
                 &mut p,
                 &db,
                 "shop.lua",
-                "id,version,buyer_id,buyer_name,discount,currency",
-                "id"
+                "number,version,buyer_id,buyer_name,discount,currency",
+                "number"
             ),
             json!([
                 [17, 1, 7, null, null, null],
@@ -133,11 +133,11 @@ fn deleted_states_keep_identity_and_references_but_have_no_live_payload() {
     p.write(
         "shop.lua",
         Some(&format!(
-            "{source}return identity.Deal:with_namespace(shop:only{{'id'}})"
+            "{source}return identity.Deal:with_namespace(shop:only{{'number'}})"
         )),
     );
     assert_eq!(
-        rows(&mut p, &db, "shop.lua", "id", "id"),
+        rows(&mut p, &db, "shop.lua", "number", "number"),
         json!([[17], [18], [19], [20], [21]])
     );
 
@@ -145,7 +145,7 @@ fn deleted_states_keep_identity_and_references_but_have_no_live_payload() {
     let count = r#"
 local out = tq.Unit:with_namespace(tq.namespace("totals"))
 out.facts = tq.one_of{identity.User, identity.Deal}:count()
-out.numbers = tq.one_of{history.User.id:image(), history.Deal.id:image()}:count()
+out.numbers = (history.User.key.id.key[1]:image() | history.Deal.key.id.key[1]:image()):count()
 return out
 "#;
     p.write("shop.lua", Some(&format!("{source}{count}")));
@@ -165,7 +165,7 @@ fn filtered_histories_and_filtered_live_reports_have_different_maxima() {
         (past.to_owned(), json!([[17, 2, 0], [18, 1, null]])),
         (past.replace("lte(18)", "lte(20)"), json!([])),
         (
-            past.replace("H.revision:lte(18)", "H.batch.id:lte(3)"),
+            past.replace("H.revision:lte(18)", "H.batch.batch_id:lte(3)"),
             json!([]),
         ),
         (
@@ -176,7 +176,7 @@ fn filtered_histories_and_filtered_live_reports_have_different_maxima() {
     ] {
         p.write("shop.lua", Some(&format!("{source}{view}")));
         assert_eq!(
-            rows(&mut p, &db, "shop.lua", "id,version,discount", "id"),
+            rows(&mut p, &db, "shop.lua", "number,version,discount", "number"),
             expected,
             "{view}"
         );
@@ -189,8 +189,8 @@ fn state_reference_selects_the_exact_revision_including_for_deleted_users() {
     let (source, _) = example.split_once("local Deal = shop.Deal").unwrap();
     let source = source
         .replace("V:declare(\"buyer\"", "V:declare('seen', history.User)\n    V:declare(\"buyer\"")
-        .replace("states.BUYER_ID = H.buyer.id",
-            "states.BUYER_ID = H.buyer.id\nstates.USER_ID=H.seen.id\nstates.USER_REV=H.seen.revision");
+        .replace("states.BUYER_ID = H.buyer.id.key[1]",
+            "states.BUYER_ID = H.buyer.id.key[1]\nstates.USER_ID=H.seen.key.id.key[1]\nstates.USER_REV=H.seen.revision");
     let mut p = Project::new();
     p.write(
         "shop.lua",
@@ -215,11 +215,11 @@ fn state_reference_selects_the_exact_revision_including_for_deleted_users() {
 local Deal=shop.Deal
 Deal.original=Deal.seen.name
 Deal.latest=Deal.buyer.name
-return Deal:with_namespace(shop:only{"id","original","latest"})
+return Deal:with_namespace(shop:only{"number","original","latest"})
 "#;
     p.write("shop.lua", Some(&format!("{source}\n{report}")));
     assert_eq!(
-        rows(&mut p, &db, "shop.lua", "id,original,latest", "id"),
+        rows(&mut p, &db, "shop.lua", "number,original,latest", "number"),
         json!([[17, "Gone", null], [21, "Known", "Known"]])
     );
 }
@@ -233,11 +233,11 @@ fn state_id_keeps_revision_and_key_id_survives_deletion_and_return() {
         "shop.lua",
         Some(&format!(
             r#"{source}
-local S=H:filter(H.id:eq(17))
+local S=H:filter(H.key.id.key[1]:eq(17))
 local out=S
-out.state=S:id()
-out.object=S.key:id()
-out.raw=S.id:id()
+out.state=S.id
+out.object=S.key.id
+out.raw=S.key.id.key[1].id
 out.rev=S.revision
 return out
 "#
@@ -263,9 +263,9 @@ return out
         "shop.lua",
         Some(&format!(
             r#"{source}
-local C=Deal:filter(Deal.id:eq(17))
+local C=Deal:filter(Deal.id.key[1]:eq(17))
 local out=C
-out.object=C:id()
+out.object=C.id
 return out
 "#
         )),
@@ -304,8 +304,8 @@ fn documented_history_keys_keep_component_order_across_states_known_and_current(
             "tq.product{shop = tq.String, sku = tq.Integer}",
             "tq.product(tq.String, tq.Integer)",
         )
-        .replace("H.id.shop", "H.id[1]")
-        .replace("H.id.sku", "H.id[2]");
+        .replace("H.key.id.key.shop", "H.key.id.key[1]")
+        .replace("H.key.id.key.sku", "H.key.id.key[2]");
     for schema in [source, positional] {
         for (domain, expected) in [
             (
@@ -321,7 +321,7 @@ fn documented_history_keys_keep_component_order_across_states_known_and_current(
             ("n.Known", json!([["A", 4], ["A", 7], ["B", 4]])),
             ("n.Current", json!([["A", 7], ["B", 4]])),
         ] {
-            let code = format!("{schema}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out:id()\nreturn out");
+            let code = format!("{schema}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out.id\nreturn out");
             p.write("stock.lua", Some(&code));
             let result = rows(&mut p, &db, "stock.lua", "identity", "identity");
             let mut keys: Vec<_> = result
@@ -352,7 +352,7 @@ local t=H:materialized_as{database="dwh",table="STREAM"}
 t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
-t.B=H.batch.id
+t.B=H.batch.batch_id
 tq.namespace("tables").Input=t
 n.Known=H.key:image()
 n.Live=H:current()
@@ -364,7 +364,7 @@ n.Live=H:current()
     )
     .unwrap();
     let mut keys = |domain: &str| {
-        let code = format!("{source}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out:id()\nreturn out");
+        let code = format!("{source}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out.id\nreturn out");
         p.write("stream.lua", Some(&code));
         let result = rows(&mut p, &db, "stream.lua", "identity", "identity");
         let keys: Vec<_> = result
@@ -404,12 +404,12 @@ V:declare("label",tq.String)
 n.Items=tq.one_of{V,A("deleted")}
 local H=n.Items
 local t=H:materialized_as{database="dwh",table="ITEMS"}
-t.SITE=H.id.site
-t.SEQ=H.id.seq
+t.SITE=H.key.id.key.site
+t.SEQ=H.key.id.key.seq
 t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
-t.B=H.batch.id
+t.B=H.batch.batch_id
 t.LABEL=H.label
 db.Items=t
 n.Known=H.key:image()
@@ -422,20 +422,20 @@ W:declare("item",n.Known | nil)
 n.Changes=tq.one_of{W,B("deleted")}
 local E=n.Changes
 local u=E:materialized_as{database="dwh",table="SELECTIONS"}
-u.id=E.id
+u.id=E.key.id.key[1]
 u.revision=E.revision
 u.V=E.version
 u.G=E.batch.generation
-u.B=E.batch.id
-u.SITE=E.seen.id.site
-u.SEQ=E.seen.id.seq
+u.B=E.batch.batch_id
+u.SITE=E.seen.key.id.key.site
+u.SEQ=E.seen.key.id.key.seq
 u.REV=E.seen.revision
-u.LATEST_SITE=E.item.id.site
-u.LATEST_SEQ=E.item.id.seq
+u.LATEST_SITE=E.item.id.key.site
+u.LATEST_SEQ=E.item.id.key.seq
 db.Selections=u
 n.Selected=E:current()
 local R=n.Selected:with_namespace(tq.namespace("report"))
-R.index=n.Selected.id
+R.index=n.Selected.id.key[1]
 R.previous=n.Selected.seen.label
 R.latest=n.Selected.item.label
 return R

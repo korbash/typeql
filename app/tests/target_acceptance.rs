@@ -66,7 +66,7 @@ impl Lsp {
 }
 #[test]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('id',tq.Number,{inverse=true})\nItem:declare('a',tq.Number)\nlocal view=p:only{'id','a'};local source=Item:materialized_as{database='main',table='items'};source.id=source.id;source.a=source.a;tq.namespace('dwh').ITEMS=source;Item:with_namespace(view):require_storage{from={tq.namespace('dwh').ITEMS}};return true\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Number};local Item=p.Item\nItem.identifier=Item.id.key[1]\nItem:declare('a',tq.Number)\nlocal view=p:only{'identifier','a'};local source=Item:materialized_as{database='main',table='items'};source.id=source.id.key[1];source.a=source.a;tq.namespace('dwh').ITEMS=source;Item:with_namespace(view):require_storage{from={tq.namespace('dwh').ITEMS}};return true\n";
     let consumer="local ns=tq.use('target');ns.Item:with_namespace(ns).total=ns.Item.a+1;return true";
     let entry="return tq.namespace('target').Item:with_namespace(tq.namespace('target'))";
     let mut lsp = project(
@@ -100,7 +100,7 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
             observed["result"]["value"]["Error"]["message"]
                 .as_str()
                 .unwrap(),
-            // The view `p:only{'id','a'}` is checked where it is created (§7.3).
+            // The view `p:only{'identifier','a'}` is checked where it is created (\n7.3).
             "namespace view option only: no metric a in namespace target",
             // The column formula reports the original cause, not a cascade (step 5.8).
             "no metric a",
@@ -114,7 +114,7 @@ fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
 
 #[test]
 fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('safe',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('safe',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer="\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\n\nlocal Item=ns.Item;local i=Item\nItem.total=i.missing_metric+1\nItem.uses=i.total*2\nreturn true\n";
     let unrelated="\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal i=ns.Item;ns.Item.unrelated=i.other_missing\nreturn true\n";
     let entry="local provider=tq.namespace('target')\n\n\nreturn provider.Item\n";
@@ -275,7 +275,7 @@ fn assert_cli_model_error(lsp: &Lsp, expected: &[&str]) {
 // A changed provider and unchanged consumer distinguish graph propagation from
 // running the consumer's Lua constructor again.
 fn cross_module_graph() -> Lsp {
-    let provider = "\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number)\np.Output=tq.dimension();local Output=p.Output;return {namespace=p,Item=Item,Output=Output}\n";
+    let provider = "\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number)\np.Output=tq.dimension{key=tq.Integer};local Output=p.Output;return {namespace=p,Item=Item,Output=Output}\n";
     let consumer = "\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\nItem.total=i.a+1\nreturn true\n";
     let entry =
         "local provider=tq.namespace('target')\n\nreturn provider.Item\n";
@@ -318,7 +318,7 @@ fn assert_saved_basic_operation(
     operation: &str,
     expected_plan: Value,
 ) {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\n\nItem.total={expression}\nreturn true\n");
     let entry =
         "local provider=tq.namespace('target')\n\nreturn provider.Item\n";
@@ -582,7 +582,7 @@ fn c2_cross_module_descendants_rebuild_without_executing_unchanged_lua() {
 // counter alone cannot distinguish native graph evaluation from factory replay.
 #[test]
 fn c2_an_unchanged_exported_factory_body_executes_zero_times() {
-    let provider = "\nlocal p=tq.namespace('target');p.Item=tq.dimension();p.Item:with_namespace(p):declare('a',tq.Number);return {p=p,Item=p.Item}\n";
+    let provider = "\nlocal p=tq.namespace('target');p.Item=tq.dimension{key=tq.Integer};p.Item:with_namespace(p):declare('a',tq.Number);return {p=p,Item=p.Item}\n";
     let consumer = "\ntq.use('target')\ntq.namespace('fixture_consumer').build=function(Item) Item:with_namespace(tq.file_namespace('computed')).total=Item.a+1 end\n";
     let entry = "local provider=tq.namespace('target')\ntq.use('fixture_consumer').build(provider.Item)\nreturn provider.Item\n";
     let mut lsp = project(
@@ -608,7 +608,7 @@ fn c2_an_unchanged_exported_factory_body_executes_zero_times() {
 }
 
 fn returned_factory(named: bool) -> Lsp {
-    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension();local a=p.Item:with_namespace(p):declare('a',tq.Number);return {Item=p.Item,a=a}\n";
+    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension{key=tq.Integer};local a=p.Item:with_namespace(p):declare('a',tq.Number);return {Item=p.Item,a=a}\n";
     let result = if named { "Item" } else { "Item.a+1" };
     let consumer=format!("\ntq.use('target')\ntq.namespace('fixture_consumer').build=function(Item) return {result} end\n");
     let expression = if named { "result:with_namespace(provider).a" } else { "result" };
@@ -753,7 +753,7 @@ fn owned_name_cell(report: &Value, module: &str, name: &str) -> Value {
 
 #[test]
 fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publication() {
-    let provider="local p=tq.namespace('target');p.Item=tq.dimension();return {p=p,Item=p.Item}";
+    let provider="local p=tq.namespace('target');p.Item=tq.dimension{key=tq.Integer};return {p=p,Item=p.Item}";
     let declare="tq.namespace('fixture_declare').build=function(p,Item,kind) return Item:with_namespace(p):declare('a',kind=='integer' and tq.Integer or tq.Number) end";
     let caller = |kind: &str| {
         format!("local v=tq.namespace('target');tq.use('fixture_declare').build(v,v.Item,'{kind}');return true")
@@ -827,7 +827,7 @@ fn c3_removing_the_entry_call_retires_its_old_declarations_and_call_roots() {
 
 #[test]
 fn c2_distinct_public_names_from_different_call_arguments_remain_independent() {
-    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension();return {p=p,Item=p.Item}\n";
+    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension{key=tq.Integer};return {p=p,Item=p.Item}\n";
     let declare="\ntq.namespace('fixture_declare').build=function(p,Item,name,kind) return Item:with_namespace(p):declare(name,kind=='integer' and tq.Integer or tq.Number) end\n";
     let caller = |name: &str, kind: &str| {
         format!("local v=tq.namespace('target')\ntq.use('fixture_declare').build(v,v.Item,'{name}','{kind}')\nreturn true\n")
@@ -864,7 +864,7 @@ fn c2_distinct_public_names_from_different_call_arguments_remain_independent() {
 
 #[test]
 fn c2_created_declarations_recreate_the_canonical_cell_when_code_reverts() {
-    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension();return {p=p,Item=p.Item}\n";
+    let provider="\nlocal p=tq.namespace('target');p.Item=tq.dimension{key=tq.Integer};return {p=p,Item=p.Item}\n";
     let declare="\ntq.namespace('fixture_declare').build=function(p,Item) return Item:with_namespace(p):declare('a',tq.Number) end\n";
     let caller =
         "local v=tq.namespace('target')\ntq.use('fixture_declare').build(v,v.Item)\nreturn true\n";
@@ -908,7 +908,7 @@ fn c2_created_declarations_recreate_the_canonical_cell_when_code_reverts() {
 fn c2_cold_literal_branches_have_completed_number_metric_results() {
     let mut results = Vec::new();
     for branch in [1, 2] {
-        let source=format!("\nlocal ns=tq.namespace('target');ns.Output=tq.dimension();ns.Output:with_namespace(ns).seen={branch};return ns.Output\n");
+        let source=format!("\nlocal ns=tq.namespace('target');ns.Output=tq.dimension{{key=tq.Integer}};ns.Output:with_namespace(ns).seen={branch};return ns.Output\n");
         let mut lsp = project("demo.model", &[("demo/model.lua", &source)]);
         assert_clean_rebuild(&lsp);
         let seen = owned_name_cell(&lsp.report(), "demo.model", "seen");
@@ -926,7 +926,7 @@ fn c2_cold_literal_branches_have_completed_number_metric_results() {
 
 // ---- C.5, C.6 and D (step 4 API) ----
 
-const PEOPLE: &str = "\nlocal core=tq.namespace 'core'\ncore.Human=tq.dimension()\ncore.Bot=tq.dimension()\ncore.User=core.Human|core.Bot\ncore.Anyone=core.Human|core.Bot\ncore.name=tq.metric(core.User,tq.String)\ncore.id=tq.metric(core.User,tq.Number,{inverse=true})\n";
+const PEOPLE: &str = "\nlocal core=tq.namespace 'core'\ncore.Human=tq.dimension{key=tq.Integer}\ncore.Bot=tq.dimension{key=tq.Integer}\ncore.User=core.Human|core.Bot\ncore.Anyone=core.Human|core.Bot\ncore.name=tq.metric(core.User,tq.String)\ncore.id=tq.metric(core.User,tq.Number,{inverse=true})\n";
 
 #[test]
 #[ignore = "step 6"]
@@ -954,11 +954,11 @@ fn c5_bases_are_nominal_and_structural_formulas_share_one_cell() {
 
 #[test]
 fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
-    let people="local core=tq.namespace('core');core.User=tq.dimension();local user=core.User:with_namespace(core);user:declare('id',tq.Number,{inverse=true});user:declare('name',tq.String);return core.User";
+    let people="local core=tq.namespace('core');core.User=tq.dimension{key=tq.Number};local user=core.User:with_namespace(core);user.identifier=user.id.key[1];user:declare('name',tq.String);return core.User";
     let storage = |column: &str| {
-        format!("local User=tq.namespace('core').User;tq.use('core');local t=User:materialized_as{{database='main',table='users'}};t.{column}=t.id;t.name=t.name;tq.namespace('dwh').USERS=t;User:require_storage{{from={{tq.namespace('dwh').USERS}}}};return true")
+        format!("local User=tq.namespace('core').User;tq.use('core');local t=User:materialized_as{{database='main',table='users'}};t.{column}=t.id.key[1];t.name=t.name;tq.namespace('dwh').USERS=t;User:require_storage{{from={{tq.namespace('dwh').USERS}}}};return true")
     };
-    let entry="local User=tq.namespace('core').User;return User:with_namespace(tq.namespace('core'):only{'id','name'})";
+    let entry="local User=tq.namespace('core').User;return User:with_namespace(tq.namespace('core'):only{'identifier','name'})";
     let mut lsp = project(
         "main",
         &[
@@ -995,7 +995,7 @@ fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     // Typed implementation columns may change; no logical declaration changes.
     // The direct canonical-row unit also asserts exactly zero cell creations.
     assert_eq!(logical(&lsp.report()), cells);
-    // The displayed id reads the renamed physical column.
+    // The displayed identifier reads the renamed physical column.
     assert_ne!(before.stdout, after.stdout);
     assert!(String::from_utf8_lossy(&after.stdout).contains("ACCOUNT_ID"));
     assert!(!String::from_utf8_lossy(&after.stdout).contains("USER_ID"));
@@ -1009,7 +1009,7 @@ fn c4_saved_unary_type_error_keeps_its_cause_and_repairs_without_consumer_lua() 
 }
 
 fn assert_saved_scalar_type_error(expression: &str, expected_cause: &str) {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\n\nItem.total={expression}\nItem.uses=i.total+1\nreturn true\n");
     let entry =
         "local provider=tq.namespace('target')\n\nreturn provider.Item\n";
@@ -1102,7 +1102,7 @@ fn c2_conditionals_provider_only_nullable_type_change_replaces_consumer_type_and
 }
 
 fn assert_saved_provider_type_change(expression: &str, plan_tag: &str) {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
     let consumer=format!("\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\n\nItem.total={expression}\nreturn true\n");
     let entry =
         "local provider=tq.namespace('target')\n\nreturn provider.Item\n";
@@ -1165,7 +1165,7 @@ fn c2_saved_products_recompute_without_consumer_lua() {
             false,
         ),
     ] {
-        let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
+        let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number|nil)\nItem:declare('fallback',tq.Integer)\nreturn {namespace=p,Item=Item}\n";
         let consumer=format!("\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\n\nlocal i=ns.Item;ns.Item.total={expression}\nreturn true\n");
         let entry="local provider=tq.namespace('target')\n\nreturn provider.Item\n";
         let mut lsp = project(
@@ -1224,7 +1224,7 @@ fn c2_saved_products_recompute_without_consumer_lua() {
 
 #[test]
 fn c4_saved_products_preserve_original_errors_and_repair_independently_without_lua() {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('a',tq.Number)\nItem:declare('b',tq.Number)\nreturn {namespace=p,Item=Item}\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension{key=tq.Integer};local Item=p.Item\nItem:declare('a',tq.Number)\nItem:declare('b',tq.Number)\nreturn {namespace=p,Item=Item}\n";
     let consumer="\nlocal ns=tq.use('target');tq.set_default_namespace(ns)\nlocal Item=ns.Item;local i=Item\n\nItem.total=tq.tuple(i.a+1,0)\nItem.independent=tq.tuple(-i.b,0)\nItem.uses=tq.tuple(i.total,1)\nreturn true\n";
     let entry =
         "local provider=tq.namespace('target')\n\nreturn provider.Item\n";

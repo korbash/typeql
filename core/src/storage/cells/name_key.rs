@@ -190,9 +190,7 @@ pub enum NameKey {
 
 impl NameKey {
     pub(crate) fn base_key(root: &crate::semantic_plan::identity::NominalDeclKey) -> Result<Self> {
-        use crate::semantic_plan::{domains::Domain, identity::BaseIdentity, Type};
-        let domain = Domain::typed(Type::Base(BaseIdentity::Declared(root.clone())));
-        Ok(Self::Project(ProjectName::BaseKey(domain.key()?)))
+        Ok(Self::Project(ProjectName::BaseKey(root.root_domain_key()?)))
     }
 
     pub(crate) fn object(namespace: impl Into<NameNamespace>, name: impl Into<String>) -> Self {
@@ -476,7 +474,7 @@ impl std::fmt::Display for NameKey {
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
-                ProjectName::BaseKey(_) => write!(f, "local key (key = true) for the same root"),
+                ProjectName::BaseKey(_) => write!(f, "local key for the same root"),
                 ProjectName::Parked { module, key } => {
                     write!(f, "{key} published by module {module}")
                 }

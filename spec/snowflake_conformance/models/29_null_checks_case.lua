@@ -11,7 +11,7 @@ local A, a = base("A", tq.Integer, {f = tq.Bool | nil, c = tq.String | nil, n = 
   {ID = 4, F = true},
 })
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.br = A:case{{a.f, "t"}, {a.f:is(false), "f"}, default = "null"}
 out.inlist = a.c:is("RU", "KZ", nil)
 out.notin = a.c:is_not("RU", nil)

@@ -11,5 +11,5 @@ local O = tq.file_namespace("output")
 
 local m = tq.namespace("mg")
 local gv = m.Ghost:with_namespace(m)
-s.F = Deal:filter(gv.id:inverse(deal.aid):with_namespace(m).label:eq("x"))
+s.F = Deal:filter(gv.id.key[1]:inverse(deal.aid):with_namespace(m).label:eq("x"))
 return s.F

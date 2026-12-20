@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 s.TF = T:filter(t.ok)
 local out = s.TF:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.d = t.ds:to_date()
 out.e = tq.tuple(t.ds:to_date(), t.ds:to_date():to_year())
 return out

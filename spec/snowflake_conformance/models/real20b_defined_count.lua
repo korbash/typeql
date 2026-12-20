@@ -1,9 +1,9 @@
 
 local n = tq.namespace("s")
 tq.use(n)
-n.Entry = tq.dimension()
+n.Entry = tq.dimension{key = tq.Integer}
 local Entry = n.Entry:with_namespace(n)
-Entry:declare("id", tq.Integer, {inverse = true})
+
 Entry:declare("category", tq.String)
 Entry:declare("score", tq.Integer | nil)
 local t = tq.catalog{schema = n.Entry, rows = {
@@ -12,7 +12,7 @@ local t = tq.catalog{schema = n.Entry, rows = {
   {ID = 3, CATEGORY = "b", SCORE = 5},
   {ID = 4, CATEGORY = "c"},
 }}
-t.ID = Entry.id
+t.ID = Entry.id.key[1]
 t.CATEGORY = Entry.category
 t.SCORE = Entry.score
 n.ENTRIES = t

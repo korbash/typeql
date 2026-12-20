@@ -10,8 +10,8 @@ local Cal, cal = W.Cal, W.cal
 s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
-local r1 = cal.id:inverse(v.ds:to_date())
-local r2 = cal.id:inverse(r1:with_namespace(s).id)
+out.identifier = v.id.key[1]
+local r1 = cal.id.key[1]:inverse(v.ds:to_date())
+local r2 = cal.id.key[1]:inverse(r1:with_namespace(s).id.key[1])
 out.n = r2:with_namespace(s).name
 return out

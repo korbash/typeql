@@ -9,10 +9,10 @@ local Cal, cal = W.Cal, W.cal
 local O = tq.file_namespace("output")
 local arms = {}
 for i = 1, 10 do
-  arms[#arms + 1] = {g.k:eq(100 + i), cal.id:inverse(g.ds:to_date()):with_namespace(s).name}
+  arms[#arms + 1] = {g.k:eq(100 + i), cal.id.key[1]:inverse(g.ds:to_date()):with_namespace(s).name}
 end
-arms[#arms + 1] = {g.id:eq(1), cal.id:inverse(g.ds:to_date()):with_namespace(s).name}
+arms[#arms + 1] = {g.id.key[1]:eq(1), cal.id.key[1]:inverse(g.ds:to_date()):with_namespace(s).name}
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 out.c = G:case(arms)
 return out

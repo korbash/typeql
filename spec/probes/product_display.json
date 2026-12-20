@@ -28,7 +28,10 @@
     "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
   },
   "missing_id": {
-    "status":"diagnostic","oracle":"manual","diagnostics":[{"path":"project.lua","line":8}]
+    "status":"ok","oracle":"manual",
+    "columns":[{"name":"bad_tuple","type":"String"},{"name":"third","type":"Integer"}],
+    "rows":[["[101,22,303]",303]],
+    "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
   },
   "missing_id_formula": {
     "status":"ok","oracle":"manual",

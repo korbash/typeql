@@ -135,8 +135,33 @@ fn completion_separates_dot_metrics_from_colon_methods() {
             .map(|item| item["label"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert_eq!(labels(false), ["alias"]);
+    assert_eq!(labels(false), ["alias", "id"]);
     assert_eq!(labels(true), ["lower", "defined"]);
+}
+
+#[cfg(test)]
+#[test]
+fn identity_projections_complete_on_the_typed_value_even_through_an_alias() {
+    let doc = serde_json::from_value(json!({
+        "kind":"metric", "name":"origin", "type":{"key":"id","name":"TicketKey"},
+        "invertible":true, "systemId":true, "metrics":[], "functions":[], "commonFunctions":[]
+    }))
+    .unwrap();
+    let completion = |prefix: &str| {
+        let presentation = EditorPresentation::Completion {
+            prefix: prefix.into(),
+            method_access: false,
+        };
+        let response = render(&presentation, &doc, None, None).unwrap();
+        response["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(completion(""), ["id", "key", "type"]);
+    assert_eq!(completion("k"), ["key"]);
 }
 
 fn location_json(location: &DeclarationLocation) -> Value {
@@ -287,10 +312,32 @@ pub(crate) fn render(
             | ExpressionView::Dimension(view)
             | ExpressionView::Table(typeql_core::read_model::TableView { rows: view, .. }) => {
                 if !method_access {
+                    // Built-in projections have no user declaration, import or SQL column.
+                    // Keep them out of the selected metric list and the returned schema.
+                    let mut field = |name: &str, detail: &str| {
+                        if name.starts_with(prefix) {
+                            items.push(json!({"label":name,"kind":5,"detail":detail,"sortText":format!("1_{name}")}));
+                        }
+                    };
+                    field("id", "System ID · (type, key)");
+                    if view.system_id {
+                        field("key", "Flat tuple of primitive key components");
+                        field("type", "Concrete fact type");
+                    }
+                    for (name, ty) in &view.roles {
+                        if name != "id" {
+                            field(name, &format!("{ty} · tuple field"));
+                        }
+                    }
                     for entry in view
                         .metrics
                         .iter()
-                        .filter(|entry| entry.name.starts_with(prefix))
+                        .filter(|entry| {
+                            entry.name.starts_with(prefix)
+                                && entry.name != "id"
+                                && !view.roles.contains_key(&entry.name)
+                                && !(view.system_id && matches!(entry.name.as_str(), "key" | "type"))
+                        })
                     {
                         let name = &entry.name;
                         let sort = match entry.applicability {
@@ -425,6 +472,9 @@ pub(crate) fn render(
                     "\n\n**Domain:** {} → {result}",
                     reference(&domain.name, domain.definition.as_ref())
                 );
+            }
+            if view.system_id {
+                text += "\n\n`.type` gives the concrete fact type. `.key` gives the flat key tuple.";
             }
             (&view.name, text)
         }

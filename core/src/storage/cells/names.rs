@@ -382,21 +382,14 @@ impl Store {
             return Ok(None);
         };
         let field = self.require_cell(&name.cell)?;
-        let Operation::SourceField {
-            key, unique: true, ..
-        } = &field.formula.operation
-        else {
+        // The key lives exclusively at its private address. Its constructor
+        // is the only publisher, irrespective of imports and namespace views.
+        if !matches!(field.formula.operation, Operation::SourceField { unique: true, .. }) {
             return Err(crate::CoreError::Internal(
                 "invalid local key declaration".into(),
             ));
-        };
-        // A failed declaration still owns its diagnostic. A parked public
-        // metric cannot contribute an identity until its exact key is free.
-        if !matches!(field.result.r#type, StaticType::Metric(_))
-            || !self
-                .cell_get_name(&self.cell_current_domain_key(&key.name_key(), &name.cell)?)?
-                .is_some_and(|metric| metric.cell == name.cell && owner(&metric) == owner(&name))
-        {
+        }
+        if !matches!(field.result.r#type, StaticType::Metric(_)) {
             return Ok(None);
         }
         Ok(Some(name.cell))
@@ -1395,8 +1388,10 @@ impl Store {
             NameKey::Metric {
                 namespace: NameNamespace::Public(_),
                 ..
-            } | NameKey::Project(ProjectName::DisplayValue(_) | ProjectName::BaseKey(_))
+            } | NameKey::Project(ProjectName::DisplayValue(_))
         ) {
+            // BaseKey is always addressed by its independent nominal root.
+            // Keep the address even while a changed key type is invalid.
             return Ok(key.clone());
         }
         let domain = crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())?;
@@ -1410,11 +1405,8 @@ impl Store {
             (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
                 Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
             }
-            (NameKey::Project(ProjectName::BaseKey(_)), Some(domain)) => {
-                Ok(NameKey::Project(ProjectName::BaseKey(domain.key()?)))
-            }
             (NameKey::Metric { .. }, None)
-            | (NameKey::Project(ProjectName::DisplayValue(_) | ProjectName::BaseKey(_)), None) => {
+            | (NameKey::Project(ProjectName::DisplayValue(_)), None) => {
                 let formula = self.formula(cell)?.ok_or("missing publication formula")?;
                 let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
                     return Ok(key.clone());
@@ -1423,9 +1415,6 @@ impl Store {
                     NameKey::Metric {
                         namespace, name, ..
                     } => Ok(NameKey::metric(namespace.clone(), name, *domain)),
-                    NameKey::Project(ProjectName::BaseKey(_)) => {
-                        Ok(NameKey::Project(ProjectName::BaseKey(*domain)))
-                    }
                     _ => Ok(NameKey::Project(ProjectName::DisplayValue(*domain))),
                 }
             }

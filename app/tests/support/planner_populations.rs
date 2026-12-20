@@ -7,29 +7,29 @@ fn d5_country_constraints_stay_on_the_selected_reference() {
 local n, w = tq.namespace('shop'), tq.namespace('storage')
 tq.use(n)
 tq.set_default_namespace(n)
-n.Person = tq.dimension()
+n.Person = tq.dimension{key=tq.Integer}
 local Person = n.Person
-Person:declare('id', tq.Integer, {inverse=true})
+
 Person:declare('country', tq.String | nil)
 local people = Person:materialized_as{database='fixture',table='PEOPLE'}
-people.ID = Person.id
+people.ID = Person.id.key[1]
 people.COUNTRY = Person.country
 w.People = people
 
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local Deal = n.Deal
-Deal:declare('id', tq.Integer, {inverse=true})
+
 Deal:declare('buyer', Person | nil)
 Deal:declare('seller', Person | nil)
 local deals = Deal:materialized_as{database='fixture',table='DEALS'}
-deals.ID = Deal.id
-deals.BUYER_ID = Deal.buyer.id
-deals.SELLER_ID = Deal.seller.id
+deals.ID = Deal.id.key[1]
+deals.BUYER_ID = Deal.buyer.id.key[1]
+deals.SELLER_ID = Deal.seller.id.key[1]
 w.Deals = deals
 
 local b, s = Deal.buyer.country, Deal.seller.country
 local out = Deal:with_namespace(tq.file_namespace('output'))
-out.id = Deal.id
+out.identifier = Deal.id.key[1]
 out.buyer_country = b
 out.seller_country = s
 out.same_country = b:eq(s)
@@ -59,7 +59,7 @@ return out
         query["result_columns"],
         json!([
             {"name":"buyer_country","type":"String","nullable":true},
-            {"name":"id","type":"Integer","nullable":false},
+            {"name":"identifier","type":"Integer","nullable":false},
             {"name":"missing","type":"String","nullable":true},
             {"name":"same_country","type":"Bool","nullable":true},
             {"name":"seller_country","type":"String","nullable":true}
@@ -86,13 +86,13 @@ return out
         ],
         "queries":[{"name":"same metric on different references","selector":true,
             "sql":sql,"parameters":query["parameters"],"expected":[
-                {"id":10,"buyer_country":"DE","seller_country":null,"same_country":null,"missing":"seller"},
-                {"id":11,"buyer_country":null,"seller_country":"DE","same_country":null,"missing":"buyer"},
-                {"id":12,"buyer_country":"DE","seller_country":null,"same_country":null,"missing":"seller"},
-                {"id":13,"buyer_country":null,"seller_country":"DE","same_country":null,"missing":"buyer"},
-                {"id":14,"buyer_country":"DE","seller_country":"","same_country":false,"missing":null},
-                {"id":15,"buyer_country":"DE","seller_country":"DE","same_country":true,"missing":null},
-                {"id":16,"buyer_country":null,"seller_country":null,"same_country":null,"missing":null}
+                {"identifier":10,"buyer_country":"DE","seller_country":null,"same_country":null,"missing":"seller"},
+                {"identifier":11,"buyer_country":null,"seller_country":"DE","same_country":null,"missing":"buyer"},
+                {"identifier":12,"buyer_country":"DE","seller_country":null,"same_country":null,"missing":"seller"},
+                {"identifier":13,"buyer_country":null,"seller_country":"DE","same_country":null,"missing":"buyer"},
+                {"identifier":14,"buyer_country":"DE","seller_country":"","same_country":false,"missing":null},
+                {"identifier":15,"buyer_country":"DE","seller_country":"DE","same_country":true,"missing":null},
+                {"identifier":16,"buyer_country":null,"seller_country":null,"same_country":null,"missing":null}
             ]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
@@ -109,7 +109,7 @@ fn d5_stored_images_of_the_same_type_keep_their_own_population() {
 local n, w = tq.namespace('shop'), tq.namespace('storage')
 tq.use(n)
 tq.set_default_namespace(n)
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local Deal = n.Deal
 Deal:declare('state', tq.String)
 Deal:declare('day', tq.Integer)

@@ -1,13 +1,13 @@
 local probes = tq.namespace("product_display_probes")
 
 function probes.base(fields, name, key, label)
-    fields[name] = tq.dimension()
+    fields[name] = tq.dimension{key = tq.Integer}
     local raw = fields[name]
     local view = raw:with_namespace(fields)
-    view:declare("key", tq.Integer, {inverse = true})
-    if label ~= nil then view.id = label end
+    view.key = view.id.key[1]
+    if label ~= nil then view.identifier = label; raw._value = view.identifier end
     local table = tq.catalog{schema = raw, rows = {{KEY = key}}}
-    table.KEY = view.key
+    table.KEY = view.id.key[1]
     fields[name .. "s"] = table
     view:require_storage{from = {fields[name .. "s"]}}
     return raw, view

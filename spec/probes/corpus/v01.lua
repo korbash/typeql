@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 User._value = user:case{{user.score:gt(2), user.score}, default = user.name}
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.u = user.id:inverse(deal.aid)
-out.t = tq.tuple(user.id:inverse(deal.aid), deal.tag)
+out.identifier = deal.id.key[1]
+out.u = user.id.key[1]:inverse(deal.aid)
+out.t = tq.tuple(user.id.key[1]:inverse(deal.aid), deal.tag)
 return out

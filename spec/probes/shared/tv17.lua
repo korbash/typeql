@@ -13,6 +13,6 @@ local rows, row = base("Rows", tq.Integer, {b = tq.Bool | nil, c = tq.Bool | nil
 local out_ns = tq.file_namespace("output")
 tq.namespace("probe_tv17").build = function()
   local out = rows:with_namespace(out_ns)
-  out.id = row.id
+  out.identifier = row.id.key[1]
   return {s = s, rows = rows, row = row, out = out}
 end

@@ -25,39 +25,41 @@ fn population_fingerprints_preserve_both_encodings() -> Result<()> {
             },
         )
     };
-    // The deployed manifest and the receipt each have a persistent v1
-    // encoding. These pairs were captured before sharing their key inputs.
+    // Pin both v1 encodings for the same declarations, including the
+    // alternate serial key and the two distinct inverse predicates.
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
     for (m, read, refresh) in [
         (
             model(true)?,
-            "4a3d85bea82107a68fb85f27a5637a82f4e7834758f0d46494bb81e13245f27d",
-            "0136735e55b5cb88f40bbe4c99eb8f2bbc6fff33605ec0e2be14401c0446df44",
+            "40d284cc6566d5e58bd5123c3bb4a2cd28d4bc5133161c018ec0a257f51cd6df",
+            "aa49229cc31f65050fc10cb1889c2589bde164de9983955c6aa08bb81450fa65",
         ),
         (
             source(None)?,
-            "d9a0aa1998876da588d26ef10a8083bc8c2b9a216ad1bd6d286f4de299395aa5",
-            "9bc9ac709ecb383ad0850ce760acdbdc65d23e4e20d386973cc0494df965328b",
+            "512af537d8521e47b7080fc4808a3a635cdf2c932121830e4fbe283b17e78c32",
+            "750d81976a8e882cd5b523901f47639484d523297bd7478ca9734cf354551555",
         ),
         (
             source(Some("example"))?,
-            "718aff5669b46cd6c99059bd0aacb7bfa9709523401dd387306e9766963ce800",
-            "5932400633cf2941ee32fa4425715a72c0f7f4223e2405ce8505021b46637bff",
+            "faa4671de10b2a2873df5b6d14610458f3349cda094aae41ac04768094f70a7c",
+            "a788e058ffe2c24fa9e1d5548f2a1c6fa4e0cd42cfd075deef737f21c8f42e4b",
         ),
         (
             filtered(1)?,
-            "3cbf50a9c7bd80b334455b1926266ee5d6755056a483fe904b51b7a241802ae4",
-            "1831c4b2a39b28e6ed04c09007480f15f58c44143b349c16f2c55f3b5353a634",
+            "32faafeac6a47298e4db116581695d2c823aa45e614119705c176c4bd041c409",
+            "5bfd7e648d730c9ad8fd455562d4218ba65c112be85b9ca5e481bbb5d62d3ad7",
         ),
         (
             filtered(2)?,
-            "886be425281350113ba85d614f647992a86007c5f0113e27388b87e123238849",
-            "9aca62107ee5b15ddd8e188c128f3ebba270a623b8584d07da9e58b1e5a387a8",
+            "d8da4130f5af1fc42a219e97324af74c305542901ddd7e582a69797e9e8a1e54",
+            "c0ccc99ea3d00e201f99ee4ec053c546adb9a355443b6dcf8ddd2c6cf8da910d",
         ),
     ] {
-        let (population, membership) = m.population_fingerprints("orders.events")?;
-        assert_eq!(population, read);
-        assert_eq!(membership, refresh);
+        actual.push(m.population_fingerprints("orders.events")?);
+        expected.push((read.to_owned(), refresh.to_owned()));
     }
+    assert_eq!(actual, expected);
     Ok(())
 }
 

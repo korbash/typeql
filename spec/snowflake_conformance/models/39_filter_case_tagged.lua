@@ -6,24 +6,24 @@ local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local numeric_key = tq.product{source = tq.value(tq.String, "number"), native_id = tq.Integer}
 local text_key = tq.product{source = tq.value(tq.String, "text"), native_id = tq.String}
-s.Entry = tq.dimension()
+s.Entry = tq.dimension{key = tq.Integer}
 local Entry = s.Entry:with_namespace(s)
-Entry:declare("id", numeric_key | text_key)
-Entry:declare("w", tq.Integer, {inverse = true})
-local is_numeric = Entry.id.source:eq("number")
+Entry:declare("identifier", numeric_key | text_key)
+Entry.w = Entry.id.key[1]
+local is_numeric = Entry.identifier.source:eq("number")
 local na = tq.catalog{schema = s.Entry:filter(is_numeric), rows = {
   {ID = 7, W = 1}, {ID = 9, W = 2}, {ID = 9007199254740993, W = 3}, {ID = 9007199254740992, W = 4}}}
-na.ID = na.id.native_id
-na.W = Entry.w
+na.ID = na.identifier.native_id
+na.W = Entry.id.key[1]
 dwh.NUMBERS = na
-local nb = tq.catalog{schema = s.Entry:filter(Entry.id.source:eq("text")), rows = {
+local nb = tq.catalog{schema = s.Entry:filter(Entry.identifier.source:eq("text")), rows = {
   {ID = "7", W = 10}, {ID = "abc", W = 20}, {ID = "", W = 30}}}
-nb.ID = nb.id.native_id
-nb.W = Entry.w
+nb.ID = nb.identifier.native_id
+nb.W = Entry.id.key[1]
 dwh.STRINGS = nb
 Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
-s.F = s.Entry:filter(s.Entry:case{{is_numeric, Entry.id.native_id:gt(8)}, default = Entry.id.native_id:ne("")})
+s.F = s.Entry:filter(s.Entry:case{{is_numeric, Entry.identifier.native_id:gt(8)}, default = Entry.identifier.native_id:ne("")})
 local out = s.F:with_namespace(O)
 out.w = Entry.w
-out.src = Entry.id.source
+out.src = Entry.identifier.source
 return out

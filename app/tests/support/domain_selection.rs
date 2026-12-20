@@ -1,5 +1,5 @@
 // D.5–7: public declarations exercise the one shared Rust selection path.
-const DOMAINS:&str="local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.C=tq.dimension();local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(A);local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
+const DOMAINS:&str="local ns=tq.namespace('core');ns.A=tq.dimension{key=tq.Integer};ns.B=tq.dimension{key=tq.Integer};ns.C=tq.dimension{key=tq.Integer};local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(A);local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
 fn metric_cells(report: &Value, namespace: &str, name: &str) -> Vec<String> {
     report["names"]
         .as_array()
@@ -58,9 +58,9 @@ fn d5_piecewise_metric_reads_a_union_and_reselects_all_branches_after_save() {
 local tables = tq.namespace('tables')
 for _,name in ipairs{{'A','B','C'}} do
   local D = ns[name]
-  D:declare('native',tq.Integer,{{inverse=true}})
+  D.native=D.id.key[1]
   local rows = tq.catalog{{schema=D,rows={{{{native=7}}}}}}
-  rows.native = D.native
+  rows.native = D.id.key[1]
   tables[name] = rows
 end
 ns.Both=A|B
@@ -152,12 +152,12 @@ fn d5_piecewise_filter_branches_preserve_null_values_and_outside_rows() {
     let source = r#"
 local n=tq.use('sample')
 tq.set_default_namespace(n)
-n.Row=tq.dimension()
+n.Row=tq.dimension{key=tq.Integer}
 local Row=n.Row
-Row:declare('k',tq.Integer,{inverse=true})
+Row.k=Row.id.key[1]
 Row:declare('amount',tq.Integer | nil)
 local rows=tq.catalog{schema=Row,rows={{k=1,amount=10},{k=2},{k=3,amount=30},{k=4,amount=40}}}
-rows.k=Row.k
+rows.k=Row.id.key[1]
 rows.amount=Row.amount
 tq.namespace('tables').Rows=rows
 n.Left=Row:filter(Row.k:lt(3))
@@ -451,9 +451,9 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
         "{DOMAINS}
 local extra=tq.namespace('extra')
 A:with_namespace(extra).value=1
-Bot:declare('id',tq.Integer,{{inverse=true}})
+
 local data=tq.catalog{{schema=Bot,rows={{{{id=7}}}}}}
-data.id=Bot.id
+data.id=Bot.id.key[1]
 tq.namespace('tables').BOTS=data
 return true"
     );
@@ -559,7 +559,7 @@ return true"
 }
 #[test]
 fn d7_hover_completion_definition_and_execution_share_domain_selection() {
-    let source="\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot:with_namespace(tq.use('bots')).value='bot'\nlocal out=tq.namespace('out')\nns.Bot:with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
+    let source="\nlocal ns=tq.namespace('core')\nns.A=tq.dimension{key=tq.Integer}\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot:with_namespace(tq.use('bots')).value='bot'\nlocal out=tq.namespace('out')\nns.Bot:with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -595,7 +595,7 @@ fn d7_completion_and_display_use_the_observation_of_the_same_metric_only() {
 local n=tq.namespace("contacts")
 tq.use(n)
 tq.set_default_namespace(n)
-n.User=tq.dimension()
+n.User=tq.dimension{key=tq.Integer}
 n.User:declare("email",tq.String|nil)
 n.User:declare("phone",tq.String|nil)
 n.Verified=n.User.email:defined()
@@ -836,9 +836,9 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
 const EXACT_DOMAINS: &str = r#"
 
 local core = tq.namespace('people')
-core.User = tq.dimension()
-core.Other = tq.dimension()
-core.Third = tq.dimension()
+core.User = tq.dimension{key=tq.Number}
+core.Other = tq.dimension{key=tq.Integer}
+core.Third = tq.dimension{key=tq.Integer}
 local User = core.User
 User:with_namespace(core):declare('email', tq.String | nil)
 User:with_namespace(core):declare('phone', tq.String | nil)
@@ -855,14 +855,14 @@ fn d5_inclusion_across_namespaces_remains_selectable_and_same_namespace_is_rejec
 User:with_namespace(slots).value = 1
 Email:with_namespace(tq.namespace('narrow')).value = 2
 core.Email = Email
-User:with_namespace(core):declare('id', tq.Number, {{inverse = true}})
+User:with_namespace(core).identifier=User:with_namespace(core).id.key[1]
 local data = tq.catalog{{schema = User, rows = {{{{id = 1, email = 'one'}}, {{id = 2, email = 'two'}}}}}}
 local declared = User:with_namespace(core)
-data.id = declared.id
+data.id = declared.id.key[1]
 data.email = declared.email
 local tables = tq.namespace('people_tables')
 tables.PEOPLE = data
-User:with_namespace(core:only{{'id', 'email'}}):require_storage{{from={{tables.PEOPLE}}}}
+User:with_namespace(core:only{{'identifier', 'email'}}):require_storage{{from={{tables.PEOPLE}}}}
 return true");
     let reader = r#"
 
@@ -875,7 +875,7 @@ people.Email:with_namespace(out).narrow = people.Email.value
 return true
 "#;
     let entry = "  return true";
-    let wide = " tq.use('slots'); tq.use('narrow'); tq.use('people',{only={'id'}}); return tq.namespace('people').User";
+    let wide = " tq.use('slots'); tq.use('narrow'); tq.use('people',{only={'identifier'}}); return tq.namespace('people').User";
     let narrow = wide.replace(".User", ".Email");
     let model = Model::new(&[
         ("demo/model.lua", entry),
@@ -909,7 +909,7 @@ return true
             selected.push(column["binding"]["cell"].as_str().unwrap().to_owned());
             let query = aggregate_sql(&model, file);
             let fixture = json!({"tables":[],"queries":[{"name":name,"sql":query["sql"],"parameters":query["parameters"],
-                "expected":[{"id":1,"value":value},{"id":2,"value":value}]}]});
+                "expected":[{"identifier":1,"value":value},{"identifier":2,"value":value}]}]});
             assert_eq!(sql_execution::check(&fixture, false), 1);
             queries.push(json!([
                 column["binding"]["cell"], query["sql"], query["parameters"], query["result_columns"]
@@ -1366,14 +1366,14 @@ fn d5_proven_empty_filters_with_disjoint_upper_types_are_duplicate_domains() {
     let source = r#"
 
 local ns=tq.use('empty')
-ns.A=tq.dimension()
-ns.B=tq.dimension()
+ns.A=tq.dimension{key=tq.Number}
+ns.B=tq.dimension{key=tq.Number}
 local A=ns.A:with_namespace(ns)
 local B=ns.B:with_namespace(ns)
-A:declare('id',tq.Number)
-B:declare('id',tq.Number)
-ns.EmptyA=A:filter(A.id:is(tq.Bool))
-ns.EmptyB=B:filter(B.id:is(tq.String))
+A:declare('identifier',tq.Number)
+B:declare('identifier',tq.Number)
+ns.EmptyA=A:filter(A.identifier:is(tq.Bool))
+ns.EmptyB=B:filter(B.identifier:is(tq.String))
 ns.EmptyA:with_namespace(ns).value=1
 ns.EmptyB:with_namespace(ns).value=2
 return true
@@ -1396,9 +1396,9 @@ fn complementary_nullable_comparisons_keep_unioned_domains_disjoint() {
     let source = r#"
 
 local ns = tq.use('bounds')
-ns.Rows = tq.dimension()
-ns.A = tq.dimension()
-ns.B = tq.dimension()
+ns.Rows = tq.dimension{key=tq.Integer}
+ns.A = tq.dimension{key=tq.Integer}
+ns.B = tq.dimension{key=tq.Integer}
 local Rows = ns.Rows:with_namespace(ns)
 Rows:declare('left', tq.Number | nil)
 Rows:declare('right', tq.Number | nil)

@@ -494,6 +494,42 @@ impl Evaluator {
         ))
     }
 
+    pub(crate) fn base_key_selection(
+        receiver: CellId,
+        roots: &[NominalDeclKey],
+        names: &mut dyn ReadNames,
+    ) -> Result<Selection> {
+        let mut inputs = vec![CellInput::Cell(receiver)];
+        let mut addresses = Vec::new();
+        let mut selected = Vec::new();
+        for root in roots {
+            let key = CellNameKey::base_key(root)?;
+            let bindings = names.bindings(&key)?;
+            if let [field] = bindings.as_slice() {
+                inputs.push(CellInput::Cell(field.cell));
+                selected.push((key.clone(), field.cell));
+            }
+            addresses.push(CellInput::Name(key));
+        }
+        if selected.len() != roots.len() {
+            inputs.truncate(1);
+        }
+        inputs.extend(addresses);
+        let member = cell_operation::Member {
+            name: Some(crate::semantic_plan::identity::BASE_KEY_FIELD.into()),
+            path: Some(Vec::new()),
+            ..Default::default()
+        };
+        let operation = if roots.len() == 1 || selected.len() != roots.len() {
+            Operation::Member(member)
+        } else {
+            Operation::PiecewiseMember(member)
+        };
+        let mut selection = Selection::empty(CellFormula { operation, inputs });
+        selection.names = selected;
+        Ok(selection)
+    }
+
     pub(super) fn select_candidates(
         &mut self,
         formula: &CellFormula,
@@ -501,6 +537,27 @@ impl Evaluator {
         name: &mut dyn ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
+        // Root keys are addressed separately from the visible metric namespace.
+        // Re-select their exact Names on a changed receiver or key declaration.
+        if matches!(&formula.operation, Operation::Member(member) | Operation::PiecewiseMember(member)
+            if member.scope.is_none() && matches!(member.name.as_deref(), Some("@key" | "@key[1]" | "@key.whole")))
+        {
+            if let Some(CellInput::Cell(receiver)) = formula.inputs.first() {
+                let (_, fact) = fetch.read(receiver)?;
+                if let Ok(dtype) = super::declarations::set_type(&fact) {
+                    let clean = dtype.without_null(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?;
+                    if let Some(roots) = clean.nominal_roots() {
+                        let mut selection = Self::base_key_selection(*receiver, &roots, name)?;
+                        if let (Operation::Member(old) | Operation::PiecewiseMember(old),
+                                Operation::Member(next) | Operation::PiecewiseMember(next)) =
+                            (&formula.operation, &mut selection.formula.operation) {
+                            next.name.clone_from(&old.name);
+                        }
+                        return Ok(selection);
+                    }
+                }
+            }
+        }
         // A save can add or withdraw a branch. Re-run the ordinary lookup,
         // including its name subscriptions, regardless of the previous arity.
         let mut lookup;
@@ -561,6 +618,14 @@ impl Evaluator {
         };
         let receiver = crate::semantic_plan::subject::member_receiver(formula)
             .ok_or("member has no receiver")?;
+        // A system identity never participates in namespace ranking. Retain
+        // the operand alone, so scope changes cannot redirect this operation.
+        if wanted == Some("id") && matches!(&formula.operation, Operation::Member(member) if member.scope.is_some()) {
+            return Ok(Selection::empty(CellFormula {
+                operation: Operation::Call { method: Method::Id, arguments: vec![] },
+                inputs: vec![CellInput::Cell(*receiver)],
+            }));
+        }
         let (receiver_formula, value) = fetch.read(receiver)?;
         if matches!(value.value, Value::Error(_)) {
             let Some(access) = access else {

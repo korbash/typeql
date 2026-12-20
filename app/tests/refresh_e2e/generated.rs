@@ -82,7 +82,7 @@ fn history(c: &Case) -> Vec<Batch> {
 const MEASURES: &str = r#"
 local stats = User:materialized_as{
     database="dwh", table="USER_STATS", refresh={mode="incremental"}}
-stats.ID = User.id
+stats.ID = User.id.key[1]
 stats.TOTAL = Paid.amount:sum{by=Paid.buyer}
 stats.N = Paid.amount:count{by=Paid.buyer}
 stats.DIFFERENT = Paid.amount:uniq{by=Paid.buyer}
@@ -202,12 +202,12 @@ local Paid=Deal:filter(Deal.status:eq("paid"))
 local tracked = Paid | Deal:filter(Deal.amount:gt(90))
 local lines = tracked:materialized_as{
     database="dwh", table="LINES", refresh={mode="incremental"}}
-lines.ID = tracked.id
+lines.ID = tracked.id.key[1]
 lines.COUNTRY = tracked.buyer.country
-lines.PREVIOUS_AMOUNT = tracked.amount:lag{partition_by=tracked.buyer.id, order_by=tracked.id}
+lines.PREVIOUS_AMOUNT = tracked.amount:lag{partition_by=tracked.buyer.id.key[1], order_by=tracked.id.key[1]}
 dwh.LINES = lines
 
-local pair = tq.tuple{buyer=Paid.buyer.id, area=Paid.buyer.country}
+local pair = tq.tuple{buyer=Paid.buyer.id.key[1], area=Paid.buyer.country}
 local keys = pair:image()
 keys.n = Paid:count{by=pair}
 shop.BuyerAreas = keys
@@ -257,12 +257,12 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             "V:declare(\"buyer_id\", tq.Integer)",
         )
         .replace(
-            "states.BUYER_ID = H.buyer.id",
+            "states.BUYER_ID = H.buyer.id.key[1]",
             "states.BUYER_ID = H.buyer_id",
         )
         .replace(
-            "current.BUYER_ID = Deal.buyer.id",
-            "current.BUYER_ID = Deal.buyer_id\nDeal.buyer=User.id:inverse(Deal.buyer_id)",
+            "current.BUYER_ID = Deal.buyer.id.key[1]",
+            "current.BUYER_ID = Deal.buyer_id\nDeal.buyer=User.id.key[1]:inverse(Deal.buyer_id)",
         )
         + TRACKED;
     let c = Case::new(&model);
@@ -322,17 +322,17 @@ fn refresh_requires_a_proven_order_even_when_recomputing_whole_partitions() {
             r#"{source}
 local lines = Deal:materialized_as{{
     database="dwh", table="LINES", refresh={{mode="incremental"}}}}
-lines.ID = Deal.id
+lines.ID = Deal.id.key[1]
 lines.POSITION_IN_GROUP = {expr}
 dwh.LINES = lines
 "#
         )
     };
     for (name, expr) in [
-        ("ROW_NUMBER", "Deal.id:row_number{order_by=Deal.status}"),
+        ("ROW_NUMBER", "Deal.id.key[1]:row_number{order_by=Deal.status}"),
         (
             "LAG",
-            "Deal.amount:lag{partition_by=Deal.buyer.id, order_by=Deal.status}:coalesce(0)",
+            "Deal.amount:lag{partition_by=Deal.buyer.id.key[1], order_by=Deal.status}:coalesce(0)",
         ),
     ] {
         c.revise(&model(expr));
@@ -343,7 +343,7 @@ dwh.LINES = lines
         );
     }
     c.revise(&model(
-        "Deal.id:row_number{partition_by=Deal.buyer.id, order_by={Deal.status, Deal.id}}",
+        "Deal.id.key[1]:row_number{partition_by=Deal.buyer.id.key[1], order_by={Deal.status, Deal.id.key[1]}}",
     ));
     c.run("LINES", &[]);
     c.compare(

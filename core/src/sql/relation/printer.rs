@@ -466,6 +466,13 @@ impl NativeOp {
         let first = || d.show(&args[0]);
         match self {
             Self::Call(Call::Document(op)) => document::print(op, d, args, out),
+            Self::Call(Call::JsonQuote) => match d {
+                Dialect::Snowflake => write!(out, "TO_JSON(TO_VARIANT({}))", first()),
+                // Concatenation drops SQLite's JSON subtype. A string that
+                // looks like a document is still text. Restore SQL NULL
+                // before JsonScalar decides where JSON null is required.
+                Dialect::Sqlite => write!(out, "NULLIF(JSON_QUOTE({} || ''), 'null')", first()),
+            },
             Self::Call(Call::Contains) if d == Dialect::Sqlite => {
                 write!(out, "(INSTR({}, {}) > 0)", first(), d.show(&args[1]))
             }
@@ -1030,6 +1037,7 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
             ))
         }
         Expression::Native(NativeOp::Call(call), args) => match call {
+            Call::JsonQuote if matches!(args.as_slice(), [value] if value.physical() == P::Text) => Ok(()),
             Call::IsInteger if matches!(args.as_slice(), [value] if matches!(value.physical(), P::Int | P::Decimal | P::Double)) => {
                 Ok(())
             }
@@ -1129,7 +1137,7 @@ fn function_name(function: Call) -> &'static str {
         Call::Min => "MIN",
         Call::NullIf => "NULLIF",
         Call::RegexpLike => "REGEXP_LIKE",
-        Call::ToJson => "TO_JSON",
+        Call::JsonQuote => "JSON_QUOTE",
         Call::Round => "ROUND",
         Call::SplitPart => "SPLIT_PART",
         Call::Substr => "SUBSTR",
@@ -1669,7 +1677,7 @@ mod dialect_tests {
                 raw,
                 &["id".into()],
                 PhysicalType::Text,
-                Some(format),
+                Some(&crate::model::DocumentFormat::Storage(format)),
             )
             .unwrap();
             let id = Sql::column("t", "id", PhysicalType::Text, false);
@@ -1850,6 +1858,27 @@ mod dialect_tests {
                 "{v:?}: {sql}"
             );
         }
+    }
+
+    #[test]
+    fn json_string_display_quotes_text_and_preserves_sql_null() {
+        let text = "{\"x\":\"a\\b\"}\n\0";
+        let quote = |v| crate::sql::scalar::json_scalar(&v, PhysicalType::Text);
+        let query = Select::new(vec![
+            quote(Sql::text(text)).aliased("doc"),
+            quote(Sql::text("null")).aliased("word"),
+            quote(typed_null(PhysicalType::Text)).aliased("missing"),
+        ])
+        .query();
+        let snowflake = print_for(&[], &query, Dialect::Snowflake).unwrap();
+        assert!(snowflake.contains("TO_JSON(TO_VARIANT("), "{snowflake}");
+        let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
+        let (doc, word, missing): (String, String, Option<String>) = sqlite()
+            .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap_or_else(|error| panic!("{error}\n{sql}"));
+        assert_eq!(doc, serde_json::to_string(text).unwrap());
+        assert_eq!(word, r#""null""#);
+        assert_eq!(missing, None);
     }
 
     #[test]

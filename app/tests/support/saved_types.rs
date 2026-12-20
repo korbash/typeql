@@ -137,10 +137,10 @@ fn saved_type_inspection_preserves_temporal_precision_and_nullable_windows() {
         r#"
 
 local ns=tq.namespace('input')
-ns.Event=tq.dimension()
+ns.Event=tq.dimension{key=tq.Integer}
 local Event=ns.Event:with_namespace(ns)
 for name,dtype in pairs{
-  id=tq.Integer, at=tq.Time, maybe=tq.Time|nil, duration=tq.Hours,
+  identifier=tq.Integer, at=tq.Time, maybe=tq.Time|nil, duration=tq.Hours,
   minutes=tq.Minutes, days=tq.Days, months=tq.Months, years=tq.Years,
   date_text=tq.String, clock=tq.TimeOfDay, year=tq.Year,
 } do Event:declare(name,dtype) end
@@ -160,10 +160,10 @@ out.add_durations=Event.duration+Event.duration
 out.scale=Event.duration*2
 out.divide_duration=Event.duration/2
 out.negate=-Event.duration
-out.add_integer=Event.id+1
-out.divide_integer=Event.id/2
+out.add_integer=Event.identifier+1
+out.divide_integer=Event.identifier/2
 out.maybe=Event.maybe:to_hour()+Event.duration
-out.epoch=Event.id:to_datetime{unit='millisecond'}
+out.epoch=Event.identifier:to_datetime{unit='millisecond'}
 out.parsed=Event.date_text:to_datetime{format='YYYY-MM-DD'}
 out.difference=Event.at:diff(Event.at,{unit='hour'})
 out.timezone=Event.at:to_timezone('UTC')
@@ -171,9 +171,9 @@ out.clock_hour=Event.clock:to_hour()
 out.year_number=Event.year:to_number()
 out.clock=Event.at:to_time()
 out.date=Event.date_text:to_date{format='YYYY-MM-DD'}
-out.position=Event.maybe:row_number{order_by={Event.at,Event.id}}
-out.previous=Event.at:lag{order_by=Event.id,partition_by={Event.at},offset=2}
-out.maybe_previous=Event.maybe:lag{order_by=Event.id}
+out.position=Event.maybe:row_number{order_by={Event.at,Event.identifier}}
+out.previous=Event.at:lag{order_by=Event.identifier,partition_by={Event.at},offset=2}
+out.maybe_previous=Event.maybe:lag{order_by=Event.identifier}
 out.cast=hour:as_type(tq.Time)
 out.maybe_cast=Event.maybe:to_hour():as_type(tq.Time)
 out.literal=Event.at:literal('2026-01-01T01:00:00Z',tq.Hour)
@@ -189,7 +189,7 @@ out.duration_sum=tq.hours(1)+Event.duration
 out.maybe_shift=Event.maybe:to_hour()+tq.hours(1)
 local shift=tq.hours(1)
 for _,name in ipairs{'First','Second'} do
-  ns[name]=tq.dimension()
+  ns[name]=tq.dimension{key=tq.Integer}
   local row=ns[name]:with_namespace(ns)
   row:declare('at',tq.Hour)
   local shifted=row:with_namespace(tq.namespace('observed'))
@@ -283,7 +283,7 @@ fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
         r#"
 
 local ns=tq.namespace('input')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local Row=ns.Row:with_namespace(ns)
 for name,dtype in pairs{value=tq.Number|nil,other=tq.Number,flag=tq.Bool|nil,other_flag=tq.Bool|nil,
   text=tq.String|nil,null_input=(tq.Empty|nil)} do Row:declare(name,dtype) end
@@ -385,21 +385,21 @@ return out
 fn boolean_operands_narrowed_to_null_in_a_case_keep_three_valued_sql() {
     let source = r#"
 local ns=tq.namespace('input')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local R=ns.Row:with_namespace(ns)
-R:declare('id',tq.Integer,{inverse=true})
+
 R:declare('b',tq.Bool|nil)
 R:declare('c',tq.Bool|nil)
 local t=tq.catalog{schema=ns.Row,rows={
     {id=1,b=true}, {id=2,b=false,c=true}, {id=3,b=false,c=false},
     {id=4,c=true}, {id=5,c=false}, {id=6}
 }}
-t.id=R.id
+t.id=R.id.key[1]
 t.b=R.b
 t.c=R.c
 ns.ROWS=t
 local out=R:with_namespace(tq.namespace('report'))
-out.id=R.id
+out.identifier=R.id.key[1]
 local guarded=R:case{{R.b,R.c}}
 -- In every default guarded is exactly null. The other operand may decide.
 out.by_and=R:case{{R.b,false},default=guarded:and_(R.c)}
@@ -438,12 +438,12 @@ return out
         sql_execution::check(
             &json!({"tables":[],"queries":[{
                 "name":"boolean operands narrowed to null","sql":sql,"parameters":[],"expected":[
-                    {"id":1,"by_and":false,"by_or":true,"negated":true,"literal_and":null,"literal_or":null},
-                    {"id":2,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
-                    {"id":3,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
-                    {"id":4,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
-                    {"id":5,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
-                    {"id":6,"by_and":null,"by_or":null,"negated":null,"literal_and":null,"literal_or":null}
+                    {"identifier":1,"by_and":false,"by_or":true,"negated":true,"literal_and":null,"literal_or":null},
+                    {"identifier":2,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
+                    {"identifier":3,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
+                    {"identifier":4,"by_and":null,"by_or":true,"negated":null,"literal_and":null,"literal_or":true},
+                    {"identifier":5,"by_and":false,"by_or":null,"negated":null,"literal_and":false,"literal_or":null},
+                    {"identifier":6,"by_and":null,"by_or":null,"negated":null,"literal_and":null,"literal_or":null}
                 ]
             }]}),
             false
@@ -458,8 +458,8 @@ fn saved_product_roles_constants_and_nested_projection_types_are_exact() {
         r#"
 
 local ns=tq.use('records')
-ns.A=tq.dimension()
-ns.B=tq.dimension()
+ns.A=tq.dimension{key=tq.Integer}
+ns.B=tq.dimension{key=tq.Integer}
 local A,B=ns.A,ns.B
 local row=A:with_namespace(ns)
 row:declare('is_null',tq.String)
@@ -593,14 +593,14 @@ local base=tq.use('original')
 local alternate=tq.use('specific')
 local alias=tq.use('alias')
 local renamed=tq.use('computed',{rename={extra='double_price',price='string_price'}})
-base.User=tq.dimension()
+base.User=tq.dimension{key=tq.Number}
 base.Bot=tq.dimension(base.User)
-base.Other=tq.dimension()
-base.Outsider=tq.dimension()
+base.Other=tq.dimension{key=tq.Number}
+base.Outsider=tq.dimension{key=tq.Number}
 local User,Bot=base.User,base.Bot
 local user,bot=User:with_namespace(base),Bot:with_namespace(base)
 local out=tq.namespace('observed')
-user:declare('id',tq.Number,{inverse=true})
+
 user:declare('price',tq.Number)
 user:declare('email',tq.String|nil)
 user:declare('phone',tq.String|nil)
@@ -616,7 +616,7 @@ local imported=User:with_namespace(renamed:only{'price','extra'}:rename{extra='d
 out.Mixed=tq.one_of{User,base.Other}
 local mixed=out.Mixed
 local mixed_view=mixed:with_namespace(renamed:rename{extra='double_price'})
-out.Filtered=User:filter(user.id:eq(1))
+out.Filtered=User:filter(user.id.key[1]:eq(1))
 local filtered=out.Filtered:with_namespace(renamed)
 local user_out=User:with_namespace(out)
 user_out.base=user.price
@@ -627,10 +627,10 @@ user_out.computed=computed.price
 user_out.email=user.email
 user_out.phone=user.phone
 user_out.reference=user.reference
-user_out.reference_id=user.reference.id
-user_out.identity_fact=user.id:inverse(user.id)
+user_out.reference_id=user.reference.id.key[1]
+user_out.identity_fact=user.id.key[1]:inverse(user.id.key[1])
 user_out.same_fact=user_out.identity_fact
-user_out.identity=user.id
+user_out.identity=user.id.key[1]
 Bot:with_namespace(out).specific=Bot.value
 Bot:with_namespace(out).missing=Bot.missing
 mixed:with_namespace(out).partial_price=mixed_view.price
@@ -686,10 +686,10 @@ fn saved_membership_types_are_total_and_nominal_branches_keep_their_carriers() {
         r#"
 
 local ns=tq.use('participants')
-ns.Person=tq.dimension()
-ns.Machine=tq.dimension()
-ns.Row=tq.dimension()
-ns.View=tq.dimension()
+ns.Person=tq.dimension{key=tq.Integer}
+ns.Machine=tq.dimension{key=tq.Integer}
+ns.Row=tq.dimension{key=tq.Integer}
+ns.View=tq.dimension{key=tq.Integer}
 local Person,Machine=ns.Person,ns.Machine
 local Row,View=ns.Row:with_namespace(ns),ns.View:with_namespace(ns)
 Person:with_namespace(ns):declare('bonus',tq.Number|nil)
@@ -757,10 +757,10 @@ fn saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_re
 
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local ns=tq.use('input')
-ns.Calendar=tq.dimension()
-ns.Event=tq.dimension()
-ns.User=tq.dimension()
-ns.Purchase=tq.dimension()
+ns.Calendar=tq.dimension{key=tq.Day}
+ns.Event=tq.dimension{key=tq.Integer}
+ns.User=tq.dimension{key=tq.String}
+ns.Purchase=tq.dimension{key=tq.Integer}
 local calendar=ns.Calendar:with_namespace(ns)
 local event=ns.Event:with_namespace(ns)
 local user=ns.User:with_namespace(ns)
@@ -822,9 +822,9 @@ fn saved_types_normalize_unions_and_follow_strict_operations() {
         r#"
 
 local ns=tq.namespace('input')
-ns.User=tq.dimension()
-ns.Bot=tq.dimension()
-ns.Row=tq.dimension()
+ns.User=tq.dimension{key=tq.Integer}
+ns.Bot=tq.dimension{key=tq.Integer}
+ns.Row=tq.dimension{key=tq.Integer}
 ns.VIP=tq.dimension(ns.User)
 local User=ns.User:with_namespace(ns)
 local Row=ns.Row:with_namespace(ns)

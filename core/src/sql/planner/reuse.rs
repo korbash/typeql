@@ -21,8 +21,8 @@ struct Projection {
     root: CellId,
     dialect: relation::Dialect,
     columns: Vec<(String, Option<CellId>)>,
-    row: Option<(CellId, bool)>,
-    display: Vec<(TypeId, CellId, bool)>,
+    row: Option<CellId>,
+    display: Vec<(TypeId, CellId)>,
     choice: (Option<usize>, bool),
     max_lag: Option<u64>,
     cost_search: bool,
@@ -32,14 +32,14 @@ impl Projection {
     fn new(view: &View<'_>, formulas: &DisplayFormulas, query: QueryContext<'_>) -> Self {
         let mut display = formulas
             .bindings()
-            .map(|(dtype, f)| (dtype.identity(), f.cell, f.explicit))
+            .map(|(dtype, f)| (dtype.identity(), f.cell))
             .collect::<Vec<_>>();
         display.sort_unstable();
         Self {
             root: *view.root,
             dialect: query.dialect,
             columns: view.columns.to_vec(),
-            row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
+            row: formulas.row.as_ref().map(|f| f.cell),
             display,
             choice: (query.mode.forced, query.mode.every),
             max_lag: query.max_lag,
@@ -103,7 +103,7 @@ struct Pool {
 pub(crate) struct PlanCache(Mutex<Pool>);
 
 impl PlanCache {
-    /// Retain only the resolved application and display receivers in the
+    /// Retain only the resolved applications in the
     /// projection key. Ordinary evaluation never consults this pool.
     pub(crate) fn projection_cell(
         &self,
@@ -313,8 +313,7 @@ pub(super) fn compile(
         }
     }
     // Snapshot IDs only, before the planner synthesizes local conditions.
-    // The incoming overlay contains only resolved applications and structural
-    // receivers that this request actually needed for the default display.
+    // The incoming overlay contains only resolved applications.
     let roots = key
         .as_ref()
         .map(|_| temporary.keys().copied().collect::<Box<[_]>>());

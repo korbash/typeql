@@ -4,5 +4,5 @@ tq.use(fields)
 local P = probes.product(fields, true)
 local out = P:with_namespace(tq.file_namespace("output"))
 out.bad_tuple = P.triple
-out.third = P[3].id
+out.third = P[3].identifier
 return out

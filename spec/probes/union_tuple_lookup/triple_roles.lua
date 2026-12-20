@@ -9,7 +9,7 @@ ns.P = (A * B * E) | (C * D * E)
 local P = ns.P
 local key = tq.tuple(P[1], P[2], P[3])
 local img = key:image()
-img.e = P[3].id
+img.e = P[3].id.key[1]
 img.n = P:count{by = key}
 img.r1 = P[1]
 return img

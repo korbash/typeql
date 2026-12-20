@@ -45,7 +45,7 @@
     "status": "ok",
     "tables": "flat_product_round2",
     "oracle": "manual",
-    "columns": [{"name":"flat_json","type":"String"},{"name":"flat_second","type":"String"},{"name":"flat_third","type":"Bool"},{"name":"id","type":"Integer"},{"name":"mixed_json","type":"String"},{"name":"nested_json","type":"String"},{"name":"nested_second","type":"String"},{"name":"pair_json","type":"String"},{"name":"pair_second","type":"String"}],
+    "columns": [{"name":"flat_json","type":"String"},{"name":"flat_second","type":"String"},{"name":"flat_third","type":"Bool"},{"name":"identifier","type":"Integer"},{"name":"mixed_json","type":"String"},{"name":"nested_json","type":"String"},{"name":"nested_second","type":"String"},{"name":"pair_json","type":"String"},{"name":"pair_second","type":"String"}],
     "rows": [
       ["[1,\"a\",true]","a",true,1,"[1,\"q\",true]","[[2,\"b\"],false]","b","[1,\"a\"]","a"],
       ["[2,null,false]",null,false,2,"[2,\"q\",\"true\"]",null,null,null,null],

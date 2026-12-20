@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.j = deal:case{{deal.isu, tq.tuple(deal.tag, deal.amt)}, default = deal.amt}
 out.k = deal:case{{deal.isu, tq.tuple(deal.tag, deal.amt)}, default = deal.isu}
 return out

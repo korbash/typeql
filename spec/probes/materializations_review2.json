@@ -6,7 +6,7 @@
   "reason": "Least cover {Z1..Z5}: 5 reads, 4 joins; A01..A11 store only id.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -38,7 +38,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -46,7 +46,7 @@
     "p5": 1005
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -54,7 +54,7 @@
     "p5": 2005
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -80,7 +80,7 @@
   "reason": "10 references, each target set read once (one of its two tables).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -137,7 +137,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1": 1001,
     "v2": 1002,
     "v3": 1003,
@@ -150,7 +150,7 @@
     "v10": 1010
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1": 2001,
     "v2": 2002,
     "v3": 2003,
@@ -163,7 +163,7 @@
     "v10": 2010
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1": 3001,
     "v2": 3002,
     "v3": 3003,
@@ -194,7 +194,7 @@
   "reason": "25 references, each target set read once (one of its two tables).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -326,7 +326,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1": 1001,
     "v2": 1002,
     "v3": 1003,
@@ -354,7 +354,7 @@
     "v25": 1025
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1": 2001,
     "v2": 2002,
     "v3": 2003,
@@ -382,7 +382,7 @@
     "v25": 2025
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1": 3001,
     "v2": 3002,
     "v3": 3003,
@@ -428,7 +428,7 @@
   "reason": "50 references, each target set read once (one of its two tables).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -685,7 +685,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1": 1001,
     "v2": 1002,
     "v3": 1003,
@@ -738,7 +738,7 @@
     "v50": 1050
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1": 2001,
     "v2": 2002,
     "v3": 2003,
@@ -791,7 +791,7 @@
     "v50": 2050
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1": 3001,
     "v2": 3002,
     "v3": 3003,
@@ -862,7 +862,7 @@
   "reason": "Every table holds properties no other holds: all 16 read, 15 joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1829,7 +1829,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -2024,7 +2024,7 @@
     "p192": 1192
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -2219,7 +2219,7 @@
     "p192": 2192
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -2432,7 +2432,7 @@
   "reason": "2 referenced sets of 16 tables each, all needed: per set one lookup and 15 identity joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2919,7 +2919,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1_1": 1001,
     "v1_2": 1002,
     "v1_3": 1003,
@@ -3018,7 +3018,7 @@
     "v2_48": 1048
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1_1": 2001,
     "v1_2": 2002,
     "v1_3": 2003,
@@ -3117,7 +3117,7 @@
     "v2_48": 2048
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1_1": 3001,
     "v1_2": 3002,
     "v1_3": 3003,
@@ -3234,7 +3234,7 @@
   "reason": "4 referenced sets of 16 tables each, all needed: per set one lookup and 15 identity joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -4201,7 +4201,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1_1": 1001,
     "v1_2": 1002,
     "v1_3": 1003,
@@ -4396,7 +4396,7 @@
     "v4_48": 1048
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1_1": 2001,
     "v1_2": 2002,
     "v1_3": 2003,
@@ -4591,7 +4591,7 @@
     "v4_48": 2048
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1_1": 3001,
     "v1_2": 3002,
     "v1_3": 3003,
@@ -4804,7 +4804,7 @@
   "reason": "8 referenced sets of 16 tables each, all needed: per set one lookup and 15 identity joins.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6731,7 +6731,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v1_1": 1001,
     "v1_2": 1002,
     "v1_3": 1003,
@@ -7118,7 +7118,7 @@
     "v8_48": 1048
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v1_1": 2001,
     "v1_2": 2002,
     "v1_3": 2003,
@@ -7505,7 +7505,7 @@
     "v8_48": 2048
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v1_1": 3001,
     "v1_2": 3002,
     "v1_3": 3003,
@@ -7910,7 +7910,7 @@
   "reason": "4 tables, all needed: 3 joins (one physical table, read once as a CTE).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -7937,21 +7937,21 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
     "p4": 1004
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
     "p4": 2004
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -7976,7 +7976,7 @@
   "reason": "8 tables, all needed: 7 joins (one physical table, read once as a CTE).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -8023,7 +8023,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -8034,7 +8034,7 @@
     "p8": 1008
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -8045,7 +8045,7 @@
     "p8": 2008
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -8074,7 +8074,7 @@
   "reason": "12 tables, all needed: 11 joins (one physical table, read once as a CTE).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -8141,7 +8141,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -8156,7 +8156,7 @@
     "p12": 1012
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -8171,7 +8171,7 @@
     "p12": 2012
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -8204,7 +8204,7 @@
   "reason": "16 tables, all needed: 15 joins (one physical table, read once as a CTE).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -8291,7 +8291,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -8310,7 +8310,7 @@
     "p16": 1016
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -8329,7 +8329,7 @@
     "p16": 2016
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -8366,7 +8366,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -8623,7 +8623,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -8676,7 +8676,7 @@
     "p50": 1050
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -8729,7 +8729,7 @@
     "p50": 2050
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -8800,7 +8800,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -9307,7 +9307,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -9410,7 +9410,7 @@
     "p100": 1100
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -9513,7 +9513,7 @@
     "p100": 2100
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -9634,7 +9634,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -10641,7 +10641,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "p1": 1001,
     "p2": 1002,
     "p3": 1003,
@@ -10844,7 +10844,7 @@
     "p200": 1200
    },
    {
-    "id": 2,
+    "identifier": 2,
     "p1": 2001,
     "p2": 2002,
     "p3": 2003,
@@ -11047,7 +11047,7 @@
     "p200": 2200
    },
    {
-    "id": 3,
+    "identifier": 3,
     "p1": 3001,
     "p2": 3002,
     "p3": 3003,
@@ -11268,7 +11268,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11280,23 +11280,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "label": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "label": "bob"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "label": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "label": "ann"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "label": null
    }
   ],
@@ -11380,7 +11380,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11392,23 +11392,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "uname": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "uname": "bob"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "uname": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "uname": "dan"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "uname": null
    }
   ],
@@ -11436,7 +11436,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -11444,15 +11444,15 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1
+    "identifier": 1
    },
    {
     "amount": 30.0,
-    "id": 3
+    "identifier": 3
    },
    {
     "amount": 50.0,
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -11474,7 +11474,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11486,23 +11486,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "prev": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "prev": 10.0
    },
    {
-    "id": 3,
+    "identifier": 3,
     "prev": 20.0
    },
    {
-    "id": 4,
+    "identifier": 4,
     "prev": 30.0
    },
    {
-    "id": 5,
+    "identifier": 5,
     "prev": 40.0
    }
   ],
@@ -11565,7 +11565,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11577,23 +11577,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "nonote": false
    },
    {
-    "id": 2,
+    "identifier": 2,
     "nonote": true
    },
    {
-    "id": 3,
+    "identifier": 3,
     "nonote": false
    },
    {
-    "id": 4,
+    "identifier": 4,
     "nonote": true
    },
    {
-    "id": 5,
+    "identifier": 5,
     "nonote": false
    }
   ],
@@ -11615,7 +11615,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11627,23 +11627,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "x": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "x": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "x": "c"
    },
    {
-    "id": 4,
+    "identifier": 4,
     "x": "ann"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "x": "e"
    }
   ],
@@ -11673,7 +11673,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11686,27 +11686,27 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e"
    }
   ],
@@ -11733,7 +11733,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11746,22 +11746,22 @@
   "rows": [
    {
     "deals": 2,
-    "id": 1,
+    "identifier": 1,
     "total": 50.0
    },
    {
     "deals": 1,
-    "id": 2,
+    "identifier": 2,
     "total": 20.0
    },
    {
     "deals": 1,
-    "id": 3,
+    "identifier": 3,
     "total": 50.0
    },
    {
     "deals": null,
-    "id": 4,
+    "identifier": 4,
     "total": null
    }
   ],
@@ -11834,7 +11834,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -11842,23 +11842,23 @@
   "rows": [
    {
     "bonus": 1.5,
-    "id": 1
+    "identifier": 1
    },
    {
     "bonus": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "bonus": 3.5,
-    "id": 3
+    "identifier": 3
    },
    {
     "bonus": null,
-    "id": 4
+    "identifier": 4
    },
    {
     "bonus": null,
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -11884,7 +11884,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -11892,23 +11892,23 @@
   "rows": [
    {
     "bonus": 1.5,
-    "id": 1
+    "identifier": 1
    },
    {
     "bonus": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "bonus": 3.5,
-    "id": 3
+    "identifier": 3
    },
    {
     "bonus": null,
-    "id": 4
+    "identifier": 4
    },
    {
     "bonus": null,
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -11935,7 +11935,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -11948,27 +11948,27 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e"
    }
   ],
@@ -11996,7 +11996,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12009,27 +12009,27 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e"
    }
   ],
@@ -12057,7 +12057,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -12065,23 +12065,23 @@
   "rows": [
    {
     "country": "ru",
-    "id": 1
+    "identifier": 1
    },
    {
     "country": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "country": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "country": "ru",
-    "id": 4
+    "identifier": 4
    },
    {
     "country": "us",
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -12103,7 +12103,7 @@
   "reason": "vip 3 (us) is outside Vip: null (rule 4). U_B stores country and name.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12115,23 +12115,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "vip_name": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "vip_name": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "vip_name": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "vip_name": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "vip_name": "ann"
    }
   ],
@@ -12154,7 +12154,7 @@
   "reason": "Membership needs country (U_A), the name U_B.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12166,23 +12166,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "vip_name": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "vip_name": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "vip_name": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "vip_name": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "vip_name": "ann"
    }
   ],
@@ -12211,7 +12211,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -12219,23 +12219,23 @@
   "rows": [
    {
     "boss": null,
-    "id": 1
+    "identifier": 1
    },
    {
     "boss": "ann",
-    "id": 2
+    "identifier": 2
    },
    {
     "boss": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "boss": null,
-    "id": 4
+    "identifier": 4
    },
    {
     "boss": "bob",
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -12267,7 +12267,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -12276,27 +12276,27 @@
    {
     "boss": null,
     "boss2": null,
-    "id": 1
+    "identifier": 1
    },
    {
     "boss": "ann",
     "boss2": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "boss": null,
     "boss2": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "boss": null,
     "boss2": null,
-    "id": 4
+    "identifier": 4
    },
    {
     "boss": "bob",
     "boss2": "ann",
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -12324,7 +12324,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12337,22 +12337,22 @@
   "rows": [
    {
     "boss": null,
-    "id": 1,
+    "identifier": 1,
     "name": "ann"
    },
    {
     "boss": "ann",
-    "id": 2,
+    "identifier": 2,
     "name": "bob"
    },
    {
     "boss": "bob",
-    "id": 3,
+    "identifier": 3,
     "name": null
    },
    {
     "boss": null,
-    "id": 4,
+    "identifier": 4,
     "name": "dan"
    }
   ],
@@ -12375,7 +12375,7 @@
   "reason": "paid deals 1, 4 of user 1.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12387,19 +12387,19 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "paid_total": 50.0
    },
    {
-    "id": 2,
+    "identifier": 2,
     "paid_total": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "paid_total": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "paid_total": null
    }
   ],
@@ -12468,7 +12468,7 @@
   "reason": "B alone for Deal; the users join for the partition by a reference predates M1 (as l_window_one_table).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12480,23 +12480,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "prev": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "prev": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "prev": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "prev": 10.0
    },
    {
-    "id": 5,
+    "identifier": 5,
     "prev": null
    }
   ],
@@ -12524,7 +12524,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -12532,23 +12532,23 @@
   "rows": [
    {
     "buyer": "ann",
-    "id": 1
+    "identifier": 1
    },
    {
     "buyer": "bob",
-    "id": 2
+    "identifier": 2
    },
    {
     "buyer": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "buyer": "ann",
-    "id": 4
+    "identifier": 4
    },
    {
     "buyer": null,
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -12575,7 +12575,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -12583,11 +12583,11 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1
+    "identifier": 1
    },
    {
     "amount": 40.0,
-    "id": 4
+    "identifier": 4
    }
   ],
   "metrics": {
@@ -12609,7 +12609,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12621,23 +12621,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "x": 10.0
    },
    {
-    "id": 2,
+    "identifier": 2,
     "x": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "x": 3.5
    },
    {
-    "id": 4,
+    "identifier": 4,
     "x": 40.0
    },
    {
-    "id": 5,
+    "identifier": 5,
     "x": null
    }
   ],
@@ -12666,7 +12666,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12684,31 +12684,31 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a",
     "paid": true
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null,
     "paid": false
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c",
     "paid": null
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null,
     "paid": true
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e",
     "paid": false
    }
@@ -12737,7 +12737,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12755,31 +12755,31 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a",
     "paid": true
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null,
     "paid": false
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c",
     "paid": null
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null,
     "paid": true
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e",
     "paid": false
    }
@@ -12808,7 +12808,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -12826,31 +12826,31 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a",
     "paid": true
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null,
     "paid": false
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c",
     "paid": null
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null,
     "paid": true
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e",
     "paid": false
    }
@@ -13126,7 +13126,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13138,23 +13138,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "tier": "gold"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "tier": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "tier": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "tier": "gold"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "tier": "silver"
    }
   ],
@@ -13178,7 +13178,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13190,23 +13190,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "note": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    },
    {
-    "id": 4,
+    "identifier": 4,
     "note": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "note": "e"
    }
   ],
@@ -13234,7 +13234,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13247,12 +13247,12 @@
   "rows": [
    {
     "bonus": 1.5,
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
     "bonus": 3.5,
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    }
   ],
@@ -13275,7 +13275,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13287,19 +13287,19 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "n": 2
    },
    {
-    "id": 2,
+    "identifier": 2,
     "n": 1
    },
    {
-    "id": 3,
+    "identifier": 3,
     "n": 1
    },
    {
-    "id": 4,
+    "identifier": 4,
     "n": null
    }
   ],
@@ -13327,7 +13327,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -13335,23 +13335,23 @@
   "rows": [
    {
     "country": "ru",
-    "id": 1
+    "identifier": 1
    },
    {
     "country": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "country": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "country": "ru",
-    "id": 4
+    "identifier": 4
    },
    {
     "country": "us",
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -13383,7 +13383,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -13392,27 +13392,27 @@
    {
     "buyer": "ann",
     "country": "ru",
-    "id": 1
+    "identifier": 1
    },
    {
     "buyer": "bob",
     "country": null,
-    "id": 2
+    "identifier": 2
    },
    {
     "buyer": null,
     "country": null,
-    "id": 3
+    "identifier": 3
    },
    {
     "buyer": "ann",
     "country": "ru",
-    "id": 4
+    "identifier": 4
    },
    {
     "buyer": null,
     "country": "us",
-    "id": 5
+    "identifier": 5
    }
   ],
   "metrics": {
@@ -13474,7 +13474,7 @@
   "reason": "",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13486,23 +13486,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "prev": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "prev": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "prev": 10.0
    },
    {
-    "id": 4,
+    "identifier": 4,
     "prev": 20.0
    },
    {
-    "id": 5,
+    "identifier": 5,
     "prev": 30.0
    }
   ],
@@ -13530,7 +13530,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -13538,7 +13538,7 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1
+    "identifier": 1
    }
   ],
   "metrics": {
@@ -13566,7 +13566,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13579,27 +13579,27 @@
   "rows": [
    {
     "country": "ru",
-    "id": 1,
+    "identifier": 1,
     "name": "ann"
    },
    {
     "country": null,
-    "id": 2,
+    "identifier": 2,
     "name": "bob"
    },
    {
     "country": null,
-    "id": 3,
+    "identifier": 3,
     "name": null
    },
    {
     "country": "ru",
-    "id": 4,
+    "identifier": 4,
     "name": "ann"
    },
    {
     "country": "us",
-    "id": 5,
+    "identifier": 5,
     "name": null
    }
   ],
@@ -13623,7 +13623,7 @@
   "reason": "The lookup by id needs U_A (id) as well as U_B (name): the demand on User is {id, name} and must be foreseen (misses 0).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13635,23 +13635,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "name": "ann"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "name": "bob"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "name": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "name": "ann"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "name": null
    }
   ],
@@ -13680,7 +13680,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13693,27 +13693,27 @@
   "rows": [
    {
     "amount": 10.0,
-    "id": 1,
+    "identifier": 1,
     "note": "a"
    },
    {
     "amount": 20.0,
-    "id": 2,
+    "identifier": 2,
     "note": null
    },
    {
     "amount": 30.0,
-    "id": 3,
+    "identifier": 3,
     "note": "c"
    },
    {
     "amount": 40.0,
-    "id": 4,
+    "identifier": 4,
     "note": null
    },
    {
     "amount": 50.0,
-    "id": 5,
+    "identifier": 5,
     "note": "e"
    }
   ],
@@ -13736,7 +13736,7 @@
   "reason": "Named users 1, 2, 4 (3 has no name): U_B enumerates alone; 4 has no deals.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -13748,15 +13748,15 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "total": 50.0
    },
    {
-    "id": 2,
+    "identifier": 2,
     "total": 20.0
    },
    {
-    "id": 4,
+    "identifier": 4,
     "total": null
    }
   ],

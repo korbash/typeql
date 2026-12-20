@@ -102,9 +102,11 @@ pub(crate) enum Operation {
     /// A published table (reverse-sources.md «Таблица»): the object of its
     /// `(namespace, name)` key. Its inputs are the composition of the column
     /// formulas, the stored dimension, the row types, the slot expressions,
-    /// then each explicit row condition. `binding` is the key of its
-    /// physical contract, `table` names a table, or is `None` for a finite
-    /// catalog. `key` is the trusted explicit row key, by column names.
+    /// then each explicit row condition, followed for a single nominal
+    /// root by its BaseKey name and the selected metric when available.
+    /// `binding` is the key of its physical contract, `table` names a table,
+    /// or is `None` for a finite catalog. `key` is the trusted explicit row
+    /// key, by column names.
     ImplementationRepresentation {
         binding: String,
         table: Option<String>,
@@ -112,7 +114,7 @@ pub(crate) enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        json: BTreeMap<String, crate::model::DocumentStorage>,
+        json: BTreeMap<String, crate::model::DocumentFormat>,
         /// Columns marked `tq.unused`: no expression reads them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unused: Vec<String>,
@@ -151,8 +153,7 @@ pub(crate) enum Operation {
     /// Validate an unpublished root (no inputs) or subset (one parent).
     /// This check has no nominal declaration key.
     CheckDimensionParent,
-    /// Validate the domain and codomain of a distinguished local key.
-    /// Its result remains the declared property type.
+    /// Validate a root constructor's local key, including unpublished roots.
     BaseKeyType,
     /// An unnamed scalar image may acquire an implicit ID once its input
     /// resolves. A publication without a field destination must then fail.

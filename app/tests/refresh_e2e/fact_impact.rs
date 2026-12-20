@@ -22,11 +22,11 @@ V:declare("note", tq.String | nil,{when=eligible})
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.MANAGER_ID = H.manager_id
 h.LEVEL = H.level
 h.ZONE = H.zone
@@ -38,7 +38,7 @@ dwh.USERS_HISTORY=h
 shop.User=H:current()
 local User=shop.User
 local u = User:materialized_as{database="dwh",table="USERS",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.MANAGER_ID = User.manager_id
 u.LEVEL = User.level
@@ -48,7 +48,7 @@ u.STATE = User.state
 u.DISCOUNT = User.discount
 u.NOTE = User.note
 dwh.USERS=u
-User.manager = User.id:inverse(User.manager_id)
+User.manager = User.id.key[1]:inverse(User.manager_id)
 
 local output = {database="dwh", table="RESULTS", refresh={mode="incremental"}}
 "#;
@@ -103,7 +103,7 @@ fn conditional_slots_follow_each_argument_and_the_related_fact() {
     let (c, run) = update(
         r#"
 local t = User:materialized_as(output)
-t.ID = User.id
+t.ID = User.id.key[1]
 t.PRICE = User.price
 t.DISCOUNT = User.discount
 t.NOTE = User.note

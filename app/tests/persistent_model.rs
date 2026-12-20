@@ -34,12 +34,12 @@ impl Fixture {
 
 local ns=tq.namespace('core')
 tq.use(ns)
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Number}
 local Item=ns.Item:with_namespace(ns)
-Item:declare('id',tq.Number,{inverse=true})
+Item.identifier=Item.id.key[1]
 Item:declare('field',tq.String)
 local source=ns.Item:materialized_as{database='main',table='items'}
-source.id=source.id;source.field=source.field
+source.id=source.id.key[1];source.field=source.field
 tq.namespace('dwh').ITEMS=source
 ns.Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local observed=Item.field
@@ -171,7 +171,7 @@ impl Drop for Lsp {
 #[test]
 fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
     let fixture = Fixture::new();
-    fs::write(fixture.0.join("lua/demo/model.lua"),"local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);return true").unwrap();
+    fs::write(fixture.0.join("lua/demo/model.lua"),"local ns=tq.namespace('owner');ns.Item=tq.dimension{key=tq.Integer};ns.Item:with_namespace(ns):declare('field',tq.String);return true").unwrap();
     fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
     let lock = fs::File::options()
         .read(true)
@@ -251,8 +251,8 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     let source = fs::read_to_string(&model)
         .unwrap()
         .replace(
-            "local source=ns.Item:materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ntq.namespace('dwh').ITEMS=source\nns.Item:require_storage{from={tq.namespace('dwh').ITEMS}}\n",
-            "Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))\nlocal dwh=tq.namespace('dwh')\nlocal raw=ns.Item:filter(ns.Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}\nraw.raw_id=raw.id;raw.raw_field=raw.field\ndwh.RAW=raw\nlocal source=ns.Item:filter(ns.Item.kind:eq('keyed')):materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ndwh.ITEMS=source\nns.Item:require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}\n",
+            "local source=ns.Item:materialized_as{database='main',table='items'}\nsource.id=source.id.key[1];source.field=source.field\ntq.namespace('dwh').ITEMS=source\nns.Item:require_storage{from={tq.namespace('dwh').ITEMS}}\n",
+            "Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))\nlocal dwh=tq.namespace('dwh')\nlocal raw=ns.Item:filter(ns.Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}\nraw.raw_id=raw.id.key[1];raw.raw_field=raw.field\ndwh.RAW=raw\nlocal source=ns.Item:filter(ns.Item.kind:eq('keyed')):materialized_as{database='main',table='items'}\nsource.id=source.id.key[1];source.field=source.field\ndwh.ITEMS=source\nns.Item:require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}\n",
         );
     assert!(source.contains("dwh.RAW,dwh.RAW"));
     fs::write(&model, source).unwrap();
@@ -445,7 +445,7 @@ fn utf8_comment_and_type_change_are_visible_on_the_same_owner() {
     let fixture = Fixture::new();
     let source = r#"
 local p = tq.namespace("probe")
-p.Row = tq.dimension()
+p.Row = tq.dimension{key=tq.Integer}
 local Row = p.Row:with_namespace(p)
 --- baseline
 Row:declare("a", tq.String)

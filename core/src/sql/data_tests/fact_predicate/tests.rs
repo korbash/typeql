@@ -121,8 +121,8 @@ fn model(
     }
     let records = vec![
         json!({"kind":"namespace","ref":"@typeql:ns","name":"dwh","location":location}),
-        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Deal","arguments":0,"location":location}),
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","namespace":"shop","name":"id",
+        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Deal","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":location}),
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","namespace":"shop","name":"serial",
             "returns":integer,"location":location,"options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:v","domain":"@typeql:d","namespace":"shop","name":"version","returns":integer,"location":location}),
         json!({"kind":"field","ref":"@typeql:s","domain":"@typeql:d","namespace":"shop","name":"status","returns":{"$typeql_builtin":"String"},"location":location}),

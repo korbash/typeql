@@ -15,6 +15,6 @@ local v2 = s.V2:with_namespace(s)
 s.V = s.V2:filter(v2.a:is_not())
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.f = (v.big * 2)
 return out

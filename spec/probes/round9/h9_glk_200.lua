@@ -6,10 +6,10 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
-local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local function nn(k) return num.id:inverse(k):with_namespace(s) end
+local function cn(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
+local function nn(k) return num.id.key[1]:inverse(k):with_namespace(s) end
 local out = P:with_namespace(O)
-out.id = p.id
+out.identifier = p.id.key[1]
 out.c000 = nn(P:case{{p.ok, (p.v + 0)}}).name
 out.c001 = nn(P:case{{p.ok, (p.v + 1)}}).name
 out.c002 = nn(P:case{{p.ok, (p.v + 2)}}).name

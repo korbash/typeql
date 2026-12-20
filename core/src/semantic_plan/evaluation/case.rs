@@ -687,7 +687,7 @@ pub(crate) fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool 
             }
             // Membership targets are populations, not values on the fact.
             Method::Is | Method::IsNot => first,
-            Method::Id
+            Method::Id | Method::IdType | Method::KeyTuple | Method::KeyPick | Method::KeyOrEmpty
             | Method::Literal
             | Method::AsType
             | Method::Contains
@@ -1866,44 +1866,6 @@ impl Evaluator {
         Ok(domain)
     }
 
-    /// Outermost filter of a saved dimension, following object aliases.
-    pub(crate) fn filter_inputs(
-        mut formula: CellFormula,
-        fetch: &mut Fetch<'_>,
-    ) -> Result<Option<(CellId, CellId)>> {
-        loop {
-            let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
-                CellInput::Cell(cell) => Some(cell),
-                CellInput::Name(_) => None,
-            });
-            match (
-                &formula.operation,
-                inputs.next(),
-                inputs.next(),
-                inputs.next(),
-            ) {
-                (
-                    Operation::NamedValue { .. } | Operation::PreparedFields(_),
-                    Some(selected),
-                    _,
-                    _,
-                ) => formula = fetch.read(&selected)?.0,
-                (
-                    Operation::Call {
-                        method: Method::Filter,
-                        arguments,
-                    },
-                    Some(receiver),
-                    Some(predicate),
-                    None,
-                ) if arguments.as_slice() == [cell_operation::Argument::Input(1)] => {
-                    return Ok(Some((receiver, predicate)));
-                }
-                _ => return Ok(None),
-            }
-        }
-    }
-
     /// The exact static range tested by a part's filter, if known.
     pub(crate) fn static_test(
         &mut self,
@@ -2183,7 +2145,7 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<(CellId, StaticTest)>> {
         let formula = fetch.cell(&domain)?.formula.clone();
-        let Some((parent, predicate)) = Self::filter_inputs(formula, fetch)? else {
+        let Some((parent, predicate)) = crate::semantic_plan::subject::filter_inputs(formula, fetch)? else {
             return Ok(None);
         };
         Ok(Self::saved_predicate_proof(predicate, fetch)?

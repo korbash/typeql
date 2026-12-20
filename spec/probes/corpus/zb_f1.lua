@@ -10,6 +10,6 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.c001 = user.id:inverse(deal.aid + 1):with_namespace(s).name
+out.identifier = deal.id.key[1]
+out.c001 = user.id.key[1]:inverse(deal.aid + 1):with_namespace(s).name
 return out

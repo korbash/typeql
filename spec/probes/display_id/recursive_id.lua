@@ -5,6 +5,6 @@ local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "missing")
 local visit, out = probes.report(fields, storage, output, "uid")
-user.id = user.uid:inverse(user.uid)
+user.identifier = user.id.key[1]:inverse(user.uid)
 out.ref = visit.user
 return out

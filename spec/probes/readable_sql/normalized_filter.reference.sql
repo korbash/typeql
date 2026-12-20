@@ -9,7 +9,7 @@ items AS (
   SELECT 4 AS ID, 'xy' AS CODE
 )
 SELECT
-  ID AS id,
+  ID AS identifier,
   UPPER(TRIM(CODE)) AS norm,
   norm = 'ABC' AS is_abc
 FROM items

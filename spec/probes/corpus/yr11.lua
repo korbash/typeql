@@ -17,6 +17,6 @@ local E, e = base("E", tq.Integer, {at = tq.Time | nil, d = tq.Day | nil}, {
   {ID = 4}})
 
 local out = E:with_namespace(O)
-out.id = e.id
+out.identifier = e.id.key[1]
 out.v = e.at:to_second():to_number()
 return out

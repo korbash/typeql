@@ -43,6 +43,14 @@ pub(super) struct Stage {
     grouped: bool,
 }
 
+impl Stage {
+    /// Original input keys before a union of image inputs coalesces them.
+    pub(super) fn image_inputs(&self) -> impl Iterator<Item = (&Scope, &Value)> {
+        let single = self.group.iter().filter(|_| self.union.is_none()).map(|key| (&self.scope, key));
+        single.chain(self.union.iter().flat_map(|u| u.parts.iter().zip(&u.groups)))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct WindowColumn {
     pub stage: String,
@@ -689,14 +697,12 @@ impl Planner<'_> {
         // A state has a revision in addition to the complete business ID.
         // Current and the key image each enumerate one fact per business ID.
         if let Some(history) = crate::refresh::states::population(root, self.fetch())? {
-            let key = history
-                .state_key
-                .or_else(|| history.fields.get("id").copied());
-            if let Some(key) = key {
-                let fact = self.stage_operand(index, formula, &Expr::Input(key))?;
-                let key = self.write_key(&fact)?;
-                return Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])));
-            }
+            // The stable payload is the identity of the bound key fact.
+            // No separately named ID projection needs to survive a save.
+            let key = history.state_key.unwrap_or(history.cell);
+            let fact = self.stage_operand(index, formula, &Expr::Input(key))?;
+            let key = self.write_key(&fact)?;
+            return Ok(Some(Sql::value(ValueOp::Order { nulls_last: true }, [key])));
         }
         let source = crate::semantic_plan::source::for_cell(&root, self.fetch())?;
         let nominal = super::stored::nominal_domain(&domain)?.is_some();

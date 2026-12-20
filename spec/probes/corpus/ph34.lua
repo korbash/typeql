@@ -13,5 +13,5 @@ local e = deal.amt
 for i = 1, 2000 do e = e + 1 end
 s.Deal:with_namespace(s).deep = e
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 return out

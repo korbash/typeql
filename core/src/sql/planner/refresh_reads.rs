@@ -19,6 +19,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod documents;
 mod restrict;
 #[cfg(test)]
 pub(in crate::sql) mod tests;
@@ -31,6 +33,7 @@ type Ctes = Vec<(String, Query)>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RefreshReads {
     pub target: String,
+    pub(crate) documents: BTreeMap<String, crate::model::DocumentFormat>,
     pub(crate) max_lag: Option<u64>,
     /// Discovery and both pinned projections must make the same choice
     /// about ordering observations within numeric aggregates.
@@ -704,7 +707,7 @@ fn compile(
             |local, conditions, decisions| {
                 let mut planner =
                     super::planner(&attempt, local, &formulas, conditions, decisions, None)?;
-                let mut output = planner.raw_projection(root, columns)?;
+                let mut output = planner.raw_projection(root, columns, &reads.documents)?;
                 let mut catalogs = BTreeSet::new();
                 let ctes = planner.finish_with_catalogs(&mut output, Some(&mut catalogs))?;
                 if reads
@@ -762,7 +765,12 @@ fn compile(
 impl Planner<'_> {
     // Encode only at the target boundary. Use typed role projections,
     // never a display formula or a lookup on a second population.
-    fn stored_product(&mut self, value: layout::Value, dtype: &Type) -> super::Result<Sql> {
+    fn stored_product(
+        &mut self,
+        value: layout::Value,
+        dtype: &Type,
+        path: &crate::model::DocumentPath<'_>,
+    ) -> super::Result<Sql> {
         use crate::sql::{document::Op, relation::Call};
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let Some(fields) = dtype.product_layout(&null)? else {
@@ -771,13 +779,14 @@ impl Planner<'_> {
         let positional = fields[0].name == "1";
         let mut args = Vec::new();
         for field in fields.iter() {
+            let (key, child) = path.child(&field.name);
             if !positional {
-                args.push(Sql::text(field.name.clone()));
+                args.push(Sql::text(key.to_owned()));
             }
             let ty = PhysicalType::logical(&field.dtype)?;
             let part = self.role_value(&value, &field.name, ty);
             args.push(if ty == PhysicalType::Variant {
-                self.stored_product(part, &field.dtype)?
+                self.stored_product(part, &field.dtype, &child)?
             } else if layout::always_null(&part.sql) {
                 scalar::typed_null(ty)
             } else {
@@ -797,7 +806,12 @@ impl Planner<'_> {
 
     /// Read precisely the requested formulas. No display formulas, string
     /// conversions, implicit row labels or user-visible metric expansion.
-    fn raw_projection(&mut self, root: &CellId, columns: &[Column]) -> super::Result<Query> {
+    fn raw_projection(
+        &mut self,
+        root: &CellId,
+        columns: &[Column],
+        documents: &BTreeMap<String, crate::model::DocumentFormat>,
+    ) -> super::Result<Query> {
         let mut parts = Vec::new();
         for scope in self.populations(root)? {
             let mut projection = Vec::new();
@@ -806,7 +820,8 @@ impl Planner<'_> {
                 let value = self.on_population(value, &scope);
                 if *physical == PhysicalType::Variant {
                     let (dtype, _) = crate::storage::bindings::physical_result(*id, self.fetch())?;
-                    projection.push(self.stored_product(value, &dtype)?.aliased(name));
+                    let path = crate::model::DocumentPath::new(documents.get(name));
+                    projection.push(self.stored_product(value, &dtype, &path)?.aliased(name));
                     continue;
                 }
                 let sql = value.sql;

@@ -2,11 +2,10 @@ use super::*;
 
 const DEALS: &str = r#"
 local n = tq.namespace('sales')
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Integer}
 local u = n.User:with_namespace(n)
-u:declare('id', tq.Integer, {inverse=true})
 u:declare('uid', tq.Integer, {inverse=true})
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Integer}
 local d = n.Deal:with_namespace(n)
 d:declare('a', tq.Integer, {inverse=true})
 d:declare('b', tq.Integer, {inverse=true})
@@ -32,7 +31,7 @@ const USERS: &str = r#"
 local n = tq.use('sales')
 local w = tq.namespace('warehouse')
 local u = n.User:materialized_as{database='fixture', table='USERS', max_lag=tq.minutes(2)}
-u.ID = u.id
+u.ID = u.id.key[1]
 w.Users = u
 "#;
 
@@ -43,7 +42,7 @@ fn an_unavailable_reference_in_a_larger_group_does_not_rule_out_a_smaller_group(
         r#"
 local third = d:materialized_as{database='fixture', table='THIRD', max_lag=tq.minutes(2)}
 third.B = d.b
-third.BUYER_ID = d.buyer.id
+third.BUYER_ID = d.buyer.id.key[1]
 w.Third = third
 "#
     );
@@ -70,7 +69,7 @@ w.Third = third
     rejected(&mut p);
     p.write(
         "users.lua",
-        Some(&USERS.replace("u.ID = u.id", "u.UID = u.uid")),
+        Some(&USERS.replace("u.ID = u.id.key[1]", "u.UID = u.uid")),
     );
     Reader::open(&mut p);
     p.write("users.lua", Some(USERS));
@@ -84,11 +83,11 @@ fn a_partition_can_prove_the_requirement_when_full_tables_lack_an_inverse() {
         r#"
 local old = d:filter(d.period:eq('old')):materialized_as{database='fixture', table='OLD'}
 old.B = d.b
-old.BUYER_ID = d.buyer.id
+old.BUYER_ID = d.buyer.id.key[1]
 w.Old = old
 local recent = d:filter(d.period:eq('new')):materialized_as{database='fixture', table='RECENT'}
 recent.B = d.b
-recent.BUYER_ID = d.buyer.id
+recent.BUYER_ID = d.buyer.id.key[1]
 w.Recent = recent
 "#
     );

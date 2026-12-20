@@ -27,21 +27,21 @@ fn compile(model: &Model) -> String {
 const MONEY: &str = r#"
 
 local schema=tq.namespace('money_schema')
-schema.Money=tq.dimension()
+schema.Money=tq.dimension{key=tq.String}
 local money=schema.Money:with_namespace(schema)
-money:declare('id',tq.String,{inverse=true})
+
 money:declare('amount',tq.Number)
 money:declare('created_at',tq.Time)
 local dwh=tq.namespace('dwh')
 local t=schema.Money:materialized_as{database='main',table='money_operations'}
-t.OPERATION_ID=money.id
+t.OPERATION_ID=money.id.key[1]
 t.AMOUNT_CENTS=FORMULA
 t.CREATED_AT=money.created_at
 dwh.MONEY=t
 money:require_storage{from={dwh.MONEY}}
 local shown=tq.file_namespace('shown')
 local view=schema.Money:with_namespace(shown)
-view.id=money.id;view.amount=money.amount
+view.identifier=money.id.key[1];view.amount=money.amount
 return schema.Money:with_namespace(shown)
 "#;
 
@@ -56,7 +56,7 @@ fn money_amounts(model: &Model, cents: f64, expected: f64) {
         {"name":"CREATED_AT","kind":"string"}],
         "rows":[{"OPERATION_ID":"a","AMOUNT_CENTS":cents,"CREATED_AT":"2024-01-01T00:00:00Z"}]}],
         "queries":[{"name":"recovered amount","sql":sql,"parameters":[],
-            "expected":[{"id":"a","amount":expected}]}]});
+            "expected":[{"identifier":"a","amount":expected}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -81,7 +81,7 @@ fn multiplication_by_a_literal_is_inverted_and_division_needs_an_explicit_invers
                 json!(["правило 5: amount * 100"])
             ),
             field("created_at", "direct read", "CREATED_AT", json!([])),
-            field("id", "direct read", "OPERATION_ID", json!([]))
+            field("id.key", "direct read", "OPERATION_ID", json!([]))
         ])
     );
     // A column storing `amount / 100` names the division; an explicit inverse
@@ -100,13 +100,13 @@ fn multiplication_by_a_literal_is_inverted_and_division_needs_an_explicit_invers
 const ROUTES: &str = r#"
 
 local ns=tq.namespace('routes')
-ns.Trip=tq.dimension()
+ns.Trip=tq.dimension{key=tq.Number}
 local trip=ns.Trip:with_namespace(ns)
-trip:declare('id',tq.Number,{inverse=true})
+
 trip:declare('route',tq.product{origin=tq.String|nil,target=tq.String|nil}|nil)
 local dwh=tq.namespace('dwh')
 local trips=ns.Trip:materialized_as{database='main',table='TRIPS'}
-trips.TRIP_ID=trip.id
+trips.TRIP_ID=trip.id.key[1]
 trips.ORIGIN=trip.route.origin
 trips.TARGET=trip.route.target
 PRESENCE
@@ -128,7 +128,7 @@ fn a_nullable_tuple_needs_a_presence_flag() {
             .replace("PRESENCE", "trips.HAS_ROUTE=trip.route:is_not(nil)")
             .replace(
                 "return true",
-                "local shown=tq.file_namespace('shown')\nlocal view=ns.Trip:with_namespace(shown)\nview.id=trip.id;view.origin=trip.route.origin;view.present=trip.route:is_not(nil)\nreturn ns.Trip:with_namespace(shown)",
+                "local shown=tq.file_namespace('shown')\nlocal view=ns.Trip:with_namespace(shown)\nview.identifier=trip.id.key[1];view.origin=trip.route.origin;view.present=trip.route:is_not(nil)\nreturn ns.Trip:with_namespace(shown)",
             ),
     )]);
     let report = model.rebuild();
@@ -142,8 +142,8 @@ fn a_nullable_tuple_needs_a_presence_flag() {
                 {"TRIP_ID":2,"ORIGIN":null,"TARGET":null,"HAS_ROUTE":true},
                 {"TRIP_ID":3,"ORIGIN":null,"TARGET":null,"HAS_ROUTE":false}]}],
         "queries":[{"name":"nullable tuple","sql":sql,"parameters":[],"expected":[
-            {"id":1,"origin":"a","present":true},{"id":2,"origin":null,"present":true},
-            {"id":3,"origin":null,"present":false}]}]});
+            {"identifier":1,"origin":"a","present":true},{"identifier":2,"origin":null,"present":true},
+            {"identifier":3,"origin":null,"present":false}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -156,15 +156,15 @@ const DAILY: &str = r#"
 local reports=tq.namespace('reports')
 tq.set_default_namespace(reports)
 local deals=tq.namespace('deals')
-deals.Deal=tq.dimension()
+deals.Deal=tq.dimension{key=tq.Integer}
 local deal=deals.Deal:with_namespace(deals)
-deal:declare('id',tq.Integer,{inverse=true})
+
 deal:declare('amount',tq.Number)
 deal:declare('country',tq.String)
 deal:declare('created_at',tq.Time)
 local dwh=tq.namespace('dwh')
 local stored=deals.Deal:materialized_as{database='dwh',table='DEALS'}
-stored.DEAL_ID=deal.id;stored.AMOUNT=deal.amount;stored.COUNTRY=deal.country;stored.CREATED_AT=deal.created_at
+stored.DEAL_ID=deal.id.key[1];stored.AMOUNT=deal.amount;stored.COUNTRY=deal.country;stored.CREATED_AT=deal.created_at
 dwh.DEALS=stored
 deal:require_storage{from={dwh.DEALS}}
 local key=tq.tuple{day=deal.created_at:to_day(),country=deal.country}
@@ -180,7 +180,7 @@ daily:require_storage{from={dwh.DAILY}}
 local shown=tq.file_namespace('shown')
 local view=Daily:with_namespace(shown)
 view.day=daily.day;view.country=daily.country;view.revenue=daily.revenue
-view.deals=deal.id:count{by=key}
+view.deals=deal.id.key[1]:count{by=key}
 return Daily:with_namespace(shown)
 "#;
 

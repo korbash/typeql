@@ -32,23 +32,23 @@ local p, P, out, day = m.p, m.P, m.out, m.day
 local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
 local n = m.s
-n.Item = tq.dimension()
+n.Item = tq.dimension{key = tq.product{src = tq.value(tq.String, "a"), k = tq.Integer} | tq.product{src = tq.value(tq.String, "b"), k = tq.Integer}}
 local it = n.Item:with_namespace(n)
-it:declare("id", tq.product{src = tq.value(tq.String, "a"), k = tq.Integer} | tq.product{src = tq.value(tq.String, "b"), k = tq.Integer}, {inverse = true})
+
 it:declare("txt", tq.String | nil)
 local phys = tq.file_namespace("phys2")
-local t1 = tq.catalog{schema = n.Item:filter(it.id.src:eq("a")), rows = {{K = 1, TXT = "2026-01-01"}, {K = 2}, {K = 3, TXT = "2026-01-03"}}}
-t1.K = it.id.k
+local t1 = tq.catalog{schema = n.Item:filter(it.id.key.src:eq("a")), rows = {{K = 1, TXT = "2026-01-01"}, {K = 2}, {K = 3, TXT = "2026-01-03"}}}
+t1.K = it.id.key.k
 t1.TXT = it.txt
 phys.T1 = t1
-local t2 = tq.catalog{schema = n.Item:filter(it.id.src:eq("b")), rows = {{K = 101, TXT = "bad"}, {K = 102, TXT = "bad"}}}
-t2.K = it.id.k
+local t2 = tq.catalog{schema = n.Item:filter(it.id.key.src:eq("b")), rows = {{K = 101, TXT = "bad"}, {K = 102, TXT = "bad"}}}
+t2.K = it.id.key.k
 t2.TXT = it.txt
 phys.T2 = t2
 it:require_storage{from = {phys.T1, phys.T2}}
 local o = n.Item:with_namespace(m.O)
-o.id = it.id.k
+o.identifier = it.id.key.k
 local dd = it.txt:to_date()
-o.v = n.Item:case{{it.id.src:eq("a"), dd}}
-o.n = n.Item:case{{it.id.src:eq("a"), m.cn(dd)}, default = "b-part"}
+o.v = n.Item:case{{it.id.key.src:eq("a"), dd}}
+o.n = n.Item:case{{it.id.key.src:eq("a"), m.cn(dd)}, default = "b-part"}
 return o

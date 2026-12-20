@@ -84,6 +84,9 @@ impl Evaluator {
                 .filter_map(|name| view.name(name))
                 .collect();
         }
+        if available.iter().any(|metric| newest.name(metric).as_deref() == Some("id")) {
+            unknown.push(("reserved".into(), "id".into()));
+        }
         let listed = [
             ("only", newest.only.iter().flatten().collect::<Vec<_>>()),
             ("hide", newest.hide.iter().collect()),
@@ -107,6 +110,9 @@ impl Evaluator {
         import: &crate::scope::Import,
         unknown: &[(String, String)],
     ) -> Result<Completed> {
+        if unknown.iter().any(|(option, _)| option == "reserved") {
+            return Err("id is reserved for system identity".into());
+        }
         if unknown.is_empty() {
             return Completed::new(
                 Value::Scope(crate::scope::FileScope::default()),

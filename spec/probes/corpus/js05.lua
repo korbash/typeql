@@ -15,9 +15,9 @@ P._value = p.name
 local Z, z = base("Z", tq.Integer, {num = tq.Number | nil}, {{ID = 1, NUM = 1.5}, {ID = 2}})
 Z._value = z.num
 local out = Deal:with_namespace(O)
-out.id = deal.id
-local pr = p.id:inverse(deal.day)
-local zr = z.id:inverse(deal.day)
+out.identifier = deal.id.key[1]
+local pr = p.id.key[1]:inverse(deal.day)
+local zr = z.id.key[1]:inverse(deal.day)
 out.j = tq.tuple(pr, zr)
 out.o = tq.tuple{p = pr, z = zr, n = tq.tuple(zr, pr)}
 out.pz = deal:case{{deal.isu, pr}, default = zr}

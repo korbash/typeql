@@ -16,7 +16,7 @@ w.State = a
     )
 }
 
-const BINDINGS: &str = "a.ID=d.id; a.AMOUNT=d.amount";
+const BINDINGS: &str = "a.ID=d.id.key[1]; a.AMOUNT=d.amount";
 const INPUT: &str = "input={database='raw',table='SOURCE'}";
 
 fn rejected_table(p: &mut Project, options: &str, body: &str, expected: &str) {
@@ -130,15 +130,15 @@ fn invalid_options_never_publish_equations() {
         );
     }
     for (body, expected) in [
-        ("a.ID=d.id; a.AMOUNT=tq.unused", "tq.unused"),
+        ("a.ID=d.id.key[1]; a.AMOUNT=tq.unused", "tq.unused"),
         (
-            "local row=a:row{ID=tq.Integer}; a[row.ID]=d.id",
+            "local row=a:row{ID=tq.Integer}; a[row.ID]=d.id.key[1]",
             "full bindings",
         ),
-        ("a:row{RAW=tq.Integer}; a.ID=d.id", "RAW"),
-        ("a.ID=d.id; a.updated_at=d.id", "updated_at"),
+        ("a:row{RAW=tq.Integer}; a.ID=d.id.key[1]", "RAW"),
+        ("a.ID=d.id.key[1]; a.updated_at=d.id.key[1]", "updated_at"),
         (
-            "a.ID=d.id; a:with_inverse(function(r) return r:filter(r.ID:gt(0)) end)",
+            "a.ID=d.id.key[1]; a:with_inverse(function(r) return r:filter(r.ID:gt(0)) end)",
             "t:with_inverse",
         ),
     ] {
@@ -184,7 +184,7 @@ fn managed_tables_need_a_writable_column_and_only_unit_can_use_an_empty_key() {
 #[test]
 fn nullable_scalar_key_cannot_hide_a_written_fact_even_with_a_separate_identity() {
     let schema = managed_schema().replace("'amount', tq.Integer", "'amount', tq.Integer | nil");
-    let body = "a.ID=d.id; a.CODE=d.amount";
+    let body = "a.ID=d.id.key[1]; a.CODE=d.amount";
     let mut p = project(&schema, &table("key={'CODE'}", body));
     // The existing read-only contract continues to permit a NULL scalar key.
     Reader::open(&mut p);

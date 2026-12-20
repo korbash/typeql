@@ -728,7 +728,7 @@ fn ambiguous_member_uses_the_selected_declarations_and_imports_after_repair() {
     let source = r#"local raw = tq.namespace('raw')
 local left = tq.use('left')
 local right = tq.use('right', {rename = {cost = 'amount'}})
-raw.Row = tq.dimension()
+raw.Row = tq.dimension{key=tq.Integer}
 raw.Row:with_namespace(left):declare('amount', tq.Number)
 raw.Row:with_namespace(right):declare('cost', tq.Number)
 local value = raw.Row.amount
@@ -912,9 +912,8 @@ fn late_inputs_repair_prepared_projections_guarded_casts_and_catalogs() {
     let provider = r#"
 local ns = tq.namespace('late_inputs')
 ns.Kind = tq.Integer | tq.String
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local row = ns.Row:with_namespace(ns)
-row:declare('id', tq.Integer, {inverse=true})
 row:declare('value', ns.Kind)
 "#;
     let consumer = r#"
@@ -925,7 +924,7 @@ ns.Materials = product.material:defined()
 local value = row.value
 row.converted = row:case{{value:is(tq.Integer), value:as_type(tq.Integer)}}
 local catalog = tq.catalog{schema=row, rows={{ID=1, VALUE='one'}}}
-catalog.ID = row.id
+catalog.ID = row.id.key[1]
 catalog.VALUE = row.value
 ns.Rows = catalog
 row:require_storage{from={ns.Rows}}
@@ -967,13 +966,13 @@ fn cold_module_order_preserves_results_as_the_model_grows() {
                     format!(
                         r#"local ns = tq.namespace('order_work')
 tq.use(ns)
-ns.Row{i} = tq.dimension()
+ns.Row{i} = tq.dimension{{key=tq.Integer}}
 local row = ns.Row{i}
 local fields = row:with_namespace(ns)
-fields:declare('id{i}', tq.Integer, {{inverse=true}})
+fields.id{i} = fields.id.key[1]
 fields:declare('value{i}', tq.Integer)
 local rows = row:materialized_as{{database='fixture', table='rows{i}', key={{'ID'}}}}
-rows.ID = fields.id{i}
+rows.ID = fields.id.key[1]
 rows.VALUE = fields.value{i}
 ns.Rows{i} = rows
 row:require_storage{{from={{ns.Rows{i}}}}}

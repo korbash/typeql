@@ -6,8 +6,8 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
-local L = deal.amt:lag{order_by = deal.id}
+local L = deal.amt:lag{order_by = deal.id.key[1]}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.t = deal.tag:top{by = L, limit = 2}
 return out

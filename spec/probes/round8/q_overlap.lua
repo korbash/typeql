@@ -11,5 +11,5 @@ s.B = G:filter(g.k:eq(1))
 s.A.q = g.a
 s.B.q = g.k
 local out = s.A:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 return out

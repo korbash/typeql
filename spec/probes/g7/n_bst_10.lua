@@ -34,8 +34,8 @@ local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
 n[1] = p.c:or_(p.e)
 n[2] = p.y:eq(p.x)
-n[3] = p.x:lag{partition_by = p.g, order_by = p.id}
-n[4] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[3] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
+n[4] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[5] = p.y:gt(-1)
 n[6] = P:case{{p.e, n[4]}, default = p.x}
 n[7] = P:case{{n[2], n[1]}, {p.c, n[5]}}
@@ -74,7 +74,7 @@ n[39] = n[38]:choose(n[33], q2)
 n[40] = n[36]:not_()
 n[41] = n[26]:coalesce(n[26], 0)
 n[42] = n[39]:coalesce(n[33], D0)
-n[43] = n[32]:lag{order_by = p.id}
+n[43] = n[32]:lag{order_by = p.id.key[1]}
 n[44] = n[15]:coalesce(n[40])
 local o = m.view(P:filter(n[31]))
 o.o1 = n[44]

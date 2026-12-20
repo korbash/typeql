@@ -30,7 +30,7 @@ fn table_with_key(table: &str, columns: Value, key: Value) -> Vec<Value> {
 fn row_fixture(mut records: Vec<Value>) -> Value {
     records.insert(
         0,
-        json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}),
+        json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}}),
     );
     super::identity_tests::proven_fixture(json!({ "records": records }))
 }
@@ -63,7 +63,7 @@ fn rejected_writers_do_not_reserve_or_partially_publish_a_table() -> Result<()> 
         engine.saved_names_begin("model")?;
         let mut records = vec![
             json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d",
-            "name":"id","returns":"number",
+            "name":"serial","returns":"number",
             "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         ];
         for (name, database, table) in [("A", "main.data", "rows"), ("B", "main", "data.rows")] {
@@ -155,15 +155,18 @@ fn storage_checks_are_optional_and_each_requested_table_set_must_suffice() {
         let mut engine = crate::Engine::memory().unwrap();
         engine.command(crate::Transaction::Begin).unwrap();
         engine.saved_names_begin("model").unwrap();
+        let key = crate::storage::CellNameKey::base_key(
+            &crate::semantic_plan::identity::NominalDeclKey {
+                namespace: "fixture".into(), name: "Row".into(),
+            },
+        ).unwrap();
         let mut records = vec![
-            json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
-                "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
             json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","name":"amount",
                 "returns":"number"}),
         ];
         if publish {
             for table in ["ids", "full"] {
-                let mut columns = vec![json!({"name":"ID","value":{"reference":"@typeql:id"}})];
+                let mut columns = vec![json!({"name":"ID","value":{"reference":{"$typeql_name":key}}})];
                 if table == "full" {
                     columns.push(json!({"name":"AMOUNT","value":{"reference":"@typeql:amount"}}));
                 }
@@ -388,7 +391,7 @@ fn saved_type_projection_reads_its_cell_without_publication() {
     owner.command(crate::Transaction::Begin).unwrap();
     append_fixture(&owner, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cold-type.lua","line":1}}
+        {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":{"path":"/virtual/cold-type.lua","line":1}}
     ]}))).unwrap();
     owner.command(crate::Transaction::Commit).unwrap();
 
@@ -416,7 +419,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine,super::identity_tests::proven_fixture(json!({"records":[
 
-            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0,"location":{"path":"/virtual/cell-model.lua","line":1}},
+            {"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":{"path":"/virtual/cell-model.lua","line":1}},
             {"kind":"field","ref":"@typeql:f","domain":"@typeql:d","name":"value","returns":"number","location":{"path":"/virtual/cell-model.lua","line":2}}
         ]}))).unwrap();
     let both = engine
@@ -515,8 +518,8 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
 
-        {"kind":"dimension","ref":"@typeql:a","name":"A","arguments":0},
-        {"kind":"dimension","ref":"@typeql:b","name":"B","arguments":0},
+        {"kind":"dimension","ref":"@typeql:a","name":"A","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+        {"kind":"dimension","ref":"@typeql:b","name":"B","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
         {"kind":"field","ref":"@typeql:specific","namespace":"specific","name":"value",
             "domain":"@typeql:a","returns":"number"},
         {"kind":"namespace","ref":"@typeql:general_ns","name":"general","location":{"path":"fixture.lua","line":1}},
@@ -823,7 +826,7 @@ fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<
         super::identity_tests::proven_fixture(json!({"records":[
             {"kind":"namespace","ref":"@typeql:exports","name":"exports",
                 "location":{"path":"fixture.lua","line":1}},
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable-bool",
                 "left":{"dimension":"boolean"},"right":{"dimension":"null"}},
             {"kind":"field","ref":"@typeql:flag","domain":"@typeql:row","name":"confirmed",
@@ -986,7 +989,7 @@ fn pending_aliases_share_the_missing_name_and_recover_together() -> Result<()> {
     append_fixture(
         &engine,
         super::identity_tests::proven_fixture(json!({"records":[
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
                 "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
         ]})),
@@ -1017,7 +1020,7 @@ fn resolved_object_aliases_do_not_build_a_temporary_reader_before_repair() -> Re
             {"kind":"namespace","ref":"@typeql:ns","name":"exports","location":{"path":"fixture.lua","line":1}},
             {"kind":"member","ref":"@typeql:reader","receiver":source,"name":"value",
                 "scope":{"namespace":"fixture"},"location":{"path":"fixture.lua","line":2}},
-            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+            {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"field","ref":"@typeql:value","domain":"@typeql:row","name":"value","returns":"number"},
             {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
                 "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
@@ -1075,11 +1078,11 @@ fn shared_scalar_cases_keep_their_own_projection_scope() -> Result<()> {
             {"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
             {"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":"boolean","name":"Bool"}
         ],"records":[
-            {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":0},
-            {"kind":"dimension","ref":"@typeql:p","name":"P","arguments":0},
-            {"kind":"dimension","ref":"@typeql:q","name":"Q","arguments":0},
+            {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+            {"kind":"dimension","ref":"@typeql:p","name":"P","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
+            {"kind":"dimension","ref":"@typeql:q","name":"Q","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}},
             {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable","left":{"dimension":"integer"},"right":{"dimension":"null"}},
-            {"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id","returns":"integer"},
+            {"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial","returns":"integer"},
             {"kind":"field","ref":"@typeql:g","domain":"@typeql:d","name":"g","returns":"@typeql:nullable"},
             {"kind":"field","ref":"@typeql:amt","domain":"@typeql:d","name":"amt","returns":"@typeql:nullable"},
             {"kind":"field","ref":"@typeql:p_ref","domain":"@typeql:d","name":"p","returns":"@typeql:p"},
@@ -1136,8 +1139,8 @@ fn crosschecks_follow_logical_keys_and_the_exact_referenced_image() -> Result<()
     engine.command(crate::Transaction::Begin)?;
     engine.saved_names_begin("model")?;
     let mut records = vec![
-        json!({"kind":"dimension","ref":"@typeql:party","name":"Party","arguments":0}),
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+        json!({"kind":"dimension","ref":"@typeql:party","name":"Party","arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}}}),
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:code","domain":"@typeql:party","name":"code",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
@@ -1222,7 +1225,7 @@ fn crosschecks_cannot_use_another_contract_for_the_same_physical_scan() -> Resul
     engine.command(crate::Transaction::Begin)?;
     engine.saved_names_begin("model")?;
     let mut records = vec![
-        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"serial",
             "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
         json!({"kind":"field","ref":"@typeql:value","domain":"@typeql:d","name":"amount",
             "returns":"number"}),

@@ -15,7 +15,7 @@ local F2 = P:filter(p.ok2)
 local f2 = F2:with_namespace(m.s)
 m.s.F2V = F2
 local o = m.s.F2V:with_namespace(m.O)
-o.id = p.id
-o.w = f2.d:to_date():lag{order_by = f2.id}
+o.identifier = p.id.key[1]
+o.w = f2.d:to_date():lag{order_by = f2.id.key[1]}
 o.a = f1.d:to_date():max{by = f1.g}:at(p.g)
 return o

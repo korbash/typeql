@@ -8,7 +8,7 @@ local function catalog(name,values)
   local dimension=objects[name]
   local rows={};for _,value in ipairs(values) do rows[#rows+1]={value=value} end
   local source=tq.catalog{schema=dimension,rows=rows}
-  source.value=source.value
+  source.value=dimension.id.key[1]
   dwh[name]=source
   -- Publishing the catalog makes its rows available to queries.
   return dimension
@@ -30,7 +30,7 @@ local CountryPairs=tq.product{origin=Europe,destination=Europe}
 local Nested=tq.product{market=tq.product{country=Europe,channel=Channels},asia=Asia}
 local Event=objects.Event;local event=Event:with_namespace(ns)
 local stored=Event:materialized_as{database='DEFAULT',table='Events'}
-stored.id=stored.id;stored.label=stored.label;stored.amount=stored.amount;stored.active=stored.active
+stored.id=stored.id.key[1];stored.label=stored.label;stored.amount=stored.amount;stored.active=stored.active
 stored.happened_at=stored.at;stored.work_seconds=stored.work;stored.optional_at=stored.optional_at
 dwh.Events=stored
 
@@ -49,11 +49,11 @@ exports:with_fields_in(tq.file_namespace('nested_roles')).nested=Nested
 local nested=exports.nested:with_namespace(tq.namespace('builtin_query.nested'));nested.country=Nested.market.country.value;nested.channel=Nested.market.channel.value;nested.asia=Nested.asia.value
 exports.values=Event
 local values=exports.values:with_namespace(tq.namespace('builtin_query.values'))
-values.id=event.id;values.upper=event.label:strip():upper();values.rounded=event.amount:floor();values.next_id=event.id+1;values.active=event.active
+values.identifier=event.id.key[1];values.upper=event.label:strip():upper();values.rounded=event.amount:floor();values.next_id=event.id.key[1]+1;values.active=event.active
 local hour=event.at:to_hour();local day=event.at:to_day()
 exports.temporal=Event
 local temporal=exports.temporal:with_namespace(tq.namespace('builtin_query.temporal'))
-temporal.id=event.id;temporal.second=event.at:to_second();temporal.minute=event.at:to_minute();temporal.hour=hour;temporal.day=day
+temporal.identifier=event.id.key[1];temporal.second=event.at:to_second();temporal.minute=event.at:to_minute();temporal.hour=hour;temporal.day=day
 temporal.week=event.at:to_week();temporal.month=event.at:to_month();temporal.quarter=event.at:to_quarter();temporal.year=event.at:to_year()
 temporal.next_hour=hour+tq.hours(1);temporal.finer=hour+tq.minutes(1);temporal.next_month=event.at:to_month()+tq.months(1)
 temporal.work_seconds=(event.work+event.work):in_seconds();temporal.elapsed_seconds=((hour+tq.hours(1))-hour):in_seconds()

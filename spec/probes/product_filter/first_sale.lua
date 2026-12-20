@@ -8,6 +8,6 @@ local candidates = combinations:filter(buy.source:eq(sale.source)
   :and_(buy.instance:eq(sale.instance))
   :and_(buy.at:lt(sale.at)))
 local out = Buy:with_namespace(tq.file_namespace("output"))
-out.id = Buy.id
+out.identifier = Buy.id.key[1]
 out.first = candidates.sale.at:min{by = candidates.buy}
 return out

@@ -373,10 +373,11 @@ pub(crate) enum SdkOperator {
         operator: String,
     },
     UnpublishedDimension,
-    /// `tq.dimension(parent)` that is never published still checks its parent.
+    /// An unpublished constructor still checks its parent or its key type.
     LocalDimension {
         arguments: usize,
         parent: Option<DimensionInput>,
+        options: Option<LuaArgument>,
     },
     NamedProduct {
         fields: LuaArgument,
@@ -471,7 +472,7 @@ impl SymbolKind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableBinding {
     #[serde(default)]
-    pub(crate) json: std::collections::BTreeMap<String, crate::model::DocumentStorage>,
+    pub(crate) json: std::collections::BTreeMap<String, crate::model::DocumentFormat>,
     pub(crate) database: String,
     pub(crate) table: String,
     /// The trusted row key by physical column names (`key = {...}`).
@@ -599,6 +600,7 @@ pub(crate) struct DimensionDeclaration {
     pub(crate) namespace: String,
     pub(crate) arguments: usize,
     pub(crate) parent: Option<DimensionInput>,
+    pub(crate) options: Option<LuaArgument>,
     pub(crate) parent_location: Option<DeclarationLocation>,
     pub(crate) location: DeclarationLocation,
     pub(crate) anchor: Option<usize>,

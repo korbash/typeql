@@ -12,8 +12,8 @@ local O = tq.file_namespace("output")
 s.V = Deal:filter(deal.isu:is(true))
 local vv = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = vv.id
-local u = user.id:inverse(vv.aid:lag{order_by = vv.id})
+out.identifier = vv.id.key[1]
+local u = user.id.key[1]:inverse(vv.aid:lag{order_by = vv.id.key[1]})
 out.n = u:with_namespace(s).name
 out.t = tq.tuple(u, vv.amt)
 return out

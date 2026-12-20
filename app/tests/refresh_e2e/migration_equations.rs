@@ -15,11 +15,11 @@ V:declare("discount", tq.Number | nil)
 history.Sale=tq.one_of{V, State("deleted")}
 local H=history.Sale
 local h=H:materialized_as{database="dwh",table="FEED_HISTORY",changes={input={database="raw",table="FEED"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.MEMO = H.memo
 h.DISCOUNT = H.discount
 dwh.FEED_HISTORY=h
@@ -28,7 +28,7 @@ local Sale=shop.Sale
 
 local sales = Sale:materialized_as{
     database="dwh", table="SALES", refresh={mode="incremental"}}
-sales.ID = Sale.id
+sales.ID = Sale.id.key[1]
 sales.VERSION = Sale.version
 "#;
 

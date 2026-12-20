@@ -340,6 +340,44 @@ pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {
         .collect()
 }
 
+/// Outermost filter of a saved dimension, following object aliases.
+pub(crate) fn filter_inputs(
+    mut formula: CellFormula,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, CellId)>> {
+    loop {
+        let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
+            CellInput::Cell(cell) => Some(cell),
+            CellInput::Name(_) => None,
+        });
+        match (
+            &formula.operation,
+            inputs.next(),
+            inputs.next(),
+            inputs.next(),
+        ) {
+            (
+                Operation::NamedValue { .. } | Operation::PreparedFields(_),
+                Some(selected),
+                _,
+                _,
+            ) => formula = fetch.read(&selected)?.0,
+            (
+                Operation::Call {
+                    method: Method::Filter,
+                    arguments,
+                },
+                Some(receiver),
+                Some(predicate),
+                None,
+            ) if arguments.as_slice() == [Argument::Input(1)] => {
+                return Ok(Some((receiver, predicate)));
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
 /// A member or interface always has its receiver, even before a
 /// successful selection (for example, while completing a partial name).
 pub(crate) fn member_receiver(formula: &CellFormula) -> Option<&CellId> {

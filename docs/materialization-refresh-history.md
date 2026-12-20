@@ -86,11 +86,11 @@ local states = H:materialized_as {
     database = "dwh", table = "DEAL_HISTORY",
     changes = {input = {database = "raw", table = "DEALS"}},
 }
-states.id = H.id
+states.id = H.key.id.key[1]
 states.revision = H.revision
 states.VERSION = H.version
 states.GENERATION = H.batch.generation
-states.BATCH_ID = H.batch.id
+states.BATCH_ID = H.batch.batch_id
 states.AMOUNT = H.amount
 states.DISCOUNT = H.discount
 dwh.DEAL_HISTORY = states
@@ -99,14 +99,14 @@ local known = identity.Deal:materialized_as {
     database = "dwh", table = "KNOWN_DEALS",
     refresh = {mode = "incremental"},
 }
-known.ID = identity.Deal.id
+known.ID = identity.Deal.id.key[1]
 dwh.KNOWN_DEALS = known
 
 local current = shop.Deal:materialized_as {
     database = "dwh", table = "DEALS",
     refresh = {mode = "incremental"},
 }
-current.ID = shop.Deal.id
+current.ID = shop.Deal.id.key[1]
 current.VERSION = shop.Deal.version
 current.AMOUNT = shop.Deal.amount
 current.DISCOUNT = shop.Deal.discount

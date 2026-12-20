@@ -66,7 +66,7 @@ n[31] = n[29]:to_month()
 n[32] = n[18]:eq(n[19])
 n[33] = n[12]:coalesce(n[21])
 n[34] = n[24]:sum{by = p.g}:at(p.g)
-n[35] = n[34]:lag{partition_by = p.g, order_by = p.id}
+n[35] = n[34]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[36] = n[35]:sum{by = p.g}:at(p.g)
 n[37] = n[34]:gt(0)
 n[38] = n[32]:not_()

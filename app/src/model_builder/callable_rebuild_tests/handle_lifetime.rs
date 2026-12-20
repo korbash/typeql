@@ -4,12 +4,11 @@ const DEALS: &str = r#"
 local ns=tq.namespace('shop')
 tq.set_default_namespace(ns)
 tq.use(ns)
-local Deal=tq.dimension()
+local Deal=tq.dimension{key=tq.Integer}
 ns.Deal=Deal
-Deal:declare('id',tq.Integer,{inverse=true})
 Deal:declare('amount',tq.Integer)
 local rows=Deal:materialized_as{database='example',table='deals',key={'ID'}}
-rows.ID=Deal.id
+rows.ID=Deal.id.key[1]
 rows.AMOUNT=Deal.amount
 ns.Deals=rows
 "#;
@@ -167,7 +166,7 @@ return shop.U
 
 fn check_rebound_domain(factory: &str, consumer: impl Fn(i32) -> String) {
     let mut warm = Project::new();
-    let types = "local ns=tq.namespace('types'); ns.A=tq.dimension(); ns.B=tq.dimension()";
+    let types = "local ns=tq.namespace('types'); ns.A=tq.dimension{key=tq.Integer}; ns.B=tq.dimension{key=tq.Integer}";
     let schema = "local t=tq.use('types'); tq.namespace('shop').U=t.B";
     warm.write("types.lua", Some(types));
     warm.write("schema.lua", Some(&schema.replace("t.B", "t.A")));
@@ -212,7 +211,7 @@ local cost=D:declare('cost',tq.Integer)
 D.total=fx.mk(cost)
 D.other=fx.mk(D.amount)
 local rows=s.Deal:materialized_as{database='example',table='costs',key={'ID'}}
-rows.ID=D.id
+rows.ID=D.id.key[1]
 rows.COST=cost
 s.Costs=rows
 return s.Deal
@@ -650,7 +649,7 @@ local r=t:row{X=tq.Integer}
 tq.namespace('factory').make=function(k)
   local _,x=take()
   t[r.X+1]=Deal.amount
-  t.ID=Deal.id
+  t.ID=Deal.id.key[1]
   return x+wrap()+k
 end
 "#,

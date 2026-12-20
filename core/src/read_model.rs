@@ -1323,7 +1323,10 @@ fn read_expression(
                     entries.push(NamespaceMember {
                         name: callable.name.clone(),
                         kind: NamespaceMemberKind::Function,
-                        type_label: Some("Lua function".into()),
+                        type_label: Some(match callable.name.as_str() {
+                            "dimension" => "tq.dimension{key = T} or tq.dimension(parent)",
+                            _ => "Lua function",
+                        }.into()),
                     });
                 }
             }

@@ -32,24 +32,24 @@ local p, P, out, day = m.p, m.P, m.out, m.day
 local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
 local n = m.s
-n.Item = tq.dimension()
+n.Item = tq.dimension{key = tq.product{src = tq.value(tq.String, "a"), k = tq.Integer} | tq.product{src = tq.value(tq.String, "b"), k = tq.Integer}}
 local it = n.Item:with_namespace(n)
-it:declare("id", tq.product{src = tq.value(tq.String, "a"), k = tq.Integer} | tq.product{src = tq.value(tq.String, "b"), k = tq.Integer}, {inverse = true})
+
 it:declare("val", tq.Integer | nil)
 local phys = tq.file_namespace("phys2")
-local t1 = tq.catalog{schema = n.Item:filter(it.id.src:eq("a")), rows = {{K = 1, VAL = 5}, {K = 2}, {K = 3, VAL = 7}}}
-t1.K = it.id.k
+local t1 = tq.catalog{schema = n.Item:filter(it.id.key.src:eq("a")), rows = {{K = 1, VAL = 5}, {K = 2}, {K = 3, VAL = 7}}}
+t1.K = it.id.key.k
 t1.VAL = it.val
 phys.T1 = t1
-local t2 = tq.catalog{schema = n.Item:filter(it.id.src:eq("b")), rows = {{K = 101, VAL = 50}, {K = 102, VAL = 1}, {K = 103}}}
-t2.K = it.id.k
+local t2 = tq.catalog{schema = n.Item:filter(it.id.key.src:eq("b")), rows = {{K = 101, VAL = 50}, {K = 102, VAL = 1}, {K = 103}}}
+t2.K = it.id.key.k
 t2.VAL = it.val
 phys.T2 = t2
 it:require_storage{from = {phys.T1, phys.T2}}
 local o = n.Item:with_namespace(m.O)
-o.id = it.id.k
+o.identifier = it.id.key.k
 local ex = it.val * 2 + it.val
 o.v = ex
 o.w = n.Item:case{{it.val:gt(4), ex}, default = -1}
-o.x = n.Item:case{{it.id.src:eq("a"), ex + 1}, default = ex - 1}
+o.x = n.Item:case{{it.id.key.src:eq("a"), ex + 1}, default = ex - 1}
 return o

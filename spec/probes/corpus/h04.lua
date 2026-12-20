@@ -7,6 +7,6 @@ local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.rn = deal.id:row_number{order_by = tq.tuple(deal.tag, deal.amt)}
+out.identifier = deal.id.key[1]
+out.rn = deal.id.key[1]:row_number{order_by = tq.tuple(deal.tag, deal.amt)}
 return out

@@ -41,7 +41,7 @@ n[6] = q2:coalesce(q, D0)
 n[7] = p.c:or_(p.e)
 n[8] = n[6]:eq(J1)
 n[9] = n[7]:choose(n[8], n[1])
-n[10] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[10] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[11] = n[7]:coalesce(n[7])
 n[12] = n[10]:sum{by = p.g}:at(p.g)
 n[13] = P:case{{n[8], n[6]}, {n[11], q}}

@@ -12,7 +12,7 @@ local O = tq.file_namespace("output")
 User._value = user.name
 Bot._value = bot.power
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.j = tq.tuple(ref, deal.id)
+out.identifier = deal.id.key[1]
+out.j = tq.tuple(ref, deal.id.key[1])
 out.o = tq.tuple{r = ref, n = tq.tuple(ref, deal.isu)}
 return out

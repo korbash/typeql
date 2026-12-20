@@ -4,7 +4,7 @@ use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::{
-    evaluation::Selection,
+    evaluation::{identity::IdentityProjection, Selection},
     values::{StaticType, Value as OwnedValue},
 };
 use crate::storage::cell_operation::{
@@ -161,11 +161,28 @@ pub(super) fn metric_view(
             applicability: member.applicability,
         });
     }
+    let mut system_id = false;
+    let mut roles = BTreeMap::new();
+    if result_type.has_product_type() {
+        let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        if let Some(fields) = result_type.product_layout(&null)? {
+            system_id = crate::semantic_plan::identity::is_system_id(&fields);
+            if !dimension && !system_id {
+                for field in fields.iter().filter(|field| {
+                    crate::semantics::identifier(&field.name)
+                }) {
+                    roles.insert(field.name.clone(), types.describe_type(&field.dtype, None)?.name);
+                }
+            }
+        }
+    }
     let descriptor = SymbolicView {
         name: name.into(),
         r#type: result,
         domain,
         invertible,
+        system_id,
+        roles,
         metrics,
         functions,
         common_functions,
@@ -344,6 +361,36 @@ struct Reader<'a> {
     views: crate::storage::LocalCells,
     path: &'a str,
 }
+impl crate::storage::ReadCells for Reader<'_> {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<crate::storage::GraphCell>, CoreError> {
+        let mut overlay = crate::storage::CellOverlay {
+            store: self.store,
+            local: &self.views,
+        };
+        crate::storage::ReadCells::cell(&mut overlay, id)
+    }
+
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        Some(self.store.sdk_types().clone())
+    }
+}
+
+impl IdentityProjection for Reader<'_> {
+    fn complete(&mut self, formula: crate::storage::CellFormula) -> Result<CellId, CoreError> {
+        self.evaluate(formula)
+    }
+
+    fn key_selection(
+        &self,
+        receiver: CellId,
+        roots: &[crate::semantic_plan::identity::NominalDeclKey],
+    ) -> Result<Selection, CoreError> {
+        crate::semantic_plan::evaluation::Evaluator::base_key_selection(
+            receiver, roots, &mut self.store.names(),
+        )
+    }
+}
+
 impl Reader<'_> {
     fn fetch(
         &self,
@@ -421,6 +468,17 @@ impl Reader<'_> {
         name: &str,
         qualification: Option<&Qualification>,
     ) -> Result<(crate::storage::CellId, Option<BindingView>), CoreError> {
+        if name.starts_with('@') {
+            return Err("system ID is opaque; use .id.type or .id.key".into());
+        }
+        if let Ok(index) = name.parse::<usize>() {
+            if let Some(part) = self.key_position(current, index)? {
+                return Ok((part, None));
+            }
+        }
+        if let Some(part) = self.identity_part(current, name)? {
+            return Ok((part, None));
+        }
         let decision = self.select(current, Some(name), qualification)?;
         let mut binding = None;
         if decision.names.len() == 1 && !decision.formula.operation.is_projection() {
@@ -473,6 +531,7 @@ impl Reader<'_> {
                     });
                 }
                 let operation = match method.as_str() {
+                    "id" => return Err("read the system ID as .id".into()),
                     "defined" if call_arguments.is_empty() => Operation::Defined,
                     "witness" if call_arguments.is_empty() => Operation::Witness,
                     method => Operation::Call {

@@ -10,7 +10,7 @@ use crate::{
     history::{self, Domain, Kind},
     refresh::{Fill, HistoryContract},
     semantic_plan::{
-        evaluation::{when_fields, Evaluator},
+        evaluation::when_fields,
         identity::BuiltinKind,
         values::StaticType,
         Type,
@@ -80,7 +80,7 @@ pub(crate) fn materialized_domain(
     let mut source = cell;
     loop {
         let formula = fetch.cell(&source)?.formula.clone();
-        let Some((parent, _)) = Evaluator::filter_inputs(formula, fetch)? else {
+        let Some((parent, _)) = crate::semantic_plan::subject::filter_inputs(formula, fetch)? else {
             break;
         };
         source = parent;

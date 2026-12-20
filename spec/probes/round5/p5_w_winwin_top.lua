@@ -10,8 +10,8 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-local l2 = deal.amt:lag{order_by = deal.id}:lag{order_by = deal.id}
+out.identifier = deal.id.key[1]
+local l2 = deal.amt:lag{order_by = deal.id.key[1]}:lag{order_by = deal.id.key[1]}
 out.t = deal.tag:top{by = l2, limit = 1, other = "O"}
 out.s = l2:sum{by = deal.tag}:at(deal.tag)
 return out

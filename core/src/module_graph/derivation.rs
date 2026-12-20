@@ -128,6 +128,7 @@ pub(crate) fn metric_name(store: &crate::storage::Store, cell: &CellId) -> Resul
                 }
                 _ => return Ok(format!("формула на {}", dtype.domain.presentation()?)),
             };
+            let name = crate::semantic_plan::identity::metric_label(&name);
             format!("{}.{name}", dtype.domain.presentation()?)
         }
         _ => "значение".into(),
@@ -1895,5 +1896,5 @@ fn target_filter(
 pub(super) fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
     let mut fetch = store.fetch();
     let formula = fetch.cell(cell)?.formula.clone();
-    crate::semantic_plan::evaluation::Evaluator::filter_inputs(formula, &mut fetch)
+    crate::semantic_plan::subject::filter_inputs(formula, &mut fetch)
 }

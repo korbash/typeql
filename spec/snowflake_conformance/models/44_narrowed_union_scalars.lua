@@ -2,11 +2,11 @@
 local model = tq.namespace("model")
 tq.use(model)
 local tables = tq.namespace("tables")
-model.Row = tq.dimension()
+model.Row = tq.dimension{key = tq.String}
 local row = model.Row:with_namespace(model)
 local native = tq.String | tq.Integer
 row:declare("ref", tq.product{branch = tq.String, native = native})
-row:declare("label", tq.String, {inverse = true})
+row.label = row.id.key[1]
 local data = tq.catalog{schema = model.Row, rows = {
   {BRANCH = "text", ID = " Alpha ", LABEL = "first"},
   {BRANCH = "number", ID = 8, LABEL = "second"},
@@ -15,11 +15,11 @@ data.BRANCH, data.ID, data.LABEL = row.ref.branch, row.ref.native, row.label
 tables.ROWS = data
 row:require_storage{from = {tables.ROWS}}
 
-model.Game = tq.dimension()
+model.Game = tq.dimension{key = tq.Integer}
 local game = model.Game:with_namespace(model)
-game:declare("id", tq.Integer, {inverse = true})
+
 local games = tq.catalog{schema = model.Game, rows = {{ID = 7}}}
-games.ID = game.id
+games.ID = game.id.key[1]
 tables.GAMES = games
 game:require_storage{from = {tables.GAMES}}
 
@@ -33,7 +33,7 @@ local source = row.label:inverse(observed.code)
 local field = source.ref.native
 local output = model.Observed:with_namespace(tq.file_namespace("output"))
 output.label = observed.code
-output.game_id = game.id:inverse(id).id
+output.game_id = game.id.key[1]:inverse(id).id.key[1]
 output.upper = observed:case{{field:is(tq.String), field:strip():upper() .. "!"}}
 output.increment = observed:case{{value:is(tq.Integer), value + 1}}
 return output

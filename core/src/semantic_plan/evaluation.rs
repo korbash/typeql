@@ -18,6 +18,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 type Result<T> = std::result::Result<T, crate::CoreError>;
+pub(crate) mod identity;
 mod aggregate;
 mod application;
 mod basic;
@@ -65,6 +66,16 @@ pub(crate) struct TypeEvidence<'a>(&'a mut Evaluator);
 impl TypeEvidence<'_> {
     pub(crate) fn builtins(&self) -> &crate::temporal::Types {
         &self.0.builtins
+    }
+
+    pub(crate) fn condition_decision(
+        &mut self,
+        predicate: CellId,
+        facts: &FilterAssumptions,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<super::domains::Decision> {
+        self.0
+            .condition_decision(predicate, |term| facts.known(term), fetch)
     }
 
     pub(crate) fn conditional_bound(
@@ -232,7 +243,8 @@ impl Evaluator {
                 }
                 Evaluation::Parameter => self.parameter(formula, arguments, &mut fetch),
                 Evaluation::Apply => self.application_call(formula, arguments, &mut fetch),
-                Evaluation::Identity => self.fact_identity(formula, arguments, &mut fetch),
+                Evaluation::Identity if *method == Method::Id => self.fact_identity(formula, arguments, &mut fetch),
+                Evaluation::Identity => self.identity_projection(formula, *method, arguments, &mut fetch),
                 Evaluation::Lookup => self.lookup_call(formula, *method, arguments, &mut fetch),
                 Evaluation::Window => self.window(formula, *method, arguments, &mut fetch),
                 Evaluation::Top => self.top(formula, arguments, &mut fetch),

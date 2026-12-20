@@ -4,8 +4,8 @@ tq.use(fields)
 local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "missing")
-user.id = tq.tuple(user.uid, user.label, true)
+user.identifier = tq.tuple(user.uid, user.label, true)
 local visit, out = probes.report(fields, storage, output, "uid")
-out.ref = visit.user
-out.tuple = tq.tuple(visit.seq, visit.user, true)
+out.ref = visit.user:with_namespace(fields).identifier
+out.tuple = tq.tuple(visit.seq, visit.user:with_namespace(fields).identifier, true)
 return out

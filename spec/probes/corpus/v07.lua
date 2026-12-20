@@ -10,5 +10,5 @@ local D2, d2 = (function() return Deal, deal end)()
 Deal._value = deal:case{{deal.isu:is(true), deal.day}, default = deal.tag}
 local out = tq.Unit:with_namespace(O)
 out.n = Deal:count()
-local I = deal.id:inverse(deal.id):image()
+local I = deal.id.key[1]:inverse(deal.id.key[1]):image()
 return I

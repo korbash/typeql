@@ -74,7 +74,7 @@ n[39] = P:case{{n[38], n[22]}}:max{by = p.g}:at(p.g)
 n[40] = n[19]:choose(n[37], p.x)
 n[41] = n[4]:choose(n[17], n[36])
 n[42] = n[24]:to_month()
-n[43] = p.y:lag{order_by = p.id}
+n[43] = p.y:lag{order_by = p.id.key[1]}
 n[44] = n[41]:sum{by = p.g}:at(p.g)
 out.o1 = n[38]
 out.o2 = n[44]

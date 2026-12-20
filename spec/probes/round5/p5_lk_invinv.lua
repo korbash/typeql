@@ -10,8 +10,8 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
-local u = user.id:inverse(bot.id:inverse(deal.aid):with_namespace(s).power + 40)
+out.identifier = deal.id.key[1]
+local u = user.id.key[1]:inverse(bot.id.key[1]:inverse(deal.aid):with_namespace(s).power + 40)
 out.n = u:with_namespace(s).name
 out.c = Deal:count{by = u}:at(u)
 return out

@@ -4,18 +4,17 @@ const INPUT: &str = r#"
 local n=tq.namespace("trade")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Item=tq.dimension()
+n.Item=tq.dimension{key=tq.Integer}
 local I=n.Item
-I:declare("k",tq.Integer,{inverse=true})
 I:declare("a",tq.Integer | nil)
 I:declare("b",tq.Integer | nil)
 local t=I:materialized_as{database="fixture",table="ITEMS"}
-t.K=I.k
+t.K=I.id.key[1]
 t.A=I.a
 t.B=I.b
 tq.namespace("physical").items=t
-local left=I:filter(I.k:lte(2))
-local right=I:filter(I.k:gte(2))
+local left=I:filter(I.id.key[1]:lte(2))
+local right=I:filter(I.id.key[1]:gte(2))
 "#;
 
 fn items() -> Value {
@@ -125,7 +124,7 @@ n.Repeated=tq.one_of{{left,left}}
 fn disjoint_roots_need_no_storage_and_missing_witnesses_are_explicit() {
     let source = format!(
         r#"{INPUT}
-n.Other=tq.dimension()
+n.Other=tq.dimension{{key=tq.Integer}}
 n.Safe=tq.one_of{{I,n.Other}}
 n.Unknown=tq.one_of{{n.Other,n.Other}}
 n.Mixed=tq.one_of{{left,right,n.Other}}

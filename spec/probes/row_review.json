@@ -16,7 +16,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -82,7 +82,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -152,7 +152,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -222,7 +222,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -268,7 +268,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -343,7 +343,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -388,7 +388,7 @@
   "reason": "A case that narrows a nullable column to Integer: the check and the recovery type the slot by its formula (N3).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -439,7 +439,7 @@
   "lying_fixture": "the attached inverse contradicts the binding equation: computing p1 from price would give 10 * 2E + 1",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -499,7 +499,7 @@
   "reason": "with_inverse on the bare metric in the full form reads the property by f from the value of the expression (N7).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -554,7 +554,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -615,7 +615,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -657,7 +657,7 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -727,7 +727,7 @@
   "reason": "A filter on a property bound by a case on a part table (N2).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -764,7 +764,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -849,7 +849,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -905,7 +905,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -961,7 +961,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1022,7 +1022,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1194,7 +1194,7 @@
   "reason": "An expression of 25 distinct cells shared by doubling: the check visits each cell once (B2).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1234,7 +1234,7 @@
   "reason": "The same doubling as an ordinary metric.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
@@ -1279,7 +1279,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }

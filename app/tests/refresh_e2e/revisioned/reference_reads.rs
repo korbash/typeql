@@ -24,13 +24,13 @@ end
 history.Deal=tq.one_of{{A,B,State("deleted")}}
 local H=history.Deal
 local h=H:materialized_as{{database="dwh",table="DEAL_HISTORY",changes={{input={{database="raw",table="DEALS"}}}}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GEN=H.batch.generation
-h.BATCH_ID=H.batch.id
-h.BUYER=H.buyer.id
-h.SELLER=H.seller.id
+h.BATCH_ID=H.batch.batch_id
+h.BUYER=H.buyer.id.key[1]
+h.SELLER=H.seller.id.key[1]
 dwh.DEAL_HISTORY=h
 shop.Deal=H:current()
 local Deal=shop.Deal
@@ -89,9 +89,9 @@ fn branch_targets_and_computed_references_preserve_deals() {
     verify(
         r#"
 local r=Deal:materialized_as{database="dwh",table="REPORT",refresh={mode="incremental"}}
-r.ID=Deal.id
+r.ID=Deal.id.key[1]
 r.BUYER_NAME=Deal.buyer.name
-r.CHOSEN=Deal.id:eq(17):choose(Deal.buyer,Deal.seller).name
+r.CHOSEN=Deal.id.key[1]:eq(17):choose(Deal.buyer,Deal.seller).name
 "#,
         "ID,BUYER_NAME,CHOSEN",
         "SELECT d.id,b.name,t.name FROM deals d

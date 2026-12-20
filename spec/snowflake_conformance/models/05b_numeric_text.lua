@@ -11,7 +11,7 @@ local A, a = base("A", tq.Integer, {x = tq.Number}, {
   {ID = 4, X = 1.0 / 3.0},
 })
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.x = a.x
 out.pos = a.x:gt(0)
 out.txt = a.x:to_string()

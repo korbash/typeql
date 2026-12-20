@@ -23,9 +23,13 @@ fn quoted(name: &str) -> String {
 }
 
 impl Parts {
-    fn empty(name: &str) -> Self {
+    fn empty(name: &str, embedded: bool) -> Self {
         Self {
-            shape: Sql::text(quoted(name)),
+            shape: Sql::text(if embedded {
+                quoted(name)
+            } else {
+                name.to_string()
+            }),
             leaves: Sql::text(""),
         }
     }
@@ -39,9 +43,30 @@ impl Parts {
 }
 
 impl Planner<'_> {
+    pub(in crate::sql::planner) fn identity_type(
+        &mut self,
+        value: Value,
+        shape: &Type,
+    ) -> Result<Sql> {
+        let null = Type::builtin(BuiltinKind::Null);
+        let Some(fields) = shape.product_layout(&null)? else {
+            return type_error();
+        };
+        if !crate::semantic_plan::identity::is_system_id(&fields) {
+            return type_error();
+        }
+        let fact = self.role_value(&value, ID_ROLE, PhysicalType::Variant);
+        let ty = self.id_parts(fact, &fields[0].dtype, false)?.shape;
+        Ok(if value.is_present_product() {
+            ty
+        } else {
+            Sql::case([(value.sql.is_null(false), Sql::null())], ty)
+        })
+    }
+
     pub(super) fn displayed_id(&mut self, value: &Value, dtype: &Type) -> Result<Sql> {
         let fact = self.role_value(value, ID_ROLE, PhysicalType::Variant);
-        let Parts { shape, leaves } = self.id_parts(fact, dtype)?;
+        let Parts { shape, leaves } = self.id_parts(fact, dtype, true)?;
         let key = Sql::call(Call::Substr, [leaves, Sql::int(2)]);
         let result = concat([
             Sql::text("{\"type\":"),
@@ -59,37 +84,39 @@ impl Planner<'_> {
         })
     }
 
-    fn id_parts(&mut self, value: Value, dtype: &Type) -> Result<Parts> {
+    fn id_parts(&mut self, value: Value, dtype: &Type, embedded: bool) -> Result<Parts> {
         let null = Type::builtin(BuiltinKind::Null);
         let clean = dtype.without_null(&null)?;
         if clean.is_empty()? || value.always_null() {
-            return Ok(Parts::empty("Null"));
+            return Ok(Parts::empty("Null", embedded));
         }
-        let present = self.present_id(&value, &clean)?;
+        let present = self.present_id(&value, &clean, embedded)?;
         Ok(if dtype.disjoint(&null)? || value.is_present_product() {
             present
         } else {
-            present.or_else(value.sql.is_null(true), Parts::empty("Null"))
+            present.or_else(value.sql.is_null(true), Parts::empty("Null", embedded))
         })
     }
 
-    fn present_id(&mut self, value: &Value, dtype: &Type) -> Result<Parts> {
+    fn present_id(&mut self, value: &Value, dtype: &Type, embedded: bool) -> Result<Parts> {
         use crate::sets::Node;
         let dtype = dtype.carrier();
         match dtype.logical_node() {
-            Some(Node::Literal { primitive, .. }) => return self.present_id(value, primitive),
+            Some(Node::Literal { primitive, .. }) => {
+                return self.present_id(value, primitive, embedded)
+            }
             Some(Node::Union { parts }) => {
                 let mut shapes = Vec::new();
                 let mut leaves = Vec::new();
                 for part in parts {
                     let when = self.type_matches(value, part)?;
                     if when.constant_bool() != Some(false) {
-                        let arm = self.present_id(value, part)?;
+                        let arm = self.present_id(value, part, embedded)?;
                         shapes.push((when.clone(), arm.shape));
                         leaves.push((when, arm.leaves));
                     }
                 }
-                let absent = Parts::empty("Null");
+                let absent = Parts::empty("Null", embedded);
                 return Ok(Parts {
                     shape: Self::combine_display(shapes, absent.shape),
                     leaves: Self::combine_display(leaves, absent.leaves),
@@ -98,10 +125,10 @@ impl Planner<'_> {
             _ => {}
         }
         if dtype.is_unit_carrier() {
-            return Ok(Parts::empty("Unit"));
+            return Ok(Parts::empty("Unit", embedded));
         }
         if let Some(fields) = dtype.product_layout(&Type::builtin(BuiltinKind::Null))? {
-            let positional = fields.first().is_some_and(|field| field.name == "1");
+            let positional = fields.first().is_none_or(|field| field.name == "1");
             let mut shape = vec![Sql::text(if positional { "[" } else { "{" })];
             let mut leaves = Vec::new();
             for (index, field) in fields.iter().enumerate() {
@@ -112,7 +139,7 @@ impl Planner<'_> {
                     shape.push(Sql::text(format!("{}:", quoted(&field.name))));
                 }
                 let part = self.role_value(value, &field.name, PhysicalType::Variant);
-                let child = self.id_parts(part, &field.dtype)?;
+                let child = self.id_parts(part, &field.dtype, true)?;
                 shape.push(child.shape);
                 leaves.push(child.leaves);
             }
@@ -147,7 +174,7 @@ impl Planner<'_> {
             };
             let payload = self.payload(value, &base, carrier);
             let leaves = if let Some(key) = schema {
-                self.id_parts(Value::plain(payload), &key)?.leaves
+                self.id_parts(Value::plain(payload), &key, true)?.leaves
             } else {
                 concat([Sql::text(","), json_text_value(payload)?])
             };
@@ -174,7 +201,11 @@ impl Planner<'_> {
             _ => return type_error(),
         };
         Ok(Parts {
-            shape: Sql::text(quoted(name)),
+            shape: Sql::text(if embedded {
+                quoted(name)
+            } else {
+                name.to_string()
+            }),
             leaves: concat([Sql::text(","), json_text_value(sql)?]),
         })
     }
@@ -261,13 +292,28 @@ fn history_ids_concatenate_the_declared_key_and_only_the_state_revision(
                 planner.construct_product(shape, vec![key.clone(), Value::plain(Sql::int(23))]);
             let present = |planner: &mut Planner<'_>, value: Value, root| {
                 let base = BaseIdentity::Declared(root);
-                planner.present_id(&value.as_fact(Some(base.clone()), None), &Type::Base(base))
+                planner.present_id(
+                    &value.as_fact(Some(base.clone()), None),
+                    &Type::Base(base),
+                    true,
+                )
             };
+            // No visible metric or table is needed to show the same stable
+            // reference as a column, as a value in JSON or when absent.
+            let base = BaseIdentity::Declared(history::role(&family, "key"));
+            let key_type = Type::Base(base.clone());
+            let reference = key.clone().as_fact(Some(base), None);
+            let shown = planner.displayed(reference.clone(), &key_type, 0)?;
+            let nested = planner.json_value(reference, &key_type, 0)?;
+            let missing = planner.displayed(Value::null(), &key_type, 0)?;
             let object = present(&mut planner, key, history::role(&family, "key"))?;
             let state = present(&mut planner, state, family)?;
             let output = Select::new(vec![
                 object.leaves.aliased("object_key"),
                 state.leaves.aliased("state_key"),
+                shown.aliased("reference"),
+                nested.aliased("nested"),
+                missing.aliased("missing"),
             ])
             .query();
             let roles = planner::output_roles(&mut planner);
@@ -277,11 +323,17 @@ fn history_ids_concatenate_the_declared_key_and_only_the_state_revision(
             )
         })
         .map_err(planner::Failure::into_error)?;
-        let (key, state): (String, String) = db
-            .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        let (key, state, shown, nested, missing): (String, String, String, String, Option<String>) = db
+            .query_row(&sql, [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
             .unwrap_or_else(|error| panic!("{error}\n{sql}"));
         assert_eq!(key, expected, "{sql}");
         assert_eq!(state, format!("{expected},23"), "{sql}");
+        let composite = r#"{"shop":7,"sku":11}"#;
+        assert_eq!(shown, if dtype.is_unit_carrier() { "all" } else { composite }, "{sql}");
+        assert_eq!(nested, if dtype.is_unit_carrier() { r#""all""# } else { composite }, "{sql}");
+        assert_eq!(missing, None, "{sql}");
     }
     Ok(())
 }

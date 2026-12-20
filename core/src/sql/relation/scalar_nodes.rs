@@ -96,7 +96,8 @@ pub(in crate::sql) enum Call {
     Substring,
     Sum,
     ToCharFixed(FormatMask),
-    ToJson,
+    /// Escape display text as one JSON string, preserving SQL NULL.
+    JsonQuote,
     Trim,
     Typeof,
     Upper,
@@ -125,7 +126,7 @@ impl Call {
             | Self::Substr
             | Self::Substring
             | Self::ToCharFixed(_)
-            | Self::ToJson
+            | Self::JsonQuote
             | Self::Trim
             | Self::Typeof
             | Self::Upper => P::Text,
@@ -306,7 +307,7 @@ impl NativeOp {
                 | Call::NullIf
                 | Call::Substr
                 | Call::Substring
-                | Call::ToJson
+                | Call::JsonQuote
                 | Call::Trim
                 | Call::Typeof
                 | Call::Upper => false,

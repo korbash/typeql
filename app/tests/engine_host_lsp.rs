@@ -16,7 +16,7 @@ local copy = tq.use(api)
 local unrelated = "demo"
 local function shadow(tq) return tq.namespace("demo") end
 local own = tq.file_namespace("local_only")
-own.Row = tq.dimension()
+own.Row = tq.dimension{key=tq.Integer}
 local sdk = tq
 local alias = sdk.use(api:only{"field"})
 "#;

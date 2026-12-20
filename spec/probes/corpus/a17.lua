@@ -9,17 +9,17 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.N = tq.dimension()
+s.N = tq.dimension{key = tq.Integer}
 local n = s.N:with_namespace(s)
-n:declare("id", tq.Integer, {inverse = true})
+
 n:declare("pid", tq.Integer | nil)
 n:declare("name", tq.String)
 local nt = tq.catalog{schema = s.N, rows = {{ID = 1, NAME = "n1"}, {ID = 2, PID = 1, NAME = "n2"}, {ID = 3, PID = 2, NAME = "n3"}, {ID = 4, PID = 9, NAME = "n4"}, {ID = 5, PID = 4, NAME = "n5"}}}
-nt.ID = n.id; nt.PID = n.pid; nt.NAME = n.name
+nt.ID = n.id.key[1]; nt.PID = n.pid; nt.NAME = n.name
 dwh.N = nt; n:require_storage{from = {dwh.N}}
-n.parent = n.id:inverse(n.pid)
+n.parent = n.id.key[1]:inverse(n.pid)
 local out = s.N:with_namespace(O)
-out.id = n.id
+out.identifier = n.id.key[1]
 out.p1 = n.parent.name
 out.p2 = n.parent.parent.name
 out.p3 = n.parent.parent.parent.name

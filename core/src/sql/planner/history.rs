@@ -46,6 +46,17 @@ impl Planner<'_> {
         let Some(BaseIdentity::Declared(root)) = super::stored::nominal_domain(dtype)? else {
             return Ok(None);
         };
+        // The batch belongs to a family, and a batch number is unique
+        // only within its generation. Match the payload in history_field.
+        if crate::history::batch_family(&root).is_some() {
+            return Ok(Some(Type::named_product(&[
+                ("generation".into(), Type::builtin(BuiltinKind::String)),
+                (
+                    "id".into(),
+                    self.store.sdk_types().require("Integer")?.clone(),
+                ),
+            ])?));
+        }
         let family = crate::history::key_family(&root);
         let owner = family.as_ref().unwrap_or(&root);
         let name = crate::storage::CellNameKey::object(owner.namespace.as_str(), &owner.name);

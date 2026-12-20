@@ -287,13 +287,26 @@ mod tests {
 
     #[test]
     fn omitted_fields_keep_their_slots_in_nested_contracts() {
-        use crate::model::DocumentStorage;
+        use crate::model::{DocumentFormat, DocumentStorage};
         use crate::refresh::{Refresh, RefreshMode};
 
         let key = Some(vec!["K".to_owned()]);
         let formats = BTreeMap::from([
-            ("BODY".to_owned(), DocumentStorage::Variant),
-            ("META".to_owned(), DocumentStorage::Text),
+            (
+                "BODY".to_owned(),
+                DocumentFormat::Storage(DocumentStorage::Variant),
+            ),
+            (
+                "META".to_owned(),
+                DocumentFormat::Storage(DocumentStorage::Text),
+            ),
+            (
+                "NESTED".to_owned(),
+                DocumentFormat::Mapped(
+                    None,
+                    BTreeMap::from([("child.number".into(), "id".into())]),
+                ),
+            ),
         ]);
         let writer = Fill::Refresh(Refresh {
             mode: RefreshMode::Full,

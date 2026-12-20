@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 local g = t:case{{t.ok, t.ds:to_date()}}
 
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = g:to_string()
 out.b = tq.tuple(g, g)
 out.y = g:to_year():to_number()

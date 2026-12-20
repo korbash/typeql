@@ -117,14 +117,15 @@ even if they were both a buyer and a seller. Use `tq.one_of{A, B}` only when the
 are pairwise disjoint. A shared fact violates that contract. Neither operation
 adds a branch number to a fact.
 
-`x:id()` returns the [system ID](docs/typeql_identity.md) of the fact.
-It combines a concrete type with a flat key. Two independent roots can have
-equal `x.id` fields and still have different IDs. Filtering, changing a
-display label or adding an alias preserves ID. Check whether a reference
-is missing with `Order.buyer:is()`. Even a missing buyer has a defined
-`Order.buyer:id()`, the ID of `null`.
+Every fact exposes [system identity](docs/typeql_identity.md) through
+`x.id`. Its concrete type `x.id.type` distinguishes independent roots even
+when their local keys `x.id.key` coincide. A filter, a new label or an alias
+preserves both parts. Check for a missing reference with `Order.buyer:is()`.
+Even a missing buyer has a defined `Order.buyer.id`, the ID of `null`.
+Reserve `id` for this operation. Use other names for domain properties,
+tuple roles and image projections.
 
-In a history, `history.User:id()` identifies one state, including its
+In a history, `history.User.id` identifies one state, including its
 revision. A live user has the same ID in `identity.User` and `shop.User`
 across revisions. Tuple IDs preserve roles and nesting. Cubes also preserve
 the grouping level, including when a retained axis is `null` or `tq.unit`.
@@ -132,20 +133,23 @@ Every [storage binding](docs/semantics.md#54-ключ-строки-и-восст
 used for recovery must preserve this identity. Row order and display
 values cannot establish it.
 
-An independent root can declare its local key once. For example, a warehouse
-can identify items by code.
+Every independent root declares its local key at construction. The key must
+be present and unique for every fact in that root.
 
 ```lua
 local stock = tq.namespace("stock")
-tq.set_default_namespace(stock)
-stock.Item = tq.dimension()
-stock.Item:declare("code", tq.String, {key = true})
+stock.Warehouse = tq.dimension{key = tq.String}
+stock.Item = tq.dimension{key = tq.product{warehouse = tq.String, sku = tq.Integer}}
+stock.Settings = tq.dimension{key = tq.Unit}
 ```
 
-The code must be present and unique for every item. The key can also be a
-flat tuple of required primitive fields. Without an explicit declaration
-the root keeps an opaque key. Other `inverse = true` properties can still
-identify the same item. A table's `key` option identifies physical rows.
+Read a warehouse code as `stock.Warehouse.id.key[1]`. Read an item code as
+`stock.Item.id.key.sku`. The empty key of `stock.Settings` permits at most
+one fact. A subset `tq.dimension(stock.Item)` inherits its key. Other
+`inverse = true` properties can identify the same item. A table's `key`
+option identifies physical rows.
+See the [migration guide](docs/dimensions-and-images.md#как-перенести-старые-объявления)
+for existing properties named `id` and for references to versioned inputs.
 
 ### Declarations, namespaces and display
 
@@ -156,7 +160,7 @@ has no external ingestion contract.
 local finance = tq.namespace("finance")
 tq.set_default_namespace(finance)
 tq.use(finance)
-finance.User = tq.dimension()
+finance.User = tq.dimension{key = tq.Integer}
 local User = finance.User
 
 User:declare("salary", tq.Number)
@@ -205,7 +209,7 @@ local storage = tq.namespace("example_storage")
 local items = Item:materialized_as{
     database = "example", table = "ITEMS", max_lag = tq.minutes(5),
 }
-items.ID = Item.id
+items.ID = Item.id.key[1]
 items.AMOUNT = Item.amount
 items.LABEL = Item.label
 storage.ITEMS = items

@@ -197,6 +197,12 @@ failed command commit. The native adapter preserves the message and
 [error code](../core/src/error.rs) for failures such as `input-conflict`,
 `storage`, `invalid-request`, `resource-limit` and `internal`.
 
+ABI 27 passes a root's required key type in its dimension declaration.
+A subset passes the parent without supplying a key. The worker and Lua library
+must be upgraded together. Opening the model rebuilds the disposable cache
+(schema 84, semantics 63) from the saved sources. See the [root key and shared
+number example](dimensions-and-images.md#единый-номер-для-двух-баз).
+
 ## Verification
 
 The [saved rebuild tests](../app/tests/saved_rebuild.rs) cover deferred

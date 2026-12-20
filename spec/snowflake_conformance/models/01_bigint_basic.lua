@@ -10,8 +10,8 @@ local U, u = base("U", tq.Integer, {n = tq.Integer}, {
   {ID = 1, N = 9223372036854775807},
 })
 local out = U:with_namespace(O)
-out.id = u.id
+out.identifier = u.id.key[1]
 out.plus1 = u.n + 1
 out.is_larger_id = u.n:eq(9007199254740993)
-out.txt = u.id:to_string()
+out.txt = u.id.key[1]:to_string()
 return out

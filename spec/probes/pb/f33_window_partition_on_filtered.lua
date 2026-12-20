@@ -34,6 +34,6 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 local Fl = P:filter(p.b)
 local fv = Fl:with_namespace(m.s)
 local o = m.view(Fl)
-o.l = fv.x:lag{partition_by = fv.d:to_date(), order_by = fv.id}
+o.l = fv.x:lag{partition_by = fv.d:to_date(), order_by = fv.id.key[1]}
 o.n = m.cn(fv.d:to_date())
 return o

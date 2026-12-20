@@ -9,9 +9,9 @@ local Cal, cal = W.Cal, W.cal
 local O = tq.file_namespace("output")
 s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
-local n = cal.id:inverse(v.ds:to_date()):with_namespace(s).name
+local n = cal.id.key[1]:inverse(v.ds:to_date()):with_namespace(s).name
 local out = s.V:with_namespace(O)
-out.id = v.id
-out.a = s.V:case{{v.id:eq(1), n}, default = "x"}
+out.identifier = v.id.key[1]
+out.a = s.V:case{{v.id.key[1]:eq(1), n}, default = "x"}
 out.b = n
 return out

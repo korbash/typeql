@@ -12,7 +12,7 @@ local D, d = base("D", tq.Integer, {day = tq.Day | nil, at = tq.Time | nil}, {
   {ID = 4},
   {ID = 5, DAY = tq.value(tq.Day, "0001-01-01"), AT = tq.value(tq.Time, "9999-12-31T23:59:59Z")}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.t = tq.tuple{y = d.day:to_year():to_number(), yd = d.day:to_year()}
 out.s = d.day:to_year():to_number():to_string()
 out.gt = d.day:to_year():to_number():gt(2000)

@@ -321,6 +321,65 @@ impl Planner<'_> {
         Ok(self.choice(vec![(holds, value)], Value::null()))
     }
 
+    /// A common inverse tells us which row to fetch. Its value is a
+    /// canonical local key only for an actual projection of that key.
+    /// Recover the nominal base from a stored, exhaustive rule-6 CASE on
+    /// this same fact. Never infer the base from the number or its range.
+    fn union_identity(
+        &mut self,
+        binding: &super::scope::RecoveredBinding,
+        field: &str,
+        dtype: &Type,
+        local: &Value,
+        rows: RowsId,
+    ) -> Result<Option<Value>> {
+        use crate::semantic_plan::{domains::Domain, subject::member_receiver};
+        use crate::storage::cell_operation::Operation;
+        let Some(roots) = dtype.nominal_roots().filter(|roots| roots.len() > 1) else {
+            return Ok(None);
+        };
+        let recovery = &binding.record.recovery;
+        let selection = recovery.target_selection.cell(self.store)?;
+        let columns = crate::storage::bindings::columns(self.store, &selection)?;
+        let Some((_, column)) = columns.iter().find(|(name, _)| name == field) else {
+            return Ok(None);
+        };
+        let key = crate::semantic_plan::values::stored_key(*column, self.fetch())?;
+        let key = self.fetch().cell(&key)?;
+        if !matches!(&key.formula.operation, Operation::PiecewiseMember(m)
+            if matches!(m.name.as_deref(), Some("@key[1]" | "@key.whole")))
+        {
+            return Ok(None);
+        }
+        let Some(receiver) = member_receiver(&key.formula) else { return Ok(None) };
+        // A saved alias and the selected recovery may have distinct
+        // addresses. Prove coverage in both directions on the logical sets.
+        let target = recovery.target.cell(self.store)?;
+        let Some(domain) = Domain::dimension_cell(&target, self.fetch())? else { return Ok(None) };
+        let Some(key_domain) = Domain::dimension_cell(receiver, self.fetch())? else { return Ok(None) };
+        if !domain.equivalent(&key_domain)? {
+            return Ok(None);
+        }
+        for entry in &recovery.stored {
+            if entry.read != Some(binding.read.index()) {
+                continue;
+            }
+            let Some(slot) = &entry.cell else { continue };
+            let Some(cases) = crate::recoverability::nominal_discriminator(
+                entry.formula, &domain, &roots, self.fetch(),
+            )? else { continue };
+            let tag = self.decode(&slot.cell(self.store)?, rows)?;
+            let mut arms = Vec::new();
+            for (base, literal) in cases {
+                let test = self.equal_values(tag.clone(), Value::plain(crate::sql::literal(&literal)?), false)?;
+                arms.push((test, local.clone().as_fact(Some(base), Some(rows))));
+            }
+            let fact = self.choice(arms, Value::null());
+            return Ok(Some(fact.with_common_row(rows, local.sql.clone())));
+        }
+        Ok(None)
+    }
+
     /// The current fact of the population `key` bound to the rows: the value
     /// of its identifying property, or the value of a fact of an image.
     pub(super) fn fact_of(&mut self, key: &str, rows: RowsId) -> Result<Value> {
@@ -356,14 +415,14 @@ impl Planner<'_> {
                 Ok(fact)
             }
             Some(super::scope::Binding::Recovered(bound)) => {
-                let key = |planner: &mut Self, name: &str| {
+                let recipe = |planner: &mut Self, name: &str| {
                     planner.identity_recipe(&bound.record, bound.read.index(), name)
                 };
                 // A fact that is the value of its key: the tuple of its fields.
                 if !current.fact_value.is_empty() {
                     let mut projections = Vec::new();
                     for (path, field) in current.fact_value.clone() {
-                        let decoded = key(self, &field)?;
+                        let decoded = recipe(self, &field)?;
                         projections.push((path, self.decode(&decoded, rows)?));
                     }
                     let dtype = current.recovered_type.as_ref().ok_or_else(|| {
@@ -388,12 +447,20 @@ impl Planner<'_> {
                             .from_part(current.part.as_deref()));
                     }
                 }
-                let decoded = key(self, &identity)?;
+                let field = identity;
+                let decoded = recipe(self, &field)?;
                 let identity = self.decode(&decoded, rows)?;
                 // Facts of several bases (a recovered union) are their
                 // identities, each carrying its base.
-                if current.domain.is_none() && identity.tagged() {
-                    return Ok(identity);
+                if current.domain.is_none() {
+                    if identity.tagged() {
+                        return Ok(identity);
+                    }
+                    if let Some(dtype) = &current.recovered_type {
+                        if let Some(typed) = self.union_identity(&bound, &field, dtype, &identity, rows)? {
+                            return Ok(typed);
+                        }
+                    }
                 }
                 Ok(Value::fact(
                     identity.sql,
@@ -519,6 +586,14 @@ impl Planner<'_> {
                 true,
             )),
             ExpressionKind::Call { name, arguments } => {
+                if name == "typeql_id_type" {
+                    let [Expr::Input(id)] = arguments.as_slice() else {
+                        return defect("system type needs one typed input");
+                    };
+                    let shape = self.declared_value_type(id)?.ok_or_else(|| crate::CoreError::Internal("missing system ID type".into()))?;
+                    let value = self.expr(formula, &arguments[0], rows)?;
+                    return self.identity_type(value, &shape).map(Value::plain);
+                }
                 if let Some(field) = &node.meta.product_field {
                     // A role of a product value: the component of a tuple
                     // built here, otherwise the field of its layout.
@@ -547,7 +622,7 @@ impl Planner<'_> {
                     )) = &shape
                     {
                         if !matches!(operand.shape, Access::Plain) {
-                            return Ok(Value::plain(self.of_base(&operand, base)));
+                            return Ok(Value::plain(self.of_base(&operand, base)?));
                         }
                     }
                     let operand = self.tag(&operand);

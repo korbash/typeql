@@ -93,6 +93,15 @@ end,'materialized_as')
 ---@field input TypeQLTableAddress One supplier of all state branches, including deletions.
 ---@field on_schema_change? 'compatible'|'stop' Check each branch for compatibility. 'stop' also requires confirmation of each change.
 
+---@class TypeQLDocumentKeys
+---@field keys table<string, string> Logical role paths mapped to physical JSON key identifiers.
+
+---@class TypeQLDocumentFormat : TypeQLDocumentKeys
+---@field storage? 'text'|'variant' Only on unmanaged tables.
+
+---@class TypeQLHistoryInput : TypeQLChanges
+---@field json? table<string, TypeQLDocumentKeys> Object keys by physical input column.
+
 ---@class TypeQLRefresh
 ---@field mode 'full'|'incremental'
 ---@field every? table Positive tq.minutes(n) or tq.hours(n) between successful runs.
@@ -100,7 +109,7 @@ end,'materialized_as')
 ---@class TypeQLMaterialization : TypeQLTableAddress
 ---@field key? string[] Physical row key.
 ---@field optional? boolean Only available for unmanaged tables.
----@field json? table<string, 'text'|'variant'> Physical format by column for stored products on unmanaged tables.
+---@field json? table<string, 'text'|'variant'|TypeQLDocumentFormat> Physical formats and object keys by column. Managed storage permits only keys.
 ---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
 ---@field view? boolean Migration only. Resolve an existing logical binding inline.
 ---@field changes? TypeQLChanges Accept batches for a complete history. Excludes refresh.
@@ -111,7 +120,7 @@ function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end
 ---Bind one versioned input. No output table is requested.
----@param contract TypeQLChanges
+---@param contract TypeQLHistoryInput
 function methods.changes(receiver,site,_,contract)
   return materialized_as(receiver,{changes=contract,view=true},site)
 end

@@ -291,8 +291,8 @@ fn assert_steps(entry: &str, steps: &[Step]) {
     );
 }
 
-const CORE_USER: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn core.User\n";
-const CORE_USER_K: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\ncore.User:with_namespace(core).k = 1\nreturn core.User\n";
+const CORE_USER: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn core.User\n";
+const CORE_USER_K: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\ncore.User:with_namespace(core).k = 1\nreturn core.User\n";
 const B_K: &str = "\nlocal core = tq.namespace('core')\ncore.User:with_namespace(core).k = 2\nreturn true\n";
 const MAIN_AB: &str =
     "\nlocal User = tq.namespace('core').User\n\nreturn User\n";
@@ -321,8 +321,8 @@ fn a_duplicate_key_publication_takes_the_key_once_the_holder_drops_it() {
 #[test]
 fn a_duplicate_object_publication_takes_the_key_once_the_holder_drops_it() {
     let a = "\nlocal core = tq.namespace('core')\nreturn 1\n";
-    let a_user = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn 1\n";
-    let b = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn true\n";
+    let a_user = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn 1\n";
+    let b = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn true\n";
     let main = "\n\n\nreturn tq.namespace('core').User\n";
     let dup: &[&str] = &["b.lua:3 duplicate export core.User"];
     assert_steps(
@@ -344,7 +344,7 @@ fn a_duplicate_object_publication_takes_the_key_once_the_holder_drops_it() {
 
 #[test]
 fn moving_a_metric_between_modules_reports_the_same_holder_as_a_cold_build() {
-    let a = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ncore.User = tq.dimension()\nlocal User = core.User\nUser:declare('age', tq.Number)\nUser.double = 5\nreturn User\n";
+    let a = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ncore.User = tq.dimension{key=tq.Integer}\nlocal User = core.User\nUser:declare('age', tq.Number)\nUser.double = 5\nreturn User\n";
     let a_moved = a.replace("User.double = 5\n", "");
     let b = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal User = core.User\nUser.triple = User.age * 3\nreturn true\n";
     let b_both = b.replace("return true", "User.double = 5\nreturn true");
@@ -371,7 +371,7 @@ fn moving_a_metric_between_modules_reports_the_same_holder_as_a_cold_build() {
 
 #[test]
 fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
-    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension()\nlocal User = core.User\nUser:declare('email', tq.String)\nUser:declare('phone', tq.String|nil)\nreturn User\n";
+    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{key=tq.Integer}\nlocal User = core.User\nUser:declare('email', tq.String)\nUser:declare('phone', tq.String|nil)\nreturn User\n";
     let core_total = core.replace("tq.String|nil", "tq.String");
     let m = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal User = core.User\ncore.E = User.email:defined()\ncore.P = User.phone:defined()\ncore.E.m = 1\ncore.P.m = 2\nreturn true\n";
     let main = "\nlocal User = tq.namespace('core').User\nreturn User\n";
@@ -403,7 +403,7 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
 
 #[test]
 fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nlocal User = shop.User\nUser:declare('age', tq.Number)\nshop.Broken = User:filter(User.nope:gte(1))      -- 8 broken domain\nlocal Broken = shop.Broken\nBroken.m = 1                                     -- 10 publish on broken domain\nUser.r = User.m                                   -- 11 reader\nBroken.r2 = Broken.m + 1                          -- 12 reader on broken receiver\nUser.r3 = User.r + 1                              -- 13 transitive reader\nlocal L = User:filter(User.nope2:gte(1))          -- 14 local broken\nL.q = 1\nUser.r4 = User.q                                  -- 16\nreturn User\n";
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nlocal User = shop.User\nUser:declare('age', tq.Number)\nshop.Broken = User:filter(User.nope:gte(1))      -- 8 broken domain\nlocal Broken = shop.Broken\nBroken.m = 1                                     -- 10 publish on broken domain\nUser.r = User.m                                   -- 11 reader\nBroken.r2 = Broken.m + 1                          -- 12 reader on broken receiver\nUser.r3 = User.r + 1                              -- 13 transitive reader\nlocal L = User:filter(User.nope2:gte(1))          -- 14 local broken\nL.q = 1\nUser.r4 = User.q                                  -- 16\nreturn User\n";
     assert_steps(
         "main",
         &[(
@@ -419,7 +419,7 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
 
 #[test]
 fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nshop.Purchase = tq.dimension()\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nshop.Purchase = tq.dimension{key=tq.Integer}\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
     let other = main.replace(
         "Purchase.m2 =",
         "Purchase:with_namespace(tq.use('other')).m2 =",
@@ -439,7 +439,7 @@ fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
 
 #[test]
 fn a_repeated_factory_publication_is_diagnosed_where_it_publishes() {
-    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nlocal User = shop.User\nUser:declare('base_amount', tq.Number)\nlocal lib = tq.use('lib')\nlib.publish(User, 'x2', 2)\nlib.publish(User, 'x2', 2)\n\nreturn User\n";
+    let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nlocal User = shop.User\nUser:declare('base_amount', tq.Number)\nlocal lib = tq.use('lib')\nlib.publish(User, 'x2', 2)\nlib.publish(User, 'x2', 2)\n\nreturn User\n";
     let lib = "\nlocal lib = tq.namespace('lib')\ntq.set_default_namespace(lib)\ntq.use('shop')\n\nfunction lib.publish(D, name, k)\n  D[name] = D.base_amount * k      -- publishes with lib default (definition file)\n  return true\nend\n";
     assert_steps(
         "main",
@@ -469,9 +469,9 @@ return tq.Unit
 
 #[test]
 fn a_repaired_recovery_source_leaves_no_recovery_error() {
-    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension(); tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\nP:declare('id', tq.String, {inverse=true})\nP.broken = P.id:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:require_storage{from={tq.namespace('wm.dwh').PARTIES}}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension{key=tq.String}; tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\n\nP.broken = P.id.key[1]:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id.key[1]\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:require_storage{from={tq.namespace('wm.dwh').PARTIES}}\nreturn tq.Unit\n";
     let good = bad
-        .replace("P.broken = P.id:nope()\n", "")
+        .replace("P.broken = P.id.key[1]:nope()\n", "")
         .replace("src.BROKEN = src.broken\n", "");
     // The failed metric is the only cause: its column and storage requirement do not
     // cascade.
@@ -491,7 +491,7 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
     // Party is assembled from two parts: a keyed table and an archive with
     // an explicit key; the source component of the identity comes from the
     // part filters (rule 7).
-    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension()\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('id', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension{key=tq.Integer}\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('identifier', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.identifier.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.identifier.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.identifier.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.identifier.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
     let good = bad
         .replace("Party.broken = Party.label:nope()\n", "")
         .replace("parties.BROKEN = parties.broken\n", "");
@@ -511,13 +511,13 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
 const DEALS_SCHEMA: &str = "
 local deals = tq.namespace('deals')
 tq.use(deals)
-deals.User = tq.dimension()
-deals.Deal = tq.dimension()
+deals.User = tq.dimension{key=tq.Integer}
+deals.Deal = tq.dimension{key=tq.Integer}
 local user = deals.User:with_namespace(deals)
-user:declare('id', tq.Integer, {inverse=true})
+
 user:declare('country', tq.String | nil)
 local deal = deals.Deal:with_namespace(deals)
-deal:declare('id', tq.Integer, {inverse=true})
+
 deal:declare('amount', tq.Number)
 return true
 ";
@@ -525,11 +525,11 @@ const DEALS_TABLES: &str = "
 local deals = tq.use('deals')
 local dwh = tq.namespace('dwh')
 local u = deals.User:materialized_as{database='dwh', table='USERS'}
-u.USER_ID = u.id
+u.USER_ID = u.id.key[1]
 u.COUNTRY = u.country
 dwh.USERS = u
 local t = deals.Deal:materialized_as{database='dwh', table='DEALS'}
-t.DEAL_ID = t.id
+t.DEAL_ID = t.id.key[1]
 t.AMOUNT = t.amount
 t.RAW_FLAG = tq.unused
 dwh.DEALS = t
@@ -543,7 +543,7 @@ local fin = tq.namespace('fin')
 tq.set_default_namespace(fin)
 local Deal, User = deals.Deal, deals.User
 Deal.double = Deal.amount * 2
-User.code = User.id + 1
+User.code = User.id.key[1] + 1
 return true
 ";
 const DEALS_PROJECT: &str = "
@@ -585,12 +585,12 @@ fn unchanged_consumer_follows_physical_coverage_and_its_removal() {
     let split = DEALS_TABLES.replace(
         "deals.Deal:require_storage{from={dwh.DEALS}}",
         "local x = deals.Deal:materialized_as{database='dwh', table='NOTE_ROWS'}
-x.ID = x.id
+x.ID = x.id.key[1]
 x.NOTE_TEXT = x.note
 dwh.NOTE_ROWS = x
 deals.Deal:require_storage{from={dwh.DEALS, dwh.NOTE_ROWS}}",
     );
-    let covered = split.replace("x.ID = x.id", "x.ID = x.id\nx.COVERED_PRICE = x.amount");
+    let covered = split.replace("x.ID = x.id.key[1]", "x.ID = x.id.key[1]\nx.COVERED_PRICE = x.amount");
     let warm = root("project");
     let store = warm.join("warm.redb").to_string_lossy().into_owned();
     let fixed = [
@@ -659,7 +659,7 @@ fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration;
         files.push((
             format!("extra{i}.lua"),
             format!(
-                "local ns=tq.namespace('extra{i}'); ns.Item=tq.dimension()
+                "local ns=tq.namespace('extra{i}'); ns.Item=tq.dimension{{key=tq.Integer}}
              local item=ns.Item:with_namespace(ns)
              for j=1,100 do item:declare('field'..j, tq.String) end"
             ),
@@ -759,13 +759,13 @@ fn measure_formula_and_binding_edits() {
 #[test]
 fn adding_and_removing_an_independent_requirement_keeps_the_same_plan() {
     let schema = "local n=tq.use('n')
-n.User=tq.dimension()
-n.User:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+n.User=tq.dimension{key=tq.Integer}
+
 local a=n.User:materialized_as{database='main',table='people_a'}
-a.ID=a.id
+a.ID=a.id.key[1]
 n.A=a
 local b=n.User:materialized_as{database='main',table='people_b'}
-b.ID=b.id
+b.ID=b.id.key[1]
 n.B=b
 return true";
     let a = "local n=tq.namespace('n'); n.User:with_namespace(n):require_storage{from={n.A}}";
@@ -940,21 +940,21 @@ fn swapping_declarations_keeps_the_identity_of_a_cold_build() {
     let project = "
 local deals = tq.namespace('deals')
 tq.use(deals)
-deals.User = tq.dimension()
+deals.User = tq.dimension{key=tq.Integer}
 local user = deals.User:with_namespace(deals)
 user:declare('uid', tq.String, {inverse=true})
-user:declare('id', tq.Integer, {inverse=true})
+user:declare('identifier', tq.Integer, {inverse=true})
 local dwh = tq.namespace('dwh')
 local u = deals.User:materialized_as{database='dwh', table='USERS'}
-u.A = u.id
+u.A = u.identifier
 u.B = u.uid
 dwh.USERS = u
 deals.User:require_storage{from={dwh.USERS}}
 return deals.User
 ";
     let swapped = project.replace(
-        "user:declare('uid', tq.String, {inverse=true})\nuser:declare('id', tq.Integer, {inverse=true})\n",
-        "user:declare('id', tq.Integer, {inverse=true})\nuser:declare('uid', tq.String, {inverse=true})\n",
+        "user:declare('uid', tq.String, {inverse=true})\nuser:declare('identifier', tq.Integer, {inverse=true})\n",
+        "user:declare('identifier', tq.Integer, {inverse=true})\nuser:declare('uid', tq.String, {inverse=true})\n",
     );
     assert_steps(
         "project",
@@ -977,23 +977,23 @@ fn a_union_requirement_follows_a_changed_view_like_a_cold_build() {
     let schema = "
 local deals=tq.namespace('deals')
 tq.use(deals)
-deals.User=tq.dimension()
-deals.Bot=tq.dimension()
+deals.User=tq.dimension{key=tq.Integer}
+deals.Bot=tq.dimension{key=tq.Integer}
 local User,Bot=deals.User,deals.Bot
-User:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
-Bot:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+
+
 local dwh=tq.namespace('dwh')
 local u=User:materialized_as{database='dwh',table='USERS'}
-u.USER_ID=u.id
+u.USER_ID=u.id.key[1]
 dwh.USERS=u
 local b=Bot:materialized_as{database='dwh',table='BOTS'}
-b.BOT_ID=b.id
+b.BOT_ID=b.id.key[1]
 dwh.BOTS=b
 deals.Actor=tq.one_of{User,Bot}
 local Actor=deals.Actor
 local t=Actor:materialized_as{database='dwh',table='ACTORS'}
 t.KIND=Actor:case{{Actor:is(User),'u'},{Actor:is(Bot),'b'}}
-t.ID=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
+t.ID=Actor:case{{Actor:is(User),User.id.key[1]},{Actor:is(Bot),Bot.id.key[1]}}
 dwh.ACTORS=t
 return true
 ";
@@ -1036,7 +1036,7 @@ return true
 fn a_reader_of_a_failed_module_reports_the_retired_name() {
     let a = "
 local A=tq.namespace('A')
-A.X=tq.dimension()
+A.X=tq.dimension{key=tq.Integer}
 A.X:with_namespace(A):declare('v',tq.Number)
 
 return true
@@ -1074,13 +1074,13 @@ return tq.namespace('A').X
 fn rewiring_an_alias_between_equal_formulas_matches_a_cold_build() {
     let schema = "local n = tq.namespace('demo')
 tq.use(n)
-n.Row = tq.dimension()
+n.Row = tq.dimension{key=tq.Integer}
 local r = n.Row:with_namespace(n)
-r:declare('id', tq.Integer, {inverse=true})
-r.a = r.id + 1
-r.b = r.id + 1
+
+r.a = r.id.key[1] + 1
+r.b = r.id.key[1] + 1
 local t = n.Row:materialized_as{database='demo',table='rows'}
-t.ID = t.id
+t.ID = t.id.key[1]
 n.Rows = t
 n.Row:require_storage{from={n.Rows}}
 return true";
@@ -1093,7 +1093,7 @@ out.follow = out.selected + 1
 return true";
     let main = "tq.use('out')\nreturn tq.namespace('demo').Row";
     let rewired = aliases.replace("selected = r.a", "selected = r.b");
-    let changed = schema.replace("r.b = r.id + 1", "r.b = r.id + 2");
+    let changed = schema.replace("r.b = r.id.key[1] + 1", "r.b = r.id.key[1] + 2");
     assert_steps(
         "main",
         &[

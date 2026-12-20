@@ -41,7 +41,7 @@ n[6] = n[3]:choose(p.y, p.x)
 n[7] = p.e:choose(q2, q)
 n[8] = P:case{{n[2], n[7]}}:max{by = p.g}:at(p.g)
 n[9] = n[3]:not_()
-n[10] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[10] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[11] = n[10]:sum{by = p.g}:at(p.g)
 n[12] = n[9]:not_()
 n[13] = n[3]:and_(n[1])
@@ -51,7 +51,7 @@ n[16] = n[3]:or_(n[14])
 n[17] = n[3]:or_(n[16])
 n[18] = (n[11] * 2)
 n[19] = p.c:and_(n[16])
-n[20] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[20] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[21] = n[17]:and_(n[12])
 n[22] = n[7]:to_month()
 local o = m.view(P:filter(n[19]))

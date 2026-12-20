@@ -202,6 +202,11 @@ impl QueryRecoveries {
         self.records.get(binding).cloned()
     }
 
+    /// A data check asks for an independent recomputation of the value.
+    pub(super) fn is_reference_request(&self) -> bool {
+        self.reference_inputs.is_some()
+    }
+
     pub(super) fn excluded(&self, cell: &CellId) -> bool {
         self.excluded.contains(cell)
     }

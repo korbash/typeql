@@ -9,7 +9,7 @@ local O = tq.file_namespace("output")
 User._value = user.score:gt(3)
 Bot._value = bot.power
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.r = ref
-out.t = tq.tuple(ref, deal.id)
+out.t = tq.tuple(ref, deal.id.key[1])
 return out

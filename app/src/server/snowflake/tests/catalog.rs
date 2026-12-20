@@ -39,18 +39,18 @@ for sensor=1,FAMILIES do
     local event = all:with_namespace(channels)
     local source={database="EXAMPLE.LANDING",table=name}
     local log=all:materialized_as{database="EXAMPLE.STORE",table=name.."_Log",changes={input=source}}
-    log.id=event.id
+    log.id=event.key.id.key[1]
     log.revision=event.revision
     log.FORMAT_ID=event.version
     log.SERIES=event.batch:with_namespace(channels).generation
-    log.SEQUENCE_ID=event.batch:with_namespace(channels).id
+    log.SEQUENCE_ID=event.batch:with_namespace(channels).batch_id
     bind(log,event)
     store[name.."_Log"]=log
     outputs[name.."_Now"]=all:current()
     local latest=stations[name.."_Now"]
     local view=latest:materialized_as{database="EXAMPLE.STORE",table=name,refresh={mode="incremental"}}
     local measurement=latest:with_namespace(channels)
-    view.GAUGE_ID=measurement.id
+    view.GAUGE_ID=measurement.id.key[1]
     bind(view,measurement)
     store[name]=view
 end
@@ -202,12 +202,11 @@ fn check_projections(logical: bool) {
         .replace(",changes=", ",view=true,changes=")
         .replace("refresh={mode=\"incremental\"}", "view=true")
         + r#"
-stations.Selected=tq.dimension()
+stations.Selected=tq.dimension{key=tq.Integer}
 local selected=stations.Selected
-selected:declare("id",tq.Integer,{inverse=true})
 selected:declare("reading",tq.product{station=tq.String})
 local alias=selected:materialized_as{database="EXAMPLE.STORE",table="Gauge_1",key={"GAUGE_ID"}}
-alias.GAUGE_ID=selected.id
+alias.GAUGE_ID=selected.id.key[1]
 alias.signal_1=selected.reading
 alias:with_inverse(function(r) return r:filter(r.GAUGE_ID:eq(7)) end)
 store.Selected=alias
@@ -233,7 +232,7 @@ local C=n.Gauge_1_Now
 local out=tq.file_namespace()
 out.Active=C:filter(C.signal_2:eq("A"))
 local active=out.Active:with_namespace(out)
-active.device=out.Active.id
+active.device=out.Active.id.key[1]
 return active
 "#,
         )

@@ -38,7 +38,7 @@ n[3] = n[2]:coalesce(p.x, 0)
 n[4] = P:case{{p.c, p.e}, {p.e, p.e}}
 n[5] = q:to_month()
 n[6] = n[3]:gt(1)
-n[7] = n[3]:lag{order_by = p.id}
+n[7] = n[3]:lag{order_by = p.id.key[1]}
 n[8] = n[6]:and_(p.e)
 n[9] = P:case{{p.e, q}, {n[4], q}}
 n[10] = p.c:eq(n[6])
@@ -46,7 +46,7 @@ n[11] = n[10]:eq(p.b)
 n[12] = n[9]:coalesce(q2, D0)
 n[13] = p.e:not_()
 n[14] = P:case{{p.c, n[6]}, {n[6], n[13]}, default = n[13]}
-n[15] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[15] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[16] = n[6]:coalesce(n[13])
 n[17] = q2:to_month()
 n[18] = n[7]:sum{by = p.g}:at(p.g)

@@ -437,11 +437,9 @@ fn compile_projection(
         });
     let formulas = DisplayFormulas::prepare(
         store,
-        plans,
         &display.dimension.cell,
         &columns,
-        display.scope.path.as_deref(),
-        &mut display.local,
+        &display.local,
     );
     let query = crate::sql::planner::compile(
         store,
@@ -544,6 +542,7 @@ pub(crate) fn project(
             || dtype.product_layout(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
                 .is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields)));
         if scalar_image
+            || dtype.nominal_roots().is_some()
             || store.cell_display_value(&domain)?.is_some()
             || store.cell_display_value_for_type(dtype)?.is_some()
         {

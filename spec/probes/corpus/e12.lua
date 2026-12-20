@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 -- count distinct of reference identities where _value collides
 User._value = user.tier
-local key = tq.tuple(user.id:inverse(deal.aid), 0)
+local key = tq.tuple(user.id.key[1]:inverse(deal.aid), 0)
 local I = key:image()
 I.n = Deal:count{by = key}
 return I

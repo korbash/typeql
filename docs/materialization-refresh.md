@@ -83,6 +83,7 @@ for _, V in ipairs{V1, V2} do
 end
 history.Deal = tq.one_of{V1, V2, DealState("deleted")}
 identity.Deal = history.Deal.key:image()
+identity.Deal.number = identity.Deal.id.key[1]
 shop.Deal = history.Deal:current()
 
 local U = history.User
@@ -90,11 +91,11 @@ local users = U:materialized_as {
     database = "dwh", table = "USER_HISTORY",
     changes = {input = {database = "raw", table = "USERS"}},
 }
-users.id = U.id
+users.id = U.key.id.key[1]
 users.revision = U.revision
 users.VERSION = U.version
 users.GENERATION = U.batch.generation
-users.BATCH_ID = U.batch.id
+users.BATCH_ID = U.batch.batch_id
 users.NAME = U.name
 dwh.USER_HISTORY = users
 
@@ -103,12 +104,12 @@ local states = H:materialized_as {
     database = "dwh", table = "DEAL_HISTORY",
     changes = {input = {database = "raw", table = "DEALS"}},
 }
-states.id = H.id
+states.id = H.key.id.key[1]
 states.revision = H.revision
 states.VERSION = H.version
 states.GENERATION = H.batch.generation
-states.BATCH_ID = H.batch.id
-states.BUYER_ID = H.buyer.id
+states.BATCH_ID = H.batch.batch_id
+states.BUYER_ID = H.buyer.id.key[1]
 states.AMOUNT = H.amount
 states.STATUS = H.status
 dwh.DEAL_HISTORY = states
@@ -118,9 +119,9 @@ local current = Deal:materialized_as {
     database = "dwh", table = "DEALS",
     refresh = {mode = "incremental"},
 }
-current.ID = Deal.id
+current.ID = Deal.id.key[1]
 current.VERSION = Deal.version
-current.BUYER_ID = Deal.buyer.id
+current.BUYER_ID = Deal.buyer.id.key[1]
 current.AMOUNT = Deal.amount
 current.STATUS = Deal.status
 dwh.DEALS = current
@@ -129,7 +130,7 @@ dwh.DEALS = current
 `changes.input` задаёт очередь внешнего источника. У каждой полной
 истории один писатель. Обычный адрес `dwh.DEAL_HISTORY` перечисляет
 все принятые состояния, в том числе удалённые. Две прямые привязки
-`states.id = H.id` и `states.revision = H.revision` используют фиксированные
+`states.id = H.key.id.key[1]` и `states.revision = H.revision` используют фиксированные
 физические имена на всех ветвях. `VERSION` заполняется из
 метки ветви, для `Deleted` в проекции это `NULL`. Ссылку на батч
 исполнитель восстанавливает из источника, поколения и номера поставки,
@@ -153,7 +154,7 @@ dwh.DEALS = current
 
 ```lua history
 local Paid = Deal:filter(Deal.status:eq("paid"))
-local key = Paid.buyer.id
+local key = Paid.buyer.id.key[1]
 local Buyers = key:image{"buyer_id"}
 Buyers.total = Paid.amount:sum{by = key}
 Buyers.deals = Paid:count{by = key}
@@ -226,12 +227,12 @@ dwh.BUYER_TOTALS = totals
 
 В [протоколе истории](../protocol/src/refresh/history.rs) v5
 `HistoryContract.key` — массив имён физических колонок устойчивого
-ключа. Компилятор выводит его из типа `H.id` и прямых привязок.
+ключа. Компилятор выводит его из параметра `id` семьи и прямых привязок.
 Порядок задают позиции кортежа или канонический порядок имён его ролей.
 Поле `HistoryContract.revision` всегда равно `"revision"`. Ключ строки
 истории включает весь массив `key` и затем `revision`.
 
-| Тип `H.id` | `HistoryContract.key` | `columns` для `Deleted` |
+| Параметр `id` семьи | `HistoryContract.key` | `columns` для `Deleted` |
 |---|---|---|
 | Примитив, например `tq.Integer` | `["id"]` | `{"id":"id"}` |
 | Кортеж с [привязками магазина и товара](fact-contracts.md#составной-ключ-истории) | `["SHOP","SKU"]` | `{"SHOP":"SHOP","SKU":"SKU"}` |

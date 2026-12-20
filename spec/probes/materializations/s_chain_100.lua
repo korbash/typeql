@@ -2,16 +2,16 @@ local n = tq.namespace("n")
 local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
-n.S = tq.dimension()
+n.S = tq.dimension{key = tq.Integer}
 local S = n.S:with_namespace(n)
-S:declare("id", tq.Integer, {inverse = true})
+
 S:declare("a", tq.Integer)
 local b = n.S:materialized_as{database = "fixture", table = "MS_GROWTH"}
-b.ID = S.id
+b.ID = S.id.key[1]
 b.A = S.a
 w.B_INPUTS = b
 local t = n.S:materialized_as{database = "fixture", table = "MS_GROWTH"}
-t.ID = S.id
+t.ID = S.id.key[1]
 local size = 100
 local c = S.a + 1
 t.C001 = c
@@ -24,6 +24,6 @@ w.A_STORED = t
 -- last one is read from A_STORED (first by name), the chain is not walked.
 S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
-o.id = S.id
+o.identifier = S.id.key[1]
 o.chain = c
 return o

@@ -25,94 +25,94 @@ local D, d = base("Deal", tq.Integer, {bk = tq.Integer | nil, sk = tq.Integer | 
   {ID = 8, BK = 2, SK = 2, OK = 101, AMT = 1, G = 2, DAY = "2026-01-02", W = 1}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2"}})
-local bref = p.id:inverse(d.bk)
-local sref = p.id:inverse(d.sk)
+local bref = p.id.key[1]:inverse(d.bk)
+local sref = p.id.key[1]:inverse(d.sk)
 local buyer = bref:with_namespace(s)
 local seller = sref:with_namespace(s)
-local oref = r.id:inverse(d.ok)
+local oref = r.id.key[1]:inverse(d.ok)
 local ord = oref:with_namespace(s)
-local obref = p.id:inverse(ord.bk)
+local obref = p.id.key[1]:inverse(ord.bk)
 local obuyer = obref:with_namespace(s)
-local function person(k) return p.id:inverse(k):with_namespace(s) end
-local function calf(k) return cal.id:inverse(k):with_namespace(s) end
+local function person(k) return p.id.key[1]:inverse(k):with_namespace(s) end
+local function calf(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local G1 = d.amt:gt(5)
-local G2 = d.id:ne(2):and_(d.id:ne(7))
+local G2 = d.id.key[1]:ne(2):and_(d.id.key[1]:ne(7))
 local Q, q = base("Q", tq.Integer, {lbl = tq.String}, {
   {ID = 1, LBL = "q1"}, {ID = 2, LBL = "q2"}, {ID = 3, LBL = "q3"}, {ID = 4, LBL = "q4"}})
-local function qref(k) return q.id:inverse(k):with_namespace(s) end
+local function qref(k) return q.id.key[1]:inverse(k):with_namespace(s) end
 s.Rich = P:filter(p.credit:gt(30))
 local rich = s.Rich:with_namespace(s)
-local function richref(k) return rich.id:inverse(k):with_namespace(s) end
-local function ordref(k) return r.id:inverse(k):with_namespace(s) end
+local function richref(k) return rich.id.key[1]:inverse(k):with_namespace(s) end
+local function ordref(k) return r.id.key[1]:inverse(k):with_namespace(s) end
 s.F = D:filter(d.amt:gt(-5))
 local fl = s.F:with_namespace(s)
-local e = s.F:case{{fl.id:gt(4), "base"}, default = "B"}
-local rq1 = s.F:case{{fl.id:lte(1), person(fl.bk)}, default = qref(fl.sk)}
+local e = s.F:case{{fl.id.key[1]:gt(4), "base"}, default = "B"}
+local rq1 = s.F:case{{fl.id.key[1]:lte(1), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq1:is(P), e:upper()}, {rq1:is(Q), e:lower()}, default = e}
-local rq2 = s.F:case{{fl.id:lte(2), person(fl.bk)}, default = qref(fl.sk)}
+local rq2 = s.F:case{{fl.id.key[1]:lte(2), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq2:is(P), e:upper()}, {rq2:is(Q), e:lower()}, default = e}
-local rq3 = s.F:case{{fl.id:lte(3), person(fl.bk)}, default = qref(fl.sk)}
+local rq3 = s.F:case{{fl.id.key[1]:lte(3), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq3:is(P), e:upper()}, {rq3:is(Q), e:lower()}, default = e}
-local rq4 = s.F:case{{fl.id:lte(4), person(fl.bk)}, default = qref(fl.sk)}
+local rq4 = s.F:case{{fl.id.key[1]:lte(4), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq4:is(P), e:upper()}, {rq4:is(Q), e:lower()}, default = e}
-local rq5 = s.F:case{{fl.id:lte(5), person(fl.bk)}, default = qref(fl.sk)}
+local rq5 = s.F:case{{fl.id.key[1]:lte(5), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq5:is(P), e:upper()}, {rq5:is(Q), e:lower()}, default = e}
-local rq6 = s.F:case{{fl.id:lte(6), person(fl.bk)}, default = qref(fl.sk)}
+local rq6 = s.F:case{{fl.id.key[1]:lte(6), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq6:is(P), e:upper()}, {rq6:is(Q), e:lower()}, default = e}
-local rq7 = s.F:case{{fl.id:lte(7), person(fl.bk)}, default = qref(fl.sk)}
+local rq7 = s.F:case{{fl.id.key[1]:lte(7), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq7:is(P), e:upper()}, {rq7:is(Q), e:lower()}, default = e}
-local rq8 = s.F:case{{fl.id:lte(0), person(fl.bk)}, default = qref(fl.sk)}
+local rq8 = s.F:case{{fl.id.key[1]:lte(0), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq8:is(P), e:upper()}, {rq8:is(Q), e:lower()}, default = e}
-local rq9 = s.F:case{{fl.id:lte(1), person(fl.bk)}, default = qref(fl.sk)}
+local rq9 = s.F:case{{fl.id.key[1]:lte(1), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq9:is(P), e:upper()}, {rq9:is(Q), e:lower()}, default = e}
-local rq10 = s.F:case{{fl.id:lte(2), person(fl.bk)}, default = qref(fl.sk)}
+local rq10 = s.F:case{{fl.id.key[1]:lte(2), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq10:is(P), e:upper()}, {rq10:is(Q), e:lower()}, default = e}
-local rq11 = s.F:case{{fl.id:lte(3), person(fl.bk)}, default = qref(fl.sk)}
+local rq11 = s.F:case{{fl.id.key[1]:lte(3), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq11:is(P), e:upper()}, {rq11:is(Q), e:lower()}, default = e}
-local rq12 = s.F:case{{fl.id:lte(4), person(fl.bk)}, default = qref(fl.sk)}
+local rq12 = s.F:case{{fl.id.key[1]:lte(4), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq12:is(P), e:upper()}, {rq12:is(Q), e:lower()}, default = e}
-local rq13 = s.F:case{{fl.id:lte(5), person(fl.bk)}, default = qref(fl.sk)}
+local rq13 = s.F:case{{fl.id.key[1]:lte(5), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq13:is(P), e:upper()}, {rq13:is(Q), e:lower()}, default = e}
-local rq14 = s.F:case{{fl.id:lte(6), person(fl.bk)}, default = qref(fl.sk)}
+local rq14 = s.F:case{{fl.id.key[1]:lte(6), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq14:is(P), e:upper()}, {rq14:is(Q), e:lower()}, default = e}
-local rq15 = s.F:case{{fl.id:lte(7), person(fl.bk)}, default = qref(fl.sk)}
+local rq15 = s.F:case{{fl.id.key[1]:lte(7), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq15:is(P), e:upper()}, {rq15:is(Q), e:lower()}, default = e}
-local rq16 = s.F:case{{fl.id:lte(0), person(fl.bk)}, default = qref(fl.sk)}
+local rq16 = s.F:case{{fl.id.key[1]:lte(0), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq16:is(P), e:upper()}, {rq16:is(Q), e:lower()}, default = e}
-local rq17 = s.F:case{{fl.id:lte(1), person(fl.bk)}, default = qref(fl.sk)}
+local rq17 = s.F:case{{fl.id.key[1]:lte(1), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq17:is(P), e:upper()}, {rq17:is(Q), e:lower()}, default = e}
-local rq18 = s.F:case{{fl.id:lte(2), person(fl.bk)}, default = qref(fl.sk)}
+local rq18 = s.F:case{{fl.id.key[1]:lte(2), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq18:is(P), e:upper()}, {rq18:is(Q), e:lower()}, default = e}
-local rq19 = s.F:case{{fl.id:lte(3), person(fl.bk)}, default = qref(fl.sk)}
+local rq19 = s.F:case{{fl.id.key[1]:lte(3), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq19:is(P), e:upper()}, {rq19:is(Q), e:lower()}, default = e}
-local rq20 = s.F:case{{fl.id:lte(4), person(fl.bk)}, default = qref(fl.sk)}
+local rq20 = s.F:case{{fl.id.key[1]:lte(4), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq20:is(P), e:upper()}, {rq20:is(Q), e:lower()}, default = e}
-local rq21 = s.F:case{{fl.id:lte(5), person(fl.bk)}, default = qref(fl.sk)}
+local rq21 = s.F:case{{fl.id.key[1]:lte(5), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq21:is(P), e:upper()}, {rq21:is(Q), e:lower()}, default = e}
-local rq22 = s.F:case{{fl.id:lte(6), person(fl.bk)}, default = qref(fl.sk)}
+local rq22 = s.F:case{{fl.id.key[1]:lte(6), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq22:is(P), e:upper()}, {rq22:is(Q), e:lower()}, default = e}
-local rq23 = s.F:case{{fl.id:lte(7), person(fl.bk)}, default = qref(fl.sk)}
+local rq23 = s.F:case{{fl.id.key[1]:lte(7), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq23:is(P), e:upper()}, {rq23:is(Q), e:lower()}, default = e}
-local rq24 = s.F:case{{fl.id:lte(0), person(fl.bk)}, default = qref(fl.sk)}
+local rq24 = s.F:case{{fl.id.key[1]:lte(0), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq24:is(P), e:upper()}, {rq24:is(Q), e:lower()}, default = e}
-local rq25 = s.F:case{{fl.id:lte(1), person(fl.bk)}, default = qref(fl.sk)}
+local rq25 = s.F:case{{fl.id.key[1]:lte(1), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq25:is(P), e:upper()}, {rq25:is(Q), e:lower()}, default = e}
-local rq26 = s.F:case{{fl.id:lte(2), person(fl.bk)}, default = qref(fl.sk)}
+local rq26 = s.F:case{{fl.id.key[1]:lte(2), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq26:is(P), e:upper()}, {rq26:is(Q), e:lower()}, default = e}
-local rq27 = s.F:case{{fl.id:lte(3), person(fl.bk)}, default = qref(fl.sk)}
+local rq27 = s.F:case{{fl.id.key[1]:lte(3), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq27:is(P), e:upper()}, {rq27:is(Q), e:lower()}, default = e}
-local rq28 = s.F:case{{fl.id:lte(4), person(fl.bk)}, default = qref(fl.sk)}
+local rq28 = s.F:case{{fl.id.key[1]:lte(4), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq28:is(P), e:upper()}, {rq28:is(Q), e:lower()}, default = e}
-local rq29 = s.F:case{{fl.id:lte(5), person(fl.bk)}, default = qref(fl.sk)}
+local rq29 = s.F:case{{fl.id.key[1]:lte(5), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq29:is(P), e:upper()}, {rq29:is(Q), e:lower()}, default = e}
-local rq30 = s.F:case{{fl.id:lte(6), person(fl.bk)}, default = qref(fl.sk)}
+local rq30 = s.F:case{{fl.id.key[1]:lte(6), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq30:is(P), e:upper()}, {rq30:is(Q), e:lower()}, default = e}
-local rq31 = s.F:case{{fl.id:lte(7), person(fl.bk)}, default = qref(fl.sk)}
+local rq31 = s.F:case{{fl.id.key[1]:lte(7), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq31:is(P), e:upper()}, {rq31:is(Q), e:lower()}, default = e}
-local rq32 = s.F:case{{fl.id:lte(0), person(fl.bk)}, default = qref(fl.sk)}
+local rq32 = s.F:case{{fl.id.key[1]:lte(0), person(fl.bk)}, default = qref(fl.sk)}
 e = s.F:case{{rq32:is(P), e:upper()}, {rq32:is(Q), e:lower()}, default = e}
 s.G = s.F:filter(e:ne("b"))
 local o = s.G:with_namespace(O)
-o.id = s.G:with_namespace(s).id
+o.identifier = s.G:with_namespace(s).id.key[1]
 o.x = e
 return o

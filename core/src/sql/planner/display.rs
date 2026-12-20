@@ -1,5 +1,5 @@
 //! The output value of a display column (semantics §7.8): a scalar as it is,
-//! a fact by its prepared display formula, Unit as `"all"`, and a
+//! a fact by its explicit display or its carried key, Unit as `"all"`, and a
 //! union by the alternative each value takes. Display is applied only in the
 //! output projection.
 mod identity;
@@ -82,6 +82,19 @@ impl Planner<'_> {
         self.displayed(fact, dtype, rows)
     }
 
+    /// The key is part of the fact. Reading it never needs another lookup
+    /// or a visible metric. A union of different bases chooses its payload
+    /// inside the matching arm, retaining each branch's own key layout.
+    fn default_key(&mut self, value: &Value, dtype: &Type) -> Result<Option<(Value, Type)>> {
+        let Some(base) = super::stored::nominal_domain(dtype)? else {
+            return Ok(None);
+        };
+        let Some(key) = self.reference_identity(dtype)? else {
+            return type_error();
+        };
+        Ok(Some((self.carried_key(value, &base, &key)?, key)))
+    }
+
     /// `value` of type `dtype` as it is shown.
     pub(super) fn displayed(&mut self, value: Value, dtype: &Type, rows: RowsId) -> Result<Sql> {
 
@@ -92,6 +105,9 @@ impl Planner<'_> {
         }
         if let Some(formula) = self.display_formulas.for_type(&dtype) {
             return self.label(&value, &dtype, formula, rows, false);
+        }
+        if let Some((key, dtype)) = self.default_key(&value, &dtype)? {
+            return self.displayed(key, &dtype, rows);
         }
         let unit = Type::builtin(BuiltinKind::Unit);
         if dtype.subtype(&unit)? {
@@ -132,7 +148,7 @@ impl Planner<'_> {
         if crate::semantic_plan::identity::is_system_id(&fields) {
             return self.displayed_id(&value, &fields[0].dtype);
         }
-        let positional = fields.first().is_some_and(|field| field.name == "1");
+        let positional = fields.first().is_none_or(|field| field.name == "1");
         let mut pieces = vec![Sql::text(if positional { "[" } else { "{" })];
         for (index, field) in fields.iter().enumerate() {
             if index > 0 {
@@ -172,6 +188,9 @@ impl Planner<'_> {
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
         if let Some(formula) = self.display_formulas.for_type(&dtype) {
             return self.label(&value, &dtype, formula, rows, true);
+        }
+        if let Some((key, dtype)) = self.default_key(&value, &dtype)? {
+            return self.json_value(key, &dtype, rows);
         }
         if let Some(crate::sets::Node::Union { parts }) = dtype.logical_node() {
             let day = self.day();
@@ -413,12 +432,8 @@ impl Planner<'_> {
         } else {
             label
         };
-        let shown = if json && !formula.explicit {
-            self.json_value(label, dtype, rows)?
-        } else {
-            let shown = self.displayed(label, dtype, rows)?;
-            if json { json_text_value(shown)? } else { shown }
-        };
+        let shown = self.displayed(label, dtype, rows)?;
+        let shown = if json { json_text_value(shown)? } else { shown };
         Ok(match fact {
             Some(fact) => Sql::case(
                 [(fact.sql.clone().is_null(false), Self::missing_display(json))],

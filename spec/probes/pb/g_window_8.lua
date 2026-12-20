@@ -32,13 +32,13 @@ local p, P, out, day = m.p, m.P, m.out, m.day
 local n = {}
 local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
-n[1] = (p.x + p.x:lag{order_by = p.id}:coalesce(0))
-n[2] = (n[1] + n[1]:lag{order_by = p.id}:coalesce(0))
-n[3] = (n[2] + n[2]:lag{order_by = p.id}:coalesce(0))
-n[4] = (n[3] + n[3]:lag{order_by = p.id}:coalesce(0))
-n[5] = (n[4] + n[4]:lag{order_by = p.id}:coalesce(0))
-n[6] = (n[5] + n[5]:lag{order_by = p.id}:coalesce(0))
-n[7] = (n[6] + n[6]:lag{order_by = p.id}:coalesce(0))
-n[8] = (n[7] + n[7]:lag{order_by = p.id}:coalesce(0))
+n[1] = (p.x + p.x:lag{order_by = p.id.key[1]}:coalesce(0))
+n[2] = (n[1] + n[1]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[3] = (n[2] + n[2]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[4] = (n[3] + n[3]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[5] = (n[4] + n[4]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[6] = (n[5] + n[5]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[7] = (n[6] + n[6]:lag{order_by = p.id.key[1]}:coalesce(0))
+n[8] = (n[7] + n[7]:lag{order_by = p.id.key[1]}:coalesce(0))
 out.v = n[8]
 return out

@@ -9,9 +9,9 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local g = t:case{{user.id:inverse(t.n):is(User), t.ds:to_date()}}
+local g = t:case{{user.id.key[1]:inverse(t.n):is(User), t.ds:to_date()}}
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = g
 out.b = tq.tuple(g, g:to_string())
 return out

@@ -49,9 +49,9 @@ n[14] = n[3]:and_(n[5])
 n[15] = n[5]:choose(n[12], n[13])
 n[16] = n[4]:eq(n[14])
 n[17] = n[15]:coalesce(p.y, 0)
-n[18] = n[13]:lag{partition_by = p.g, order_by = p.id}
+n[18] = n[13]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[19] = p.b:choose(n[4], n[16])
-n[20] = n[6]:lag{partition_by = p.g, order_by = p.id}
+n[20] = n[6]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[21] = n[2]:choose(n[11], n[1])
 n[22] = n[21]:eq(J3)
 n[23] = (n[20] - n[6])
@@ -60,7 +60,7 @@ n[25] = n[11]:eq(J3)
 n[26] = n[20]:gt(1)
 n[27] = P:case{{n[26], n[10]}, {p.e, n[10]}}
 n[28] = n[18]:coalesce(n[18], 0)
-n[29] = n[20]:lag{order_by = p.id}
+n[29] = n[20]:lag{order_by = p.id.key[1]}
 n[30] = n[29]:eq(n[15])
 out.o1 = n[30]
 out.o2 = n[29]

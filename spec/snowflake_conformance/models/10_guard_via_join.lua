@@ -14,10 +14,10 @@ local A, a = base("A", tq.Integer, {kind = tq.String, p = tq.String}, {
   {ID = 3, KIND = "num", P = "3"},
   {ID = 4, KIND = "txt", P = "12x"},
 })
-local kref = k.id:inverse(a.kind)
+local kref = k.id.key[1]:inverse(a.kind)
 local nums = A:filter(kref.isnum)
 s.Big = nums:filter(nums:with_namespace(s).p:to_number():gt(5))
 local out = s.Big:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.p = a.p
 return out

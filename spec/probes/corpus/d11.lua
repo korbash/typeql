@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 O.Gold = User:filter(user.tier:eq("gold"))
 local g = O.Gold:with_namespace(s)
-local k = g.id:inverse(deal.aid)
+local k = g.id.key[1]:inverse(deal.aid)
 local I = k:image()
 I.n = Deal:count{by = k}
 return I

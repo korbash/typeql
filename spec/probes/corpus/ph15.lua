@@ -12,5 +12,5 @@ local O = tq.file_namespace("output")
 
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 return out

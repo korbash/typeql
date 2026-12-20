@@ -62,6 +62,7 @@ V3:declare("currency", tq.String)
 
 history.Deal = tq.one_of{V1, V2, V3, DealState("deleted")}
 identity.Deal = history.Deal.key:image()
+identity.Deal.number = identity.Deal.id.key[1]
 shop.Deal = history.Deal:current()
 
 local Deal = shop.Deal
@@ -70,6 +71,10 @@ Deal.net_amount = Deal.amount - Deal.discount:coalesce(0)
 local Modern = Deal:filter(Deal.version:gte(2))
 return Modern
 ```
+
+В отчёте `number` показывает номер сделки. Эта проекция объявлена на
+`identity.Deal` и доступна также на подмножестве живых сделок `shop.Deal`.
+Вместе с происхождением сделки ключ можно получить через `Deal.id`.
 
 `tq.history` возвращает фабрику объявленных вариантов одной семьи.
 Её аргументы описывают общий ID и ревизию. Вызов `DealState(2)` объявляет
@@ -120,14 +125,14 @@ V2 → V1, удалении и восстановлении. ID нельзя п�
 | `history.Deal` | `(History(S), (id, revision))` | Пополнится состоянием `Deleted` |
 | `identity.Deal` | `(KeyOf(S), (id,))` | Сохранит ключ |
 | `shop.Deal` | Тот же `(KeyOf(S), (id,))` | Перестанет перечислять ключ |
-| `history.Deal.id:image()` | Для целого номера `(Number, (id,))` | Образ содержит обычные числа без привязки к семье |
+| `history.Deal.key.id.key[1]:image()` | Для целого номера `(Number, (id,))` | Образ содержит обычные числа без привязки к семье |
 
-Здесь `S` — семья сделки. `history.Deal:id()` различает состояния всех
-ревизий. `history.Deal.key:id()` даёт [системный ID](typeql_identity.md)
-самой сделки и сохраняется при смене версии. `history.Deal.id` читает
-значение поля поставщика.
+Здесь `S` — семья сделки. `history.Deal.id` различает состояния всех
+ревизий. `history.Deal.key.id` даёт [системный ID](typeql_identity.md)
+самой сделки и сохраняется при смене версии. `history.Deal.key.id.key[1]` читает
+целочисленный номер из поставки.
 
-Тип `id` подчиняется тем же правилам, что и [локальный ключ базы](semantics.md#41-базовые-множества).
+Тип параметра `id` у `tq.history` подчиняется тем же правилам, что и [локальный ключ базы](semantics.md#41-базовые-множества).
 В примере это целое число.
 
 Уникальность свойства, объявленного через `:declare` на живой ветви,
@@ -158,12 +163,12 @@ V1:declare("quantity", tq.Integer)
 n.History = tq.one_of{V1, State("deleted")}
 local H = n.History
 local t = H:changes{input = {database = "A.IN", table = "STOCK"}}
-t.SKU = H.id.sku
-t.SHOP = H.id.shop
+t.SKU = H.key.id.key.sku
+t.SHOP = H.key.id.key.shop
 t.revision = H.revision
 t.TQ_VERSION = H.version
 t.TQ_GENERATION = H.batch.generation
-t.TQ_BATCH_ID = H.batch.id
+t.TQ_BATCH_ID = H.batch.batch_id
 t.QTY = H.quantity
 tables.Input = t
 
@@ -175,7 +180,7 @@ return n.Current
 Порядок ролей задают их имена. В контракте `key = ["SHOP", "SKU"]`,
 хотя `SKU` привязана первой. У позиционного
 `id = tq.product(tq.String, tq.Integer)` тот же порядок дают
-`t.SHOP = H.id[1]` и `t.SKU = H.id[2]`. В обоих случаях загрузчик
+`t.SHOP = H.key.id.key[1]` и `t.SKU = H.key.id.key[2]`. В обоих случаях загрузчик
 передаёт две отдельные колонки. В [формате входа](materialization-refresh.md#формат-и-порядок)
 `columns` для V1 равно `{"SHOP":"SHOP","SKU":"SKU","QTY":"QTY"}`,
 для удаления — `{"SHOP":"SHOP","SKU":"SKU"}`.
@@ -219,7 +224,7 @@ return n.Current
   данного ключа, включая исправления. В остальных случаях назначайте
   отдельную `revision`. Бизнес-время при этом можно оставить прежним.
   В Lua тип задаётся через `revision = tq.Time`, а физические привязки —
-  `states.id = H.id` и `states.revision = H.revision`.
+  `states.id = H.key.id.key[1]` и `states.revision = H.revision`.
   Техническое время записи материализации в этом сравнении не участвует.
 - Для строкового типа порядок `"10" < "2"` может не совпадать с порядком
   счётчика. Сравнение должно быть одинаковым для всех таблиц. Округление
@@ -244,11 +249,11 @@ return n.Current
 
 | Поле | Роль |
 |---|---|
-| `H.key`, `H.id` | Типизированная идентичность и исходное значение ID |
+| `H.id`, `H.key.id` | ID состояния с ревизией и устойчивый ID объекта |
 | `H.revision` | Порядок состояний отдельного ключа |
 | `H.version` | Метка ветви. У живых состояний положительная, у `Deleted` равна `null` |
 | `H.batch` | Ссылка на единственную поставку этой пары ключа и ревизии |
-| `H.batch.id`, `H.batch.published_at`, `H.batch.breaking` | Номер в серии поставок, время публикации и отметка поставщика об исправлении |
+| `H.batch.batch_id`, `H.batch.published_at`, `H.batch.breaking` | Номер в серии поставок, время публикации и отметка поставщика об исправлении |
 
 Батч — обычный факт реестра. Две части одной поставки имеют один батч.
 Для его идентичности нужны источник, поколение (`H.batch.generation`)
@@ -311,7 +316,7 @@ return n.Current
 
 ## Что сохраняется при загрузке
 
-Во всех живых вариантах `buyer.id = 7`, `amount = 100`. Все строки относятся к сделке 17.
+Во всех живых вариантах `buyer.id.key[1] = 7`, `amount = 100`. Все строки относятся к сделке 17.
 `V2@15` означает вторую версию с ревизией 15. Каждая строка таблицы
 показывает очередную попытку поставки.
 
@@ -345,7 +350,8 @@ return n.Current
 
 ```lua target
 local H = history.Deal
-local states = H:filter(H.id:eq(17))
+H.number = H.key.id.key[1]
+local states = H:filter(H.key.id.key[1]:eq(17))
 return states
 ```
 
@@ -360,6 +366,7 @@ return states
 local H = history.Deal
 local past = tq.namespace("past")
 past:with_fields_in(past).Deal = H:filter(H.revision:lte(18)):current()
+past.Deal:with_namespace(past).number = past.Deal.id.key[1]
 return past.Deal:with_namespace(past)
 ```
 
@@ -373,7 +380,7 @@ return past.Deal:with_namespace(past)
 | Вопрос | Какая граница нужна |
 |---|---|
 | Какие состояния известны до ревизии r? | `H.revision:lte(r)`. Общий смысл для разных ID требует сопоставимой шкалы |
-| Какие состояния впервые приняты до батча b? | `H.batch.id:lte(b)` внутри одной серии. При смене поколения учитывать границы обеих серий |
+| Какие состояния впервые приняты до батча b? | `H.batch.batch_id:lte(b)` внутри одной серии. При смене поколения учитывать границы обеих серий |
 | Что поставщик опубликовал до момента t? | Время публикации первого батча состояния. Это не время события или приёма в БД |
 | Какой результат действительно был открыт читателям? | Закреплённая публикация с её определениями, позициями всех входов и областью доступа |
 

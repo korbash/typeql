@@ -21,6 +21,9 @@ for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months"
   M[name:lower()] = function(value) return require("typeql.runtime.declarations").duration(name, value) end
 end
 
+---Declare a root with `tq.dimension{key=tq.Integer}` or a subset with `tq.dimension(parent)`.
+---A root key is a primitive, a flat product of primitives, or `tq.Unit`. Subsets preserve `.id`.
+---Use `.id.type` for the concrete type and `.id.key[1]` for the first key component.
 function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
 end

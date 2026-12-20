@@ -3,14 +3,13 @@ tq.use(shop)
 local dwh = tq.namespace("dwh")
 tq.set_default_namespace(shop)
 
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("country", tq.String | nil)
 
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
-Deal:declare("id", tq.Integer, {inverse = true})
+Deal.identifier = Deal.id.key[1]
 Deal:declare("kind", tq.String)
 Deal:declare("status", tq.String)
 Deal:declare("buyer", User | nil)
@@ -31,10 +30,10 @@ local row = d:row{
     RAW_AMOUNT = tq.Number | nil,
     CHANNEL = tq.String | nil,
 }
-d.ID = Deal.id
+d.ID = Deal.id.key[1]
 d.STATUS = Deal.status
 d.HAS_RECEIPT = Deal.status:eq("paid")
-d.BUYER_ID = Deal.buyer.id
+d.BUYER_ID = Deal.buyer.id.key[1]
 d[row.RAW_AMOUNT:coalesce(0)] = Deal.amount
 d[row.CHANNEL:lower()] = Deal.channel
 dwh.DEALS = d
@@ -42,14 +41,14 @@ dwh.DEALS = d
 local u = User:materialized_as{
     database = "dwh", table = "USERS", max_lag = tq.minutes(10),
 }
-u.ID = User.id
+u.ID = User.id.key[1]
 u.COUNTRY = User.country
 dwh.USERS = u
 
 local w = Deal:materialized_as{
     database = "dwh", table = "EVENTS_WIDE", max_lag = tq.hours(2),
 }
-w.ID = Deal.id
+w.ID = Deal.id.key[1]
 w.KIND = Deal.kind
 w.STATUS = Deal.status
 w.COUNTRY = Deal.buyer.country
@@ -58,6 +57,6 @@ w:with_inverse(function(r)
 end)
 dwh.EVENTS_WIDE = w
 
-Deal:with_namespace(shop:only{"id", "status", "buyer", "amount"})
+Deal:with_namespace(shop:only{"identifier", "status", "buyer", "amount"})
     :require_storage{from = {dwh.DEALS}, max_lag = tq.minutes(15)}
 return true

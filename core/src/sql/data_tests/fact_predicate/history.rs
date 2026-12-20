@@ -55,8 +55,8 @@ pub(in crate::sql) fn history_violations(
                     right,
                     dtype,
                     [
-                        relation.documents.get(representative).copied(),
-                        relation.documents.get(name).copied(),
+                        relation.documents.get(representative),
+                        relation.documents.get(name),
                     ],
                 )?
             } else {
@@ -519,7 +519,7 @@ pub(super) fn promises(
                 let invalid = crate::sql::document::invalid(
                     column(name)?,
                     &declared,
-                    relation.documents.get(name).copied(),
+                    relation.documents.get(name),
                 )?;
                 bad.push((
                     Sql::predicates(

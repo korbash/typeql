@@ -6,7 +6,7 @@
   "reason": "Stored aggregate lifetime read on the buyer found by the reference: 1:110 (10+40+60), 2:20, 3:50, 4:70; deal 3 has no buyer, deal 8's buyer id 9 is outside the users (null, rule 4). No grouping.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -18,35 +18,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 110
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "lifetime": 110
    },
    {
-    "id": 7,
+    "identifier": 7,
     "lifetime": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "lifetime": null
    }
   ],
@@ -69,7 +69,7 @@
   "reason": "buyer.manager.lifetime: buyers 1, 2 -> manager 3 (50); buyer 4 -> manager 1 (110); buyer 3 has none. Stored leaf on rows two references away; no grouping.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -81,35 +81,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": 50
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": 50
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": 50
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": 50
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": 110
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": null
    }
   ],
@@ -132,7 +132,7 @@
   "reason": "buyer.manager.manager.lifetime: only deal 7 (4 -> 1 -> 3: 50). Three references, no grouping.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -144,35 +144,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": 50
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": null
    }
   ],
@@ -195,7 +195,7 @@
   "reason": "Same stored cell on own rows and on the manager's rows: 1:110/50, 2:20/50, 3:50/-, 4:70/110, 5:-/70.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -212,27 +212,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110,
     "mgr": 50
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20,
     "mgr": 50
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": 50,
     "mgr": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70,
     "mgr": 110
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": null,
     "mgr": 70
    }
@@ -260,7 +260,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -272,22 +272,22 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "amount": 10,
     "lifetime": 110
    },
    {
-    "id": 4,
+    "identifier": 4,
     "amount": 40,
     "lifetime": 110
    },
    {
-    "id": 6,
+    "identifier": 6,
     "amount": 60,
     "lifetime": 110
    },
    {
-    "id": 7,
+    "identifier": 7,
     "amount": 70,
     "lifetime": 70
    }
@@ -439,7 +439,7 @@
   "reason": "(Reviewer fix: the window stage is joined back to the rows, 2 joins.) Window over the stored leaf BLIFE by paid ordered by id: paid 1(110),3(-),5(50),6(110),8(-) -> -,110,-,50,110; unpaid 2(20),4(110),7(70) -> -,20,110. No grouping, users not read.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -451,35 +451,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": 110
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": 50
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": 20
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": 110
    }
   ],
@@ -502,7 +502,7 @@
   "reason": "Window partitioned by the stored leaf country: ru 1,4,6 -> -,10,40; us, de single; null keys (2,3,8) give null. WIDE alone.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -514,35 +514,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": 10
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": 40
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": null
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": null
    }
   ],
@@ -569,42 +569,42 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "buyer": "us"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "buyer": "us"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "buyer": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "buyer": "us"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "buyer": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "buyer": "us"
    },
    {
-    "id": 7,
+    "identifier": 7,
     "buyer": "ru"
    },
    {
-    "id": 8,
+    "identifier": 8,
     "buyer": null
    }
   ],
@@ -627,7 +627,7 @@
   "reason": "case: paid -> stored leaf country, else 'x'. Paid 1 ru, 3 null, 5 us, 6 ru, 8 null; unpaid x.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -639,35 +639,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": "ru"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": "x"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": "x"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": "us"
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": "ru"
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": "x"
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": null
    }
   ],
@@ -690,7 +690,7 @@
   "reason": "User has two tables; lifetime only in USERS_B, which also stores the key id: buyer found in USERS_B alone, no grouping, USERS not read.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -702,35 +702,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 110
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "lifetime": 110
    },
    {
-    "id": 7,
+    "identifier": 7,
     "lifetime": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "lifetime": null
    }
   ],
@@ -758,7 +758,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -770,27 +770,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "lifetime": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "lifetime": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": "us",
     "lifetime": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "de",
     "lifetime": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "fr",
     "lifetime": null
    }
@@ -834,7 +834,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": true,
     "type": "Integer"
    },
@@ -861,7 +861,7 @@
     "life": 110,
     "bot": false,
     "country": "ru",
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110,
     "manager": 3
    },
@@ -871,7 +871,7 @@
     "life": 20,
     "bot": true,
     "country": null,
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20,
     "manager": 3
    },
@@ -881,7 +881,7 @@
     "life": 50,
     "bot": false,
     "country": "us",
-    "id": 3,
+    "identifier": 3,
     "lifetime": 50,
     "manager": null
    },
@@ -891,7 +891,7 @@
     "life": 70,
     "bot": true,
     "country": "de",
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70,
     "manager": 1
    }
@@ -915,7 +915,7 @@
   "reason": "BOT_TOTAL stores Bot.total (published on Bot) applied on users; read on bot rows it is that value: 2 -> 20, 4 -> 70. Expectation: column read, no grouping (missed optimisation otherwise, rows unaffected).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -927,11 +927,11 @@
   ],
   "rows": [
    {
-    "id": 2,
+    "identifier": 2,
     "total": 20
    },
    {
-    "id": 4,
+    "identifier": 4,
     "total": 70
    }
   ],
@@ -953,7 +953,7 @@
   "reason": "The column stores User.lifetime; Bot.total is another cell (same body, narrower domain): computed. 2 -> 20, 4 -> 70.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -965,11 +965,11 @@
   ],
   "rows": [
    {
-    "id": 2,
+    "identifier": 2,
     "total": 20
    },
    {
-    "id": 4,
+    "identifier": 4,
     "total": 70
    }
   ],
@@ -992,7 +992,7 @@
   "reason": "SCOREBOT stores Bot.score (= id * 10 published on Bot, null outside). User.score reads it (null for 1,3,5); the anonymous id * 10 on users is another cell and must be 10..50 everywhere.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1009,27 +1009,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "score": null,
     "s10": 10
    },
    {
-    "id": 2,
+    "identifier": 2,
     "score": 20,
     "s10": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "score": null,
     "s10": 30
    },
    {
-    "id": 4,
+    "identifier": 4,
     "score": 40,
     "s10": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "score": null,
     "s10": 50
    }
@@ -1052,7 +1052,7 @@
   "reason": "SCORE10 stores the anonymous id * 10 on all users; Bot.score on bots: 20, 40 by either path.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1064,11 +1064,11 @@
   ],
   "rows": [
    {
-    "id": 2,
+    "identifier": 2,
     "score": 20
    },
    {
-    "id": 4,
+    "identifier": 4,
     "score": 40
    }
   ],
@@ -1090,7 +1090,7 @@
   "reason": "lifetime stored only in BOTS (a table over User:filter(bot)): not used (stage M5); computed for every user.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1102,23 +1102,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": null
    }
   ],
@@ -1141,7 +1141,7 @@
   "reason": "R3_BOTS covers exactly Bot and stores User.lifetime on those facts. The stored sums are 20 for bot 2 and 70 for bot 4.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1153,11 +1153,11 @@
   ],
   "rows": [
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70
    }
   ],
@@ -1179,7 +1179,7 @@
   "reason": "Vip = tq.dimension(User) {1, 4}, its table stores User.lifetime on its facts: read, 110 and 70, no grouping.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1191,11 +1191,11 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70
    }
   ],
@@ -1217,7 +1217,7 @@
   "reason": "User.lifetime (published on User, stored in USERS) read on bot rows: the same cell on facts of the set, a stored leaf: column, no grouping.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1229,11 +1229,11 @@
   ],
   "rows": [
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70
    }
   ],
@@ -1255,7 +1255,7 @@
   "reason": "The leaf is stored in an optional table (rows 1,2,4,5,6,7; 3 and 8 truly null): read there, users not read even though USERS stores LIFETIME too (the Deal-level cell is the stored one).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1267,35 +1267,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 110
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "lifetime": 110
    },
    {
-    "id": 7,
+    "identifier": 7,
     "lifetime": 70
    },
    {
-    "id": 8,
+    "identifier": 8,
     "lifetime": null
    }
   ],
@@ -1323,42 +1323,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "b": 6
    },
    {
-    "id": 2,
+    "identifier": 2,
     "b": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "b": 4
    },
    {
-    "id": 4,
+    "identifier": 4,
     "b": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "b": 2
    },
    {
-    "id": 6,
+    "identifier": 6,
     "b": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "b": 8
    },
    {
-    "id": 8,
+    "identifier": 8,
     "b": null
    }
   ],
@@ -1385,42 +1385,42 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "b": 6
    },
    {
-    "id": 2,
+    "identifier": 2,
     "b": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "b": 4
    },
    {
-    "id": 4,
+    "identifier": 4,
     "b": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "b": 2
    },
    {
-    "id": 6,
+    "identifier": 6,
     "b": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "b": 8
    },
    {
-    "id": 8,
+    "identifier": 8,
     "b": null
    }
   ],
@@ -1455,7 +1455,7 @@
   "reason": "total + 1 (unstored) over total (stored in WIDE) or amount, qty (DEALS): one read either way, DEALS first by name.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1467,35 +1467,35 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v": 21
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v": 21
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v": 91
    },
    {
-    "id": 4,
+    "identifier": 4,
     "v": 41
    },
    {
-    "id": 5,
+    "identifier": 5,
     "v": 101
    },
    {
-    "id": 6,
+    "identifier": 6,
     "v": 61
    },
    {
-    "id": 7,
+    "identifier": 7,
     "v": 141
    },
    {
-    "id": 8,
+    "identifier": 8,
     "v": 81
    }
   ],
@@ -1522,7 +1522,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1534,42 +1534,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "total": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "total": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null,
     "total": 90
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru",
     "total": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us",
     "total": 100
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru",
     "total": 60
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de",
     "total": 140
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null,
     "total": 80
    }
@@ -1597,7 +1597,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1614,49 +1614,49 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "total": 20,
     "country": "ru",
     "prev": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "total": 20,
     "country": null,
     "prev": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "total": 90,
     "country": null,
     "prev": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "total": 40,
     "country": "ru",
     "prev": 10
    },
    {
-    "id": 5,
+    "identifier": 5,
     "total": 100,
     "country": "us",
     "prev": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "total": 60,
     "country": "ru",
     "prev": 40
    },
    {
-    "id": 7,
+    "identifier": 7,
     "total": 140,
     "country": "de",
     "prev": null
    },
    {
-    "id": 8,
+    "identifier": 8,
     "total": 80,
     "country": null,
     "prev": null
@@ -1681,7 +1681,7 @@
   "reason": "prev only in T3 (leaf); T3 stores s2 = total + 1, so s3 = s2 * 2 is computed from S2: T3 alone.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1698,42 +1698,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "s3": 42,
     "prev": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "s3": 42,
     "prev": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "s3": 182,
     "prev": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "s3": 82,
     "prev": 10
    },
    {
-    "id": 5,
+    "identifier": 5,
     "s3": 202,
     "prev": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "s3": 122,
     "prev": 40
    },
    {
-    "id": 7,
+    "identifier": 7,
     "s3": 282,
     "prev": null
    },
    {
-    "id": 8,
+    "identifier": 8,
     "s3": 162,
     "prev": null
    }
@@ -1761,7 +1761,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1773,42 +1773,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "total": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "total": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null,
     "total": 90
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru",
     "total": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us",
     "total": 100
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru",
     "total": 60
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de",
     "total": 140
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null,
     "total": 80
    }
@@ -1836,7 +1836,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1848,42 +1848,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "total": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "total": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null,
     "total": 90
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru",
     "total": 40
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us",
     "total": 100
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru",
     "total": 60
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de",
     "total": 140
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null,
     "total": 80
    }
@@ -1911,7 +1911,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -1923,42 +1923,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "v": 20
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "v": 40
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null,
     "v": 60
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru",
     "v": 80
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us",
     "v": 100
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru",
     "v": 120
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de",
     "v": 140
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null,
     "v": 160
    }
@@ -1986,42 +1986,42 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us"
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru"
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de"
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null
    }
   ],
@@ -2043,7 +2043,7 @@
   "reason": "The stored window over all deals read on paid deals: 6 -> 40 (deal 4 is unpaid but precedes it), others null. Not a window over paid deals.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2055,23 +2055,23 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "prev": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "prev": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "prev": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "prev": 40
    },
    {
-    "id": 8,
+    "identifier": 8,
     "prev": null
    }
   ],
@@ -2094,7 +2094,7 @@
   "reason": "Set filter on the stored window prev > 15: deal 6 (40) only (deal 4 has 10). WIDE alone.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2106,7 +2106,7 @@
   ],
   "rows": [
    {
-    "id": 6,
+    "identifier": 6,
     "prev": 40
    }
   ],
@@ -2128,7 +2128,7 @@
   "reason": "Users with stored lifetime > 60: 1 (110) and 4 (70); their paid sum is computed: 1 -> 10 + 60, 4 has no paid deal.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2145,12 +2145,12 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110,
     "ps": 70
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70,
     "ps": null
    }
@@ -2179,7 +2179,7 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2191,27 +2191,27 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "lifetime": 110,
     "again": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "lifetime": 20,
     "again": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "lifetime": 50,
     "again": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "lifetime": 70,
     "again": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "lifetime": null,
     "again": null
    }
@@ -2239,30 +2239,30 @@
     "type": "Number"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "again": 110
    },
    {
-    "id": 2,
+    "identifier": 2,
     "again": 20
    },
    {
-    "id": 3,
+    "identifier": 3,
     "again": 50
    },
    {
-    "id": 4,
+    "identifier": 4,
     "again": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "again": null
    }
   ],
@@ -2285,7 +2285,7 @@
   "reason": "On the buyer: stored lifetime and computed paid total (buyer 1: 10 + 60, buyer 3: 50, buyers 2 and 4 none).",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2302,42 +2302,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "l": 110,
     "p": 70
    },
    {
-    "id": 2,
+    "identifier": 2,
     "l": 20,
     "p": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "l": null,
     "p": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "l": 110,
     "p": 70
    },
    {
-    "id": 5,
+    "identifier": 5,
     "l": 50,
     "p": 50
    },
    {
-    "id": 6,
+    "identifier": 6,
     "l": 110,
     "p": 70
    },
    {
-    "id": 7,
+    "identifier": 7,
     "l": 70,
     "p": null
    },
    {
-    "id": 8,
+    "identifier": 8,
     "l": null,
     "p": null
    }
@@ -2366,42 +2366,42 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c": null
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c": null
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "c": null
    },
    {
-    "id": 5,
+    "identifier": 5,
     "c": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "c": null
    },
    {
-    "id": 7,
+    "identifier": 7,
     "c": "us"
    },
    {
-    "id": 8,
+    "identifier": 8,
     "c": null
    }
   ],
@@ -2429,7 +2429,7 @@
     "type": "String"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -2441,42 +2441,42 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "country": "ru",
     "mc": "us"
    },
    {
-    "id": 2,
+    "identifier": 2,
     "country": null,
     "mc": "us"
    },
    {
-    "id": 3,
+    "identifier": 3,
     "country": null,
     "mc": null
    },
    {
-    "id": 4,
+    "identifier": 4,
     "country": "ru",
     "mc": "us"
    },
    {
-    "id": 5,
+    "identifier": 5,
     "country": "us",
     "mc": null
    },
    {
-    "id": 6,
+    "identifier": 6,
     "country": "ru",
     "mc": "us"
    },
    {
-    "id": 7,
+    "identifier": 7,
     "country": "de",
     "mc": "ru"
    },
    {
-    "id": 8,
+    "identifier": 8,
     "country": null,
     "mc": null
    }
@@ -2506,22 +2506,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "chain": 201
    },
    {
-    "id": 2,
+    "identifier": 2,
     "chain": 202
    },
    {
-    "id": 3,
+    "identifier": 3,
     "chain": 203
    }
   ],
@@ -2548,22 +2548,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "chain": 301
    },
    {
-    "id": 2,
+    "identifier": 2,
     "chain": 302
    },
    {
-    "id": 3,
+    "identifier": 3,
     "chain": 303
    }
   ],
@@ -2590,22 +2590,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c": 16
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c": 32
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c": 48
    }
   ],
@@ -2632,22 +2632,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c": 64
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c": 128
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c": 192
    }
   ],
@@ -2674,22 +2674,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c": 256
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c": 512
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c": 768
    }
   ],
@@ -2716,22 +2716,22 @@
     "type": "Integer"
    },
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    }
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "c": 1024
    },
    {
-    "id": 2,
+    "identifier": 2,
     "c": 2048
    },
    {
-    "id": 3,
+    "identifier": 3,
     "c": 3072
    }
   ],
@@ -2753,7 +2753,7 @@
   "reason": "100 stored windows lag(a + i) over all rows ordered by id, all in A_STORED: leaves, one read, no window.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -3277,7 +3277,7 @@
   "reason": "200 stored windows lag(a + i) over all rows ordered by id, all in A_STORED: leaves, one read, no window.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -4301,7 +4301,7 @@
   "reason": "400 stored windows lag(a + i) over all rows ordered by id, all in A_STORED: leaves, one read, no window.",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6325,7 +6325,7 @@
   "reason": "8 references, each to a set whose table stores cnt (count of G by that reference): every G row refers to id 1 (count 3). Read through the reference, no grouping. (Reviewer fix: the sets share one physical table, read by one CTE.)",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6372,7 +6372,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6383,7 +6383,7 @@
     "v08": 3
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6394,7 +6394,7 @@
     "v08": 3
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6424,7 +6424,7 @@
   "reason": "16 references, each to a set whose table stores cnt (count of G by that reference): every G row refers to id 1 (count 3). Read through the reference, no grouping. (Reviewer fix: the sets share one physical table, read by one CTE.)",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6511,7 +6511,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6530,7 +6530,7 @@
     "v16": 3
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6549,7 +6549,7 @@
     "v16": 3
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6587,7 +6587,7 @@
   "reason": "32 references, each to a set whose table stores cnt (count of G by that reference): every G row refers to id 1 (count 3). Read through the reference, no grouping. (Reviewer fix: the sets share one physical table, read by one CTE.)",
   "columns": [
    {
-    "name": "id",
+    "name": "identifier",
     "nullable": false,
     "type": "Integer"
    },
@@ -6754,7 +6754,7 @@
   ],
   "rows": [
    {
-    "id": 1,
+    "identifier": 1,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6789,7 +6789,7 @@
     "v32": 3
    },
    {
-    "id": 2,
+    "identifier": 2,
     "v01": 3,
     "v02": 3,
     "v03": 3,
@@ -6824,7 +6824,7 @@
     "v32": 3
    },
    {
-    "id": 3,
+    "identifier": 3,
     "v01": 3,
     "v02": 3,
     "v03": 3,

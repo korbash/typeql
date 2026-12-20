@@ -18,7 +18,7 @@ local m = tq.value(tq.Day, "2026-01-02")
 local t = {}
 for i = 1, n do t[i] = r["d" .. i]:eq("2026-01-02") end
 local out = R:with_namespace(tq.file_namespace("output"))
-out.id = r.id
+out.identifier = r.id.key[1]
 for i = 1, n do
   local v = R:case{{t[(i + n - 2) % n + 1], 1}, default = 0}
   for j = n - 1, 1, -1 do v = R:case{{t[(i + j - 2) % n + 1], v}, default = j} end

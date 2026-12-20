@@ -15,9 +15,8 @@ module generates SQL against the two columns `ID` and `AMOUNT` of `ORDERS`.
 local shop = tq.namespace("shop")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.Order = tq.dimension()
+shop.Order = tq.dimension{key = tq.Integer}
 local Order = shop.Order
-Order:declare("id", tq.Integer, {inverse = true})
 Order:declare("amount", tq.Number | nil)
 
 Order.price = tq.tuple{amount = Order.amount, currency = "usd"}
@@ -28,7 +27,7 @@ Order.pair = tq.tuple(Order.amount, nil)
 Order.empty_note = tq.tuple{amount = Order.amount, note = Order.amount:literal(nil)}
 
 local rows = Order:materialized_as{database = "DEFAULT", table = "ORDERS"}
-rows.ID = Order.id
+rows.ID = Order.id.key[1]
 rows.AMOUNT = Order.amount
 shop.Orders = rows
 return Order

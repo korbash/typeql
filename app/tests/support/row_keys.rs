@@ -6,12 +6,12 @@ use super::*;
 const DEALS: &str = r#"
 
 local ns=tq.namespace('keys')
-ns.Deal=tq.dimension()
+ns.Deal=tq.dimension{key=tq.String}
 local deal=ns.Deal:with_namespace(ns)
-deal:declare('id',tq.String)
+deal:declare('identifier',tq.String)
 deal:declare('amount',tq.Number)
 local t=ns.Deal:materialized_as{database='main',table='deals'}
-t.ID=deal.id
+t.ID=deal.identifier
 t.AMOUNT=deal.amount
 tq.namespace('dwh').DEALS=t
 return true
@@ -26,8 +26,8 @@ fn keyless_table_names_the_missing_fact_and_an_explicit_key_is_accepted() {
     );
     // A column named id is not a key: only a declaration proves uniqueness.
     let declared = DEALS.replace(
-        "deal:declare('id',tq.String)",
-        "deal:declare('id',tq.String,{inverse=true})",
+        "deal:declare('identifier',tq.String)",
+        "deal:declare('identifier',tq.String,{inverse=true})",
     );
     assert_errors(&model.save("demo/model.lua", &declared), &[]);
     let explicit = DEALS.replace("table='deals'", "table='deals',key={'ID'}");
@@ -47,9 +47,9 @@ fn keyless_table_names_the_missing_fact_and_an_explicit_key_is_accepted() {
 const DAILY: &str = r#"
 
 local ns=tq.namespace('keys')
-ns.Deal=tq.dimension()
+ns.Deal=tq.dimension{key=tq.Integer}
 local deal=ns.Deal:with_namespace(ns)
-deal:declare('id',tq.Integer,{inverse=true})
+
 deal:declare('amount',tq.Number)
 deal:declare('country',tq.String)
 deal:declare('created_at',tq.Time)
@@ -91,9 +91,9 @@ fn grouping_projections_form_a_composite_key_and_a_grand_total_has_the_empty_key
 const CUBE: &str = r#"
 
 local ns=tq.namespace('keys')
-ns.Deal=tq.dimension()
+ns.Deal=tq.dimension{key=tq.Integer}
 local deal=ns.Deal:with_namespace(ns)
-deal:declare('id',tq.Integer,{inverse=true})
+
 deal:declare('amount',tq.Number)
 deal:declare('country',tq.String)
 local report=tq.use('probe_cube').build
@@ -127,13 +127,13 @@ fn a_cube_is_keyed_by_its_roles_and_level() {
 const ACTORS: &str = r#"
 
 local ns=tq.namespace('actors')
-ns.User=tq.dimension(); ns.Bot=tq.dimension()
-local user=ns.User:with_namespace(ns);user:declare('id',tq.Number,{inverse=true})
-local bot=ns.Bot:with_namespace(ns);bot:declare('id',tq.Number,{inverse=true})
+ns.User=tq.dimension{key=tq.Number}; ns.Bot=tq.dimension{key=tq.Number}
+local user=ns.User:with_namespace(ns);
+local bot=ns.Bot:with_namespace(ns);
 ns.Actor=tq.one_of{ns.User,ns.Bot}
 local Actor=ns.Actor
 local out=Actor:materialized_as{database='main',table='actors'KEY}
-out.ID=Actor:case{{Actor:is(ns.User),user.id},{Actor:is(ns.Bot),bot.id}}
+out.ID=Actor:case{{Actor:is(ns.User),user.id.key[1]},{Actor:is(ns.Bot),bot.id.key[1]}}
 STORED
 tq.namespace('dwh').ACTORS=out
 return true
@@ -167,18 +167,17 @@ fn a_union_of_bases_is_keyed_by_a_branch_discriminator_and_its_id() {
 const ROWS: &str = r#"
 
 local ns=tq.namespace('rows')
-ns.Deal=tq.dimension(); ns.Item=tq.dimension(); ns.Copy=tq.dimension()
+ns.Deal=tq.dimension{key=tq.Integer}; ns.Item=tq.dimension{key=tq.Integer}; ns.Copy=tq.dimension{key=tq.Integer}
 local deal=ns.Deal:with_namespace(ns)
-deal:declare('id',tq.Integer,{inverse=true})
+
 deal:declare('amount',tq.Number)
 local item=ns.Item:with_namespace(ns)
 item:declare('key',tq.product{source=tq.String,native=tq.String|nil},{inverse=true})
 local copy=ns.Copy:with_namespace(ns)
-copy:declare('load_id',tq.Integer,{inverse=true})
 copy:declare('native_id',tq.String)
 local dwh=tq.namespace('dwh')
 local deals=ns.Deal:materialized_as{database='main',table='DEALS'}
-deals.DEAL_ID=deal.id;deals.AMOUNT=deal.amount
+deals.DEAL_ID=deal.id.key[1];deals.AMOUNT=deal.amount
 dwh.DEALS=deals
 deal:require_storage{from={dwh.DEALS}}
 -- An explicit tuple key: the stored components of the key are its columns.
@@ -187,7 +186,7 @@ items.SOURCE=item.key.source;items.NATIVE=item.key.native
 dwh.ITEMS=items
 item:require_storage{from={dwh.ITEMS}}
 local copies=ns.Copy:materialized_as{database='main',table='COPIES'}
-copies.LOAD_ID=copy.load_id;copies.NATIVE_ID=copy.native_id
+copies.LOAD_ID=copy.id.key[1];copies.NATIVE_ID=copy.native_id
 dwh.COPIES=copies
 copy:require_storage{from={dwh.COPIES}}
 return ns
@@ -207,7 +206,7 @@ fn null_scalar_keys_tuple_keys_with_a_null_component_and_copies_by_load_id() {
 local ns=tq.use('rows')
 local deal=ns.Deal:with_namespace(ns)
 local out=ns.Deal:with_namespace(tq.file_namespace('out'))
-out.id=deal.id;out.amount=deal.amount
+out.identifier=deal.id.key[1];out.amount=deal.amount
 return out
 "#;
     let items = r#"
@@ -222,7 +221,7 @@ return out
 
 local ns=tq.use('rows')
 local copy=ns.Copy:with_namespace(ns)
-local events=copy.native_id:image{'id'}
+local events=copy.native_id:image{'identifier'}
 events.copies=copy.load_id:count{by=copy.native_id}
 return events
 "#;
@@ -253,13 +252,13 @@ return events
         "queries":[
             // A row whose whole scalar key is null yields no fact.
             {"name":"null scalar key","sql":deals["sql"],"parameters":deals["parameters"],
-             "expected":[{"id":1,"amount":10}]},
+             "expected":[{"identifier":1,"amount":10}]},
             // A tuple key with a null component is still a key value.
             {"name":"tuple key with a null component","sql":items["sql"],"parameters":items["parameters"],
              "expected":[{"source":"a","native":null},{"source":"a","native":"x"}]},
             // Copies of one event are rows keyed by LOAD_ID; the event collapses them.
             {"name":"copies by load id","sql":events["sql"],"parameters":events["parameters"],
-             "expected":[{"id":"duplicate","copies":2},{"id":"another","copies":1}]}]});
+             "expected":[{"identifier":"duplicate","copies":2},{"identifier":"another","copies":1}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 3);
 }
 
@@ -267,9 +266,8 @@ return events
 fn a_single_nullable_role_is_a_key_even_when_its_only_column_is_null() {
     let source = r#"
 local n=tq.namespace('roles')
-n.Event=tq.dimension()
+n.Event=tq.dimension{key=tq.Integer}
 local e=n.Event:with_namespace(n)
-e:declare('serial',tq.Integer,{inverse=true})
 e:declare('label',tq.String|nil)
 local key=tq.tuple{x=e.label}
 local groups=key:image()
@@ -282,7 +280,7 @@ return g
 "#;
     let events = r#"
 local t=n.Event:materialized_as{database='main',table='EVENTS'}
-t.K=e.serial
+t.K=e.id.key[1]
 t.V=e.label
 w.Events=t
 "#;
@@ -354,7 +352,7 @@ w.Groups=t
 fn an_injective_tuple_metric_can_be_stored_as_its_only_nullable_role() {
     let source = r#"
 local n=tq.namespace('codes')
-n.Item=tq.dimension()
+n.Item=tq.dimension{key=tq.Integer}
 local i=n.Item:with_namespace(n)
 i:declare('code',tq.product{x=tq.String|nil},{inverse=true})
 local t=n.Item:materialized_as{database='main',table='ITEMS'}
@@ -384,15 +382,14 @@ return out
 fn cube_distinguishes_a_missing_axis_real_all_and_unit_from_the_total() {
     let source = r#"
 local n=tq.namespace('levels')
-n.Event=tq.dimension()
+n.Event=tq.dimension{key=tq.Integer}
 local e=n.Event:with_namespace(n)
-e:declare('serial',tq.Integer,{inverse=true})
 e:declare('label',tq.String|nil)
 local t=tq.catalog{schema=n.Event,rows={{K=1},{K=2,V='all'},{K=3}}}
-t.K=e.serial
+t.K=e.id.key[1]
 t.V=e.label
 tq.namespace('warehouse').Events=t
-local axis=e.serial:eq(3):choose(tq.unit,e.label)
+local axis=e.id.key[1]:eq(3):choose(tq.unit,e.label)
 local key=tq.tuple{axis=axis,level='axis'}
 local detail=key:image()
 detail.n=e:count{by=key}
@@ -424,7 +421,7 @@ return rows
 fn a_nullable_parent_must_be_distinguishable_from_a_present_tuple_of_nulls() {
     let source = r#"
 local n=tq.namespace('nested')
-n.Event=tq.dimension()
+n.Event=tq.dimension{key=tq.Integer}
 local e=n.Event:with_namespace(n)
 e:declare('value',tq.product{x=tq.String|nil,y=tq.Integer|nil}|nil)
 local groups=tq.tuple{p=e.value}:image()

@@ -11,8 +11,8 @@ s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
 s.W = s.V:filter(v.ds:to_date():lt(tq.value(tq.Day, "2026-02-01")))
 local w = s.W:with_namespace(s)
-local r = cal.id:inverse(w.ds:to_date())
+local r = cal.id.key[1]:inverse(w.ds:to_date())
 local I = w.k:image{"k"}
-I.n = w.id:count{by = w.k}
+I.n = w.id.key[1]:count{by = w.k}
 I.names = r:with_namespace(s).name:max{by = w.k}
 return I

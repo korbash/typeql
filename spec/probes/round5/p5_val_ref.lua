@@ -18,10 +18,10 @@ local base2 = tq.use("probe_support").build(s, dwh)
 local L, l = base2("L", tq.String, {title = tq.String | nil}, {
   {ID = 'q"uote', TITLE = 'T"1'}, {ID = "uni é 😀", TITLE = "t\\2"}, {ID = "", TITLE = "empty"}, {ID = "a\\\"b'c", TITLE = "t4"}})
 L._value = l.title
-local r = l.id:inverse(Q:case{{q.ok, q.v}})
+local r = l.id.key[1]:inverse(Q:case{{q.ok, q.v}})
 local out = Q:with_namespace(O)
-out.id = q.id
+out.identifier = q.id.key[1]
 out.r = r
-out.j = tq.tuple(r, q.id)
+out.j = tq.tuple(r, q.id.key[1])
 out.k = Q:case{{q.ok, tq.tuple{r = r, t = q.at:to_timezone(q.zone):to_day()}}}
 return out

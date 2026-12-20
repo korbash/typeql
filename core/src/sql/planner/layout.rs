@@ -90,6 +90,9 @@ impl ProductAccess {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct FactRoutes {
+    // All alternatives decode the very same row. Only the exact expression
+    // carrying this proof may bypass the tag for a stored whole-set field.
+    common_row: Option<(crate::sql::relation::SqlId, RowsId, Sql)>,
     arms: Arc<[(Sql, Value)]>,
     bases: Arc<[BaseIdentity]>,
     layout: Arc<TypeLayout>,
@@ -108,7 +111,7 @@ impl FactRoutes {
             total &= !when.may_raise()
                 && !matches!(&value.shape, Access::Routes(choice) if !choice.total);
         }
-        Self { arms: arms.into(), bases: bases.into(), layout, total, disjoint }
+        Self { common_row: None, arms: arms.into(), bases: bases.into(), layout, total, disjoint }
     }
 
     pub(super) fn arms(&self) -> &[(Sql, Value)] { &self.arms }
@@ -208,6 +211,35 @@ impl Value {
         }
         self.shape = Access::Fact { base, rows, parts: None, product };
         self
+    }
+
+    pub(super) fn with_common_row(mut self, rows: RowsId, key: Sql) -> Self {
+        if let Access::Routes(routes) = &mut self.shape {
+            if routes.total && !self.sql.may_raise() {
+                Arc::make_mut(routes).common_row = Some((self.sql.1, rows, key));
+            }
+        }
+        self
+    }
+
+    pub(super) fn held_row(&self) -> Option<(RowsId, &Sql)> {
+        match &self.shape {
+            Access::Fact { rows: Some(at), .. } => Some((*at, &self.sql)),
+            Access::Routes(routes) => {
+                let (expression, at, key) = routes.common_row.as_ref()?;
+                // Layout annotations do not restrict the value. A guard,
+                // new choice or any other transformation ends the proof.
+                let mut sql = &self.sql;
+                while *expression != sql.1 {
+                    let Expression::Value(ValueOp::TypedLayout(_), parts) = sql.0.as_ref() else {
+                        return None;
+                    };
+                    sql = &parts[0];
+                }
+                Some((*at, key))
+            }
+            _ => None,
+        }
     }
 
     pub fn from_part(mut self, part: Option<&super::scope::Part>) -> Self {
@@ -673,7 +705,7 @@ impl Planner<'_> {
             return Ok(Sql::predicates(false, true, tests));
         }
         if let Some(base) = super::stored::nominal_domain(dtype)? {
-            return Ok(self.of_base(value, &base));
+            return self.of_base(value, &base);
         }
         let null = Type::builtin(BuiltinKind::Null);
         if let Some(fields) = dtype.product_layout(&null)? {
@@ -940,7 +972,7 @@ impl Planner<'_> {
                     probe.sql.clone()
                 } else {
                     compatible.push(Sql::predicates(false, true, [
-                        self.of_base(probe, base),
+                        self.of_base(probe, base)?,
                         missing(probe, false),
                     ]));
                     self.payload(probe, base, carrier)
@@ -992,6 +1024,33 @@ impl Planner<'_> {
             }
         }).collect();
         (tagged, inputs)
+    }
+
+    /// Project the typed key already carried by a nominal fact. The same
+    /// conversion is used for a key metric and the default reference display.
+    pub(super) fn carried_key(
+        &mut self,
+        fact: &Value,
+        base: &BaseIdentity,
+        result: &Type,
+    ) -> Result<Value> {
+        let carrier = PhysicalType::logical(result)?;
+        let payload = self.payload(fact, base, carrier);
+        let sql = if always_null(&payload) && !payload.may_raise() {
+            // An absent Unit or tuple has no scalar VARIANT payload. Its
+            // shape comes from the logical layout below. A typed VARIANT
+            // here would require runtime array inspection even for NULL.
+            if carrier == PhysicalType::Variant {
+                Sql::null()
+            } else {
+                scalar::typed_null(carrier)
+            }
+        } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
+            Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
+        } else {
+            payload
+        };
+        self.with_layout(Value::plain(sql), result)
     }
 
     /// The identity of a fact where it has the base `base`: its payload, or
@@ -1171,6 +1230,9 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
 /// of several bases, whether the fact of the alternative taken is (its
 /// tagged layout need not be read).
 pub(super) fn missing(value: &Value, negated: bool) -> Sql {
+    if let Some((_, key)) = value.held_row() {
+        return key.clone().is_null(negated);
+    }
     match &value.shape {
         Access::Routes(arms) if value.tagged() => Sql::case(
             arms.arms().iter()
@@ -1183,8 +1245,8 @@ pub(super) fn missing(value: &Value, negated: bool) -> Sql {
 
 impl Planner<'_> {
     /// Whether a fact (of several bases) has the base `base`: never null.
-    pub(super) fn of_base(&mut self, value: &Value, base: &BaseIdentity) -> Sql {
-        match &value.shape {
+    pub(super) fn of_base(&mut self, value: &Value, base: &BaseIdentity) -> Result<Sql> {
+        Ok(match &value.shape {
             Access::Fact {
                 base: Some(own), ..
             } => match own == base {
@@ -1194,8 +1256,8 @@ impl Planner<'_> {
             Access::Routes(arms) => {
                 let branches = arms.arms()
                     .iter()
-                    .map(|(when, arm)| (when.clone(), self.of_base(arm, base)))
-                    .collect::<Vec<_>>();
+                    .map(|(when, arm)| Ok((when.clone(), self.of_base(arm, base)?)))
+                    .collect::<Result<Vec<_>>>()?;
                 Sql::case(branches, Sql::bool(false))
             }
             Access::EncodedIdentity => {
@@ -1205,8 +1267,16 @@ impl Planner<'_> {
                     [value.sql.clone()],
                 )
             }
+            // The common inverse identifies a row but does not tell
+            // which nominal root it belongs to. Refuse to invent a tag.
+            Access::Fact { base: None, rows: Some(at), .. }
+                if self.rows(*at).recovered_type.as_ref()
+                    .and_then(Type::nominal_roots).is_some_and(|roots| roots.len() > 1) =>
+            {
+                return super::unsupported("the nominal type of a recovered union without a branch discriminator");
+            }
             _ => Sql::bool(false),
-        }
+        })
     }
 }
 

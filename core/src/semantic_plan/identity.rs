@@ -36,6 +36,23 @@ pub(crate) struct NominalDeclKey {
     pub namespace: String,
     pub name: String,
 }
+impl NominalDeclKey {
+    pub(crate) fn root_domain_key(&self) -> Result<crate::storage::CellId> {
+        super::domains::Domain::typed(Type::Base(BaseIdentity::Declared(self.clone()))).key()
+    }
+}
+
+/// Keep the storage field outside the user identifier alphabet. Recovery
+/// metadata and diagnostics use the corresponding public path.
+pub(crate) const BASE_KEY_FIELD: &str = "@key";
+pub(crate) const BASE_KEY_LABEL: &str = "id.key";
+pub(crate) fn metric_label(name: &str) -> &str {
+    match name {
+        BASE_KEY_FIELD | "@key[1]" | "@key.whole" => BASE_KEY_LABEL,
+        _ => name,
+    }
+}
+
 /// Identity of a metric declaration; exports and aliases preserve it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct MetricDeclKey {
@@ -92,13 +109,13 @@ pub(crate) fn validate_base_key(dtype: &Type, null: &Type) -> Result<()> {
             }
         }
         Err(format!(
-            "key = true requires one non-null primitive base per position in a flat key; {role} has type {}",
+            "dimension key requires one non-null primitive base per position in a flat key; {role} has type {}",
             dtype.presentation()?
         ).into())
     }
 
     if dtype.is_empty()? || !dtype.disjoint(null)? {
-        return Err("key = true requires a nonempty result type without null".into());
+        return Err("dimension key requires a nonempty result type without null".into());
     }
     if dtype.is_unit_carrier() {
         return Ok(());

@@ -153,6 +153,7 @@ impl Graph {
         let fields = paths
             .into_iter()
             .map(|(name, path)| {
+                if name == "id" { return Err("id is reserved for system identity".into()); }
                 if name == "_value" {
                     return Err("_value is reserved for fact display".into());
                 }
@@ -184,6 +185,7 @@ impl Graph {
                 return Err("cannot prepare a field through a qualified local dimension".into());
             }
             let name = declaration.name;
+            if name == "id" { return Err("id is reserved for system identity".into()); }
             if !identifier(&name) {
                 return Err("prepared field name must be an identifier".into());
             }

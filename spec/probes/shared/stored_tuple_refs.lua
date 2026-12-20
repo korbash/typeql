@@ -2,42 +2,43 @@ local probes = tq.namespace("stored_tuple_probes")
 
 function probes.references(ns, storage)
   local function base(name, offset)
-    ns[name] = tq.dimension()
+    ns[name] = tq.dimension{key = tq.Integer}
     local d = ns[name]:with_namespace(ns)
-    d:declare("key", tq.Integer, {inverse = true})
+    d.key = d.id.key[1]
     local table = tq.catalog{schema = ns[name], rows = {{KEY = 1}, {KEY = 2}}}
-    table.KEY = d.key
+    table.KEY = d.id.key[1]
     storage[name] = table
     d:require_storage{from = {table}}
-    d.id = d.key + offset
+    d.identifier = d.key + offset
+    ns[name]._value = d.identifier
     return d
   end
   local a = base("A", 100)
   base("B", 200)
 
-  ns.Visit = tq.dimension()
+  ns.Visit = tq.dimension{key = tq.Integer}
   local v = ns.Visit:with_namespace(ns)
-  v:declare("seq", tq.Integer, {inverse = true})
+  v.seq = v.id.key[1]
   v:declare("a", ns.A)
   v:declare("b", ns.B)
   local visits = tq.catalog{schema = ns.Visit, rows = {
     {SEQ = 1, A = 1, B = 1}, {SEQ = 2, A = 1, B = 1},
     {SEQ = 3, A = 2, B = 1}, {SEQ = 4, A = 2, B = 2},
   }}
-  visits.SEQ = v.seq
-  visits.A = v.a:with_namespace(ns).key
-  visits.B = v.b:with_namespace(ns).key
+  visits.SEQ = v.id.key[1]
+  visits.A = v.a:with_namespace(ns).id.key[1]
+  visits.B = v.b:with_namespace(ns).id.key[1]
   storage.Visits = visits
   v:require_storage{from = {visits}}
 
-  ns.Write = tq.dimension()
+  ns.Write = tq.dimension{key = tq.Integer}
   local w = ns.Write:with_namespace(ns)
-  w:declare("wid", tq.Integer, {inverse = true})
+  w.wid = w.id.key[1]
   w:declare("code", tq.product(ns.A, tq.Integer), {inverse = true})
   w:declare("duo", tq.product(ns.A, ns.B))
   w:declare("nested", tq.product{payload = tq.product{ref = ns.A, serial = tq.Integer}, tag = tq.Integer})
   local records = ns.Write:materialized_as{database = "fixture", table = "STORED_TUPLE_REFS", key = {"WID"}}
-  records.WID = w.wid
+  records.WID = w.id.key[1]
   records.CODE = w.code
   records.DUO = w.duo
   records.NEST = w.nested
@@ -47,13 +48,13 @@ function probes.references(ns, storage)
 end
 
 function probes.events(ns, storage)
-  ns.Event = tq.dimension()
+  ns.Event = tq.dimension{key = tq.Integer}
   local e = ns.Event:with_namespace(ns)
-  e:declare("id", tq.Integer, {inverse = true})
+
   e:declare("bt", tq.product(tq.Integer, tq.Bool) | nil)
   e:declare("bi", tq.product(tq.Integer, tq.Bool | tq.Integer))
   local table = ns.Event:materialized_as{database = "fixture", table = "STORED_TUPLE_ROLES", key = {"ID"}}
-  table.ID = e.id
+  table.ID = e.id.key[1]
   table.BT = e.bt
   table.BI = e.bi
   storage.Events = table

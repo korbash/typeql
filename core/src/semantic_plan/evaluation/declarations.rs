@@ -283,7 +283,9 @@ impl Evaluator {
             }
             CheckFieldDestination { explicit } => {
                 let (domain, value) = input(0)?;
-                if let Some(history) = crate::history::domain(*domain, fetch)? {
+                if let Some(history) = crate::history::domain(*domain, fetch)?
+                    .filter(|d| d.kind != crate::history::Kind::Identity)
+                {
                     let Some(names) = explicit else {
                         return Err(
                             "metric publication requires set_default_namespace or with_fields_in"
@@ -298,13 +300,7 @@ impl Evaluator {
                 static_set(set_type(value)?, Some(Source::Input(*domain)))
             }
             BaseKeyType => {
-                let (domain, receiver) = input(0)?;
-                if !matches!(set_type(receiver)?, Type::Base(BaseIdentity::Declared(_)))
-                    || !is_base_declaration(*domain, false, fetch)?
-                {
-                    return Err(invalid_base("key = true requires an independent root dimension"));
-                }
-                let dtype = set_type(&input(1)?.1)?;
+                let dtype = set_type(&input(0)?.1)?;
                 validate_base_key(&dtype, self.builtins.require("Null")?)?;
                 static_set(dtype, None)
             }

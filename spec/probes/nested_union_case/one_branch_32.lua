@@ -25,90 +25,90 @@ local D, d = base("Deal", tq.Integer, {bk = tq.Integer | nil, sk = tq.Integer | 
   {ID = 8, BK = 2, SK = 2, OK = 101, AMT = 1, G = 2, DAY = "2026-01-02", W = 1}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2"}})
-local bref = p.id:inverse(d.bk)
-local sref = p.id:inverse(d.sk)
+local bref = p.id.key[1]:inverse(d.bk)
+local sref = p.id.key[1]:inverse(d.sk)
 local buyer = bref:with_namespace(s)
 local seller = sref:with_namespace(s)
-local oref = r.id:inverse(d.ok)
+local oref = r.id.key[1]:inverse(d.ok)
 local ord = oref:with_namespace(s)
-local obref = p.id:inverse(ord.bk)
+local obref = p.id.key[1]:inverse(ord.bk)
 local obuyer = obref:with_namespace(s)
-local function person(k) return p.id:inverse(k):with_namespace(s) end
-local function calf(k) return cal.id:inverse(k):with_namespace(s) end
+local function person(k) return p.id.key[1]:inverse(k):with_namespace(s) end
+local function calf(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local G1 = d.amt:gt(5)
-local G2 = d.id:ne(2):and_(d.id:ne(7))
+local G2 = d.id.key[1]:ne(2):and_(d.id.key[1]:ne(7))
 local Q, q = base("Q", tq.Integer, {lbl = tq.String}, {
   {ID = 1, LBL = "q1"}, {ID = 2, LBL = "q2"}, {ID = 3, LBL = "q3"}, {ID = 4, LBL = "q4"}})
-local function qref(k) return q.id:inverse(k):with_namespace(s) end
+local function qref(k) return q.id.key[1]:inverse(k):with_namespace(s) end
 s.Rich = P:filter(p.credit:gt(30))
 local rich = s.Rich:with_namespace(s)
-local function richref(k) return rich.id:inverse(k):with_namespace(s) end
+local function richref(k) return rich.id.key[1]:inverse(k):with_namespace(s) end
 local o = D:with_namespace(O)
-o.id = d.id
-local e = D:case{{d.id:gt(4), "base"}, default = "B"}
-local rq1 = D:case{{d.id:lte(1), person(d.bk)}, default = qref(d.sk)}
+o.identifier = d.id.key[1]
+local e = D:case{{d.id.key[1]:gt(4), "base"}, default = "B"}
+local rq1 = D:case{{d.id.key[1]:lte(1), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq1:is(P), e:upper()}, default = e}
-local rq2 = D:case{{d.id:lte(2), person(d.bk)}, default = qref(d.sk)}
+local rq2 = D:case{{d.id.key[1]:lte(2), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq2:is(P), e:upper()}, default = e}
-local rq3 = D:case{{d.id:lte(3), person(d.bk)}, default = qref(d.sk)}
+local rq3 = D:case{{d.id.key[1]:lte(3), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq3:is(P), e:upper()}, default = e}
-local rq4 = D:case{{d.id:lte(4), person(d.bk)}, default = qref(d.sk)}
+local rq4 = D:case{{d.id.key[1]:lte(4), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq4:is(P), e:upper()}, default = e}
-local rq5 = D:case{{d.id:lte(5), person(d.bk)}, default = qref(d.sk)}
+local rq5 = D:case{{d.id.key[1]:lte(5), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq5:is(P), e:upper()}, default = e}
-local rq6 = D:case{{d.id:lte(6), person(d.bk)}, default = qref(d.sk)}
+local rq6 = D:case{{d.id.key[1]:lte(6), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq6:is(P), e:upper()}, default = e}
-local rq7 = D:case{{d.id:lte(7), person(d.bk)}, default = qref(d.sk)}
+local rq7 = D:case{{d.id.key[1]:lte(7), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq7:is(P), e:upper()}, default = e}
-local rq8 = D:case{{d.id:lte(8), person(d.bk)}, default = qref(d.sk)}
+local rq8 = D:case{{d.id.key[1]:lte(8), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq8:is(P), e:upper()}, default = e}
-local rq9 = D:case{{d.id:lte(9), person(d.bk)}, default = qref(d.sk)}
+local rq9 = D:case{{d.id.key[1]:lte(9), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq9:is(P), e:upper()}, default = e}
-local rq10 = D:case{{d.id:lte(10), person(d.bk)}, default = qref(d.sk)}
+local rq10 = D:case{{d.id.key[1]:lte(10), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq10:is(P), e:upper()}, default = e}
-local rq11 = D:case{{d.id:lte(11), person(d.bk)}, default = qref(d.sk)}
+local rq11 = D:case{{d.id.key[1]:lte(11), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq11:is(P), e:upper()}, default = e}
-local rq12 = D:case{{d.id:lte(12), person(d.bk)}, default = qref(d.sk)}
+local rq12 = D:case{{d.id.key[1]:lte(12), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq12:is(P), e:upper()}, default = e}
-local rq13 = D:case{{d.id:lte(13), person(d.bk)}, default = qref(d.sk)}
+local rq13 = D:case{{d.id.key[1]:lte(13), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq13:is(P), e:upper()}, default = e}
-local rq14 = D:case{{d.id:lte(14), person(d.bk)}, default = qref(d.sk)}
+local rq14 = D:case{{d.id.key[1]:lte(14), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq14:is(P), e:upper()}, default = e}
-local rq15 = D:case{{d.id:lte(15), person(d.bk)}, default = qref(d.sk)}
+local rq15 = D:case{{d.id.key[1]:lte(15), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq15:is(P), e:upper()}, default = e}
-local rq16 = D:case{{d.id:lte(16), person(d.bk)}, default = qref(d.sk)}
+local rq16 = D:case{{d.id.key[1]:lte(16), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq16:is(P), e:upper()}, default = e}
-local rq17 = D:case{{d.id:lte(17), person(d.bk)}, default = qref(d.sk)}
+local rq17 = D:case{{d.id.key[1]:lte(17), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq17:is(P), e:upper()}, default = e}
-local rq18 = D:case{{d.id:lte(18), person(d.bk)}, default = qref(d.sk)}
+local rq18 = D:case{{d.id.key[1]:lte(18), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq18:is(P), e:upper()}, default = e}
-local rq19 = D:case{{d.id:lte(19), person(d.bk)}, default = qref(d.sk)}
+local rq19 = D:case{{d.id.key[1]:lte(19), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq19:is(P), e:upper()}, default = e}
-local rq20 = D:case{{d.id:lte(20), person(d.bk)}, default = qref(d.sk)}
+local rq20 = D:case{{d.id.key[1]:lte(20), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq20:is(P), e:upper()}, default = e}
-local rq21 = D:case{{d.id:lte(21), person(d.bk)}, default = qref(d.sk)}
+local rq21 = D:case{{d.id.key[1]:lte(21), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq21:is(P), e:upper()}, default = e}
-local rq22 = D:case{{d.id:lte(22), person(d.bk)}, default = qref(d.sk)}
+local rq22 = D:case{{d.id.key[1]:lte(22), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq22:is(P), e:upper()}, default = e}
-local rq23 = D:case{{d.id:lte(23), person(d.bk)}, default = qref(d.sk)}
+local rq23 = D:case{{d.id.key[1]:lte(23), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq23:is(P), e:upper()}, default = e}
-local rq24 = D:case{{d.id:lte(24), person(d.bk)}, default = qref(d.sk)}
+local rq24 = D:case{{d.id.key[1]:lte(24), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq24:is(P), e:upper()}, default = e}
-local rq25 = D:case{{d.id:lte(25), person(d.bk)}, default = qref(d.sk)}
+local rq25 = D:case{{d.id.key[1]:lte(25), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq25:is(P), e:upper()}, default = e}
-local rq26 = D:case{{d.id:lte(26), person(d.bk)}, default = qref(d.sk)}
+local rq26 = D:case{{d.id.key[1]:lte(26), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq26:is(P), e:upper()}, default = e}
-local rq27 = D:case{{d.id:lte(27), person(d.bk)}, default = qref(d.sk)}
+local rq27 = D:case{{d.id.key[1]:lte(27), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq27:is(P), e:upper()}, default = e}
-local rq28 = D:case{{d.id:lte(28), person(d.bk)}, default = qref(d.sk)}
+local rq28 = D:case{{d.id.key[1]:lte(28), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq28:is(P), e:upper()}, default = e}
-local rq29 = D:case{{d.id:lte(29), person(d.bk)}, default = qref(d.sk)}
+local rq29 = D:case{{d.id.key[1]:lte(29), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq29:is(P), e:upper()}, default = e}
-local rq30 = D:case{{d.id:lte(30), person(d.bk)}, default = qref(d.sk)}
+local rq30 = D:case{{d.id.key[1]:lte(30), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq30:is(P), e:upper()}, default = e}
-local rq31 = D:case{{d.id:lte(31), person(d.bk)}, default = qref(d.sk)}
+local rq31 = D:case{{d.id.key[1]:lte(31), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq31:is(P), e:upper()}, default = e}
-local rq32 = D:case{{d.id:lte(32), person(d.bk)}, default = qref(d.sk)}
+local rq32 = D:case{{d.id.key[1]:lte(32), person(d.bk)}, default = qref(d.sk)}
 e = D:case{{rq32:is(P), e:upper()}, default = e}
 o.x = e
 return o

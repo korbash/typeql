@@ -1,4 +1,4 @@
-tq.use("u16", {only = {"id"}})
+tq.use("u16", {only = {"identifier"}})
 
 local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "e", kind = "deep3", table = "T_DEEP3"}})
 local report = tq.use("probe_cube").build

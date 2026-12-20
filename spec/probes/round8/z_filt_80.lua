@@ -169,7 +169,7 @@ local v79 = s.V79:with_namespace(s)
 s.V = s.V79:filter((v79.big * 2):gt(-180))
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
+out.identifier = v.id.key[1]
 out.f = v.ds:to_date()
 out.m = (v.big * 2)
 return out

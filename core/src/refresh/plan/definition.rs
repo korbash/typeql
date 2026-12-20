@@ -250,7 +250,16 @@ impl Tables {
                     continue;
                 }
                 names.insert(name.clone(), physical.clone());
-                if !stored.subtype(required)? {
+                // Equal logical tuples need not read the same JSON paths.
+                // A differing physical layout requires the original row check.
+                let remapped = required.has_product_type()
+                    && table.documents.get(name).and_then(|f| f.keys())
+                        != writer
+                            .representation
+                            .document_storage(store, physical)?
+                            .as_ref()
+                            .and_then(|f| f.keys());
+                if remapped || !stored.subtype(required)? {
                     narrower.insert(name.clone());
                 }
             }
@@ -683,6 +692,10 @@ impl Table {
             let (result, nullable) = bindings::physical_result(cell, &mut store.fetch())?;
             let ty = PhysicalType::logical(&result)?;
             let column = Column {
+                document: match &self.representation.storage {
+                    bindings::Storage::Table(table) => table.json.get(&name).cloned(),
+                    _ => None,
+                },
                 physical: Some(name.clone()),
                 name,
                 kind: result.storage_kind()?,
@@ -757,17 +770,18 @@ impl Table {
             None => (source::for_cell(&root, &mut fetch)?.id().to_string(), None),
         };
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
-        let single_row = if row_key.rule == row_key::RowKeyRule::SingleRow {
-            Some(
-                if row_key::unit_domain(&dtype)? && row_key::requires_unit(store, &root)? {
-                    SingleRow::Required
-                } else {
-                    SingleRow::Optional
-                },
-            )
-        } else {
-            None
-        };
+        let single_row =
+            if row_key.rule == row_key::RowKeyRule::SingleRow || store.singleton_root(&dtype)? {
+                Some(
+                    if row_key::unit_domain(&dtype)? && row_key::requires_unit(store, &root)? {
+                        SingleRow::Required
+                    } else {
+                        SingleRow::Optional
+                    },
+                )
+            } else {
+                None
+            };
         row_key.validate_managed()?;
         let key = row_key
             .parts
@@ -836,6 +850,12 @@ impl Table {
                 }
             } else {
                 logical.to_string()
+            };
+            // Changing an object key changes the physical value even when
+            // the logical tuple and all of its leaves are unchanged.
+            let formula = match &physical.column.document {
+                Some(format) => digest(&("document keys v1", formula, format))?,
+                None => formula,
             };
             expressions.push((name.clone(), cell, physical.ty));
             slots.push(physical.slot(formula));

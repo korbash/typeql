@@ -23,7 +23,9 @@ end
 local function columns(t, view, list)
   for _, column in ipairs(list) do
     local name, value = column[1], column[2]
-    if value == nil then
+    if (value == nil and name == 'id') or (type(value) == 'string' and value == 'id') then
+      t[name] = view.id.key[1]
+    elseif value == nil then
       t[name] = view[name]
     elseif type(value) == 'string' then
       t[name] = view[value]
@@ -57,10 +59,10 @@ end
 -- A base with an injective id and the given properties, recovered from a
 -- catalog whose columns are named after the properties.
 function M.catalog(schema, namespace, name, id_type, properties, rows)
-  schema[name] = tq.dimension()
+  schema[name] = tq.dimension{key = id_type}
   local dimension = schema[name]
   local view = dimension:with_namespace(schema)
-  view:declare('id', id_type, {inverse=true})
+  view.identifier = view.id.key[1]
   local list = {{'id'}}
   local fields = {}
   for field in pairs(properties) do fields[#fields + 1] = field end

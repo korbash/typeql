@@ -2,10 +2,10 @@
 local model = tq.namespace("model")
 local tables = tq.namespace("tables")
 local branch = tq.value(tq.String, "text") | tq.value(tq.String, "number")
-model.Row = tq.dimension()
+model.Row = tq.dimension{key = tq.String}
 local row = model.Row:with_namespace(model)
 row:declare("ref", tq.product{branch = branch, native = tq.String | tq.Integer})
-row:declare("label", tq.String, {inverse = true})
+row.label = row.id.key[1]
 
 local is_text = row.ref.branch:eq("text")
 local is_number = row.ref.branch:eq("number")

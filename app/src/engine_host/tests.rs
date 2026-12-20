@@ -458,7 +458,7 @@ fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         let script = root.join("fault.lua");
         std::fs::write(&script,r#"local N=require('typeql.native')
 local tq,J=require('typeql'),require('typeql.json')
-local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension()
+local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension{key=tq.Integer}
 require('typeql.runtime.declarations').flush()
 local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},

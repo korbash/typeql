@@ -25,35 +25,35 @@ local D, d = base("Deal", tq.Integer, {bk = tq.Integer | nil, sk = tq.Integer | 
   {ID = 8, BK = 2, SK = 2, OK = 101, AMT = 1, G = 2, DAY = "2026-01-02", W = 1}})
 local Cal, cal = base("Cal", tq.Day, {name = tq.String}, {
   {ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2"}})
-local bref = p.id:inverse(d.bk)
-local sref = p.id:inverse(d.sk)
+local bref = p.id.key[1]:inverse(d.bk)
+local sref = p.id.key[1]:inverse(d.sk)
 local buyer = bref:with_namespace(s)
 local seller = sref:with_namespace(s)
-local oref = r.id:inverse(d.ok)
+local oref = r.id.key[1]:inverse(d.ok)
 local ord = oref:with_namespace(s)
-local obref = p.id:inverse(ord.bk)
+local obref = p.id.key[1]:inverse(ord.bk)
 local obuyer = obref:with_namespace(s)
-local function person(k) return p.id:inverse(k):with_namespace(s) end
-local function calf(k) return cal.id:inverse(k):with_namespace(s) end
+local function person(k) return p.id.key[1]:inverse(k):with_namespace(s) end
+local function calf(k) return cal.id.key[1]:inverse(k):with_namespace(s) end
 local G1 = d.amt:gt(5)
-local G2 = d.id:ne(2):and_(d.id:ne(7))
+local G2 = d.id.key[1]:ne(2):and_(d.id.key[1]:ne(7))
 local Q, q = base("Q", tq.Integer, {lbl = tq.String}, {
   {ID = 1, LBL = "q1"}, {ID = 2, LBL = "q2"}, {ID = 3, LBL = "q3"}, {ID = 4, LBL = "q4"}})
-local function qref(k) return q.id:inverse(k):with_namespace(s) end
+local function qref(k) return q.id.key[1]:inverse(k):with_namespace(s) end
 s.Rich = P:filter(p.credit:gt(30))
 local rich = s.Rich:with_namespace(s)
-local function richref(k) return rich.id:inverse(k):with_namespace(s) end
-s.Part0 = P:filter(p.tier:eq(1):and_(p.id:gte(1)))
-s.Part1 = P:filter(p.tier:eq(2):and_(p.id:gte(2)))
-s.Part2 = P:filter(p.tier:eq(1):and_(p.id:gte(3)))
-s.Part3 = P:filter(p.tier:eq(2):and_(p.id:gte(1)))
-s.Part4 = P:filter(p.tier:eq(1):and_(p.id:gte(2)))
-s.Part5 = P:filter(p.tier:eq(2):and_(p.id:gte(3)))
-s.Part6 = P:filter(p.tier:eq(1):and_(p.id:gte(1)))
-s.Part7 = P:filter(p.tier:eq(2):and_(p.id:gte(2)))
+local function richref(k) return rich.id.key[1]:inverse(k):with_namespace(s) end
+s.Part0 = P:filter(p.tier:eq(1):and_(p.id.key[1]:gte(1)))
+s.Part1 = P:filter(p.tier:eq(2):and_(p.id.key[1]:gte(2)))
+s.Part2 = P:filter(p.tier:eq(1):and_(p.id.key[1]:gte(3)))
+s.Part3 = P:filter(p.tier:eq(2):and_(p.id.key[1]:gte(1)))
+s.Part4 = P:filter(p.tier:eq(1):and_(p.id.key[1]:gte(2)))
+s.Part5 = P:filter(p.tier:eq(2):and_(p.id.key[1]:gte(3)))
+s.Part6 = P:filter(p.tier:eq(1):and_(p.id.key[1]:gte(1)))
+s.Part7 = P:filter(p.tier:eq(2):and_(p.id.key[1]:gte(2)))
 s.All = tq.one_of{s.Part0, s.Part1, s.Part2, s.Part3, s.Part4, s.Part5, s.Part6, s.Part7}
 local o = D:with_namespace(O)
-o.id = d.id
+o.identifier = d.id.key[1]
 o.m = buyer:is(s.All)
 o.n = D:case{{buyer:is(s.All), buyer.name}}
 return o

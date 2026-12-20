@@ -7,7 +7,7 @@ const REPORTS: &str = r#"
 local modern = Modern:materialized_as {
     database = "dwh", table = "MODERN", refresh = {mode = "incremental"},
 }
-modern.ID = Modern.id
+modern.ID = Modern.id.key[1]
 modern.VERSION = Modern.version
 
 modern.AMOUNT = Modern.amount
@@ -44,18 +44,18 @@ local dwh=tq.namespace("dwh")
 local U = history.User{bindings}
 local H=history.Deal
 local states=H:materialized_as{{database="dwh",table="DEAL_HISTORY",changes={{input={{database="raw",table="EVENTS"}}}}}}
-states.id=H.id
+states.id=H.key.id.key[1]
 states.revision=H.revision
 states.VERSION=H.version
 states.GENERATION=H.batch.generation
-states.BATCH_ID=H.batch.id
-states.BUYER_ID=H.buyer.id
+states.BATCH_ID=H.batch.batch_id
+states.BUYER_ID=H.buyer.id.key[1]
 states.AMOUNT=H.amount
 states.DISCOUNT=H.discount
 states.CURRENCY=H.currency
 dwh.DEAL_HISTORY=states
 local current=Deal:materialized_as{{database="dwh",table="DEALS",refresh={{mode="incremental"}}}}
-current.ID=Deal.id
+current.ID=Deal.id.key[1]
 current.VERSION=Deal.version
 current.AMOUNT=Deal.amount
 current.DISCOUNT=Deal.discount

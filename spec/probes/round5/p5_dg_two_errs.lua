@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.a = ref:with_namespace(s).name
-out.b = tq.tuple(deal.amt, deal.id):max()
+out.b = tq.tuple(deal.amt, deal.id.key[1]):max()
 return out

@@ -12,5 +12,5 @@ local m = deal.isu:choose(deal.amt, deal.amt / 2)
 local I = v:image()
 I.mx = m:max{by = v}
 I.mn = m:min{by = v}
-I.show = deal.isu:choose(user.id:inverse(deal.aid), deal.tag):uniq{by = v}
+I.show = deal.isu:choose(user.id.key[1]:inverse(deal.aid), deal.tag):uniq{by = v}
 return I

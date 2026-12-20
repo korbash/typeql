@@ -41,7 +41,7 @@ n[6] = p.e:and_(n[1])
 n[7] = n[6]:and_(n[2])
 n[8] = P:case{{n[7], q2}}:max{by = p.g}:at(p.g)
 n[9] = n[7]:and_(n[2])
-n[10] = p.x:lag{order_by = p.id}
+n[10] = p.x:lag{order_by = p.id.key[1]}
 n[11] = n[10]:gt(1)
 n[12] = (p.y - p.y)
 n[13] = n[11]:or_(n[3])
@@ -66,7 +66,7 @@ n[31] = n[23]:choose(n[30], n[30])
 n[32] = n[29]:not_()
 n[33] = n[28]:eq(n[12])
 n[34] = p.y:coalesce(n[18], 0)
-n[35] = n[34]:lag{partition_by = p.g, order_by = p.id}
+n[35] = n[34]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[36] = n[20]:coalesce(n[31], D0)
 n[37] = (n[28] - n[35])
 n[38] = n[21]:eq(n[37])

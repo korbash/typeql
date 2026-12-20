@@ -214,13 +214,11 @@ pub(super) fn build(store: &Store, mut batch: Option<&mut Batch>, tests: &mut Ve
     }
     let published = store.published_bindings(BindingKind::Table)?;
     let mut tables = Vec::new();
-    let mut counts = BTreeMap::<String, usize>::new();
     for (binding, physical) in &published {
         let Contract::Representation(rep) = &physical.contract else {
             continue;
         };
         let scan = identity(rep)?;
-        *counts.entry(scan.to_ascii_lowercase()).or_default() += 1;
         let root = rep.domain.cell(store)?;
         let domain = source::for_cell(&root, &mut store.fetch())?;
         let history = crate::history::domain(root, &mut store.fetch())?;
@@ -259,20 +257,36 @@ pub(super) fn build(store: &Store, mut batch: Option<&mut Batch>, tests: &mut Ve
             measures,
         });
     }
-    // A physical address published twice does not establish a second
-    // independent input. Rebuild derived populations from nominal facts.
-    let base = tables
-        .iter()
-        .filter(|table| table.is_base() && counts[&table.scan.to_ascii_lowercase()] == 1)
-        .map(|table| (table.scan.as_str(), table))
+    let mut by_scan = BTreeMap::<String, Vec<&Table<'_>>>::new();
+    for table in &tables {
+        by_scan
+            .entry(table.scan.to_ascii_lowercase())
+            .or_default()
+            .push(table);
+    }
+    // Comparing a stored population with a recomputation still requires
+    // independent inputs. Another alias of the same scan cannot attest it.
+    let base = by_scan
+        .values()
+        .filter_map(|group| match group.as_slice() {
+            [table] if table.is_base() => Some((table.scan.as_str(), *table)),
+            _ => None,
+        })
         .collect::<BTreeMap<_, _>>();
     let allowed = Arc::new(
         base.values()
             .map(|table| table.rows.binding.to_owned())
             .collect::<BTreeSet<_>>(),
     );
-    for contract in guarantees {
-        contract.record(store, tests, batch.as_deref_mut(), &base, Arc::clone(&allowed))?;
+    if !guarantees.is_empty() {
+        guarantee::record(
+            store,
+            tests,
+            batch.as_deref_mut(),
+            guarantees,
+            &by_scan,
+            &allowed,
+        )?;
     }
     let Some(batch) = batch else { return Ok(()) };
     for table in &tables {

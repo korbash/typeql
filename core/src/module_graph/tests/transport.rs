@@ -14,7 +14,7 @@ fn local_checks(session: u32, line: u64) -> Result<Vec<CellId>> {
     let token = |n: u64| format!("@typeql:{session}:{}", line + n);
     let site = json!({"path":"fixture.lua","line":line});
     let records = vec![
-        json!({"kind":"dimension","ref":token(0),"arguments":0,"name":"Item","location":site}),
+        json!({"kind":"dimension","ref":token(0),"arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"name":"Item","location":site}),
         json!({"kind":"dimension","ref":token(1),"arguments":1,"name":"A","parent":token(0)}),
         json!({"kind":"dimension","ref":token(2),"arguments":1,"name":"B","parent":token(0)}),
         json!({"kind":"sdk","name":"local_dimension","ref":token(3),"arguments":1,
@@ -27,8 +27,8 @@ fn local_checks(session: u32, line: u64) -> Result<Vec<CellId>> {
             "parent":token(99),"location":site}),
         json!({"kind":"sdk","name":"local_dimension","ref":token(7),"arguments":1,
             "parent":format!("bad-{session}"),"location":site}),
-        json!({"kind":"sdk","name":"local_dimension","ref":token(8),"arguments":0,"location":site}),
-        json!({"kind":"sdk","name":"local_dimension","ref":token(9),"arguments":0,"location":site}),
+        json!({"kind":"sdk","name":"local_dimension","ref":token(8),"arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":site}),
+        json!({"kind":"sdk","name":"local_dimension","ref":token(9),"arguments":1,"options":{"kind":"table","entries":{"s:key":{"dimension":{"$typeql_builtin":"Number"}}}},"location":site}),
         json!({"kind":"sdk","name":"local_dimension","ref":token(10),"arguments":1,
             "parent":format!("{}:type",token(8)),"location":site}),
         json!({"kind":"sdk","name":"local_dimension","ref":token(11),"arguments":1,

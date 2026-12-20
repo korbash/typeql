@@ -43,7 +43,7 @@ n[8] = (p.y * 3)
 n[9] = q2:eq(J2)
 n[10] = p.e:choose(q2, q2)
 n[11] = (n[8] * 2)
-n[12] = p.y:lag{order_by = p.id}
+n[12] = p.y:lag{order_by = p.id.key[1]}
 n[13] = P:case{{n[9], n[10]}, {n[7], q2}}
 n[14] = n[12]:gt(3)
 n[15] = (p.y + n[11])

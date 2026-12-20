@@ -13,24 +13,22 @@ local n = tq.namespace("shop")
 local w = tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.User = tq.dimension()
+n.User = tq.dimension{key=tq.Number}
 local User = n.User
-User:declare("id", tq.Number, {inverse = true})
 User:declare("code", tq.String, {inverse = true})
 local u = User:materialized_as{database = "dwh", table = "USERS", key = {"ID"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.CODE = User.code
 w.USERS = u
-n.Deal = tq.dimension()
+n.Deal = tq.dimension{key=tq.Number}
 local Deal = n.Deal
-Deal:declare("id", tq.Number, {inverse = true})
 Deal:declare("buyer", User)
 Deal:declare("status", tq.String)
 Deal:declare("category", tq.String)
 Deal:declare("amount", tq.Number | nil)
 local d = Deal:materialized_as{database = "dwh", table = "DEALS"}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
+d.ID = Deal.id.key[1]
+d.BUYER_ID = Deal.buyer.id.key[1]
 d.CODE = Deal.buyer.code
 d.STATUS = Deal.status
 d.CATEGORY = Deal.category

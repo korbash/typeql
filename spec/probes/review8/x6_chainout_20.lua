@@ -7,7 +7,7 @@ local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
 local out = G:with_namespace(O)
-out.id = g.id
+out.identifier = g.id.key[1]
 local v = g.a
 for i = 1, 20 do v = v + v * 2; out["v" .. i] = v end
 return out

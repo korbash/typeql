@@ -123,16 +123,16 @@ jq -r '.targets[] | [.name, .address.database, .address.table] | @tsv' plan.json
 
 ```lua
 local log=H:changes{input={database="A.IN",table="GAUGE"}}
-log.id=H.id
+log.id=H.key.id.key[1]
 log.revision=H.revision
 log.TQ_VERSION=H.version
 log.TQ_GENERATION=H.batch.generation
-log.TQ_BATCH_ID=H.batch.id
+log.TQ_BATCH_ID=H.batch.batch_id
 log.READING=H.reading
 tables.Log=log
 local C=H:current()
 local latest=C:materialized_as{database="B.OUT",table="GAUGE",refresh={mode="full"}}
-latest.K=C.id
+latest.K=C.id.key[1]
 latest.READING=C.reading
 tables.Latest=latest
 ```

@@ -265,7 +265,7 @@ pub(in crate::sql) fn compare_values(
     expected: &Rows,
     missing: Option<Sql>,
     guards: &[String],
-    product: Option<(&Type, [Option<crate::model::DocumentStorage>; 2])>,
+    product: Option<(&Type, [Option<&crate::model::DocumentFormat>; 2])>,
 ) -> Result<Query> {
     actual.compatible(expected)?;
     let mut found = stored(actual, "a")?;

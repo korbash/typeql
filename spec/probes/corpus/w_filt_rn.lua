@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.F = Deal:filter(deal.id:row_number{order_by = deal.amt}:lte(3))
+s.F = Deal:filter(deal.id.key[1]:row_number{order_by = deal.amt}:lte(3))
 local fv = s.F:with_namespace(s)
 local out = tq.Unit:with_namespace(O)
 out.c = s.F:count()

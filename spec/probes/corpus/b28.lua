@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local lt = deal.tag:lag{order_by = deal.id}
+local lt = deal.tag:lag{order_by = deal.id.key[1]}
 local out = tq.Unit:with_namespace(O)
 out.u = lt:uniq()
 out.g = Deal:count{by = lt}:count()

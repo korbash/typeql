@@ -5,12 +5,12 @@ local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
 local O = tq.file_namespace("output")
-s.Day = tq.dimension()
+s.Day = tq.dimension{key = tq.Integer}
 local d = s.Day:with_namespace(s)
-d:declare("day", tq.Integer, {inverse = true})
+d.day = d.id.key[1]
 d:declare("v", tq.Integer | nil)
 local t = s.Day:materialized_as{database = "fixture", table = "LW_D", key = {"DAY"}}
-t.DAY = d.day
+t.DAY = d.id.key[1]
 t.V = d.v
 dwh.LW_D = t
 d:require_storage{from = {dwh.LW_D}}

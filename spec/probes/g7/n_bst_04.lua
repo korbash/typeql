@@ -47,7 +47,7 @@ n[12] = (p.x * 2)
 n[13] = (n[12] * 3)
 n[14] = p.x:eq(n[13])
 n[15] = P:case{{p.e, q2}, {n[5], n[10]}}
-n[16] = n[9]:lag{order_by = p.id}
+n[16] = n[9]:lag{order_by = p.id.key[1]}
 n[17] = n[2]:not_()
 n[18] = n[7]:or_(p.b)
 n[19] = P:case{{n[18], n[13]}, default = p.y}

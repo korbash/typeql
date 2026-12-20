@@ -2,9 +2,9 @@ local n = tq.namespace("n")
 local w = tq.namespace("w")
 local O = tq.file_namespace("output")
 tq.use(n)
-n.S1 = tq.dimension()
+n.S1 = tq.dimension{key = tq.Integer}
 local S1 = n.S1:with_namespace(n)
-S1:declare("id", tq.Integer, {inverse = true})
+
 S1:declare("p1", tq.Integer)
 S1:declare("p2", tq.Integer)
 S1:declare("p3", tq.Integer)
@@ -54,105 +54,105 @@ S1:declare("p46", tq.Integer)
 S1:declare("p47", tq.Integer)
 S1:declare("p48", tq.Integer)
 local t1_0 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_0.ID = S1.id
+t1_0.ID = S1.id.key[1]
 t1_0.C16 = S1.p16
 t1_0.C32 = S1.p32
 t1_0.C48 = S1.p48
 w.T01_00 = t1_0
 local t1_1 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_1.ID = S1.id
+t1_1.ID = S1.id.key[1]
 t1_1.C1 = S1.p1
 t1_1.C17 = S1.p17
 t1_1.C33 = S1.p33
 w.T01_01 = t1_1
 local t1_2 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_2.ID = S1.id
+t1_2.ID = S1.id.key[1]
 t1_2.C2 = S1.p2
 t1_2.C18 = S1.p18
 t1_2.C34 = S1.p34
 w.T01_02 = t1_2
 local t1_3 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_3.ID = S1.id
+t1_3.ID = S1.id.key[1]
 t1_3.C3 = S1.p3
 t1_3.C19 = S1.p19
 t1_3.C35 = S1.p35
 w.T01_03 = t1_3
 local t1_4 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_4.ID = S1.id
+t1_4.ID = S1.id.key[1]
 t1_4.C4 = S1.p4
 t1_4.C20 = S1.p20
 t1_4.C36 = S1.p36
 w.T01_04 = t1_4
 local t1_5 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_5.ID = S1.id
+t1_5.ID = S1.id.key[1]
 t1_5.C5 = S1.p5
 t1_5.C21 = S1.p21
 t1_5.C37 = S1.p37
 w.T01_05 = t1_5
 local t1_6 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_6.ID = S1.id
+t1_6.ID = S1.id.key[1]
 t1_6.C6 = S1.p6
 t1_6.C22 = S1.p22
 t1_6.C38 = S1.p38
 w.T01_06 = t1_6
 local t1_7 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_7.ID = S1.id
+t1_7.ID = S1.id.key[1]
 t1_7.C7 = S1.p7
 t1_7.C23 = S1.p23
 t1_7.C39 = S1.p39
 w.T01_07 = t1_7
 local t1_8 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_8.ID = S1.id
+t1_8.ID = S1.id.key[1]
 t1_8.C8 = S1.p8
 t1_8.C24 = S1.p24
 t1_8.C40 = S1.p40
 w.T01_08 = t1_8
 local t1_9 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_9.ID = S1.id
+t1_9.ID = S1.id.key[1]
 t1_9.C9 = S1.p9
 t1_9.C25 = S1.p25
 t1_9.C41 = S1.p41
 w.T01_09 = t1_9
 local t1_10 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_10.ID = S1.id
+t1_10.ID = S1.id.key[1]
 t1_10.C10 = S1.p10
 t1_10.C26 = S1.p26
 t1_10.C42 = S1.p42
 w.T01_10 = t1_10
 local t1_11 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_11.ID = S1.id
+t1_11.ID = S1.id.key[1]
 t1_11.C11 = S1.p11
 t1_11.C27 = S1.p27
 t1_11.C43 = S1.p43
 w.T01_11 = t1_11
 local t1_12 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_12.ID = S1.id
+t1_12.ID = S1.id.key[1]
 t1_12.C12 = S1.p12
 t1_12.C28 = S1.p28
 t1_12.C44 = S1.p44
 w.T01_12 = t1_12
 local t1_13 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_13.ID = S1.id
+t1_13.ID = S1.id.key[1]
 t1_13.C13 = S1.p13
 t1_13.C29 = S1.p29
 t1_13.C45 = S1.p45
 w.T01_13 = t1_13
 local t1_14 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_14.ID = S1.id
+t1_14.ID = S1.id.key[1]
 t1_14.C14 = S1.p14
 t1_14.C30 = S1.p30
 t1_14.C46 = S1.p46
 w.T01_14 = t1_14
 local t1_15 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t1_15.ID = S1.id
+t1_15.ID = S1.id.key[1]
 t1_15.C15 = S1.p15
 t1_15.C31 = S1.p31
 t1_15.C47 = S1.p47
 w.T01_15 = t1_15
 S1:require_storage{from = {w.T01_00, w.T01_01, w.T01_02, w.T01_03, w.T01_04, w.T01_05, w.T01_06, w.T01_07, w.T01_08, w.T01_09, w.T01_10, w.T01_11, w.T01_12, w.T01_13, w.T01_14, w.T01_15}}
-n.S2 = tq.dimension()
+n.S2 = tq.dimension{key = tq.Integer}
 local S2 = n.S2:with_namespace(n)
-S2:declare("id", tq.Integer, {inverse = true})
+
 S2:declare("p1", tq.Integer)
 S2:declare("p2", tq.Integer)
 S2:declare("p3", tq.Integer)
@@ -202,115 +202,115 @@ S2:declare("p46", tq.Integer)
 S2:declare("p47", tq.Integer)
 S2:declare("p48", tq.Integer)
 local t2_0 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_0.ID = S2.id
+t2_0.ID = S2.id.key[1]
 t2_0.C16 = S2.p16
 t2_0.C32 = S2.p32
 t2_0.C48 = S2.p48
 w.T02_00 = t2_0
 local t2_1 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_1.ID = S2.id
+t2_1.ID = S2.id.key[1]
 t2_1.C1 = S2.p1
 t2_1.C17 = S2.p17
 t2_1.C33 = S2.p33
 w.T02_01 = t2_1
 local t2_2 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_2.ID = S2.id
+t2_2.ID = S2.id.key[1]
 t2_2.C2 = S2.p2
 t2_2.C18 = S2.p18
 t2_2.C34 = S2.p34
 w.T02_02 = t2_2
 local t2_3 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_3.ID = S2.id
+t2_3.ID = S2.id.key[1]
 t2_3.C3 = S2.p3
 t2_3.C19 = S2.p19
 t2_3.C35 = S2.p35
 w.T02_03 = t2_3
 local t2_4 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_4.ID = S2.id
+t2_4.ID = S2.id.key[1]
 t2_4.C4 = S2.p4
 t2_4.C20 = S2.p20
 t2_4.C36 = S2.p36
 w.T02_04 = t2_4
 local t2_5 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_5.ID = S2.id
+t2_5.ID = S2.id.key[1]
 t2_5.C5 = S2.p5
 t2_5.C21 = S2.p21
 t2_5.C37 = S2.p37
 w.T02_05 = t2_5
 local t2_6 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_6.ID = S2.id
+t2_6.ID = S2.id.key[1]
 t2_6.C6 = S2.p6
 t2_6.C22 = S2.p22
 t2_6.C38 = S2.p38
 w.T02_06 = t2_6
 local t2_7 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_7.ID = S2.id
+t2_7.ID = S2.id.key[1]
 t2_7.C7 = S2.p7
 t2_7.C23 = S2.p23
 t2_7.C39 = S2.p39
 w.T02_07 = t2_7
 local t2_8 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_8.ID = S2.id
+t2_8.ID = S2.id.key[1]
 t2_8.C8 = S2.p8
 t2_8.C24 = S2.p24
 t2_8.C40 = S2.p40
 w.T02_08 = t2_8
 local t2_9 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_9.ID = S2.id
+t2_9.ID = S2.id.key[1]
 t2_9.C9 = S2.p9
 t2_9.C25 = S2.p25
 t2_9.C41 = S2.p41
 w.T02_09 = t2_9
 local t2_10 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_10.ID = S2.id
+t2_10.ID = S2.id.key[1]
 t2_10.C10 = S2.p10
 t2_10.C26 = S2.p26
 t2_10.C42 = S2.p42
 w.T02_10 = t2_10
 local t2_11 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_11.ID = S2.id
+t2_11.ID = S2.id.key[1]
 t2_11.C11 = S2.p11
 t2_11.C27 = S2.p27
 t2_11.C43 = S2.p43
 w.T02_11 = t2_11
 local t2_12 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_12.ID = S2.id
+t2_12.ID = S2.id.key[1]
 t2_12.C12 = S2.p12
 t2_12.C28 = S2.p28
 t2_12.C44 = S2.p44
 w.T02_12 = t2_12
 local t2_13 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_13.ID = S2.id
+t2_13.ID = S2.id.key[1]
 t2_13.C13 = S2.p13
 t2_13.C29 = S2.p29
 t2_13.C45 = S2.p45
 w.T02_13 = t2_13
 local t2_14 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_14.ID = S2.id
+t2_14.ID = S2.id.key[1]
 t2_14.C14 = S2.p14
 t2_14.C30 = S2.p30
 t2_14.C46 = S2.p46
 w.T02_14 = t2_14
 local t2_15 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
-t2_15.ID = S2.id
+t2_15.ID = S2.id.key[1]
 t2_15.C15 = S2.p15
 t2_15.C31 = S2.p31
 t2_15.C47 = S2.p47
 w.T02_15 = t2_15
 S2:require_storage{from = {w.T02_00, w.T02_01, w.T02_02, w.T02_03, w.T02_04, w.T02_05, w.T02_06, w.T02_07, w.T02_08, w.T02_09, w.T02_10, w.T02_11, w.T02_12, w.T02_13, w.T02_14, w.T02_15}}
-n.D = tq.dimension()
+n.D = tq.dimension{key = tq.Integer}
 local D = n.D:with_namespace(n)
-D:declare("id", tq.Integer, {inverse = true})
+
 D:declare("r1", n.S1)
 D:declare("r2", n.S2)
 local d = n.D:materialized_as{database = "fixture", table = "RV2_WIDE"}
-d.ID = D.id
-d.K1 = D.r1.id
-d.K2 = D.r2.id
+d.ID = D.id.key[1]
+d.K1 = D.r1.id.key[1]
+d.K2 = D.r2.id.key[1]
 w.D = d
 D:require_storage{from = {w.D}}
 local o = n.D:with_namespace(O)
-o.id = D.id
+o.identifier = D.id.key[1]
 o.v1_1 = D.r1.p1
 o.v1_2 = D.r1.p2
 o.v1_3 = D.r1.p3

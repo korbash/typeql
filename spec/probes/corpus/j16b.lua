@@ -8,6 +8,6 @@ local O = tq.file_namespace("output")
 local long = string.rep("ab\"\\", 3000)
 local D, d = base("D", tq.Integer, {s = tq.String | nil}, {{ID = 1, S = long}})
 local out = D:with_namespace(O)
-out.id = d.id
-out.t = tq.tuple(d.s, d.id)
+out.identifier = d.id.key[1]
+out.t = tq.tuple(d.s, d.id.key[1])
 return out

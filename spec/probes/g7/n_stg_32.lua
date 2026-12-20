@@ -38,7 +38,7 @@ n[3] = q2:to_month()
 n[4] = n[3]:coalesce(q, D0)
 n[5] = n[2]:choose(p.b, n[2])
 n[6] = p.c:eq(n[5])
-n[7] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[7] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[8] = n[6]:and_(p.b)
 n[9] = P:case{{n[6], q}}:max{by = p.g}:at(p.g)
 n[10] = n[8]:or_(n[6])

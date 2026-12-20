@@ -5,7 +5,7 @@ local b = p.d2:to_date()
 s.F = P:filter(a:eq(jan2):and_(b:gt(jan2)))
 local f = s.F:with_namespace(s)
 local out = s.F:with_namespace(O)
-out.id = f.id
+out.identifier = f.id.key[1]
 out.a = f.d1:to_date()
 out.b = f.d2:to_date()
 return out

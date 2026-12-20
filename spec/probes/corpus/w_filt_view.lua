@@ -9,11 +9,11 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-s.F = Deal:filter(deal.amt:lag{order_by = deal.id}:gt(25))
+s.F = Deal:filter(deal.amt:lag{order_by = deal.id.key[1]}:gt(25))
 local fv = s.F:with_namespace(s)
 local out = s.F:with_namespace(O)
-out.id = fv.id
-out.rn = fv.id:row_number{order_by = fv.id}
-out.l = fv.amt:lag{order_by = fv.id}
-out.g = deal.amt:lag{order_by = deal.id}
+out.identifier = fv.id.key[1]
+out.rn = fv.id.key[1]:row_number{order_by = fv.id.key[1]}
+out.l = fv.amt:lag{order_by = fv.id.key[1]}
+out.g = deal.amt:lag{order_by = deal.id.key[1]}
 return out

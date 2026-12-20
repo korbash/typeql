@@ -37,7 +37,7 @@ n[2] = p.e:and_(p.b)
 n[3] = p.e:eq(p.e)
 n[4] = p.b:choose(q, q2)
 n[5] = n[3]:coalesce(p.b)
-n[6] = p.x:lag{order_by = p.id}
+n[6] = p.x:lag{order_by = p.id.key[1]}
 n[7] = n[5]:or_(p.c)
 n[8] = n[2]:choose(n[3], n[5])
 n[9] = n[8]:choose(n[4], n[4])

@@ -19,12 +19,11 @@ fn document_formats_are_declared_only_for_product_columns_on_readers() {
 local n=tq.namespace("instrument")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Message=tq.dimension()
+n.Message=tq.dimension{key=tq.Integer}
 local M=n.Message
-M:declare("id",tq.Integer,{inverse=true})
 M:declare("data",tq.product{seq=tq.Integer})
 local t=M:materialized_as{database="raw",table="NOTES",OPTIONS}
-t.K=M.id
+t.K=M.id.key[1]
 t.BODY=M.data
 n.NOTES=t
 "#
@@ -43,15 +42,16 @@ tq.use(n)
 tq.set_default_namespace(n)
 local states=tq.history{id=tq.Integer, revision=tq.Integer}
 local v=states(1)
-v:declare("device",tq.product{id=tq.Integer, label=tq.String|nil, meta=tq.product{ok=tq.Bool}|nil})
+v:declare("device",tq.product{external_id=tq.Integer, label=tq.String|nil, meta=tq.product{ok=tq.Bool}|nil})
 n.Events=tq.one_of{v,states("deleted")}
 local e=n.Events
-local t=e:materialized_as{database="dwh",table="USER_HISTORY",changes={input={database="raw",table="USERS"}}}
-t.id=e.id
+local t=e:materialized_as{database="dwh",table="USER_HISTORY",changes={input={database="raw",table="USERS"}},
+    json={NAME={keys={external_id="id"}}}}
+t.id=e.key.id.key[1]
 t.revision=e.revision
 t.V=e.version
 t.G=e.batch.generation
-t.B=e.batch.id
+t.B=e.batch.batch_id
 t.NAME=e.device
 dwh.USER_HISTORY=t
 "#;
@@ -172,30 +172,28 @@ local n=tq.namespace("parcel")
 local db=tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Input=tq.dimension()
+n.Input=tq.dimension{key=tq.Integer}
 local A=n.Input
-A:declare("id",tq.Integer,{inverse=true})
 A:declare("body",tq.String|nil)
 A:declare("tag",tq.String)
 A:declare("reason",tq.String|nil)
 local src=A:materialized_as{database="raw",table="PARCELS"}
 local out=A:materialized_as{database="dwh",table="RESULT",refresh={mode="full"}}
 for _,t in ipairs{src,out} do
-  t.K=A.id
+  t.K=A.id.key[1]
   t.BODY=A.body
   t.TAG=A.tag
   t.REASON=A.reason
 end
 db.Parcels=src
 db.RESULT=out
-n.Arrival=tq.dimension()
+n.Arrival=tq.dimension{key=tq.Integer}
 local B=n.Arrival
-B:declare("id",tq.Integer,{inverse=true})
 B:declare("data",tq.product{station=tq.String, unit=tq.product{n=tq.Integer}, rate=tq.String(tq.Number)|nil})
 B:declare("tag",tq.String)
 B:declare("reason",tq.String|nil)
 local t=B:materialized_as{database="dwh",table="RESULT",key={"K"}}
-t.K=B.id
+t.K=B.id.key[1]
 t.BODY=B.data
 t.TAG=B.tag
 t.REASON=B.reason
@@ -300,17 +298,17 @@ local n=tq.namespace("sensor")
 local dwh=tq.namespace("dwh")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Event=tq.dimension()
+n.Event=tq.dimension{key=tq.Integer}
 local e=n.Event
-e:declare("id",tq.Integer,{inverse=true})
-e:declare("device",tq.product{id=tq.Integer,label=tq.String|nil}|nil)
-local t=e:materialized_as{database="raw",table="EVENTS",json={DOC="variant"}}
-t.K=e.id
+e:declare("device",tq.product{external_id=tq.Integer,label=tq.String|nil}|nil)
+local t=e:materialized_as{database="raw",table="EVENTS",json={DOC={storage="variant",keys={external_id="id"}}}}
+t.K=e.id.key[1]
 t.DOC=e.device
 dwh.RAW=t
-local u=e:materialized_as{database="dwh",table="RESULT",refresh={mode="full"}}
-u.K=e.id
-u.DATA=tq.tuple{device=e.device, key=tq.tuple{id=e.id}, pair=tq.tuple(e.id,false)}
+local u=e:materialized_as{database="dwh",table="RESULT",refresh={mode="full"},
+    json={DATA={keys={["device.external_id"]="id",["key.external_id"]="id"}}}}
+u.K=e.id.key[1]
+u.DATA=tq.tuple{device=e.device, key=tq.tuple{external_id=e.id.key[1]}, pair=tq.tuple(e.id.key[1],false)}
 dwh.RESULT=u
 "#,
         ),

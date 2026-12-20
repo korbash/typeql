@@ -117,13 +117,59 @@ fn possible_intersections(store: &Store, root: &CellId) -> Result<Vec<usize>> {
         .collect())
 }
 
+/// An inverse guarantee can span multiple nominal readers of one table.
+/// Allow their row filters, but pin the physical address only once. The
+/// aggregate fingerprint must change if *any* of its reader contracts changes.
+/// A derived binding or an ambiguous address split cannot serve as a witness.
+pub(super) fn record(
+    store: &Store,
+    tests: &mut Vec<DataTest>,
+    mut batch: Option<&mut Batch>,
+    guarantees: Vec<Guarantee>,
+    by_scan: &BTreeMap<String, Vec<&Table<'_>>>,
+    independent: &Arc<BTreeSet<String>>,
+) -> Result<()> {
+    let mut sources = BTreeMap::new();
+    let mut bindings = BTreeSet::new();
+    for group in by_scan.values() {
+        let Some(first) = group.first() else {
+            continue;
+        };
+        let address = first.rows.representation.storage.table();
+        if !group.iter().all(|table| {
+            table.is_base()
+                && table.rows.representation.storage.table() == address
+                && (group.len() == 1 || !table.rows.representation.row_inverse.is_empty())
+        }) {
+            continue;
+        }
+        sources.insert(first.scan.as_str(), group.as_slice());
+        bindings.extend(group.iter().map(|table| table.rows.binding.to_owned()));
+    }
+    let inverse = Arc::new(bindings);
+    for guarantee in guarantees {
+        let allowed = match guarantee.assertion {
+            Assertion::Inverse(_) => &inverse,
+            Assertion::Partition(_) => independent,
+        };
+        guarantee.record(
+            store,
+            tests,
+            batch.as_deref_mut(),
+            &sources,
+            Arc::clone(allowed),
+        )?;
+    }
+    Ok(())
+}
+
 impl Guarantee {
-    pub(super) fn record(
+    fn record(
         self,
         store: &Store,
         tests: &mut Vec<DataTest>,
         batch: Option<&mut Batch>,
-        base: &BTreeMap<&str, &Table<'_>>,
+        base: &BTreeMap<&str, &[&Table<'_>]>,
         allowed: Arc<BTreeSet<String>>,
     ) -> Result<()> {
         let Self {
@@ -143,14 +189,35 @@ impl Guarantee {
                 ));
             }
             for scan in &query.scans {
-                let input = base.get(scan.as_str()).ok_or_else(|| {
-                    CoreError::UnavailableReference("не подтверждён вход проверки гарантии".into())
-                })?;
-                inputs.extend(batch::inputs(
-                    store,
-                    input.rows.binding,
-                    input.rows.representation,
-                )?);
+                match base.get(scan.as_str()).copied() {
+                    Some([only]) => inputs.extend(batch::inputs(
+                        store,
+                        only.rows.binding,
+                        only.rows.representation,
+                    )?),
+                    Some(group @ [first, ..]) if matches!(assertion, Assertion::Inverse(_)) => {
+                        let (database, table) = first
+                            .rows
+                            .representation
+                            .storage
+                            .table()
+                            .ok_or("physical table expected")?;
+                        let mut contracts = group
+                            .iter()
+                            .map(|t| {
+                                batch::input_contract(store, t.rows.binding, t.rows.representation)
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        contracts.sort_unstable();
+                        let pin = fingerprint(&("logical_input", contracts))?;
+                        inputs.insert(batch::address(database, table), pin);
+                    }
+                    _ => {
+                        return Err(CoreError::UnavailableReference(
+                            "не подтверждён вход проверки гарантии".into(),
+                        ))
+                    }
+                }
             }
             Ok(query)
         });

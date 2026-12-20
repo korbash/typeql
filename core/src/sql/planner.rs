@@ -22,6 +22,7 @@ pub(super) use data_tests::{compile_test, row_scalars, Untrusted, Wrap};
 mod display;
 mod guard;
 mod history;
+mod image_key;
 mod lookups;
 mod parts;
 mod pipeline;
@@ -501,7 +502,7 @@ fn compile_metrics_for(
             columns.push((name, Some(id)));
         }
         let places = vec![None; columns.len()];
-        let formulas = DisplayFormulas::prepare(store, plans, root, &columns, None, &mut temporary);
+        let formulas = DisplayFormulas::prepare(store, root, &columns, &temporary);
         let view = View {
             root,
             columns: &columns,

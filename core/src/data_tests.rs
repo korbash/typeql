@@ -82,7 +82,7 @@ pub(crate) struct TestRelation<'a> {
     pub conditions: Vec<CellId>,
     /// Physical columns with their declared types.
     pub columns: BTreeMap<String, Type>,
-    pub documents: BTreeMap<String, crate::model::DocumentStorage>,
+    pub documents: BTreeMap<String, crate::model::DocumentFormat>,
     /// Physical names of the row key.
     pub key: Vec<String>,
     /// State assertions on this publication, including those for which no
@@ -508,9 +508,13 @@ fn table_tests(
         None => scope,
     };
     let origin = origin(store, binding)?;
-    let (domain_name, unit) = match store.require_result(&domain)?.r#type {
-        StaticType::Set(dtype) => (Some(dtype.presentation()?), unit_domain(&dtype)?),
-        _ => (None, false),
+    let (domain_name, unit, singleton) = match store.require_result(&domain)?.r#type {
+        StaticType::Set(dtype) => (
+            Some(dtype.presentation()?),
+            unit_domain(&dtype)?,
+            store.singleton_root(&dtype)?,
+        ),
+        _ => (None, false, false),
     };
     // A statement with a query, or with the reason it has no evidence.
     let mut queries = Vec::new();
@@ -630,7 +634,7 @@ fn table_tests(
     if explicit.is_some() {
         premises.push(format!("{name}: явный key"));
     }
-    if unit || row_key.rule == RowKeyRule::SingleRow {
+    if unit || singleton || row_key.rule == RowKeyRule::SingleRow {
         // An explicit key has its own uniqueness check. Its distinct values
         // cannot justify storing two rows of the sole possible fact.
         let check = if key.is_empty() {

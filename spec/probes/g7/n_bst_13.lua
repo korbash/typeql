@@ -58,7 +58,7 @@ n[23] = n[21]:not_()
 n[24] = n[20]:not_()
 n[25] = n[20]:coalesce(n[24])
 n[26] = n[17]:gt(4)
-n[27] = n[2]:lag{order_by = p.id}
+n[27] = n[2]:lag{order_by = p.id.key[1]}
 n[28] = (n[18] * 3)
 n[29] = n[17]:gt(-1)
 n[30] = P:case{{p.e, n[14]}, {n[29], n[11]}}

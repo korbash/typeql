@@ -30,18 +30,18 @@ n.Log = tq.one_of{V, family("deleted")}
 local H = n.Log
 local t = H:materialized_as{database="dwh", table="LOG",
     changes={input={database="raw",table="READINGS"}}}
-t.id=H.id
+t.id=H.key.id.key[1]
 t.revision=H.revision
 t.V=H.version
 t.G=H.batch.generation
-t.B=H.batch.id
+t.B=H.batch.batch_id
 t.P=H.primary
 t.Q=H.backup
 db.Log=t
 n.Live=H:current()
 local D=n.Live
 local s=D:materialized_as{database="dwh",table="LIVE",refresh={mode="incremental"}}
-s.K=D.id
+s.K=D.id.key[1]
 s.P=D.primary
 s.Q=D.backup
 db.Live=s
@@ -49,7 +49,7 @@ local out=D:materialized_as{database="dwh",table="PICK",refresh={mode="full"}}
 local p,q=D.primary,D.backup
 local first=p:is_not():and_(p:ne(0))
 local second=q:is_not():and_(q:ne(0))
-out.K=D.id
+out.K=D.id.key[1]
 out.READING=D:case{{first,p},{second,q}}
 out.SENSOR=D:case{{first,"main"},{second,"aux"}}
 db.Pick=out
@@ -268,7 +268,7 @@ fn sqlite_server_compares_candidate_against_supplier_even_for_one_empty_branch()
 local current = shop.User:materialized_as {{
     database = "dwh", table = "USERS", refresh = {{mode = "incremental"}},
 }}
-current.ID = shop.User.id
+current.ID = shop.User.id.key[1]
 current.NAME = shop.User.name
 dwh.USERS = current
 
@@ -292,12 +292,12 @@ local orders = H:materialized_as {{
     database = "dwh", table = "ORDER_HISTORY",
     changes = {{input = {{database = "raw", table = "ORDERS"}}}},
 }}
-orders.id = H.id
+orders.id = H.key.id.key[1]
 orders.revision = H.revision
 orders.VERSION = H.version
 orders.GENERATION = H.batch.generation
-orders.BATCH_ID = H.batch.id
-orders.BUYER_ID = H.buyer.id
+orders.BATCH_ID = H.batch.batch_id
+orders.BUYER_ID = H.buyer.id.key[1]
 dwh.ORDER_HISTORY = orders
 "#
     );
@@ -524,7 +524,7 @@ dwh.ORDER_HISTORY = orders
     let duplicate = r#"
 local duplicate = shop.User:materialized_as {database="dwh", table="DUPLICATE"}
 local row = duplicate:row{ID=tq.Integer,X=tq.String}
-duplicate[row.ID] = shop.User.id
+duplicate[row.ID] = shop.User.id.key[1]
 duplicate[row.X] = shop.User.name
 duplicate[row.X] = shop.User.name:lower()
 dwh.DUPLICATE = duplicate

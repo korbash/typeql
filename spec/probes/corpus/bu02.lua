@@ -10,10 +10,10 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 for i = 1, 150 do
   local e = deal.amt
-  for j = 1, 20 do e = deal:case{{deal.id:gt(j), e + j}, default = e * 2} end
+  for j = 1, 20 do e = deal:case{{deal.id.key[1]:gt(j), e + j}, default = e * 2} end
   out["c" .. i] = tq.tuple(e / i, i)
 end
 return out

@@ -204,11 +204,19 @@ pub(super) fn representation(
     else {
         unreachable!("only a representation carries table equations")
     };
-    // The trailing inputs are the explicit row conditions. Their
-    // errors belong to the condition, including while its names
+    use crate::storage::bindings::row_key;
+    let (inputs, local_key) = row_key::representation_inputs(&formula.inputs);
+    let singleton = row_key::singleton_key(local_key, fetch)?;
+    let mut singleton_scope =
+        (singleton && catalog_rows.as_ref().is_some_and(|rows| rows.len() > 1)).then(Vec::new);
+    // Condition errors belong to the condition, including while its names
     // are still being resolved. Recovery checks the rule itself.
-    for index in 4..formula.inputs.len() {
-        if let Value::Error(cause) = input(formula, index, fetch)?.1.value {
+    for index in 4..inputs.len() {
+        let (condition, result) = input(formula, index, fetch)?;
+        if let Some(predicates) = &mut singleton_scope {
+            predicates.push(condition);
+        }
+        if let Value::Error(cause) = result.value {
             return Err(cause.into());
         }
     }
@@ -286,13 +294,13 @@ pub(super) fn representation(
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         types.insert(name.clone(), dtype.result);
     }
-    if !json.is_empty() && !fill.unmanaged() {
-        return Err("materialized_as json is for read-only bindings, writers determine the format".into());
+    if !fill.unmanaged() && json.values().any(|format| format.storage().is_some()) {
+        return Err("materialized_as json storage is for read-only bindings, writers determine the format".into());
     }
-    for column in json.keys() {
+    for (column, format) in json {
         let dtype = types.get(column)
             .ok_or_else(|| format!("materialized_as json: missing product column {column}"))?;
-        crate::scalar::validate_document_layout(dtype)
+        crate::scalar::validate_document_keys(dtype, Some(format))
             .map_err(|why| format!("materialized_as json.{column}: {why}"))?;
     }
     // One rule for every slot (semantics §5.3): its expression reads
@@ -401,6 +409,7 @@ pub(super) fn representation(
             &mut evidence,
             domain_cell,
             rows,
+            singleton_scope,
             members,
             &slots,
             &types,
@@ -420,6 +429,7 @@ pub(super) fn representation(
         table.as_deref(),
         &domain_cell,
         &domain,
+        singleton,
         members,
         key.as_deref(),
         fetch,
@@ -453,6 +463,7 @@ pub(super) fn representation(
                 table.as_deref(),
                 &domain_cell,
                 &domain,
+                singleton,
                 members,
                 None,
                 fetch,

@@ -4,8 +4,8 @@ const ROOT: &str = r#"
 local n = tq.namespace("registry")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Item = tq.dimension()
-n.Other = tq.dimension()
+n.Item = tq.dimension{key=tq.Integer}
+n.Other = tq.dimension{key=tq.String}
 n.Specific = tq.dimension(n.Item)
 n.Token = tq.dimension(tq.String)
 n.Alias = n.Item
@@ -29,9 +29,7 @@ fn local_key_is_a_total_injection_with_one_flat_primitive_layout() {
         "tq.product{zone=tq.String,seq=tq.Integer}",
         "tq.product{v=tq.Integer} | tq.product{v=tq.Number}",
     ] {
-        let declaration = format!(
-            "{ROOT}\nD:declare('code',{dtype},{{key=true}})\nD.again = D.code:inverse(D.code)"
-        );
+        let declaration = format!("{ROOT}\nn.Keyed = tq.dimension{{key={dtype}}}");
         assert_errors(&model.save(path, &declaration), &[]);
     }
     for dtype in [
@@ -45,10 +43,10 @@ fn local_key_is_a_total_injection_with_one_flat_primitive_layout() {
         "tq.product{zone=tq.Number} | tq.product{seq=tq.Number}",
         "tq.product{seq=tq.Number} | tq.product{seq=tq.String}",
     ] {
-        let declaration = format!("{ROOT}\nD:declare('code',{dtype},{{key=true}})");
+        let declaration = format!("{ROOT}\nn.Keyed = tq.dimension{{key={dtype}}}");
         let report = model.save(path, &declaration);
         assert!(
-            messages(&report["errors"]).any(|s| s.contains("key = true")),
+            messages(&report["errors"]).any(|s| s.contains("dimension key")),
             "{dtype}: {}",
             report["errors"]
         );
@@ -56,157 +54,158 @@ fn local_key_is_a_total_injection_with_one_flat_primitive_layout() {
 }
 
 #[test]
-fn base_key_is_unique_across_aliases_and_cannot_be_overridden() {
+fn base_key_is_mandatory_and_cannot_be_overridden() {
     let path = "root.lua";
-    let valid =
-        format!("{ROOT}\nD:declare('code',tq.String,{{key=true, inverse=true, doc='code'}})");
-    let model = Model::new(&[(path, &valid)]);
+    let model = Model::new(&[(path, ROOT)]);
     assert_errors(&model.rebuild(), &[]);
-    for (receiver, option, expected) in [
-        ("D", "key=true", "duplicate"),
+    for (invalid, expected) in [
+        ("n.Bad = tq.dimension()", "expects {key"),
+        ("n.Bad = tq.dimension{}", "requires a key type"),
+        ("n.Bad = tq.dimension{key=false}", "requires a key type"),
         (
-            "n.Alias:with_namespace(tq.namespace('extra'))",
-            "key=true",
-            "duplicate",
+            "n.Bad = tq.dimension{key=tq.Integer, extra=5}",
+            "unknown tq.dimension option extra",
         ),
-        ("n.Specific", "key=true", "independent root"),
-        ("n.Token", "key=true", "independent root"),
-        ("n.Other", "key=true, when=true", "when"),
-        ("n.Other", "key=true, inverse=false", "inverse"),
-        ("n.Other", "key='yes'", "boolean"),
+        (
+            "n.Bad = tq.dimension(n.Item, {key=tq.String})",
+            "expects {key",
+        ),
+        ("local unbound = tq.dimension{key=n.Item}", "dimension key"),
+        (
+            "D:declare('another', tq.String, {key=true})",
+            "unknown declare option key",
+        ),
+        ("n.Alias:declare('id', tq.String)", "id is reserved"),
+        ("n.Specific:declare('id', tq.String)", "id is reserved"),
+        ("n.Token:declare('id', tq.String)", "id is reserved"),
+        ("D.id = D.serial", "id is reserved"),
+        (
+            "n.Alias:with_namespace(tq.namespace('extra')).id = D.serial",
+            "id is reserved",
+        ),
+        ("n.Specific.id = D.serial", "id is reserved"),
+        (
+            "local orders = D.serial:image()\norders.id = D.serial",
+            "id is reserved",
+        ),
     ] {
-        let declaration = format!("{valid}\n{receiver}:declare('another',tq.String,{{{option}}})");
-        let report = model.save(path, &declaration);
+        let report = model.save(path, &format!("{ROOT}\n{invalid}"));
         assert!(
             messages(&report["errors"]).any(|s| s.contains(expected)),
-            "{receiver} {option}: {}",
+            "{invalid}: {}",
             report["errors"]
         );
-        assert_errors(&model.save(path, &valid), &[]);
+        assert_errors(&model.save(path, ROOT), &[]);
     }
 }
 
 #[test]
-fn explicitly_selected_key_changes_the_recovery_and_enforces_uniqueness() {
-    let first = r#"
+fn constructor_keeps_the_options_at_creation_and_supports_local_aliases() {
+    let source = r#"
+local n = tq.namespace("registry")
+local options = {key=tq.product{zone=tq.String,seq=tq.Integer}}
+local root = tq.dimension(options)
+local child = tq.dimension(root)
+options.key = tq.String | nil
+n.Root = root
+n.Specific = child
+n.Alias = n.Root
+"#;
+    let model = Model::new(&[("model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+}
+
+#[test]
+fn a_key_follows_type_rebinding_without_reexecuting_its_declaration() {
+    let roots = r#"
+local n = tq.namespace("registry")
+n.Code = tq.dimension(tq.String)
+"#;
+    let fields = r#"
+local n = tq.namespace("registry")
+n.Item = tq.dimension{key=n.Code}
+n.Alias = n.Item
+n.Specific = tq.dimension(n.Alias)
+"#;
+    let model = Model::new(&[("a.lua", roots), ("b.lua", fields)]);
+    assert_errors(&model.rebuild(), &[]);
+    let changed = model.save(
+        "a.lua",
+        &roots.replace("tq.dimension(tq.String)", "tq.dimension{key=tq.String}"),
+    );
+    assert_eq!(changed["attempt"]["modules"], json!(["a"]));
+    assert!(
+        messages(&changed["errors"]).any(|s| s.contains("primitive")),
+        "{}",
+        changed["errors"]
+    );
+    let repaired = model.save("a.lua", roots);
+    assert_eq!(repaired["attempt"]["modules"], json!(["a"]));
+    assert_errors(&repaired, &[]);
+}
+
+#[test]
+fn local_key_stays_available_through_a_restricted_view_and_catalog_validation() {
+    let source = r#"
 local n, db = tq.namespace("registry"), tq.namespace("store")
 tq.use(n)
-n.Item = tq.dimension()
+n.Item = tq.dimension{key=tq.String}
 local D = n.Item:with_namespace(n)
 D:declare("serial",tq.Integer,{inverse=true})
-D:declare("code",tq.String,{key=true})
 local t = n.Item:materialized_as{database="main",table="CODES"}
 t.S = D.serial
-t.C = D.code
+t.C = D.id.key[1]
 db.Codes = t
 D:require_storage{from={db.Codes}}
 "#;
-    let model = Model::new(&[("model.lua", first)]);
-    let identity = || {
-        let output = model.command(&["schema"]);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let tables: Value = serde_json::from_slice(&output.stdout).unwrap();
-        tables[0]["recoveries"][0]["identity"].clone()
-    };
+    let model = Model::new(&[("model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
-    assert_eq!(identity(), "code");
-    let second = first
-        .replace("Integer,{inverse", "Integer,{key")
-        .replace("String,{key", "String,{inverse");
-    assert_errors(&model.save("model.lua", &second), &[]);
-    assert_eq!(identity(), "serial");
-    assert_errors(&model.save("model.lua", first), &[]);
-    assert_eq!(identity(), "code");
-    let catalog = first.replace(
+    let output = model.command(&["schema"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tables: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(tables[0]["recoveries"][0]["identity"], "id.key");
+    let catalog = source.replace(
         r#"n.Item:materialized_as{database="main",table="CODES"}"#,
         "tq.catalog{schema=n.Item,rows={{S=1,C='x'},{S=2,C='x'}}}",
     );
     let report = model.save("model.lua", &catalog);
     assert!(
-        messages(&report["errors"]).any(|s| s.contains("Item.code") && s.contains("повторяется")),
+        messages(&report["errors"])
+            .any(|s| s.contains("повторяется") && s.contains("id.key") && !s.contains("@key")),
         "{report}"
     );
+    assert_errors(&model.save("model.lua", source), &[]);
 }
 
 #[test]
-fn a_hidden_key_rechecks_a_saved_fixed_bundle_when_added_and_withdrawn() {
+fn a_hidden_key_rechecks_a_saved_fixed_bundle_when_the_layout_changes() {
+    let root = r#"
+local n = tq.namespace("registry")
+n.Item = tq.dimension{key=tq.Integer}
+"#;
     let storage = r#"
 local n = tq.namespace("registry")
-n.Item = tq.dimension()
 local D = n.Item:with_namespace(n)
 D:declare("serial", tq.Integer, {inverse=true})
 local t = n.Item:materialized_as{database="main", table="SERIALS"}
 t.N = D.serial
+t.K = D.id.key[1]
 local db = tq.namespace("warehouse")
 db.Serials = t
 D:require_storage{from={db.Serials}}
 "#;
-    let declaration = r#"
-local n = tq.namespace("registry")
-n.Item:with_namespace(tq.namespace("hidden")):declare("code",tq.String,{key=true})
-"#;
-    let model = Model::new(&[("a.lua", storage), ("b.lua", "return true")]);
+    let model = Model::new(&[("a.lua", root), ("b.lua", storage)]);
     assert_errors(&model.rebuild(), &[]);
-    let edit = model.save("b.lua", declaration);
-    assert_eq!(edit["attempt"]["modules"], json!(["b"]));
-    assert!(messages(&edit["errors"]).any(|s| s.contains("Item.code")), "{edit}");
-    let removed = model.save("b.lua", "return true");
-    assert_eq!(removed["attempt"]["modules"], json!(["b"]));
-    assert_errors(&removed, &[]);
-}
-
-#[test]
-fn a_key_follows_type_and_root_rebinding_without_reexecuting_its_declaration() {
-    let roots = r#"
-local n = tq.namespace("registry")
-n.Item = tq.dimension()
-n.Other = tq.dimension()
-n.Specific = tq.dimension(n.Item)
-n.Alias = n.Item
-n.Code = tq.dimension(tq.String)
-"#;
-    let field = r#"
-local n = tq.namespace("registry")
-n.Alias:with_namespace(n):declare("code", n.Code, {key=true})
-"#;
-    let second = r#"
-local n = tq.namespace("registry")
-n.Other:with_namespace(tq.namespace("extra")):declare("seq", tq.Integer, {key=true})
-"#;
-    let model = Model::new(&[("a.lua", roots), ("b.lua", field), ("c.lua", second)]);
-    assert_errors(&model.rebuild(), &[]);
-    for (from, to, cause) in [
-        ("tq.dimension(tq.String)", "tq.dimension()", "primitive"),
-        (
-            "n.Alias = n.Item",
-            "n.Alias = n.Specific",
-            "independent root",
-        ),
-        ("n.Alias = n.Item", "n.Alias = n.Other", "duplicate"),
-    ] {
-        let changed = model.save("a.lua", &roots.replace(from, to));
-        assert_eq!(changed["attempt"]["modules"], json!(["a"]));
-        assert!(
-            messages(&changed["errors"]).any(|s| s.contains(cause)),
-            "{}",
-            changed["errors"]
-        );
-        assert_errors(&model.save("a.lua", roots), &[]);
-    }
-    // The second alias initially collides in a single module. It must
-    // recover when its root changes without executing that module again.
-    let both = format!("{field}\n{second}");
-    let joined = roots.replace("n.Alias = n.Item", "n.Alias = n.Other");
-    let model = Model::new(&[("a.lua", &joined), ("b.lua", &both)]);
-    let error = model.rebuild();
-    assert!(messages(&error["errors"]).any(|s| s.contains("duplicate")));
-    let repaired = model.save("a.lua", roots);
-    assert_eq!(repaired["attempt"]["modules"], json!(["a"]));
-    assert_errors(&repaired, &[]);
+    let edit = model.save("a.lua", &root.replace("tq.Integer", "tq.Unit"));
+    assert_eq!(edit["attempt"]["modules"], json!(["a"]));
+    assert!(!edit["errors"].as_array().unwrap().is_empty(), "{edit}");
+    let restored = model.save("a.lua", root);
+    assert_eq!(restored["attempt"]["modules"], json!(["a"]));
+    assert_errors(&restored, &[]);
 }
 
 #[test]
@@ -215,35 +214,33 @@ fn joins_and_inverse_lookups_by_an_alternative_still_return_the_local_key() {
 local n, db = tq.namespace("registry"), tq.namespace("store")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Item = tq.dimension()
+n.Item = tq.dimension{key=tq.String}
 local D = n.Item
 D:declare("serial", tq.Integer, {inverse = true})
-D:declare("code", tq.String, {key = true})
 D:declare("label", tq.String)
 local codes = D:materialized_as{database="main", table="CODES"}
 codes.N = D.serial
-codes.C = D.code
+codes.C = D.id.key[1]
 db.Codes = codes
 local labels = D:materialized_as{database="main", table="LABELS"}
 labels.N = D.serial
 labels.L = D.label
 db.Labels = labels
 D:require_storage{from={db.Codes, db.Labels}}
-n.Line = tq.dimension()
+n.Line = tq.dimension{key=tq.Integer}
 local L = n.Line
-L:declare("number", tq.Integer, {key = true})
 L:declare("item", D | nil)
 local lines = L:materialized_as{database="main", table="LINES"}
-lines.K = L.number
+lines.K = L.id.key[1]
 lines.N = L.item.serial
 db.Lines = lines
 L:require_storage()
 local out = L:with_namespace(tq.file_namespace("out"))
-out.row = L.number
-out.item = L.item.code
-out.identity = L.item:id()
-out.canonical = L.item:id():eq(D.code:inverse("sku-b"):id())
-out.same = L.item:eq(D.code:inverse("sku-b"))
+out.row = L.id.key[1]
+out.item = L.item.id.key[1]
+out.identity = L.item.id
+out.canonical = L.item.id:eq(D.id.key[1]:inverse("sku-b").id)
+out.same = L.item:eq(D.id.key[1]:inverse("sku-b"))
 out.label = L.item.label
 return out
 "#;

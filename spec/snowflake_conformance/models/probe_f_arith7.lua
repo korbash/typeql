@@ -1,13 +1,13 @@
 
 local n = tq.namespace('arith')
 local tables = tq.namespace('tables')
-n.Order = tq.dimension()
+n.Order = tq.dimension{key = tq.Integer}
 local Order = n.Order:with_namespace(n)
-Order:declare('qty', tq.Integer, {inverse = true})
+Order.qty = Order.id.key[1]
 local orders = tq.catalog{schema = n.Order, rows = {
   {QTY = 0}, {QTY = 1}, {QTY = 2}, {QTY = 3}, {QTY = 4},
 }}
-orders.QTY = Order.qty
+orders.QTY = Order.id.key[1]
 tables.ORDERS = orders
 Order:require_storage{from = {tables.ORDERS}}
 local v = n.Order:with_namespace(tq.file_namespace('output'))

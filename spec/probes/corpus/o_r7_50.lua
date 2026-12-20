@@ -8,8 +8,8 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 s.X = tq.one_of{User, Bot}
 local X = s.X
-X.k = X:case{{X:is(User), user.id}, {X:is(Bot), bot.id}}
-X.r = X:case{{X:is(User), user.id:inverse(user.id)}, {X:is(Bot), bot.id:inverse(bot.id)}}
+X.k = X:case{{X:is(User), user.id.key[1]}, {X:is(Bot), bot.id.key[1]}}
+X.r = X:case{{X:is(User), user.id.key[1]:inverse(user.id.key[1])}, {X:is(Bot), bot.id.key[1]:inverse(bot.id.key[1])}}
 local key = tq.tuple{k = X.k, b = X:is(Bot)}
 local I = key:image()
 I.n = X:count{by = key}

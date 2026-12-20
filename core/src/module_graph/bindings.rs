@@ -46,6 +46,45 @@ pub(super) fn arrival_claim(
     })
 }
 
+/// A root with an empty local key needs no physical identifying columns.
+/// Subscribe even when the current key is nonempty or not yet available.
+/// Reselect after both domain substitution and a change to the key itself.
+pub(super) fn select_representation_key(
+    inputs: &mut Vec<CellInput>,
+    mut names: impl crate::semantic_plan::evaluation::ReadNames,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    inputs.truncate(row_key::representation_inputs(inputs).0.len());
+    let Some(CellInput::Cell(domain)) = inputs.get(1) else {
+        return Err(CoreError::Internal("missing table domain".into()));
+    };
+    let owner = *domain;
+    let domain = fetch.cell(domain)?;
+    let crate::semantic_plan::values::StaticType::Set(dtype) = &domain.result.r#type else {
+        return Ok(());
+    };
+    if let Some([root]) = dtype.nominal_roots().as_deref() {
+        let marker = CellNameKey::base_key(root)?;
+        let selected = names.bindings(&marker)?;
+        inputs.push(CellInput::Name(marker));
+        if let [key] = selected.as_slice() {
+            inputs.push(CellInput::Cell(key.cell));
+        } else if crate::history::key_family(root).is_some() {
+            // Current and key images have no public field for the stable
+            // component. Keep their key alive through the representation,
+            // including Unit for which no column can provide that edge.
+            if let Some(history) = crate::history::reference_domain(owner, fetch)? {
+                let base = crate::history::unfiltered(history.cell, fetch)?;
+                inputs.push(CellInput::Cell(complete(crate::history::field(base, "id"))?));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod singleton;
+
 /// A `from` entry that is not a published table.
 const NOT_A_TABLE: &str =
     "from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace";
@@ -312,6 +351,8 @@ impl Graph {
             CellInput::Cell(slots),
         ];
         inputs.extend(row_inverse.iter().copied().map(CellInput::Cell));
+        let store = &crate::context::current().store;
+        select_representation_key(&mut inputs, store.names(), &mut store.fetch())?;
         let mut root = complete(CellFormula {
             operation: Operation::ImplementationRepresentation {
                 binding: key.clone(),
@@ -730,6 +771,15 @@ impl Graph {
                     continue;
                 };
                 let formula = crate::semantic_plan::values::stored_key(*cell, &mut fetch)?;
+                // An identity computed on the whole union can itself be
+                // the stored inverse. Its formula must stay readable even
+                // when none of the individual roots has a table.
+                if *name == identity
+                    && matches!(store.require_cell(&store.physical_declared_metric(cell)?)?.formula.operation,
+                        Operation::Formula { unique: true })
+                {
+                    continue;
+                }
                 promised_keys.insert(formula);
                 if *name == identity {
                     continue;
@@ -930,15 +980,37 @@ impl Graph {
         let store = &crate::context::current().store;
         let dependencies = store.recipe_dependencies(&implementation)?;
         let mut errors = Vec::new();
-        for &function in &dependencies.keys {
-            if lookups.found.iter().any(|(known, _)| *known == function) {
-                continue;
+        let prove = |function, exact, proof: &mut Lookups| -> Result<()> {
+            if proof.found.iter().any(|(known, _)| *known == function) {
+                return Ok(());
             }
-            let slot = format!("{prefix}lookup:{}", lookups.found.len());
-            match self.key_lookup(key, &slot, subject, function, lookups)? {
-                Ok(lookup) => lookups.found.push((function, lookup)),
-                Err(error) if !errors.contains(&error) => errors.push(error),
-                Err(_) => {}
+            let slot = format!("{prefix}lookup:{}", proof.found.len());
+            let lookup = self.key_lookup(key, &slot, subject, function, exact, proof)?
+                .map_err(CoreError::UnavailableReference)?;
+            proof.found.push((function, lookup));
+            Ok(())
+        };
+        for &function in &dependencies.keys {
+            let inputs = store.inverse_inputs(function)?;
+            if inputs.as_slice() != [function] {
+                // A failed attempt at a whole-domain key cannot lend any
+                // bindings, freshness evidence or choices to its branches.
+                match lookups.trial(|proof| prove(function, true, proof)) {
+                    Ok(()) => continue,
+                    Err(CoreError::UnavailableReference(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            for input in inputs {
+                match prove(input, false, lookups) {
+                    Ok(()) => {}
+                    Err(CoreError::UnavailableReference(error)) => {
+                        if !errors.contains(&error) {
+                            errors.push(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         if !errors.is_empty() {
@@ -965,6 +1037,7 @@ impl Graph {
         slot: &str,
         subject: &str,
         function: CellId,
+        exact: bool,
         outer: &mut Lookups,
     ) -> Result<std::result::Result<KeyLookup, String>> {
         let store = &crate::context::current().store;
@@ -980,7 +1053,9 @@ impl Graph {
         };
         let name = super::derivation::metric_name(store, &metric)?;
         let field = match store.formula(&metric)?.map(|formula| formula.operation) {
-            Some(Operation::SourceField { key, .. }) => key.name,
+            Some(Operation::SourceField { key, .. }) => {
+                crate::semantic_plan::identity::metric_label(&key.name).to_owned()
+            }
             _ => "key".into(),
         };
         // Only automatic declarations are providers. A requirement with a
@@ -1005,7 +1080,10 @@ impl Graph {
             if let Some((other, candidate)) = recovery.reference_target(store, &domain)? {
                 // Coverage was proved by reference_target. Prefer exact
                 // populations when the reverse inclusion holds too.
-                candidates.push((!domain.covers(&candidate)?, declaration, recovery, other));
+                let wider = !domain.covers(&candidate)?;
+                if !(exact && wider) {
+                    candidates.push((wider, declaration, recovery, other));
+                }
             }
         }
         candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -1841,17 +1919,26 @@ fn promised_fields(
             }
         }
     }
+    // The stable role no longer has a public name. Keep the same promise
+    // when it is stored directly or as a component of a state's row key.
+    let stable = history
+        .as_ref()
+        .and_then(|d| d.fields.get("id"))
+        .map(|&id| ("(history:id)".to_owned(), id));
     let mut promised = Vec::new();
-    for (index, (name, cell)) in visible.iter().enumerate() {
+    for (index, (name, cell)) in visible.iter().chain(stable.as_ref()).enumerate() {
         let projection = projections
             .iter()
             .flatten()
             .any(|(projection, _)| *projection == index);
         let requested = term_on(cell, target_domain, &mut fetch)?;
+        // An alias of the private key is a computed metric. The canonical
+        // key is added once below, independently of visibility and aliases.
         let declared = match &requested {
             Term::Leaf(leaf) => matches!(
                 store.formula(leaf)?.map(|formula| formula.operation),
-                Some(Operation::SourceField { .. })
+                Some(Operation::SourceField { key, .. })
+                    if key.name != crate::semantic_plan::identity::BASE_KEY_FIELD
             ),
             _ => false,
         };
@@ -1920,8 +2007,9 @@ pub(super) fn recovery_properties(
     if let Some(key) = local_key {
         let term = crate::semantic_plan::subject::term(&key, &mut fetch)?;
         if !known.contains(&term) {
-            let name = super::derivation::metric_name(store, &key)?;
-            promised.push((format!("(key: {name})"), key));
+            // The private storage field is the source of the system key.
+            // Use one stable public label across roots and namespace views.
+            promised.push((crate::semantic_plan::identity::BASE_KEY_LABEL.into(), key));
             known.push(term);
         }
     }

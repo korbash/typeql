@@ -214,12 +214,12 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let first = |kind: &str, table: &str| {
         format!(
             r#"
-local ns=tq.namespace('first');ns.First=tq.dimension();tq.use(ns)
+local ns=tq.namespace('first');ns.First=tq.dimension{{key=tq.Number}};tq.use(ns)
 local first=ns.First:with_namespace(ns)
-first:declare('id',tq.Number,{{inverse=true}})
+first.identifier=first.id.key[1]
 first:declare('value',tq.{kind})
 local source=ns.First:materialized_as{{database='main',table='{table}'}}
-source.id=source.id;source.value=source.value
+source.id=source.id.key[1];source.value=source.value
 tq.namespace('dwh').FIRST=source
 ns.First:require_storage{{from={{tq.namespace('dwh').FIRST}}}}
 return first"#
@@ -308,7 +308,7 @@ return first"#
 fn twenty() -> Lsp {
     let lsp = Lsp::new(0.);
     for i in 0..20 {
-        let mut source=format!("\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension();tq.use(ns)\n");
+        let mut source=format!("\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension{{key=tq.Integer}};tq.use(ns)\n");
         for j in 0..100 {
             source += &format!("ns.Item:with_namespace(ns):declare('field{j}',tq.String)\n");
         }
@@ -535,7 +535,7 @@ fn unchanged_owner_restart_creates_no_cells() {
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
     let mut lsp = Lsp::baseline();
     let extra = lsp.root.join("demo/extra.lua");
-    fs::write(&extra, "local ns=tq.namespace('extra');ns.Extra=tq.dimension();ns.Extra:with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
+    fs::write(&extra, "local ns=tq.namespace('extra');ns.Extra=tq.dimension{key=tq.Integer};ns.Extra:with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
     lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":file_uri(&extra),"type":1}]}}));
     let pending = lsp.report();
     let pending = pending["pending"].as_object().unwrap();
@@ -571,7 +571,7 @@ fn three_thousand_one_line_publications_cold_check() {
     )
     .unwrap();
     let mut source = String::from(
-        "\nlocal ns=tq.namespace('wide')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\n",
+        "\nlocal ns=tq.namespace('wide')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension{key=tq.Integer}\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\n",
     );
     for i in 0..3000 {
         source += &format!("Item.m{i}=Item.amount+{i}\n");

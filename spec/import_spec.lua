@@ -7,15 +7,15 @@ describe('Explicit metric imports',function()
 
   it('hides the old name from a renamed namespace view',function()
     local ns=tq.file_namespace('imported_formulas')
-    ns.User=tq.dimension()
-    ns.Bot=tq.dimension()
+    ns.User=tq.dimension{key = tq.String}
+    ns.Bot=tq.dimension{key = tq.String}
     local User=ns.User:with_namespace(ns)
-    User:declare('id',tq.String,{inverse=true})
+    User.identifier = User.id.key[1]
     require('spec.saved_support').bind(ns.User,User,{'id'},'external_users')
     local provider=tq.file_namespace('label_provider')
-    User:with_namespace(provider).label=User.id:lower()
+    User:with_namespace(provider).label=User.id.key[1]:lower()
     local Bot=ns.Bot:with_namespace(ns)
-    Bot:declare('id',tq.String,{inverse=true})
+    Bot.identifier = Bot.id.key[1]
     require('spec.saved_support').bind(ns.Bot,Bot,{'id'},'external_bots')
     local actor=tq.one_of{ns.User,ns.Bot}
     actor.is_bot=actor:is(ns.Bot)

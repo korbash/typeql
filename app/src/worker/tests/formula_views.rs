@@ -7,7 +7,7 @@ local taxes = tq.namespace("taxes")
 tq.use(shop)
 tq.use(taxes, {rename = {cost = "tax"}})
 tq.set_default_namespace(shop)
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
 Deal:declare("price", tq.Number)
 Deal:declare("quantity", tq.Number)
@@ -112,8 +112,8 @@ fn saved_union_keeps_its_formula_branch_addresses_and_metric_graph() {
     let fixture = Fixture::new();
     let source = r#"local n = tq.namespace("shop")
 tq.use(n)
-n.First = tq.dimension()
-n.Second = tq.dimension()
+n.First = tq.dimension{key=tq.Integer}
+n.Second = tq.dimension{key=tq.Integer}
 n.All = tq.one_of{n.First, n.Second}
 n.All:with_namespace(n).rank = 1
 return true
@@ -174,12 +174,12 @@ fn saved_inclusions_follow_structural_witnesses_without_reversing_predicates() {
     let source = r#"local n = tq.namespace("shop")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Base = tq.dimension()
+n.Base = tq.dimension{key=tq.Integer}
 n.Base:declare("rank", tq.Integer)
 n.Child = tq.dimension(n.Base)
 n.Low = n.Base:filter(n.Base.rank:lt(5))
 n.High = n.Base:filter(n.Base.rank:gt(5))
-n.Other = tq.dimension()
+n.Other = tq.dimension{key=tq.Integer}
 n.Group = tq.one_of{n.Child, n.Other}
 n.All = tq.one_of{n.Low, n.Group}
 n.Part = tq.one_of{n.Other, n.Base:filter(n.Base.rank:eq(5))}
@@ -223,8 +223,8 @@ fn saved_type_navigation_keeps_the_selected_alias_and_excludes_disabled_branches
     let fixture = Fixture::new();
     let source = r#"local n = tq.namespace("shop")
 local extra = tq.namespace("extra")
-n.Event = tq.dimension()
-extra.Event = tq.dimension()
+n.Event = tq.dimension{key=tq.Integer}
+extra.Event = tq.dimension{key=tq.Integer}
 n.Alias = n.Event
 local variants = {n.Alias, extra.Event}
 n.All = tq.one_of(variants)
@@ -377,7 +377,7 @@ local a = tq.namespace("a")
 local b = tq.namespace("b")
 tq.use(shop)
 tq.set_default_namespace(shop)
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
 local x = Deal:with_namespace(a):declare("cost", tq.Integer)
 local y = Deal:with_namespace(b):declare("cost", tq.Integer)
@@ -418,7 +418,7 @@ tq.use(shop)
 tq.use(shop, {only = {"price"}, rename = {price = "gross"}})
 tq.use(shop, {only = {"price"}, rename = {price = "base"}})
 tq.set_default_namespace(shop)
-shop.Deal = tq.dimension()
+shop.Deal = tq.dimension{key=tq.Integer}
 local Deal = shop.Deal
 Deal:declare("price", tq.Number)
 local x = Deal.price * 2

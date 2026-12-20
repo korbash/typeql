@@ -23,9 +23,9 @@ Rust выводит способ восстановления по конечн�
 Хранение не меняет идентичность фактов и логических ячеек, типы, видимость
 имён или выбор метрик.
 
-Различайте три вида ключей. `D:id()` возвращает [системный ID](typeql_identity.md)
-с происхождением и структурой факта. Его локальную часть у независимого
-корня можно задать свойством `D:declare("code", T, {key = true})`.
+Различайте три вида ключей. `D.id` возвращает [системный ID](typeql_identity.md).
+У независимой базы `D = tq.dimension{key = T}` ключ обязателен. Для
+целочисленного ключа его значение читается через `D.id.key[1]`.
 Обратимых метрик может быть несколько. Например, факт можно восстановить
 по коду или по другому уникальному номеру. Наконец, параметр `key`
 в `D:materialized_as{...}` задаёт ключ строки конкретной таблицы.
@@ -56,15 +56,14 @@ Rust выводит способ восстановления по конечн�
 ```lua
 -- storage/dwh_deals.lua
 local deals = tq.use("deals")         -- импорт метрик deals; возвращает namespace
-tq.use("users")                       -- нужен для t.buyer.id
 local dwh = tq.namespace("dwh")
 
 local t = deals.Deal:materialized_as {
     database = "dwh", table = "DEALS", max_lag = tq.minutes(5),
 }
-t.DEAL_ID  = t.id                     -- колонка DEAL_ID хранит Deal.id
+t.DEAL_ID  = t.id.key[1]              -- локальный номер сделки
 t.AMOUNT   = t.amount
-t.BUYER_ID = t.buyer.id               -- User.id(Deal.buyer)
+t.BUYER_ID = t.buyer.id.key[1]        -- локальный номер покупателя
 t.RAW_FLAG = tq.unused                -- колонка есть, модель её не читает
 dwh.DEALS = t                         -- публикация таблицы и всех колонок
 ```
@@ -93,7 +92,7 @@ dwh.DEALS = t                         -- публикация таблицы и 
   ```lua
   local t = deals.Deal:materialized_as { database = "dwh", table = "RAW_DEALS" }
   local row = t:row { AMOUNT = tq.Number | nil, CHANNEL = tq.String | nil, IS_WAP = tq.Bool }
-  t.ID = t.id
+  t.ID = t.id.key[1]
   t[row.AMOUNT:coalesce(0)] = deals.Deal.amount   -- NULL и 0 источника — сумма 0
   t[deals.Deal:case { {row.IS_WAP, "wap"}, {row.CHANNEL:is(""), nil},
                       default = row.CHANNEL:lower() }] = deals.Deal.channel
@@ -135,14 +134,13 @@ local dwh = tq.namespace("dwh")
 tq.set_default_namespace(raw)
 tq.use(raw)
 
-raw.WithdrawalRow = tq.dimension()
+raw.WithdrawalRow = tq.dimension{key = tq.String}
 local Row = raw.WithdrawalRow
-Row:declare("id", tq.String, { inverse = true })
 Row:declare("method_id", tq.String)
 Row:declare("final_amount", tq.Number | nil)
 
 local t = Row:materialized_as { database = "DEFAULT", table = "BACK_WITHDRAWALS" }
-t._ID                  = t.id
+t._ID                  = t.id.key[1]
 t.WITHDRAWAL_METHOD_ID = t.method_id
 t.FINAL_AMOUNT         = t.final_amount
 t._DLT_LOAD_ID         = tq.unused
@@ -164,33 +162,43 @@ local n = tq.namespace("sensors")
 local db = tq.namespace("warehouse")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Event = tq.dimension()
+n.Event = tq.dimension{key = tq.Integer}
 local E = n.Event
-E:declare("id", tq.Integer, {inverse=true})
-E:declare("device", tq.product{id=tq.Integer, label=tq.String | nil})
+E:declare("device", tq.product{serial=tq.Integer, label=tq.String | nil})
 
 local input = E:materialized_as{
-    database="raw", table="DEVICES", json={DOC="variant"}
+    database="raw", table="DEVICES",
+    json={DOC={storage="variant", keys={serial="id"}}}
 }
-input.K = E.id
+input.K = E.id.key[1]
 input.DOC = E.device
 db.Input = input
-E.device_id = E.device.id
+E.device_id = E.device.serial
 
 local out = E:materialized_as{
-    database="dwh", table="SUMMARY", refresh={mode="full"}
+    database="dwh", table="SUMMARY", refresh={mode="full"},
+    json={PAYLOAD={keys={serial="id"}}}
 }
-out.K = E.id
-out.PAYLOAD = tq.tuple{id=E.device.id}
+out.K = E.id.key[1]
+out.PAYLOAD = tq.tuple{serial=E.device.serial}
 db.Summary = out
 ```
 
 `E.device_id` даёт 17 в той же строке. Запись в `PAYLOAD` создаёт
 `{"id":17}`. В другой привязке тот же формат читается свойством типа
-`tq.product{id=tq.Integer}`. Для записи всех объявленных полей достаточно
+`tq.product{serial=tq.Integer}` с тем же сопоставлением ключей. Для записи всех объявленных полей достаточно
 `out.PAYLOAD = E.device`. Тогда отсутствующая метка запишется как JSON
 `null`. При сборке объекта неизвестные ключи исходника не переносятся.
 В самой принятой истории исходный документ сохраняется целиком.
+
+**Имена ключей.** Физический ключ `"id"` в документе не затрагивает
+системный ID. Привязка `keys={serial="id"}` сопоставляет ему логическую
+роль `serial`. Для вложенной роли можно указать
+`keys={["device.serial"]="id"}`. Путь слева проходит через имена или
+позиции, отсчитываемые с 1. Справа указано имя одного физического ключа.
+У неизвестного пути, попытки переименовать позицию массива или двух
+ролей с одним физическим именем в одном объекте возникает ошибка.
+Без переименования используется имя роли.
 
 В Snowflake у обычной таблицы укажите физический формат каждой известной
 колонки в `json`. Ключ — точное имя колонки слева в привязке. Например,
@@ -203,12 +211,12 @@ db.Summary = out
 `UNION ALL` или `JOIN` может вызвать внутреннюю ошибку. Явное указание
 формата на каждом таком входе исключает этот вызов.
 
-Для `refresh` и `changes` формат задают слоты писателя. Указывать
-`json` при записи нельзя. У читателя той же таблицы компилятор подставляет
+Для `refresh` и `changes` формат задают слоты писателя. Можно задать
+`keys`, а явный `storage` запрещён. У читателя той же таблицы компилятор подставляет
 формат писателя сам и отклоняет противоречащую настройку. Для SQLite
 разбор продолжает использовать текстовое представление JSON.
 
-- Имена полей чувствительны к регистру. `tq.tuple(E.id, false)` хранится как
+- Имена полей чувствительны к регистру. `tq.tuple(E.id.key[1], false)` хранится как
   `[8,false]`. Позиции TypeQL начинаются с 1. В массиве требуется ровно
   заданное число позиций. Вложенное значение может быть кортежем.
 - Для отсутствия всего значения нужен SQL `NULL` и тип с `| nil`.
@@ -222,6 +230,12 @@ db.Summary = out
   структуру. Приём в `changes` проверяет каждую поступившую ревизию до
   публикации. При изменении контракта проверяется и сохранённая история.
   Добавление обязательной роли может потребовать отдельной ветви или миграции.
+- Для истории без выходной таблицы карта задаётся в самом
+  `H:changes{input=addr, json={DOC={keys={serial="id"}}}}`. Справа в
+  `keys` допускается один идентификатор из латинских букв, цифр и знака
+  подчёркивания с буквой или подчёркиванием в начале. Отдельный читатель
+  задаёт собственную карту. При смене карты у писателя меняется описание
+  физического слота.
 - Для обычного источника допустим JSON в тексте или Snowflake `VARIANT`.
   У зарегистрированных поставок Snowflake нужен `VARIANT`. В SQLite используйте
   объявление `JSON` с текстовыми значениями. У управляемых целей и журналов
@@ -295,10 +309,10 @@ local t = events.Event:materialized_as {
 существующий технический ID или сохранённый хеш. Можно указать и колонку
 `t:row`, участвующую в выражении привязки. Одна лишь уникальность физической
 строки не доказывает восстановимость требуемых свойств. Без выведенного и
-без явного ключа публикация таблицы — ошибка, которая
-называет недостающее сведение, например: «ключ строки DEALS не выведен: не
-сохранена ни одна тотальная инъективная метрика Deal; сохранить Deal.id или
-указать key». Имя `id` и совпадение типов уникальности не доказывают.
+без явного ключа публикация таблицы отклоняется. Например, если у `DEALS`
+нет ни одной колонки с инъективной метрикой, проверьте возможность
+привязать `Deal.id.key[1]` для однокомпонентного ключа или указать
+физический `key`. Совпадения типов или имени колонки `id` недостаточно.
 
 Строка, в которой весь скалярный ключ равен `null`, факта не даёт. Если в данных
 два ряда с одним ключом, контракт нарушен, и результат не определён. Ключ строки
@@ -323,7 +337,7 @@ local dwh = tq.namespace("dwh")
 
 users.User:require_storage()
 deals.Deal:require_storage()
-deals.Deal:with_namespace(deals:only { "id", "amount" }):require_storage {
+deals.Deal:with_namespace(deals:only { "amount" }):require_storage {
     max_lag = tq.minutes(15),
 }
 ```
@@ -332,7 +346,7 @@ deals.Deal:with_namespace(deals:only { "id", "amount" }):require_storage {
   их идентичность, все видимые в месте вызова базовые свойства и нужные ссылки.
   Обычный namespace view ограничивает проверяемые свойства. Для вычисляемых
   метрик отдельного хранения не требуется.
-- `BUYER_ID` восстанавливает `Deal.buyer` через `User.id⁻¹` при наличии подходящей
+- `BUYER_ID` восстанавливает `Deal.buyer` по локальному ключу `User` при наличии подходящей
   реализации `User`. Отдельное требование на `User` для этого не нужно.
   Таблицы цели ссылки ищутся среди её опубликованных реализаций.
   В модели истории покупателя ссылка из состояния сделки ведёт на
@@ -347,7 +361,7 @@ deals.Deal:with_namespace(deals:only { "id", "amount" }):require_storage {
 - Идентичность факта даёт любая восстановимая тотальная инъективная метрика `D`.
   Если их несколько, выбор не влияет на результат: каждая определяет тот же факт.
   Выбор зависит только от ячеек формул, а не от порядка или места объявления.
-  Само имя `id` ничего не гарантирует. Факт образа — скалярный ключ
+  Само имя колонки `id` ничего не гарантирует. Факт образа — скалярный ключ
   или кортеж его проекций.
 - Для производного множества проверяются идентичность и непосредственно
   сохранённые видимые поля. Например, для `reports.DailyRevenue` можно проверить
@@ -377,16 +391,16 @@ Event:require_storage {
 
 ```lua
 local u = users.User:materialized_as { database = "dwh", table = "USERS" }
-u.USER_ID = u.id
+u.USER_ID = u.id.key[1]
 u.COUNTRY = u.country
 dwh.USERS = u
 
 local p = users.User:materialized_as { database = "dwh", table = "PROFILES" }
-p.USER_ID  = p.id
+p.USER_ID  = p.id.key[1]
 p.BIRTHDAY = p.birthday
 dwh.PROFILES = p
 
-users.User:with_namespace(users:only { "id", "country", "birthday" }):require_storage {
+users.User:with_namespace(users:only { "country", "birthday" }):require_storage {
     from = { dwh.USERS, dwh.PROFILES },
 }
 ```
@@ -404,11 +418,11 @@ users.User:with_namespace(users:only { "id", "country", "birthday" }):require_st
   ```lua
   local e = users.User:filter(users.User.email:is_not(nil))
       :materialized_as { database = "dwh", table = "EMAILS" }
-  e.USER_ID = e.id
+  e.USER_ID = e.id.key[1]
   e.EMAIL   = e.email
   dwh.EMAILS = e
 
-  users.User:with_namespace(users:only { "id", "email" }):require_storage {
+  users.User:with_namespace(users:only { "email" }):require_storage {
       from = { dwh.USERS, dwh.EMAILS },
   }
   ```
@@ -429,7 +443,7 @@ users.User:with_namespace(users:only { "id", "country", "birthday" }):require_st
       database = "dwh", table = "DEAL_BONUSES", optional = true,
   }
   local row = b:row { BONUS = tq.Number | nil }
-  b.DEAL_ID = deals.Deal.id
+  b.DEAL_ID = deals.Deal.id.key[1]
   b[row.BONUS:coalesce(0)] = deals.Deal.bonus
   dwh.DEAL_BONUSES = b
   ```
@@ -478,20 +492,16 @@ Rust строит вывод от требуемого значения к ко�
    различные литералы, обратим до ветви. Литералы сравниваются по значению:
    `1` и `1.0` равны. Колонка-различитель записывается прямой формулой, и ссылка
    на объединение баз с совпадающими локальными номерами восстанавливается без ручного кода.
-   Получатель `case` — множество (семантика §3.2), ключ объединения объявляется
-   метрикой на нём:
+   В примере обе базы имеют целочисленные локальные ключи.
 
    ```lua
    deals.Buyer = tq.one_of { User, Bot }
-   local Buyer = deals.Buyer
-   Buyer.key = Buyer:case { { Buyer:is(User), User.id }, { Buyer:is(Bot), Bot.id } }
-
    t.BUYER_KIND = Deal:case { { t.buyer:is(User), "user" }, { t.buyer:is(Bot), "bot" } }
-   t.BUYER_ID   = t.buyer.key
+   t.BUYER_ID   = t.buyer.id.key[1]
    ```
 
    Ветви должны покрыть все базы объединения. Непокрытая база — ошибка с её
-   названием. При совпадении `User.id` и `Bot.id` нужны различитель базы
+   названием. При совпадении `User.id.key[1]` и `Bot.id.key[1]` нужны различитель базы
    или ключ, уникальный на объединении. Позиция ветви в списке для этого
    не подходит.
 7. **Части и посторонние строки.** См. [примеры разбиения и отбора](#части-и-посторонние-строки).
@@ -504,24 +514,24 @@ Rust строит вывод от требуемого значения к ко�
 ```lua
 n.Work = tq.one_of{Book, Film}
 local Work = n.Work
-Work.id = Work:case{
+Work.catalog_code = Work:case{
     {Work:is(Book), tq.tuple{source="book", number=Book.number}},
     {Work:is(Film), tq.tuple{source="film", number=Film.number}},
 }
-Work.id:guarantee{inverse=true}
+Work.catalog_code:guarantee{inverse=true}
 
 Review:declare("work", Work | nil)
 local reviews = Review:materialized_as{database="library", table="reviews"}
-reviews.ID = Review.id
-reviews.SOURCE = Review.work.id.source
-reviews.NUMBER = Review.work.id.number
+reviews.ID = Review.id.key[1]
+reviews.SOURCE = Review.work.catalog_code.source
+reviews.NUMBER = Review.work.catalog_code.number
 tables.reviews = reviews
 ```
 
-`Review.id` здесь уже объявлен обратимым. Для `Work` достаточно реализаций
+У `Review` в примере ключ из одной позиции. Для `Work` достаточно реализаций
 исходных множеств. Две колонки дают аргумент обратного поиска. Отсутствующий
 или неизвестный ключ даёт пустую ссылку, строка рецензии сохраняется.
-Явный вызов `Work.id:inverse(key)` использует ту же гарантию. Значение
+Явный вызов `Work.catalog_code:inverse(key)` использует ту же гарантию. Значение
 `number` должно быть одного типа в обоих каталогах. Если раньше ключ
 содержал и число, и строку в одной роли, нужно согласовать тип или оставить
 раздельные ключи. Для обычных свойств без обещания обратимости смешанные
@@ -541,7 +551,7 @@ tables.reviews = reviews
 local w = deals.Deal:materialized_as {
     database = "dwh", table = "DEALS_WIDE", max_lag = tq.hours(2),
 }
-w.DEAL_ID     = w.id
+w.DEAL_ID     = w.id.key[1]
 w.AMOUNT      = w.amount                -- то же свойство, что в DEALS
 w.COUNTRY     = w.buyer.country         -- сохранённая формула
 w.PREV_AMOUNT = w.previous_amount       -- сохранённое окно по сделкам покупателя
@@ -600,7 +610,7 @@ tq.set_default_namespace(tq.namespace("derived"))
 Money.amount_cents = Money.amount * 100                       -- обращается сама (правило 5)
 Money.amount_rub = (Money.amount / 100)
     :with_inverse(function(v) return v * 100 end)             -- обратная задана явно
-Deal.code = ("x-" .. Deal.id)                                 -- Deal.id: String
+Deal.code = ("x-" .. Deal.id.key[1])                          -- строковый локальный ключ
     :with_inverse(function(c) return c:substring(3) end)
 ```
 
@@ -631,13 +641,13 @@ local Robux = payments.RobuxPurchase
 
 local g = Robux:filter(Robux.method:eq("giftcard"))
     :materialized_as { database = "DEFAULT", table = "BACK_RBX_GIFTCARD" }
-g.ID     = g.id.native_id
+g.ID     = g.id.key.native_id
 g.AMOUNT = g.amount
 dwh.GIFTCARDS = g
 
 local s = Robux:filter(Robux.method:eq("superpass"))
     :materialized_as { database = "DEFAULT", table = "BACK_RBX_SUPERPASS" }
-s.ID     = s.id.native_id
+s.ID     = s.id.key.native_id
 s.AMOUNT = s.amount
 dwh.SUPERPASSES = s
 ```
@@ -653,7 +663,7 @@ dwh.SUPERPASSES = s
   значениях. Для общего объединения `A | B` пересечения допустимы.
 - **Значения, заданные фильтром.** Если часть задана равенством метрики литералу
   (`method = "giftcard"`), эта метрика на части восстанавливается из фильтра
-  и колонки не требует. Фильтр `id:is(LineKey)` может сузить ключ до кортежа
+  и колонки не требует. Фильтр `code:is(LineKey)` может сузить ключ до кортежа
   со строковым литералом в поле `source`. Тогда `source` берётся из типа, а
   `native_id` собирается из сохранённых листовых проекций.
 - **Посторонние строки.** Если в физической таблице есть строки, не относящиеся
@@ -664,7 +674,7 @@ dwh.SUPERPASSES = s
   ```lua
   local w = Robux:filter(Robux.method:eq("gamepass"))
       :materialized_as { database = "DEFAULT", table = "BACK_WITHDRAWALS" }
-  w._ID          = w.id.native_id
+  w._ID          = w.id.key.native_id
   w.FINAL_AMOUNT = w.amount
   w.METHOD       = w.method                 -- строки: METHOD = 'gamepass'
   w._DLT_LOAD_ID = tq.unused
@@ -713,7 +723,7 @@ local c = tq.catalog {
         { ID = "interactive", TITLE = "" },
     },
 }
-c.ID      = c.id
+c.ID      = c.id.key[1]
 c.TITLE   = c.title
 c.ENABLED = c.enabled
 dwh.KINDS = c

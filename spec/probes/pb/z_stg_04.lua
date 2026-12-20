@@ -56,8 +56,8 @@ n[21] = P:case{{n[9], n[11]}, {n[16], n[18]}}
 n[22] = P:case{{n[16], n[20]}, {n[11], q2}}
 n[23] = n[18]:not_()
 n[24] = n[12]:eq(J1)
-n[25] = n[6]:lag{order_by = p.id}
-n[26] = n[15]:lag{partition_by = p.g, order_by = p.id}
+n[25] = n[6]:lag{order_by = p.id.key[1]}
+n[26] = n[15]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[27] = (n[26] * 3)
 n[28] = n[22]:to_month()
 n[29] = (n[27] - 1)

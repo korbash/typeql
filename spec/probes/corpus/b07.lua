@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local lr = ref:lag{order_by = deal.id}
+local lr = ref:lag{order_by = deal.id.key[1]}
 local I = lr:image()
 I.n = Deal:count{by = lr}
 return I

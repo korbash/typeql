@@ -13,8 +13,8 @@ local A, a = base("A", tq.Integer, {ok = tq.Bool, r = tq.Integer}, {
   {ID = 2, OK = false, R = 3},
   {ID = 3, OK = true, R = 5},
 })
-local ref = A:case{{a.ok, dt.id:inverse(a.r)}}
+local ref = A:case{{a.ok, dt.id.key[1]:inverse(a.r)}}
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.label = ref.label
 return out

@@ -12,7 +12,7 @@ local A, a = base("A", tq.Integer, {ts = tq.String}, {
 })
 local t = a.ts:to_datetime()
 local out = A:with_namespace(O)
-out.id = a.id
+out.identifier = a.id.key[1]
 out.week = t:to_week()
 out.quarter = t:to_quarter()
 out.minute = t:to_minute()

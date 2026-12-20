@@ -122,7 +122,7 @@ fn published(report: &Value, namespace: &str, name: &str) -> bool {
 }
 
 const ITEM: &str =
-    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
+    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension{key=tq.Integer}\n";
 
 #[test]
 fn model_code_has_no_io_or_os_and_exit_is_an_ordinary_error() {
@@ -172,7 +172,7 @@ fn model_code_has_no_io_or_os_and_exit_is_an_ordinary_error() {
 #[test]
 fn changes_to_tq_and_standard_tables_stay_in_their_module_and_rebuild() {
     let breaking = "\nrawset(tq,'dimension',function() error('patched') end)\nstring.rep=function() return 'patched' end\nrawset(table,'concat',nil)\nreturn true\n";
-    let reader = "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\nassert(string.rep('a',2)=='aa' and ('a'):rep(2)=='aa' and table.concat({'a','b'})=='ab')\nreturn ns.Item\n";
+    let reader = "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension{key=tq.Integer}\nassert(string.rep('a',2)=='aa' and ('a'):rep(2)=='aa' and table.concat({'a','b'})=='ab')\nreturn ns.Item\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -237,7 +237,7 @@ fn an_exported_call_whose_value_is_unused_is_a_dependency() {
 
 #[test]
 fn a_failed_module_replaces_its_previous_declarations_with_its_cause() {
-    let valid = format!("{ITEM}ns.v1_only=tq.dimension()\nreturn ns.Item\n");
+    let valid = format!("{ITEM}ns.v1_only=tq.dimension{{key=tq.Integer}}\nreturn ns.Item\n");
     let model = Model::new(&[("demo/model.lua", &valid)]);
     assert_eq!(model.sites(), Vec::<String>::new());
     assert!(published(&model.report(), "probe", "v1_only"));
@@ -327,7 +327,7 @@ fn namespace_view_options_are_checked_once_where_the_view_is_created() {
         "demo/model.lua",
         r#"
 local core=tq.namespace('core')
-core.User=tq.dimension()
+core.User=tq.dimension{key=tq.Integer}
 core.User:with_namespace(core):declare('age',tq.Number)
 local unused=core:only{'zzz'}
 local object=core:only{'User'}
@@ -391,7 +391,7 @@ fn renamed_and_affixed_view_names_must_be_lua_names() {
 
 #[test]
 fn memo_captured_member_reports_only_the_original_access_after_rebinding() {
-    let base = "local ns=tq.namespace('base')\nns.Item=tq.dimension()";
+    let base = "local ns=tq.namespace('base')\nns.Item=tq.dimension{key=tq.Integer}";
     let declared = format!("{base}\nns.Item:with_namespace(ns):declare('price',tq.Integer)");
     let factory = r#"local base=tq.use('base')
 local item=base.Item:with_namespace(base)
@@ -412,7 +412,7 @@ return true"#;
 #[test]
 fn memo_keeps_captured_local_subset_available_until_the_caller_publishes_it() {
     let provider = r#"local ns=tq.namespace('build')
-local A=tq.dimension()
+local A=tq.dimension{key=tq.Integer}
 local B=tq.dimension(A)
 ns.get=function() return A,B end
 return true"#;
@@ -427,8 +427,8 @@ local out=tq.use('out')
 local A,B=factory.get({argument})
 out.Root=A
 out.Child=B
-out.Root:with_namespace(out):declare('id',tq.Integer)
-out.Child:with_namespace(out).inherited=out.Child.id
+out.Root:with_namespace(out):declare('identifier',tq.Integer)
+out.Child:with_namespace(out).inherited=out.Child.identifier
 return out.Child"#
         );
         model.write("demo/caller.lua", caller.as_bytes());
@@ -453,14 +453,14 @@ fn an_unpublished_local_subset_still_checks_its_parent() {
         model.sites(),
         [
             "demo/model.lua:7: dimension parent must be a built-in or declared base dimension",
-            "demo/model.lua:9: tq.dimension expects zero arguments or one base dimension",
+            "demo/model.lua:9: tq.dimension expects {key = type} for a root or a base dimension for a subset",
         ]
     );
 }
 
 #[test]
 fn an_unused_local_subset_rechecks_a_changed_parent_without_replaying_the_reader() {
-    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension()\nns.Base=ns.Root\nreturn true";
+    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension{key=tq.Integer}\nns.Base=ns.Root\nreturn true";
     let derived = base.replace("ns.Base=ns.Root", "ns.Base=ns.Root | ns.Root");
     let reader = "local ns=tq.use('base')\nlocal A=tq.dimension(ns.Base)\nlocal B=tq.dimension(ns.Base)\nreturn true";
     let model = Model::new(&[("demo/base.lua", base), ("demo/reader.lua", reader)]);
@@ -493,7 +493,7 @@ fn local_subset_chains_validate_without_nominal_declarations() {
 #[test]
 fn local_subset_chains_from_an_unpublished_root_allow_late_publication() {
     let source = r#"local ns=tq.namespace('base')
-local A=tq.dimension()
+local A=tq.dimension{key=tq.Integer}
 local B=tq.dimension(A)
 local C=tq.dimension(B)
 local Branch=tq.dimension(A)
@@ -524,8 +524,8 @@ return true"#;
 #[test]
 fn local_subset_captured_by_an_uncalled_export_still_validates_its_parent() {
     let source = r#"local ns=tq.namespace('base')
-ns.A=tq.dimension()
-ns.B=tq.dimension()
+ns.A=tq.dimension{key=tq.Integer}
+ns.B=tq.dimension{key=tq.Integer}
 local D=tq.dimension(tq.Integer)
 ns.f=function() return D end
 return true"#;
@@ -542,7 +542,7 @@ return true"#;
 
 #[test]
 fn memo_replays_unused_local_subset_checks() {
-    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension()\nns.Base=ns.Root\nreturn true";
+    let base = "local ns=tq.namespace('base')\nns.Root=tq.dimension{key=tq.Integer}\nns.Base=ns.Root\nreturn true";
     let factory = r#"local ns=tq.namespace('base')
 ns.validate=function(parent)
   local A=tq.dimension(parent)
@@ -586,7 +586,7 @@ fn memo_keeps_unpublished_factory_results_available_to_the_caller() {
     let caller = r#"local ns=tq.namespace('out')
 local create=tq.use('build')
 local wrap=tq.use('wrap')
-ns.Root=tq.dimension()
+ns.Root=tq.dimension{key=tq.Integer}
 ns.First=create.make(ns.Root)
 local result=wrap.pack(ns.Root)
 ns.Second=result.child
@@ -609,7 +609,7 @@ return true"#;
 #[test]
 fn memo_replays_unused_member_reads_without_consuming_the_callers_reads() {
     let base = r#"local ns=tq.namespace('base')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 local Item=ns.Item:with_namespace(ns)
 Item:declare('price',tq.Number)
 Item:declare('quantity',tq.Number)
@@ -653,7 +653,7 @@ return true"#;
 #[test]
 fn memo_replays_an_ignored_returned_member() {
     let base = r#"local ns=tq.namespace('base')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 ns.Item:with_namespace(ns):declare('price',tq.Number)
 return true"#;
     let factory = r#"local ns=tq.namespace('validate')
@@ -690,7 +690,7 @@ return true"#;
 #[test]
 fn memo_replays_ignored_member_arguments() {
     let base = r#"local ns=tq.namespace('base')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 local Item=ns.Item:with_namespace(ns)
 Item:declare('price',tq.Number)
 Item:declare('quantity',tq.Number)
@@ -761,7 +761,7 @@ fn local_check_lines(report: &Value) -> Vec<u64> {
 }
 
 const FORMULA_FIELDS: &str = r#"local ns=tq.namespace('base')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Integer}
 local item=ns.Item:with_namespace(ns)
 item:declare('n',tq.Integer)
 item:declare('s',tq.String)
@@ -844,11 +844,11 @@ return true"#;
 fn memo_replays_a_returned_member_used_under_case_guards() {
     let base = r#"local ns=tq.namespace('base')
 tq.set_default_namespace(ns)
-ns.User=tq.dimension()
-ns.Bot=tq.dimension()
-ns.Deal=tq.dimension()
-ns.User:declare('id',tq.Integer)
-ns.Bot:declare('id',tq.Integer)
+ns.User=tq.dimension{key=tq.Integer}
+ns.Bot=tq.dimension{key=tq.Integer}
+ns.Deal=tq.dimension{key=tq.Integer}
+ns.User:declare('identifier',tq.Integer)
+ns.Bot:declare('identifier',tq.Integer)
 ns.Deal:declare('buyer',ns.User | ns.Bot)
 return true"#;
     let factory = "tq.namespace('access').buyer=function(deal) return deal.buyer end\nreturn true";
@@ -857,8 +857,8 @@ local access=tq.use('access')
 local deal=base.Deal:with_namespace(base)
 local buyer=access.buyer(deal)
 deal:with_namespace(tq.namespace('out')).buyer_id=deal:case{
-  {buyer:is(base.User),buyer.id},
-  {buyer:is(base.Bot),buyer.id}
+  {buyer:is(base.User),buyer.identifier},
+  {buyer:is(base.Bot),buyer.identifier}
 }
 return true"#;
     let model = Model::new(&[

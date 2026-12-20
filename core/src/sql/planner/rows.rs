@@ -1192,7 +1192,8 @@ impl Planner<'_> {
             Some(dtype) => super::stored::nominal_domain(dtype)?,
             None => None,
         };
-        if !rows.fact_value.is_empty() {
+        // A whole-union read can carry one physical key shared by several roots.
+        if !rows.fact_value.is_empty() || rows.domain.is_none() {
             rows.recovered_type = recovered;
         }
         Ok(())
@@ -1549,8 +1550,8 @@ impl Planner<'_> {
 
     pub(super) fn document_storage(
         &self, binding: &str, name: &str,
-    ) -> Option<crate::model::DocumentStorage> {
-        self.reads.get(binding)?.members.get(name)?.document
+    ) -> Option<&crate::model::DocumentFormat> {
+        self.reads.get(binding)?.members.get(name)?.document.as_ref()
     }
 
     /// The stored value of a column as it is, without reading its kinds.
@@ -1690,6 +1691,37 @@ impl Reads {
         };
         matches!(read.storage, ReadStorage::Table(_))
             && matches!(relation, RelationRef::Cte(name) if name == &read.name)
+    }
+
+    /// Every required scan constraint must hold on the current rows when
+    /// the specified column is present. Both variants must belong to this
+    /// read, including the release pin and physical layout.
+    pub(super) fn covers_column(
+        &self,
+        binding: &str,
+        current: &RelationRef,
+        target: &RelationRef,
+        column: &crate::sql::relation::ColumnRef,
+    ) -> bool {
+        let Some(read) = self.get(binding) else { return false };
+        let ReadStorage::Table(table) = &read.storage else { return false };
+        let predicates = |relation: &RelationRef| -> Option<&[Sql]> {
+            let RelationRef::Cte(name) = relation else { return None };
+            if name == &read.name {
+                return Some(&[]);
+            }
+            read.variants.iter()
+                .find(|(variant, _)| name == variant)
+                .map(|(_, tests)| tests.as_slice())
+        };
+        let (Some(known), Some(required)) = (predicates(current), predicates(target)) else {
+            return false;
+        };
+        if required.is_empty() || current == target {
+            return true;
+        }
+        let present = column.at(&crate::sql::table_alias(table), &column.name).is_null(true);
+        required.iter().all(|test| known.contains(test) || test.decided() == present)
     }
 
     pub(super) fn physical_names(&self) -> HashSet<String> {
@@ -1846,7 +1878,7 @@ impl Read {
         let raw = raw.typed(PhysicalType::Variant);
         let decoded = crate::sql::decode_stored(
             raw.clone(),
-            column.document,
+            column.document.as_ref(),
             layout,
             &mut Vec::new(),
             &|path| {

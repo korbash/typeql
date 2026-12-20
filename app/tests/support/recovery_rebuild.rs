@@ -4,14 +4,14 @@ use super::{json, sql_execution, Model, Value};
 const STORAGE: &str = r#"
 
 local ns=tq.namespace('recovery_schema')
-ns.User=tq.dimension(); ns.Order=tq.dimension(); ns.Unrelated=tq.dimension()
+ns.User=tq.dimension{key=tq.String}; ns.Order=tq.dimension{key=tq.Number}; ns.Unrelated=tq.dimension{key=tq.String}
 local user=ns.User:with_namespace(ns)
 local order=ns.Order:with_namespace(ns)
 local unrelated=ns.Unrelated:with_namespace(ns)
 user:declare('email',tq.String,{inverse=true})
 ns.User._value=user.email
 user:declare('twin',ns.Unrelated|nil)
-order:declare('id',tq.Number,{inverse=true})
+order.identifier=order.id.key[1]
 order:declare('buyer',ns.User|nil)
 unrelated:declare('email',tq.String,{inverse=true})
 local tables=tq.namespace('recovery_tables')
@@ -19,7 +19,7 @@ local foreign=ns.Unrelated:materialized_as{database='main',table='foreign_people
 foreign.email=unrelated.email
 tables.FOREIGN=foreign
 local orders=ns.Order:materialized_as{database='main',table='orders'}
-orders.id=order.id
+orders.id=order.id.key[1]
 orders.fk=order.buyer:with_namespace(ns).email
 tables.ORDERS=orders
 return true
@@ -55,10 +55,10 @@ local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 local order=ns.Order:with_namespace(ns)
 order:require_storage{from={tables.ORDERS}}
-return order:with_namespace(ns:only{'id','buyer'})
+return order:with_namespace(ns:only{'identifier','buyer'})
 "#;
 
-const ENTRY: &str = " local ns=tq.namespace('recovery_schema');return ns.Order:with_namespace(ns:only{'id','buyer'})";
+const ENTRY: &str = " local ns=tq.namespace('recovery_schema');return ns.Order:with_namespace(ns:only{'identifier','buyer'})";
 const NO_RECOVERY: &str = "return true";
 const OTHER_SET: &str =
     "User: from перечисляет только таблицы User и его частей; recovery_tables.ORDERS хранит Order";
@@ -105,7 +105,7 @@ fn query(model: &Model) -> Value {
                      "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
                 ],
                 "queries":[{"name":"lookup recovery","sql":query["sql"],"parameters":query["parameters"],
-                            "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}]
+                            "expected":[{"identifier":1,"buyer":"p1"},{"identifier":2,"buyer":null}]}]
             }),
             false,
         ),
@@ -228,28 +228,28 @@ fn mutual_references_allow_identical_storage_requirements_across_modules() {
     let storage = r#"
 
 local schema=tq.namespace('mutual')
-schema.A=tq.dimension(); schema.B=tq.dimension(); schema.Firm=tq.dimension()
+schema.A=tq.dimension{key=tq.String}; schema.B=tq.dimension{key=tq.String}; schema.Firm=tq.dimension{key=tq.String}
 local a=schema.A:with_namespace(schema)
 local b=schema.B:with_namespace(schema)
 local firm=schema.Firm:with_namespace(schema)
-a:declare('id',tq.String,{inverse=true})
+
 a:declare('a_soft',schema.B|nil)
 a:declare('z_firm',schema.Firm|nil)
-b:declare('id',tq.String,{inverse=true})
+
 b:declare('uses_a',schema.A|nil)
-firm:declare('id',tq.String,{inverse=true})
+
 local tables=tq.namespace('mutual_tables')
 local at=schema.A:materialized_as{database='main',table='a'}
-at.id=a.id
-at.a_soft=a.a_soft:with_namespace(schema).id
-at.z_firm=a.z_firm:with_namespace(schema).id
+at.id=a.id.key[1]
+at.a_soft=a.a_soft:with_namespace(schema).id.key[1]
+at.z_firm=a.z_firm:with_namespace(schema).id.key[1]
 tables.A=at
 local bt=schema.B:materialized_as{database='main',table='b'}
-bt.id=b.id
-bt.uses_a=b.uses_a:with_namespace(schema).id
+bt.id=b.id.key[1]
+bt.uses_a=b.uses_a:with_namespace(schema).id.key[1]
 tables.B=bt
 local ft=schema.Firm:materialized_as{database='main',table='firm'}
-ft.id=firm.id
+ft.id=firm.id.key[1]
 tables.FIRM=ft
 return true
 "#;

@@ -5,6 +5,6 @@ local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "tuple")
 local visit, out = probes.report(fields, storage, output, "uid")
-out.ref = visit.user
-out.tuple = tq.tuple{seq = visit.seq, user = visit.user}
+out.ref = visit.user:with_namespace(fields).identifier
+out.tuple = tq.tuple{seq = visit.seq, user = visit.user:with_namespace(fields).identifier}
 return out

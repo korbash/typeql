@@ -31,5 +31,5 @@ local m = tq.use("probe_pbx").build({
 local p, P, out, day = m.p, m.P, m.out, m.day
 local q, q2 = p.d:to_date(), p.d2:to_date()
 local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), day("2000-01-01")
-out.l = p.id:lag{partition_by = p.g, order_by = p.id}
+out.l = p.id.key[1]:lag{partition_by = p.g, order_by = p.id.key[1]}
 return out

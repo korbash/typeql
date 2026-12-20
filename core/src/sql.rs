@@ -84,7 +84,7 @@ fn stored_element(value: Sql, position: usize) -> Sql {
 
 fn decode_stored(
     value: Sql,
-    storage: Option<crate::model::DocumentStorage>,
+    storage: Option<&crate::model::DocumentFormat>,
     layout: &crate::model::StoredKey,
     path: &mut Vec<usize>,
     discriminator: &impl Fn(&[usize]) -> Option<Sql>,

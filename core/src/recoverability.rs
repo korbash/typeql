@@ -44,6 +44,16 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 // This is an output budget, not a limit on the depth or size of a formula.
 const DIAGNOSTIC_NODES: usize = 200;
 
+/// Split presentation only. The system key is a single storage field,
+/// even though its public path contains a dot.
+fn metric_parts(name: &str) -> (&str, &str) {
+    use crate::semantic_plan::identity::BASE_KEY_LABEL;
+    if let Some(owner) = name.strip_suffix(BASE_KEY_LABEL).and_then(|s| s.strip_suffix('.')) {
+        return (owner, BASE_KEY_LABEL);
+    }
+    name.rsplit_once('.').unwrap_or((name, name))
+}
+
 #[test]
 fn missing_property_does_not_expand_shared_terms_into_a_tree() {
     let store = crate::storage::Store::memory().unwrap();
@@ -1235,6 +1245,40 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
     ))
 }
 
+/// Rule 6, restricted to tests of the current fact against a complete
+/// partition into declared roots. The caller has already recovered the
+/// common local key. A CASE about a related fact supplies no tag here.
+pub(crate) fn nominal_discriminator(
+    formula: CellId,
+    population: &Domain,
+    roots: &[crate::semantic_plan::identity::NominalDeclKey],
+    fetch: &mut Fetch,
+) -> Result<Option<Vec<(BaseIdentity, Datum)>>> {
+    let Some(branches) = case_branches(&term(&formula, fetch)?, fetch)? else {
+        return Ok(None);
+    };
+    if branches.len() != roots.len() {
+        return Ok(None);
+    }
+    let mut cases = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (condition, literal) in branches {
+        let Term::Member { value, set } = condition else { return Ok(None) };
+        let Term::Leaf(fact) = value.as_ref() else { return Ok(None) };
+        let Some(subject) = Domain::dimension_cell(fact, fetch)? else { return Ok(None) };
+        if !population.equivalent(&subject)? {
+            return Ok(None);
+        }
+        let Some(domain) = Domain::dimension_cell(&set, fetch)? else { return Ok(None) };
+        let Some(root) = domain.declared_root() else { return Ok(None) };
+        if roots.binary_search(root).is_err() || !seen.insert(root.clone()) {
+            return Ok(None);
+        }
+        cases.push((BaseIdentity::Declared(root.clone()), literal));
+    }
+    Ok(Some(cases))
+}
+
 /// `(value, set)` membership tests a stored column determines: a stored
 /// `value:is(Set)`, or every branch of a rule-6 `case`.
 pub(crate) fn discriminated(term: &Term, fetch: &mut Fetch) -> Result<Vec<(Term, CellId)>> {
@@ -1530,7 +1574,7 @@ impl Deriver<'_, '_> {
             }
             Term::Apply { selected, .. } => {
                 let name = (self.names)(selected)?;
-                name.rsplit('.').next().unwrap_or(&name).to_owned()
+                metric_parts(&name).1.to_owned()
             }
             Term::Presence { .. } | Term::Member { .. } => "is".into(),
             Term::Project { .. } => "проекции".into(),
@@ -2144,7 +2188,7 @@ impl Deriver<'_, '_> {
                     let mut premises = value.premises.clone();
                     premises.extend(self.premises(&proof)?);
                     let name = (self.names)(&key)?;
-                    let set = name.rsplit_once('.').map_or(name.as_str(), |(set, _)| set);
+                    let set = metric_parts(&name).0;
                     premises.push(format!("{name} восстанавливается из материализаций {set}"));
                     return Ok(Ok((
                         Recipe::Reference {
@@ -2265,14 +2309,14 @@ impl Deriver<'_, '_> {
         Ok(match term {
             Term::Leaf(cell) => {
                 let name = (self.names)(cell)?;
-                name.rsplit('.').next().unwrap_or(&name).to_owned()
+                metric_parts(&name).1.to_owned()
             }
             Term::Literal(value, _) => value.to_string(),
             Term::Apply {
                 selected, receiver, ..
             } => {
                 let function = (self.names)(selected)?;
-                let name = function.rsplit('.').next().unwrap_or(&function).to_owned();
+                let name = metric_parts(&function).1;
                 format!("{}.{name}", self.render_within(receiver, budget)?)
             }
             Term::Project { parent, role } => {

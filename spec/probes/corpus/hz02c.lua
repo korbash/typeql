@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 local g = t.ok:choose(t.ds:to_time(), nil)
 local out = T:with_namespace(O)
-out.id = t.id
+out.identifier = t.id.key[1]
 out.a = tq.tuple(g, 1)
 out.b = tq.tuple(g, 2)
 out.c = g

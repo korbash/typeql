@@ -12,6 +12,6 @@ local Deal, d = base("Deal", tq.Integer, {g = tq.Integer, at = tq.Integer}, {
 d.rank = d.at:row_number{partition_by = d.g, order_by = d.at}
 O.Rows = Deal:filter(d.g:eq(1):and_(d.at:gt(10)))
 local out = O.Rows:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.rank = d.rank
 return out

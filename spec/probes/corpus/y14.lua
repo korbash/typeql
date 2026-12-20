@@ -11,6 +11,6 @@ local D, d = base("D", tq.Integer, {day = tq.Day | nil, at = tq.Time | nil}, {
   {ID = 3}})
 O.F = D:filter(d.at:to_year():to_number():eq(2026))
 local out = O.F:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.y = d.at:to_year():to_number()
 return out

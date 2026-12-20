@@ -103,7 +103,8 @@ impl Graph {
             self.complete_expression(site, name, descriptor(cell, vec![]))?;
             return self.record_local_dimension(site, site.location.clone());
         }
-        self.values.insert(site.reference.clone(), AddressValue::Cell(cell));
+        self.values
+            .insert(site.reference.clone(), AddressValue::Cell(cell));
         Ok(())
     }
 
@@ -374,7 +375,11 @@ impl Graph {
         }
         for field in d.fields.keys() {
             let projection = complete(d.projection(field))?;
-            fields.push((field.clone(), projection));
+            // The stable component remains an input of the state key. Only
+            // the system ID is public under the spelling "id".
+            if field != "id" {
+                fields.push((field.clone(), projection));
+            }
         }
         Ok(fields)
     }
@@ -385,29 +390,13 @@ impl Graph {
         image: CellId,
         names: Option<Vec<String>>,
     ) -> Result<()> {
-        let mut fields = vec![("id".into(), complete(logical::field(image, "id"))?)];
+        complete(logical::field(image, "id"))?;
+        let mut fields = Vec::new();
         if let Some(names) = names {
             let [name] = names.as_slice() else {
                 return Err("image expects one projection name for a history key".into());
             };
-            if name == "id" {
-                // This could become an ordinary image after a provider edit.
-                // Retain the key and its explicit name even while rejected.
-                let guarded = complete(recipe(
-                    Operation::CheckFieldDestination {
-                        explicit: Some(vec![name.clone()]),
-                    },
-                    [image],
-                ))?;
-                let field = complete(recipe(Operation::PreparedProjection(vec![]), [guarded]))?;
-                self.complete_expression(
-                    site,
-                    "image",
-                    descriptor(guarded, vec![(name.clone(), field)]),
-                )?;
-                return self.record_local_dimension(site, site.location.clone());
-            }
-            if name == "_value" {
+            if name == "id" || name == "_value" {
                 return Err(format!("reserved history image field {name}").into());
             }
             fields.push((
@@ -450,7 +439,7 @@ impl Graph {
             crate::semantic_plan::values::StaticType::Set(_)
         ) {
             if let Some(d) = logical::domain(cell, &mut store.fetch())? {
-                for name in d.fields.keys() {
+                for name in d.fields.keys().filter(|name| *name != "id") {
                     next.push((name.clone(), complete(d.projection(name))?));
                 }
             }
@@ -481,8 +470,8 @@ impl Graph {
             .ok_or("missing history batch")?
             .key()?;
         let mut fields = Vec::new();
-        for name in logical::BATCH_FIELDS {
-            let cell = complete(logical::field(batch, name))?;
+        for (name, field) in logical::BATCH_FIELDS {
+            let cell = complete(logical::field(batch, field))?;
             let role = MetricDeclKey {
                 namespace: destination.clone(),
                 name: name.into(),

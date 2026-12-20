@@ -27,7 +27,7 @@ end
 local function along(family, n)
   local Fact, f = facts()
   local out = Fact:with_namespace(output)
-  out.id = f.id
+  out.identifier = f.id.key[1]
   local v = f.x
   local key = f.g
   if family == "computed_key" then key = f.g + 1 end
@@ -37,7 +37,7 @@ local function along(family, n)
     elseif family == "unkeyed" then
       v = v - v:sum():at(tq.unit)
     else
-      v = v + v:lag{partition_by = f.g, order_by = f.id}:coalesce(0)
+      v = v + v:lag{partition_by = f.g, order_by = f.id.key[1]}:coalesce(0)
     end
   end
   out.value = v
@@ -47,17 +47,16 @@ end
 local function population(kind)
   local Fact, f = facts()
   local out = Fact:with_namespace(output)
-  out.id = f.id
+  out.identifier = f.id.key[1]
   local key = f.g
   if kind == "guarded_key" then
-    key = f.id:lt(4):choose(f.g, nil)
+    key = f.id.key[1]:lt(4):choose(f.g, nil)
   end
   if kind == "filtered_population" then
-    fields.Selected = Fact:filter(f.id:lt(4))
+    fields.Selected = Fact:filter(f.id.key[1]:lt(4))
     local Selected = fields.Selected
     local s = Selected:with_namespace(fields)
     local filtered = Selected:with_namespace(output)
-    filtered.id = s.id
     filtered.total = s.x:sum{by = s.g}:at(s.g)
     return filtered
   end
@@ -65,9 +64,9 @@ local function population(kind)
   if kind == "two_measures" then
     out.low = f.x:min{by = key}:at(key)
   elseif kind == "window" then
-    out.prior = f.x:lag{partition_by = key, order_by = f.id}
+    out.prior = f.x:lag{partition_by = key, order_by = f.id.key[1]}
   elseif kind == "window_after_group" then
-    out.prior = f.x:sum{by = key}:at(key):lag{partition_by = key, order_by = f.id}
+    out.prior = f.x:sum{by = key}:at(key):lag{partition_by = key, order_by = f.id.key[1]}
   end
   return out
 end
@@ -80,15 +79,15 @@ local function access(kind)
     fields.Pair = tq.product{buyer = Person, seller = Side}
     local Pair = fields.Pair
     local out = Pair:with_namespace(output)
-    out.buyer_id = Pair.buyer:with_namespace(fields).id
-    out.seller_id = Pair.seller:with_namespace(fields).id
+    out.buyer_id = Pair.buyer:with_namespace(fields).id.key[1]
+    out.seller_id = Pair.seller:with_namespace(fields).id.key[1]
     return out
   end
   local Fact, f = facts()
-  local buyer = p.id:inverse(f.buyer_key):with_namespace(fields)
-  local seller = p.id:inverse(f.seller_key):with_namespace(fields)
+  local buyer = p.id.key[1]:inverse(f.buyer_key):with_namespace(fields)
+  local seller = p.id.key[1]:inverse(f.seller_key):with_namespace(fields)
   local out = Fact:with_namespace(output)
-  out.id = f.id
+  out.identifier = f.id.key[1]
   out.name = buyer.name
   if kind == "same_path" or kind == "many_properties" then
     out.credit = buyer.credit
@@ -108,21 +107,21 @@ local function narrowing(kind, n)
   fields.Result = tq.one_of{Fact, other}
   local Result = fields.Result
   local output_rows = Result:with_namespace(output)
-  output_rows.id = Result:case{{Result:is(Fact), f.id}, default = o.id}
+  output_rows.identifier = Result:case{{Result:is(Fact), f.id.key[1]}, default = o.id.key[1]}
   local stable = f.x:literal(10, tq.Integer) + f.x:literal(3, tq.Integer)
   local x = f.x
   if kind == "test_projection" then x = f.g:coalesce(0) end
-  local inner = Fact:case{{f.id:lt(3), x + stable}, default = x - stable}
+  local inner = Fact:case{{f.id.key[1]:lt(3), x + stable}, default = x - stable}
   if kind == "two_cases" then
-    inner = Fact:case{{f.id:eq(2), inner + stable}, default = inner}
+    inner = Fact:case{{f.id.key[1]:eq(2), inner + stable}, default = inner}
   elseif kind == "unrelated_filter" then
     inner = Fact:case{{f.buyer_key:eq(1), inner}, default = inner + 0}
   elseif kind == "reverse_case" then
-    inner = Fact:case{{f.id:gt(2), x - stable}, default = x + stable}
+    inner = Fact:case{{f.id.key[1]:gt(2), x - stable}, default = x + stable}
   elseif kind == "growth" then
     inner = x
     for level = 1, n do
-      inner = Fact:case{{f.id:gt(level), inner + stable}, default = inner}
+      inner = Fact:case{{f.id.key[1]:gt(level), inner + stable}, default = inner}
     end
   end
   output_rows.value = Result:case{{Result:is(Fact), inner}, default = o.x + 13}

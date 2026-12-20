@@ -11,7 +11,7 @@ local D, d = base("D", tq.Integer, {s = tq.String | nil}, {
   {ID = 7, S = "all"}, {ID = 8, S = "null"}, {ID = 9, S = ""}, {ID = 10},
   {ID = 11, S = "cr\rdel\127"}, {ID = 12, S = "u2028\u{2028}x"}, {ID = 13, S = "</script>/"}})
 local out = D:with_namespace(O)
-out.id = d.id
-out.p = tq.tuple(d.id, d.s)
+out.identifier = d.id.key[1]
+out.p = tq.tuple(d.id.key[1], d.s)
 out.n = tq.tuple{k = d.s, u = tq.unit}
 return out

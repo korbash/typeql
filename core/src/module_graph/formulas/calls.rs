@@ -48,6 +48,7 @@ impl Graph {
                 Err("metric call has been removed; apply metrics through receiver.name".into())
             });
         };
+        if name == "id" { return Err("id is a system metric, use .id instead of :id()".into()); }
         let method = Method::from_name(name)
             .ok_or_else(|| CoreError::Invalid(format!("no method {name} for receiver")))?;
         let arguments = syntax.arguments.iter().collect::<Vec<_>>();

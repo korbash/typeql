@@ -298,7 +298,22 @@ pub(super) fn reference_keys(
             }
             planning_charge(1)?;
             let dependencies = store.recipe_dependencies(&cell)?;
-            functions.extend(dependencies.keys.iter().copied());
+            for &function in &dependencies.keys {
+                let inputs = store.inverse_inputs(function)?;
+                if inputs.as_slice() != [function] {
+                    let cell = crate::storage::ReadCells::source_cell(&mut fetch, &function)?;
+                    if let Some(source) = crate::semantic_plan::source::cell_source(&cell, &mut fetch)? {
+                        if let Some((_, record)) = attempt.recovery(source.address())? {
+                            let stored = crate::semantic_plan::values::stored_key(function, &mut fetch)?;
+                            if record.stored_recipes(&stored).next().is_some() {
+                                functions.insert(function);
+                                continue;
+                            }
+                        }
+                    }
+                }
+                functions.extend(inputs);
+            }
             for &choice in &dependencies.choices {
                 if choices.insert(choice) {
                     if let Some(selected) = attempt.choose_component_recipe(choice)? {

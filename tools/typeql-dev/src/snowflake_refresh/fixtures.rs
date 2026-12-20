@@ -39,12 +39,12 @@ pub(super) fn model(schema: &str) -> String {
 local keys = identity.Deal:materialized_as {{
     database = "{schema}", table = "DEAL_IDS", refresh = {{mode = "incremental"}},
 }}
-keys.ID = identity.Deal.id
+keys.ID = identity.Deal.id.key[1]
 dwh.DEAL_IDS = keys
 local alive = shop.User:materialized_as {{
     database = "{schema}", table = "LIVE_USERS", refresh = {{mode = "incremental"}},
 }}
-alive.ID = shop.User.id
+alive.ID = shop.User.id.key[1]
 alive.NAME = shop.User.name
 dwh.LIVE_USERS = alive
 "#
@@ -304,10 +304,14 @@ mod tests {
             "V2:declare(\"discount\"",
             "dwh.BUYER_TOTALS",
             "table = \"IN_DEALS\"",
-            "users.id = U.id",
+            "users.id = U.key.id.key[1]",
             "users.revision = U.revision",
-            "states.id = H.id",
+            "states.id = H.key.id.key[1]",
             "states.revision = H.revision",
+            "states.BATCH_ID = H.batch.batch_id",
+            "states.BUYER_ID = H.buyer.id.key[1]",
+            "keys.ID = identity.Deal.id.key[1]",
+            "alive.ID = shop.User.id.key[1]",
         ] {
             assert!(lua.contains(term), "{term}");
         }

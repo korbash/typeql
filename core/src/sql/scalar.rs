@@ -473,7 +473,7 @@ pub(super) fn json_scalar(text: &Sql, physical: PhysicalType) -> Sql {
         PhysicalType::Int | PhysicalType::Decimal | PhysicalType::Double | PhysicalType::Bool => {
             text.clone()
         }
-        _ => Sql::call(Call::ToJson, [render_variant(text)]),
+        _ => Sql::call(Call::JsonQuote, [text.clone()]),
     }
 }
 

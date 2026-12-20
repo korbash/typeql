@@ -35,7 +35,7 @@ local J1, J2, J3, D0 = day("2026-01-01"), day("2026-01-02"), day("2026-01-03"), 
 n[1] = P:case{{p.c, q}, {p.e, q2}}
 n[2] = p.x:sum{by = p.g}:at(p.g)
 n[3] = n[1]:coalesce(q, D0)
-n[4] = p.x:lag{partition_by = p.g, order_by = p.id}
+n[4] = p.x:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[5] = p.e:eq(p.e)
 n[6] = n[1]:eq(J3)
 n[7] = (p.y - 3)
@@ -48,7 +48,7 @@ n[13] = (n[11] + 1)
 n[14] = n[10]:coalesce(n[3], D0)
 n[15] = n[5]:not_()
 n[16] = n[15]:or_(n[15])
-n[17] = n[4]:lag{order_by = p.id}
+n[17] = n[4]:lag{order_by = p.id.key[1]}
 n[18] = n[16]:or_(n[8])
 n[19] = n[16]:coalesce(p.e)
 n[20] = n[19]:or_(n[19])

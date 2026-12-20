@@ -15,18 +15,20 @@ Key rules:
 
 - Facts, dimensions (sets of facts) and metrics (functions). There is no "model"
   entity; the metrics of a dimension are determined by their domains and visibility.
-- A fact has one system ID `x:id() = (Type(x), Key(x))`. The concrete type
+- A fact has one system ID `x.id = (Type(x), Key(x))`. The concrete type
   encodes origin and structure. The key is a flat tuple of non-null primitive
   values with a fixed layout per concrete type. Tuple keys concatenate component
   keys in positional or canonical field-name order. Preserve nesting in the type.
-  `ID(null) = (Null, ())` and `ID(unit) = (Unit, ())`. An ordinary `.id` field,
-  an alternative inverse metric or a physical row key cannot redefine system ID.
+  `ID(null) = (Null, ())` and `ID(unit) = (Unit, ())`. Reserve `id` for this operation,
+  including in tuple roles and image projections. `x.id.type` distinguishes concrete
+  types. `x.id.key[1]` reads a single primitive component. A named key also
+  supports projections such as `x.id.key.sku`.
   History states use `History(S)` and the stable key plus revision. The key image
   and current facts share `KeyOf(S)` and the stable key alone.
 - For ordinary metrics, `f(null) = null` and `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
   `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
   not metrics. Null grouping keys are dropped before aggregation.
-- Independently declared roots are disjoint. `tq.dimension()` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
+- Independently declared roots are disjoint. `tq.dimension{key = T}` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
 - `A | B` is set union, including filters, defined sets and images. Count
   a shared fact once. `tq.one_of{A, B}` additionally requires disjoint branches.
@@ -34,10 +36,12 @@ Key rules:
   contain `null`. Only the level marks which axes have been rolled up.
 - Base properties are named immediately with `Dimension:declare(name, type)`.
   Only declared bases (including base descendants) admit `:declare`; derived dimensions admit formulas. A relation may return a derived union.
-  An independent root may declare one local key via `D:declare("code", T, {key = true})`.
-  This implies totality and injectivity. Subsets inherit their base key.
-  A root with no explicit key keeps an opaque key. Alternative `inverse = true`
-  properties and the `key` option on a table remain independent of this choice.
+  A root must declare its local key type at construction. Use a primitive,
+  a flat product of required primitives or `tq.Unit` for the empty key.
+  The key is total and injective. Subsets inherit their base key.
+  Alternative `inverse = true` properties and a table's `key` option do not
+  redefine fact identity. An external number alone need not imply membership
+  in the target population, especially for independently arriving histories.
   Anonymous base properties are absent; computed expressions may be anonymous.
   For a published receiver, `Receiver.name = expression` publishes a metric on that exact domain, using
   `tq.set_default_namespace(ns)` or `Receiver:with_namespace(ns)`.

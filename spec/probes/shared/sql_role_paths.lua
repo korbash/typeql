@@ -38,19 +38,19 @@ function probes.build(mode)
   end
 
   local key = Q:case{
-    {row.id:is(1, 6), flat},
-    {row.id:is(2, 7), left},
-    {row.id:is(3, 8), right},
-    {row.id:eq(4), four},
+    {row.id.key[1]:is(1, 6), flat},
+    {row.id.key[1]:is(2, 7), left},
+    {row.id.key[1]:is(3, 8), right},
+    {row.id.key[1]:eq(4), four},
     default = named,
   }
   if mode == "coalesce" then
-    local first = Q:case{{row.id:is(1, 6), left}}
+    local first = Q:case{{row.id.key[1]:is(1, 6), left}}
     key = first:coalesce(key)
   elseif mode == "references" then
     local _, a = base("A", tq.Integer, {}, {{ID = 1}})
     local _, b = base("B", tq.Integer, {}, {{ID = 1}})
-    local party = Q:case{{row.id:lte(4), a.id:inverse(row.a)}, default = b.id:inverse(row.a)}
+    local party = Q:case{{row.id.key[1]:lte(4), a.id.key[1]:inverse(row.a)}, default = b.id.key[1]:inverse(row.a)}
     key = tq.tuple(row.a, party, row.c)
   end
 
@@ -61,10 +61,10 @@ function probes.build(mode)
     return groups
   end
   local out = Q:with_namespace(tq.file_namespace("output"))
-  out.id = row.id
+  out.identifier = row.id.key[1]
   out.n = count:at(key)
   out.key = key
-  out.previous = row.id:lag{partition_by = key, order_by = row.id}
+  out.previous = row.id.key[1]:lag{partition_by = key, order_by = row.id.key[1]}
   if mode == "compare" then
     out.flat = key:eq(flat)
     out.named = key:eq(named)

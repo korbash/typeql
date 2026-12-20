@@ -60,6 +60,7 @@ fn claim(
 }
 
 fn compare(
+    expected_table: &TestRelation<'_>,
     table: &TestRelation<'_>,
     ctes: &Ctes,
     actual: &Rows,
@@ -92,8 +93,8 @@ fn compare(
             dtype.has_product_type().then_some((
                 dtype,
                 [
-                    table.documents.get(name).copied(),
-                    Some(crate::model::DocumentStorage::Variant),
+                    table.documents.get(name),
+                    expected_table.documents.get(&expected.value.as_ref()?.0),
                 ],
             ))
         });
@@ -319,6 +320,7 @@ pub(crate) fn deliveries(
         let full = scope::Previous::default();
         checks.push(compare(
             table,
+            table,
             &ctes,
             &actual,
             &expected,
@@ -336,6 +338,7 @@ pub(crate) fn deliveries(
                 CheckKind::StoredFormula
             };
             checks.push(compare(
+                table,
                 table,
                 &ctes,
                 &actual,
@@ -399,6 +402,7 @@ pub(crate) fn snapshot(
             )
         };
         let mut checks = vec![compare(
+            base,
             table,
             &ctes,
             &observed,
@@ -411,6 +415,7 @@ pub(crate) fn snapshot(
             observed.value = Some(field(table, left)?);
             expected.value = Some(field(base, right)?);
             checks.push(compare(
+                base,
                 table,
                 &ctes,
                 &observed,

@@ -2,7 +2,7 @@
 local m = tq.use("probe_tv17").build()
 local r = m.row
 local w = r.b:and_(r.c)
-local y = r.id
+local y = r.id.key[1]
 for i = 1, 16 do y = w:choose(y + 1, y) end
 m.out.y = y
 return m.out

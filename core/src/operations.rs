@@ -192,13 +192,12 @@ impl Methods<'_> {
                 RequireStorage,
                 MaterializedAs,
                 Defined,
-                Id,
                 Is,
                 IsNot,
                 Case,
             ]
         } else {
-            &[WithNamespace, Defined, Id, Image, At, Asof, Is, IsNot]
+            &[WithNamespace, Defined, Image, At, Asof, Is, IsNot]
         };
         // A slice can select its latest states, but only the complete
         // history can bind the incoming stream of all versions and deletions.
@@ -495,6 +494,7 @@ macro_rules! builtins {
         pub(crate) enum Method { $(#[serde(rename = $name)] $method,)* }
         impl Method {
             pub(crate) fn from_name(name: &str) -> Option<Self> {
+                if name == "id" || name.starts_with('@') { return None; }
                 match name {
                     $($name => Some(Self::$method),)*
                     _ => None,
@@ -622,7 +622,11 @@ builtins! {
         InMonths => "in_months", Basic(Special), None;
         Current => "current", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
         Guarantee => "guarantee", Evaluation::Construction, Some(("metric", 2, 2));
-        Id => "id", Evaluation::Identity, Some(("metric", 1, 1));
+        Id => "id", Evaluation::Identity, None;
+        IdType => "@id.type", Evaluation::Identity, None;
+        KeyTuple => "@id.key", Evaluation::Identity, None;
+        KeyPick => "@id.pick", Evaluation::Identity, None;
+        KeyOrEmpty => "@id.optional", Evaluation::Identity, None;
     }
     scalar {
         Round => "round", "Number", 1, 2, ScalarOp::Function;
@@ -710,7 +714,7 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         .chain(&common)
         .map(|method| method.name.as_str())
         .collect();
-    assert!(names.contains(&"id"), "missing system ID in {names:?}");
+    assert!(!names.contains(&"id"), "id is a reserved field in {names:?}");
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
     assert!(!names.contains(&"changes"), "unexpected changes in {names:?}");
     assert!(

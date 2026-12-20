@@ -12,6 +12,6 @@ s.C = G:filter(g.ok:is(true):not_())
 s.U = s.A | s.B | s.C
 local u = s.U:with_namespace(s)
 local out = s.U:with_namespace(O)
-out.id = u.id
+out.identifier = u.id.key[1]
 out.f = s.U:case{{u.ok:is(true), u.ds:to_date()}, default = u.s}
 return out

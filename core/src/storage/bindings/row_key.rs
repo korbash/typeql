@@ -17,7 +17,7 @@ pub(crate) enum RowKeyRule {
     /// Stored projections of the fact values of an image, a grouping or a
     /// cube: one column per role of the `by` key.
     Projections,
-    /// Unit and history images with an empty ID have at most one fact.
+    /// Unit, singleton nominal roots and empty history keys have at most one fact.
     SingleRow,
     /// `materialized_as { key = {...} }`: a trusted uniqueness condition.
     Explicit,
@@ -144,6 +144,31 @@ type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 /// An explicit physical key does not change the cardinality of the domain.
 pub(crate) fn unit_domain(dtype: &Type) -> Result<bool> {
     Ok(!dtype.is_empty()? && dtype.subtype(&Type::builtin(BuiltinKind::Unit))?)
+}
+
+/// Split the optional BaseKey subscription from a table's equation and
+/// condition inputs, both when selecting its key again and when checking it.
+pub(crate) fn representation_inputs(inputs: &[CellInput]) -> (&[CellInput], Option<CellId>) {
+    use CellInput::{Cell, Name};
+    use CellNameKey::Project;
+    use ProjectName::BaseKey;
+    match inputs {
+        [rest @ .., Name(Project(BaseKey(_))), Cell(key)] => (rest, Some(*key)),
+        [rest @ .., Name(Project(BaseKey(_)))] => (rest, None),
+        _ => (inputs, None),
+    }
+}
+
+/// The local key is Unit, but the root itself need not contain any fact.
+/// Keep this separate from unit_domain and the required Unit total.
+pub(crate) fn singleton_key(key: Option<CellId>, fetch: &mut Fetch) -> Result<bool> {
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    match &fetch.cell(&key)?.result.r#type {
+        StaticType::Metric(metric) => unit_domain(&metric.result),
+        _ => Ok(false),
+    }
 }
 
 /// A filter or image may have Unit as its upper bound without containing
@@ -311,6 +336,7 @@ pub(crate) fn infer_row_key(
     table: Option<&str>,
     domain_cell: &CellId,
     domain: &Completed,
+    singleton: bool,
     members: &[(String, CellId)],
     explicit: Option<&[String]>,
     fetch: &mut Fetch,
@@ -353,7 +379,7 @@ pub(crate) fn infer_row_key(
             _ => "materialized_as expects a dimension".into(),
         });
     };
-    if explicit.is_none_or(|key| key.is_empty()) && unit_domain(dtype)? {
+    if explicit.is_none_or(|key| key.is_empty()) && (singleton || unit_domain(dtype)?) {
         return Ok(RowKey {
             rule: RowKeyRule::SingleRow,
             null_excludes_row: false,
@@ -537,7 +563,7 @@ fn history_key(
     while !missing.is_empty() {
         let Some((parent, test)) = Evaluator::filter_test(slice, fetch)? else {
             let formula = fetch.cell(&slice)?.formula.clone();
-            let Some((parent, _)) = Evaluator::filter_inputs(formula, fetch)? else {
+            let Some((parent, _)) = crate::semantic_plan::subject::filter_inputs(formula, fetch)? else {
                 return Ok(None);
             };
             slice = parent;
@@ -809,6 +835,13 @@ pub(crate) fn fact_projections_on(
 }
 
 impl Store {
+    pub(crate) fn singleton_root(&self, dtype: &Type) -> Result<bool> {
+        match dtype.nominal_roots().as_deref() {
+            Some([root]) => singleton_key(self.cell_base_key(root)?, &mut self.fetch()),
+            _ => Ok(false),
+        }
+    }
+
     /// The row key of a current representation binding (`None` for a
     /// recovery). Inference reads the current logical cells, so it follows
     /// their changes without re-executing Lua.
@@ -835,7 +868,20 @@ impl Store {
             Storage::Finite { .. } => (None, None),
         };
         let mut fetch = self.fetch();
-        infer_row_key(table, &domain_cell, &domain, &members, explicit, &mut fetch).map(Some)
+        let singleton = match &domain.r#type {
+            StaticType::Set(dtype) => self.singleton_root(dtype)?,
+            _ => false,
+        };
+        infer_row_key(
+            table,
+            &domain_cell,
+            &domain,
+            singleton,
+            &members,
+            explicit,
+            &mut fetch,
+        )
+        .map(Some)
     }
 }
 

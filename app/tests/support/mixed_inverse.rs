@@ -11,30 +11,32 @@ local word = tq.product{family=tq.value(tq.String, "word"), token=tq.String}
 -- This third catalog shares the text carrier. Only the tag rules it out.
 local alias = tq.product{family=tq.value(tq.String, "alias"), token=tq.String}
 local serial = tq.product{family=tq.value(tq.String, "serial"), token=tq.Integer}
-map.Asset = tq.dimension()
+map.Asset = tq.dimension{key=tq.Integer}
 local asset = map.Asset:with_namespace(map)
 asset:declare("key", word | alias, {inverse=true})
-map.Meter = tq.dimension()
+map.Meter = tq.dimension{key=tq.Integer}
 local meter = map.Meter:with_namespace(map)
 meter:declare("key", serial, {inverse=true})
 local function supply(name, kind)
     local portion = map.Asset:filter(asset.key:is(kind))
     local storage = portion:materialized_as{database="lab",table=name,key={"TOKEN"}}
+    storage.K = portion.id.key[1]
     storage.TOKEN = portion:with_namespace(map).key.token
     db[name] = storage
 end
 supply("WORDS", word)
 local readings = map.Meter:materialized_as{database="lab",table="SERIALS",key={"TOKEN"}}
+readings.K = meter.id.key[1]
 readings.TOKEN = meter.key.token
 db.SERIALS = readings
 supply("ALIASES", alias)
 local function feed(name, kind)
-    map[name] = tq.dimension()
+    map[name] = tq.dimension{key=tq.Integer}
     local ref = map[name]:with_namespace(map)
-    ref:declare("index", tq.Integer, {inverse=true})
+    ref.index = ref.id.key[1]
     ref:declare("token", kind)
     local storage = map[name]:materialized_as{database="lab",table=name}
-    storage.ORD = ref.index
+    storage.ORD = ref.id.key[1]
     storage.PAYLOAD = ref.token
     db[name] = storage
     return ref
@@ -84,10 +86,10 @@ fn check_report(query: &str, expected: Value) {
     let profile = sql_execution::profile(sql);
     assert_eq!(profile.occurrences("join:left"), 2, "{sql}");
     let sources = json!([
-        {"database":"lab","name":"WORDS","fields":[{"name":"TOKEN","kind":"string"}],
-         "rows":[{"TOKEN":"blue"},{"TOKEN":"37"},{"TOKEN":"009"},{"TOKEN":"41"}]},
-        {"database":"lab","name":"SERIALS","fields":[{"name":"TOKEN","kind":"integer"}],
-         "rows":[{"TOKEN":37},{"TOKEN":9},{"TOKEN":99}]},
+        {"database":"lab","name":"WORDS","fields":[{"name":"K","kind":"integer"},{"name":"TOKEN","kind":"string"}],
+         "rows":[{"K":1,"TOKEN":"blue"},{"K":2,"TOKEN":"37"},{"K":3,"TOKEN":"009"},{"K":4,"TOKEN":"41"}]},
+        {"database":"lab","name":"SERIALS","fields":[{"name":"K","kind":"integer"},{"name":"TOKEN","kind":"integer"}],
+         "rows":[{"K":5,"TOKEN":37},{"K":6,"TOKEN":9},{"K":7,"TOKEN":99}]},
         {"database":"lab","name":"Scans","fields":[{"name":"ORD","kind":"integer"},{"name":"PAYLOAD","kind":"string"}],
          "rows":[{"ORD":1,"PAYLOAD":"blue"},{"ORD":2,"PAYLOAD":"37"},{"ORD":3,"PAYLOAD":"009"},{"ORD":4,"PAYLOAD":"99"}]},
         {"database":"lab","name":"Ticks","fields":[{"name":"ORD","kind":"integer"},{"name":"PAYLOAD","kind":"integer"}],

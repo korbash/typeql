@@ -51,7 +51,7 @@ awk '/^```lua history$/ {part=1; next}
      part' docs/materialization-refresh.md >"$source_dir/model.lua"
 cat >>"$source_dir/model.lua" <<'LUA'
 local current = shop.User:materialized_as {database = "dwh", table = "CURRENT_USERS", refresh = {mode = "incremental"}}
-current.ID = shop.User.id
+current.ID = shop.User.id.key[1]
 current.NAME = shop.User.name
 dwh.CURRENT_USERS = current
 LUA

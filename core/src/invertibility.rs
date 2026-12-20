@@ -172,7 +172,7 @@ fn prove(
     let inputs = cells(formula);
     let nested = |cell: &CellId, fetch: &mut Fetch| invertibility_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
-        Operation::Call { method: Method::Id, .. } if plan.unique => {
+        Operation::Call { method: Method::Id | Method::KeyTuple, .. } if plan.unique => {
             let Some(receiver) = inputs.first() else { return Ok(None); };
             match fetch.read(receiver)?.1.value {
                 Value::Set { .. } => Some(Invertibility::new(

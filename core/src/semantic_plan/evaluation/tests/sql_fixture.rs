@@ -483,20 +483,20 @@ pub(super) fn dimension(
 }
 
 #[test]
-fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() -> Result<()> {
-    use crate::dimension_display::DisplayFormulas;
+fn live_projection_shares_the_carried_key_across_scopes_and_tracks_explicit_display() -> Result<()> {
     use crate::interrupt::{WorkCounters, WorkKind};
-    use crate::storage::{CellNameKey, LocalCells, ProjectName};
+    use crate::read_model::{DisplayRequest, DisplayTarget, SavedDisplayScope};
+    use crate::storage::{CellNameKey, ProjectName};
 
     let (types, item) = setup();
     let mut cells = Cells::new();
     let root = domain(&mut cells, &item);
-    let id = application::field(
+    application::field(
         &mut cells,
         &root,
         &item,
         &types["Number"],
-        "id",
+        "serial",
         true,
         false,
     );
@@ -517,7 +517,7 @@ fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() 
         &item,
         root,
         serde_json::from_value(json!({
-            "tag": "table", "table": "demo.items", "identity": "id"
+            "tag": "table", "table": "demo.items", "identity": "serial"
         }))
         .unwrap(),
     )?;
@@ -545,7 +545,9 @@ fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() 
         Completed::new(Value::Scope(scope), StaticType::Scope)?,
     )?;
     publish(CellNameKey::FileScope("report.lua".into()), view)?;
-    publish(CellNameKey::metric("demo", "id", root), id)?;
+    publish(CellNameKey::object("demo", "Item"), root)?;
+    // Even a stale visible display name cannot change the reference key.
+    publish(CellNameKey::metric("demo", "id", root), label)?;
     db.commit()?;
     let first = db.published()?;
     let plans = crate::sql::planner::PlanCache::default();
@@ -553,36 +555,41 @@ fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() 
         let store = Store::reader(snapshot)?;
         let reader = crate::Engine::for_store(store.clone());
         reader.with(|| {
-            let columns = [("_value".to_owned(), None)];
-            let mut local = LocalCells::new();
-            let formulas =
-                DisplayFormulas::prepare(&store, &plans, &root, &columns, Some(path), &mut local);
-            crate::sql::planner::compile(
-                &store,
-                &plans,
-                None,
-                None,
-                crate::sql::planner::View {
-                    root: &root,
-                    columns: &columns,
-                    places: &[None],
-                    population_place: None,
-                    diagnostic_path: Some(path),
+            // Return the same nominal dimension without visible columns
+            // from readers that import different metrics.
+            let request = DisplayRequest {
+                max_lag: None,
+                selector: DisplayTarget::Name {
+                    saved: typeql_protocol::protocol::SavedAddress {
+                        cell: root.to_string(),
+                        namespace: "demo".into(),
+                        name: "Item".into(),
+                        domain: None,
+                    },
                 },
-                formulas,
-                local,
-            )
+                scope: Some(SavedDisplayScope {
+                    path: Some(path.into()),
+                    namespace: Some("empty".into()),
+                    views: None,
+                }),
+            };
+            let output = crate::dimension_display::compile(&store, &plans, request, None)?;
+            assert_eq!(output.inspection.columns.len(), 1);
+            assert_eq!(output.inspection.columns[0].name, "_value");
+            Ok(output.query)
         })
     };
     let initial = query(&first, "report.lua")?;
+    assert!(initial.sql.contains("serial"), "{}", initial.sql);
+    assert!(!initial.sql.contains("label"));
     let counters = WorkCounters::default();
     let _guard = counters.enter();
     assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
     assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
-    assert_eq!(counters.count(WorkKind::TemporaryRetainedHits), 1);
+    assert_eq!(counters.count(WorkKind::TemporaryRetainedHits), 0);
     assert_eq!(counters.count(WorkKind::SqlPlanHits), 1);
-    assert!(query(&first, "hidden.lua").is_err());
-    assert_eq!(counters.count(WorkKind::SqlPlanHits), 1);
+    assert_eq!(query(&first, "hidden.lua")?.sql, initial.sql);
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 2);
 
     db.begin()?;
     let formula = CellFormula {
@@ -606,6 +613,6 @@ fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() 
     assert_eq!(query(&next, "hidden.lua")?.sql, changed.sql);
     assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
     assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
-    assert_eq!(counters.count(WorkKind::SqlPlanHits), 3);
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 4);
     Ok(())
 }

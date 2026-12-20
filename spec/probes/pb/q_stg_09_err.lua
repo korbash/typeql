@@ -49,7 +49,7 @@ n[14] = P:case{{n[12], n[2]}}:max{by = p.g}:at(p.g)
 n[15] = (n[11] * 2)
 n[16] = p.c:eq(n[6])
 n[17] = P:case{{n[12], n[9]}, default = n[11]}
-n[18] = p.y:lag{partition_by = p.g, order_by = p.id}
+n[18] = p.y:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[19] = P:case{{n[12], n[16]}, {n[12], n[1]}, default = n[12]}
 n[20] = p.e:and_(n[19])
 n[21] = n[11]:gt(-2)

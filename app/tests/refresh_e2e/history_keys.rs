@@ -24,7 +24,7 @@ local h = H:materialized_as{{
 h.revision = H.revision
 h.V = H.version
 h.G = H.batch.generation
-h.B = H.batch.id
+h.B = H.batch.batch_id
 h.QTY = H.quantity
 db.STATES = h
 
@@ -62,8 +62,8 @@ fn stock() -> Case {
     // follows the canonical role order (shop, sku), even in diagnostics.
     family(
         "tq.product{sku=tq.Integer, shop=tq.String}",
-        "h.ITEM = H.id.sku\nh.SITE = H.id.shop",
-        "t.ITEM = C.id.sku\nt.SITE = C.id.shop",
+        "h.ITEM = H.key.id.key.sku\nh.SITE = H.key.id.key.shop",
+        "t.ITEM = C.id.key.sku\nt.SITE = C.id.key.shop",
         "ITEM INTEGER NOT NULL, SITE TEXT NOT NULL,",
     )
 }

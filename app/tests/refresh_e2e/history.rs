@@ -19,11 +19,11 @@ local V=State(1)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="USERS_HISTORY",changes={input={database="raw",table="USERS"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 dwh.USERS_HISTORY=h
 
 "#;
@@ -50,17 +50,17 @@ local i={i}
     local H=n.H
     local table="GAUGE_"..i
     local h=H:materialized_as{{database="dwh",table=table.."_HISTORY",changes={{input={{database="raw",table=table}}}}}}
-    h.id=H.id
+    h.id=H.key.id.key[1]
     h.revision=H.revision
     h.V=H.version
     h.G=H.batch.generation
-    h.B=H.batch.id
+    h.B=H.batch.batch_id
     h.LEVEL=H.level
     db[table.."_HISTORY"]=h
     n.Current=H:current()
     local C=n.Current
     local t=C:materialized_as{{database="dwh",table=table,refresh={{mode="incremental"}}}}
-    t.ID=C.id
+    t.ID=C.id.key[1]
     t.LEVEL=C.level
     db[table]=t
 "#

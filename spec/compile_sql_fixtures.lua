@@ -69,11 +69,11 @@ return {
       seed('reverse_builder',{'public_id','amount_cents'},{{public_id='row',amount_cents=425}}),
     },
     queries={
-      query('ordinary','ordinary_names',{{id='x',name='ordinary',kind=2,property=false}},{
+      query('ordinary','ordinary_names',{{identifier='x',name='ordinary',kind=2,property=false}},{
         structure={["column:PROPERTY"]={min=1}},column_types={name={type='String'},kind={type='Number'},property={type='Bool'}},
       }),
       query('summary','summary_display',{{count=2}},{structure={["function:COUNT"]={min=1}}}),
-      query('selected','selected_source',{{id='visible'}},{structure={["column:ID"]={min=1},["column:HIDDEN"]=0}},{{only={'id'}}}),
+      query('selected','selected_source',{{identifier='visible'}},{structure={["column:ID"]={min=1},["column:HIDDEN"]=0}},{{only={'identifier'}}}),
       failure('hidden','hidden_read','no storage is selected for metric hidden in display column value (contracts.lua:50)'),
       query('subtotals','all_sites',{{sensors=2,repeat_sensors=1}},{structure={["clause:group_by"]={min=1},["function:COUNT_ONE"]={min=1}}}),
       query('product','display_product',{
@@ -83,21 +83,21 @@ return {
       failure('unbound','unbound','no storage is selected for set A (contracts.lua:124)'),
       query('renamed','label_provider',{{labelled='hello',is_bot=false}},{structure={["function:LOWER"]={min=1},["alias:labelled"]={min=1}}},
         {{only={'label','is_bot'}},{rename={label='labelled'}}}),
-      query('aliases','membership_aliases',{{id='a'},{id='b'}},{},{{only={'id'}}}),
+      query('aliases','membership_aliases',{{identifier='a'},{identifier='b'}},{},{{only={'identifier'}}}),
       query('classification','classification_outputs',{{tech='cv'},{tech='cv'},{tech='lite'}},{structure={["set:union"]={min=1}},contains={"'cv'","'lite'"}}),
       query('coalesced','classification_fallback',{{tech='cv'},{tech='lite'}},{structure={["function:COALESCE"]={min=1}}}),
       query('subset','subset_output',{{twice=30}},{structure={["clause:where"]={min=1}},columns={'twice'},
         numeric_operations={{operator='>',right='10'},{operator='*',right='2'}}},
         {{only={'double'}},{rename={double='twice'}}}),
-      query('selected_union','subset_deals',{{id=1},{id=2}},{structure={["clause:where"]={min=1}}},{{only={'id'}}}),
+      query('selected_union','subset_deals',{{identifier=1},{identifier=2}},{structure={["clause:where"]={min=1}}},{{only={'identifier'}}}),
       query('partitions','named_subset_outputs',{{double=10},{double=30}},{structure={["set:union"]={min=1}},
         numeric_operations={{operator='<',right='10'},{operator='>=',right='10'}}}),
       query('navigation','actor_detail',{{title=null},{title='Interactive'},{title=null}},{
         structure={["join:left"]={min=1}},columns={'title'},
       }),
       query('finite_actor','finite_bot_kind',{{kind='interactive'},{kind='worker'}},{structure={["alias:kind"]={min=1}}},{{rename={bot_type='kind'}}}),
-      query('present','confirmed_users',{{id=1},{id=2}},{structure={["predicate:is_not_null"]={min=1},["rhs:= TRUE"]=0}},{{only={'id'}}}),
-      query('normalized','normalized_user',{{id=1,email='alice@example.org'}},{
+      query('present','confirmed_users',{{identifier=1},{identifier=2}},{structure={["predicate:is_not_null"]={min=1},["rhs:= TRUE"]=0}},{{only={'identifier'}}}),
+      query('normalized','normalized_user',{{identifier=1,email='alice@example.org'}},{
         structure={["column:USER_ID"]={min=1},["column:NORMALIZED"]={min=1},["function:LOWER"]=0},
       }),
       query('inverse','buyer_email_output',{{buyer=1},{buyer=null},{buyer=null}},{structure={["join:left"]={min=1},["column:BUYER_EMAIL"]={min=1},["column:EMAIL"]={min=1}}}),
@@ -126,11 +126,11 @@ return {
         {zero=0,flag=false,note='',price_amount=null,price_currency='usd',fixed_amount=0,fixed_currency='usd'},
       -- The only filter drops read rows with a null declared key.
       },{structure={["table:\"fixture\".\"constant_table\""]={min=1},["projection:OPTIONAL"]={min=1},["not_null_column:ID"]={min=1},["clause:where"]=1,["join:all"]=0,["function:ARRAY_CONSTRUCT"]=0,["function:GET"]=0}}),
-      query('decoder','literal_decoder_type',{{id='first',status='closed'},{id='other',status='open'}},{
+      query('decoder','literal_decoder_type',{{identifier='first',status='closed'},{identifier='other',status='open'}},{
         structure={["column:STATUS"]=0},contains={"'closed'","'open'"},
       }),
       query('callable','callable_union_output',{{amount=5},{amount=2}},{structure={["set:union"]={min=1}},columns={'amount'}}),
-      query('runtime','runtime_column',{{id='row',_runtime=3}},{structure={["column:_RUNTIME"]={min=1},["alias:_runtime"]={min=1}}}),
+      query('runtime','runtime_column',{{identifier='row',_runtime=3}},{structure={["column:_RUNTIME"]={min=1},["alias:_runtime"]={min=1}}}),
       query('borrowed','classification',{{kind='positive',label='builder'}},{structure={["expression:case"]={min=1}}}),
       query('grouped','grouped_amount',{{total=5}},{structure={["clause:group_by"]={min=1}}}),
       query('cases','case_output',{{flag=false,absent=null,amount=5,certain=5}},{
@@ -144,7 +144,7 @@ return {
       query('id_count','hidden_id_count',{{total=2}},{
         contains={':identity_salt'},parameter_names={'identity_salt'},
       }),
-      query('reverse_builder','reverse_builder_item',{{id='row',amount=4.25}},{
+      query('reverse_builder','reverse_builder_item',{{identifier='row',amount=4.25}},{
         structure={["column:PUBLIC_ID"]={min=1}},contains={'"fixture"."reverse_builder"',' / 100'},fields={['/dialect']='snowflake'},
       }),
       query('conversion','converted_outputs',nil,{

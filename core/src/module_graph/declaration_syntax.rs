@@ -6,6 +6,7 @@ use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
     match key {
+        TableKey::Name(name) if name == "id" => Err("id is reserved for system identity".into()),
         TableKey::Name(name) if crate::semantics::identifier(name) => Ok(name),
         _ => Err(format!("named {constructor} field name must be an identifier").into()),
     }
@@ -129,7 +130,15 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
         }
         (Some(changes), None) => {
             let changes = options(changes, "changes expects a table")?;
-            option_names(changes, &["input", "on_schema_change"], "changes")?;
+            let options: &[&str] = if view
+                && option(storage, "database").is_none()
+                && option(storage, "table").is_none()
+            {
+                &["input", "on_schema_change", "json"]
+            } else {
+                &["input", "on_schema_change"]
+            };
+            option_names(changes, options, "changes")?;
             let input = option(changes, "input")
                 .and_then(LuaArgument::entries)
                 .ok_or("changes.input requires a table address")?;
@@ -182,6 +191,99 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
     }
 }
 
+fn document_format(name: &str, entry: &LuaArgument) -> Result<crate::model::DocumentFormat> {
+    use crate::model::{DocumentFormat, DocumentStorage};
+
+    let storage = |v: &LuaArgument| -> Result<DocumentStorage> {
+        match v.string() {
+            Some("text") => Ok(DocumentStorage::Text),
+            Some("variant") => Ok(DocumentStorage::Variant),
+            _ => Err(format!("materialized_as json.{name} expects 'text' or 'variant'").into()),
+        }
+    };
+    let Some(fields) = entry.entries() else {
+        return Ok(DocumentFormat::Storage(storage(entry)?));
+    };
+    option_names(fields, &["storage", "keys"], "json column")?;
+    let mode = option(fields, "storage").map(storage).transpose()?;
+    let keys = option(fields, "keys")
+        .and_then(LuaArgument::entries)
+        .filter(|entries| !entries.is_empty())
+        .ok_or("json keys expects a nonempty role-to-key mapping")?;
+    let mut names = BTreeMap::new();
+    for (path, target) in keys {
+        let TableKey::Name(path) = path else {
+            return Err("json keys expects logical role paths".into());
+        };
+        let key = target
+            .string()
+            .filter(|s| crate::semantics::identifier(s))
+            .ok_or("json keys expects a physical key identifier")?;
+        names.insert(path.clone(), key.to_owned());
+    }
+    Ok(DocumentFormat::Mapped(mode, names))
+}
+
+#[test]
+fn json_role_keys_in_a_column_option() -> Result<()> {
+    use crate::lua_boundary::{CompoundArgument, LuaDatum, ScalarSyntax};
+    use crate::model::{DocumentFormat, DocumentStorage};
+    let text = |s: &str| {
+        LuaArgument::Scalar(ScalarSyntax {
+            value: LuaDatum::String(s.into()),
+            ..ScalarSyntax::null()
+        })
+    };
+    let field = |key: &str, value| (TableKey::Name(key.into()), value);
+    let table = |entries| LuaArgument::Compound(CompoundArgument::Table { entries });
+    let parse = |key: &str| {
+        let map = table(BTreeMap::from([field("child.serial", text(key))]));
+        let fields = table(BTreeMap::from([
+            field("storage", text("variant")),
+            field("keys", map),
+        ]));
+        document_format("DOC", &fields)
+    };
+    assert_eq!(
+        document_format("DOC", &text("text"))?,
+        DocumentFormat::Storage(DocumentStorage::Text)
+    );
+    assert_eq!(
+        parse("id")?,
+        DocumentFormat::Mapped(
+            Some(DocumentStorage::Variant),
+            BTreeMap::from([("child.serial".into(), "id".into())]),
+        )
+    );
+    assert!(parse("redirect.path").is_err());
+
+    let key = table(BTreeMap::from([field("serial", text("id"))]));
+    let column = table(BTreeMap::from([field("keys", key)]));
+    let formats = table(BTreeMap::from([field("DOC", column)]));
+    let input = table(BTreeMap::from([
+        field("database", text("main")),
+        field("table", text("events")),
+    ]));
+    let contract = table(BTreeMap::from([
+        field("input", input),
+        field("json", formats),
+    ]));
+    let view = LuaArgument::Scalar(ScalarSyntax {
+        value: LuaDatum::Boolean(true),
+        ..ScalarSyntax::null()
+    });
+    let args = table(BTreeMap::from([
+        field("changes", contract),
+        field("view", view),
+    ]));
+    let binding = table_binding(&Graph::default(), &args)?;
+    assert_eq!(
+        binding.json["DOC"],
+        DocumentFormat::Mapped(None, BTreeMap::from([("serial".into(), "id".into())]))
+    );
+    Ok(())
+}
+
 pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<TableBinding> {
     let message = "materialized_as expects database and table";
     let storage = options(storage, message)?;
@@ -231,23 +333,22 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
             Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
             Some(_) => return Err("materialized_as optional expects a boolean".into()),
         };
+    // H:changes has only an input declaration. Its options live inside
+    // "changes", while addressable tables carry options on the table.
+    let format = option(storage, "json");
+    let history_format = option(storage, "changes")
+        .and_then(LuaArgument::entries)
+        .and_then(|contract| option(contract, "json"));
+    if format.is_some() && history_format.is_some() {
+        return Err("duplicate json column options".into());
+    }
     let mut json = BTreeMap::new();
-    if let Some(value) = option(storage, "json") {
-        use crate::model::DocumentStorage;
+    if let Some(value) = format.or(history_format) {
         for (key, entry) in options(value, "materialized_as json expects a column map")? {
             let TableKey::Name(name) = key else {
                 return Err("materialized_as json expects physical column names".into());
             };
-            let format = match entry.string() {
-                Some("text") => DocumentStorage::Text,
-                Some("variant") => DocumentStorage::Variant,
-                _ => {
-                    return Err(
-                        format!("materialized_as json.{name} expects 'text' or 'variant'").into(),
-                    )
-                }
-            };
-            json.insert(name.clone(), format);
+            json.insert(name.clone(), document_format(name, entry)?);
         }
     }
     let fill = table_fill(graph, storage)?;

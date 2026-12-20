@@ -9,7 +9,7 @@ local O = tq.file_namespace("output")
 local s42 = Deal:case{{deal.tag:is("a"), "42"}, default = "x"}
 local v = Deal:case{{deal.isu:is(true), deal.aid}, {deal.isu:is(false), s42}}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.v = v
 out.e42 = v:eq(42)
 out.es = v:eq("42")

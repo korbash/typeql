@@ -2,8 +2,8 @@
 use super::*;
 use crate::storage::DiagnosticSubject;
 
-/// A changes claim is keyed by the fact root of the current writer. Rebind
-/// it against the same view that the ordinary name selector sees in this wave.
+/// Rebind table keys, changes claims and declarations against the same
+/// name view as ordinary selection in this wave.
 fn reselect(
     evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
     formula: &CellFormula,
@@ -11,6 +11,15 @@ fn reselect(
     mut fetch: impl crate::storage::ReadCells,
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
+
+    if matches!(
+        formula.operation,
+        Operation::ImplementationRepresentation { .. }
+    ) {
+        let mut selected = formula.clone();
+        bindings::select_representation_key(&mut selected.inputs, names, &mut fetch)?;
+        return Ok(selected);
+    }
 
     if matches!(formula.operation, Operation::SourceField { .. }) {
         let marker = match formula.inputs.last() {
@@ -212,6 +221,25 @@ impl Graph {
                         }
                     },
                     |mut formula, previous| {
+                        // A producer can be saved after a module which reads
+                        // its key. Normalize these reads exactly as on a cold build.
+                        if let Some(key) = Self::reselect_key(&formula)? {return Ok(key);}
+                        if let (Operation::Member(member), Some(crate::storage::CellInput::Cell(id))) =
+                            (&formula.operation, formula.inputs.first()) {
+                            if let Some(name) = member.name.as_deref() {
+                                if matches!(name, "key" | "type") && member.scope.is_some() {
+                                    if let Some(selected) = Self::identity_part(*id, name)? {
+                                        return Ok(selected);
+                                    }
+                                } else if member.projection {
+                                    if let Ok(index) = name.parse::<usize>() {
+                                        if let Some(selected) = Self::key_position(*id, index)? {
+                                            return Ok(selected);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if matches!(formula.operation, Operation::PreparedFields(_)) {
                             Self::refresh_history_descriptor(&mut formula)?;
                         }

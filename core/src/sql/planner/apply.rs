@@ -290,47 +290,41 @@ impl Planner<'_> {
             return defect("metric without a population");
         };
         let population = source.address();
-        if let Some(members) = source.union_members() {
-            // A pointwise formula on a union of whole nominal populations
-            // can read a known fact directly. Its domain still guards null
-            // and facts outside the union. Windows and aggregates retain
-            // their declaration population's relation.
-            if let Access::Fact {
-                base: Some(base), ..
-            } = &fact.shape
-            {
-                let dtype = crate::semantic_plan::Type::Base(base.clone());
-                let mut keys = Vec::new();
-                let mut inside = false;
-                let mut nominal = true;
-                for member in members {
-                    crate::interrupt::check()?;
-                    let Some(domain) = member.nominal_domain() else {
-                        nominal = false;
-                        break;
-                    };
-                    inside |= dtype.subtype(domain)?;
-                    keys.push(member.address());
-                }
-                if nominal && inside && self.aggregate_depth(function)? == 0 {
-                    let mut held = self.bind_fact(rows, population, fact.clone());
-                    // Bind each constituent explicitly on this fact. Nested
-                    // applications replace their own bindings, so no search
-                    // through unrelated product/union facts is needed.
-                    for member in keys {
-                        held =
-                            self.bind(held, member, Binding::Product { fact: fact.clone() });
+        if source.union_members().is_some() {
+            // One binding can supply the entire union, including stored
+            // branch tags. Its lookup already found the row for this fact.
+            if let Some((found, key)) = fact.held_row() {
+                if self.rows(found).binding(population).is_some() {
+                    if let Some(value) = self.stored_read(function, found)? {
+                        let present = key.clone().is_null(true);
+                        let value = super::guard::guarded(value, &present);
+                        return Ok(if value.sql.nulls_with(key) {
+                            value
+                        } else {
+                            self.choice(vec![(present, value)], Value::null())
+                        });
                     }
-                    let result = self.cell(function, held)?;
-                    return Ok(self.choice(
-                        vec![(fact.sql.clone().is_null(true), result)],
-                        Value::null(),
-                    ));
                 }
             }
-            // One relation and one lookup for the entire union reference,
-            // rather than a separate relation/lookup for each alternative.
-            if !matches!(fact.shape, Access::Routes(_)) || self.aggregate_depth(function)? > 0 {
+            // A pointwise formula may read the held fact. Its actual rows
+            // bind just the populations they enumerate; a filtered sibling
+            // is never presumed true because the union contains the fact.
+            let pointwise = self.aggregate_depth(function)? == 0;
+            if pointwise {
+                if let Access::Fact { base: Some(_), rows: at, .. } = &fact.shape {
+                    if let Some(holds) = self.known_membership(&cell.formula, fact, &source)? {
+                        if holds == Sql::bool(false) {
+                            return Ok(Value::null());
+                        }
+                        let held = self.bind_fact(at.unwrap_or(rows), population, fact.clone());
+                        let result = self.cell(function, held)?;
+                        let result = super::guard::guarded(result, &holds);
+                        return Ok(self.choice(vec![(holds, result)], Value::null()));
+                    }
+                }
+            }
+            // Windows and aggregates retain their declaration population.
+            if !matches!(fact.shape, Access::Routes(_)) || !pointwise {
                 return self.derived_metric(function, fact, &cell.formula, &plan.source, population, None);
             }
         }
@@ -417,7 +411,7 @@ impl Planner<'_> {
                 // the function's population: it is read on those rows where
                 // the filters pass, without finding the fact again.
                 if let Access::Fact { rows: Some(found), .. } = &fact.shape {
-                    if let Some((tests, below)) = self.filters_on_rows(&cell.formula, &plan.source, *found)? {
+                    if let Some((tests, below)) = self.filters_on_rows(&cell.formula, &source, *found)? {
                         let binding = self.rows(*found).binding(&below).cloned()
                             .ok_or_else(|| crate::CoreError::Internal("rows without their population".into()))?;
                         let held = self.bind(*found, population, binding);
@@ -450,17 +444,7 @@ impl Planner<'_> {
                             None => false,
                         });
                 if same {
-                    use crate::sql::{relation::ValueOp, scalar, scalar::PhysicalType};
-                    let carrier = PhysicalType::logical(&result)?;
-                    let payload = self.payload(fact, &base, carrier);
-                    let sql = if super::layout::always_null(&payload) && !payload.may_raise() {
-                        scalar::typed_null(carrier)
-                    } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
-                        Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
-                    } else {
-                        payload
-                    };
-                    return Ok(Some(self.with_layout(Value::plain(sql), &result)?));
+                    return self.carried_key(fact, &base, &result).map(Some);
                 }
             }
         }
@@ -1154,7 +1138,7 @@ impl Planner<'_> {
                 Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(
                         self.attempt.request.max_lag,
-                        &format!("metric {name}"),
+                        &format!("metric {}", crate::semantic_plan::identity::metric_label(name)),
                     ),
                     population: key,
                     definition: None,
@@ -1215,6 +1199,11 @@ impl Planner<'_> {
         else {
             return Ok(value);
         };
+        // With no subset restriction the original routes remain intact,
+        // including a shared physical row of a nominal union.
+        let set = self.fetch().cell(set)?;
+        let Some(source) = self.set_source(&set)? else { return Ok(value) };
+        let Some(predicate) = source.nullable_filter_predicate()? else { return Ok(value) };
         // A lookup's row-presence guard is a choice even for one base.
         // Validate the promised subset on each found fact before restoring
         // that guard; the choice must not bypass rule 4's membership check.
@@ -1231,42 +1220,13 @@ impl Planner<'_> {
         else {
             return Ok(value);
         };
-        let set = self.fetch().cell(set)?;
-        let Some(source) = self.set_source(&set)? else { return Ok(value) };
-        if let Some(predicate) = source.nullable_filter_predicate()? {
-            let holds = self.expr(&set.formula, predicate, found)?.sql;
-            let holds = Sql::native(
-                crate::sql::relation::NativeOp::Coalesce,
-                [holds, Sql::bool(false)],
-            );
-            let value = super::guard::guarded(value, &holds);
-            return Ok(self.choice(vec![(holds, value)], Value::null()));
-        }
-        Ok(value)
-    }
-
-    /// The base whose facts are exactly the facts of `source`, when it is
-    /// one.
-    pub(super) fn whole_base(
-        &mut self,
-        formula: &CellFormula,
-        source: &Source,
-    ) -> Result<Option<crate::semantic_plan::identity::BaseIdentity>> {
-        let dtype = match source {
-            Source::Nominal { domain } => domain.clone(),
-            Source::Input(cell) => match self.fetch().read(cell)?.1.r#type {
-                StaticType::Set(dtype) => dtype,
-                StaticType::Metric(metric) => metric.domain,
-                _ => return Ok(None),
-            },
-            _ => return Ok(None),
-        };
-        let crate::semantic_plan::Type::Base(base) = dtype.clone() else {
-            return Ok(None);
-        };
-        let whole = Source::Nominal { domain: dtype }.population_key()?;
-        let key = self.population_key(source, formula)?;
-        Ok((key == whole).then_some(base))
+        let holds = self.expr(&set.formula, predicate, found)?.sql;
+        let holds = Sql::native(
+            crate::sql::relation::NativeOp::Coalesce,
+            [holds, Sql::bool(false)],
+        );
+        let value = super::guard::guarded(value, &holds);
+        Ok(self.choice(vec![(holds, value)], Value::null()))
     }
 
     /// Whether `expr` is the fact itself of its population.

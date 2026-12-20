@@ -137,7 +137,7 @@ fn a_reader_can_switch_to_a_new_copy_of_the_physical_fact_key() {
     c.run("DEALS", &[]);
     let copy = model().replace(
         "dwh.DEAL_HISTORY =",
-        "states.OTHER_ID=H.id\ndwh.DEAL_HISTORY =",
+        "states.OTHER_ID=H.key.id.key[1]\ndwh.DEAL_HISTORY =",
     );
     c.revise(&copy);
     let run = c.run("DEAL_HISTORY", &[]);

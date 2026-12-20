@@ -135,6 +135,10 @@ impl Graph {
                     return Err("tuple position must be positive".into());
                 }
                 let receiver = self.syntax_cell(receiver)?;
+                if let Some(component) = Self::key_position(receiver, index as usize)? {
+                    self.values.insert(site.reference.clone(), AddressValue::Cell(component));
+                    return Ok(());
+                }
                 self.complete_expression(site, name, CellFormula {
                     operation: Operation::Member(cell_operation::Member {
                         name: Some(index.to_string()),
@@ -206,7 +210,9 @@ impl Graph {
             UnpublishedDimension => {
                 Err("local dimension must be exported before its references can be resolved".into())
             }
-            LocalDimension { arguments, parent } => self.check_local_parent(site, arguments, parent),
+            LocalDimension { arguments, parent, options } => {
+                self.check_local_parent(site, arguments, parent, options)
+            }
             NamedProduct { fields } => self.named_product(site, &fields),
             WithFieldsIn { namespace, fields } => self.field_destination(site, namespace, fields),
             UnknownApi { member } => Err(format!("tq.{member} is not part of the API").into()),

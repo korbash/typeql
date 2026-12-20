@@ -10,8 +10,8 @@
   "index_metric": {"status":"diagnostic","gate":true,"diagnostics":[{"path":"project.lua","line":2}]},
   "left_missing": {"status":"diagnostic","gate":true,"diagnostics":[{"path":"project.lua","line":2}]},
   "right_missing": {"status":"diagnostic","gate":true,"diagnostics":[{"path":"project.lua","line":2}]},
-  "growth_16": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:e510367c41ca":1},"grouping_sets":0}},
-  "growth_32": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:e510367c41ca":1},"grouping_sets":0}},
-  "growth_64": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:e510367c41ca":1},"grouping_sets":0}},
-  "growth_128": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:e510367c41ca":1},"grouping_sets":0}}
+  "growth_16": {"status":"ok","oracle":"manual","columns":[{"name":"identifier","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:6f87241e49ea":1},"grouping_sets":0}},
+  "growth_32": {"status":"ok","oracle":"manual","columns":[{"name":"identifier","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:6f87241e49ea":1},"grouping_sets":0}},
+  "growth_64": {"status":"ok","oracle":"manual","columns":[{"name":"identifier","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:6f87241e49ea":1},"grouping_sets":0}},
+  "growth_128": {"status":"ok","oracle":"manual","columns":[{"name":"identifier","type":"Integer"},{"name":"role","type":"Bool"}],"rows":[[1,true],[2,true]],"metrics":{"joins":0,"reads":{"inline:6f87241e49ea":1},"grouping_sets":0}}
 }

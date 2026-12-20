@@ -10,6 +10,6 @@ local D, d = base("D", tq.Integer, {day = tq.Day | nil, at = tq.Time | nil}, {
   {ID = 2, DAY = tq.value(tq.Day, "2025-12-31"), AT = tq.value(tq.Time, "2026-07-01T10:00:00Z")},
   {ID = 3}})
 local out = D:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.dn = d.day:to_number()
 return out

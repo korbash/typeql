@@ -673,7 +673,7 @@ mod propagation_tests {
 
     #[test]
     fn source_regions_follow_utf8_trivia_and_token_edits() -> Result<()> {
-        let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension()\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
+        let original = "local tq = require(\"typeql\")\nlocal p = tq.namespace(\"probe\")\np.Row = tq.dimension{key=tq.Integer}\nlocal Row = p.Row:with_namespace(p)\n--- baseline\nRow:declare(\"a\", tq.String)\nRow:declare(\"b\", tq.String)\nRow:declare(\"c\", tq.String)\nreturn Row\n";
         let changed = original
             .replace("--- baseline", "--- жжжжж")
             .replace("c\", tq.String", "c\", tq.Integer");

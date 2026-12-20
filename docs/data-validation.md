@@ -72,12 +72,11 @@ local db = tq.namespace("inventory")
 tq.use(n)
 tq.set_default_namespace(n)
 
-local Row = tq.dimension()
+local Row = tq.dimension{key = tq.Integer}
 n.Row = Row
-Row:declare("id", tq.Integer, {inverse=true})
 Row:declare("raw_level", tq.Integer | nil)
 local t = Row:materialized_as{database="main", table="cache"}
-t.ID = Row.id
+t.ID = Row.id.key[1]
 t.LEVEL = Row.raw_level
 db.readings = t
 n.Measured = Row:filter(Row.raw_level:is_not())
@@ -99,13 +98,12 @@ n.Measured.level = n.Measured.raw_level:as_type(tq.Integer)
 типа `String`. Читатель требует показание у каждого работающего прибора.
 
 ```lua
-local Active = tq.dimension()
+local Active = tq.dimension{key = tq.Integer}
 n.Active = Active
-Active:declare("id", tq.Integer, {inverse=true})
 Active:declare("mode", tq.String)
 Active:declare("level", tq.Integer)
 local a = Active:materialized_as{database="main", table="cache"}
-a.ID = Active.id
+a.ID = Active.id.key[1]
 a.MODE = Active.mode
 a.LEVEL = Active.level
 a:with_inverse(function(r) return r:filter(r.MODE:eq("on")) end)

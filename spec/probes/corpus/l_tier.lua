@@ -9,7 +9,7 @@ local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
-local r = user.id:inverse(deal.aid)
+local r = user.id.key[1]:inverse(deal.aid)
 local tier = r:with_namespace(s).tier
 local I = tier:image()
 I.n = Deal:count{by = tier}

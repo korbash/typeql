@@ -370,9 +370,9 @@ impl BindingCell {
 pub(crate) struct TableStorage {
     pub database: String,
     pub table: String,
-    /// Physical document formats specified on unmanaged inputs.
+    /// Physical document formats and key mappings by column.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub json: BTreeMap<String, crate::model::DocumentStorage>,
+    pub json: BTreeMap<String, crate::model::DocumentFormat>,
     /// The trusted explicit row key by physical column names.
     #[serde(default)]
     pub key: Option<Vec<String>>,
@@ -520,19 +520,22 @@ impl Representation {
         &self,
         store: &Store,
         column: &str,
-    ) -> Result<Option<crate::model::DocumentStorage>> {
-        use crate::model::{DocumentStorage, PhysicalType};
+    ) -> Result<Option<crate::model::DocumentFormat>> {
+        use crate::model::{DocumentFormat, DocumentStorage, PhysicalType};
         let Storage::Table(TableStorage { database, table, json, .. }) = &self.storage else {
             return Ok(None);
         };
+        let specified = json.get(column);
+        let resolved = |storage| {
+            specified.map_or(DocumentFormat::Storage(storage), |f| f.resolved(storage))
+        };
         if !self.fill.unmanaged() {
-            return Ok(Some(DocumentStorage::Variant));
+            return Ok(Some(resolved(DocumentStorage::Variant)));
         }
-        let specified = json.get(column).copied();
         let address = constraints::scan(database, table);
         let key = CellNameKey::Project(ProjectName::Writer(address.clone()));
         let Some(writer) = store.cell_selector_bindings(&key)?.into_iter().next() else {
-            return Ok(specified);
+            return Ok(specified.cloned());
         };
         let root = store.require_cell(&writer.cell)?;
         let Operation::ImplementationRepresentation { binding, .. } = &root.formula.operation else {
@@ -542,7 +545,7 @@ impl Representation {
         };
         let Some(PhysicalBinding { contract: Contract::Representation(rep), .. }) =
             store.checked_physical_binding(binding)? else {
-            return Ok(specified);
+            return Ok(specified.cloned());
         };
         for (name, cell) in physical_columns(store, &rep)? {
             if name != column {
@@ -551,14 +554,14 @@ impl Representation {
             let actual = match PhysicalType::logical(&declared_type(store, &cell)?)? {
                 PhysicalType::Text => DocumentStorage::Text,
                 PhysicalType::Variant => DocumentStorage::Variant,
-                _ => return Ok(specified),
+                _ => return Ok(specified.cloned()),
             };
-            if specified.is_some_and(|format| format != actual) {
+            if specified.and_then(DocumentFormat::storage).is_some_and(|format| format != actual) {
                 return Err(format!("{}: json.{column} conflicts with writer {} at {address}", self.name, rep.name).into());
             }
-            return Ok(Some(actual));
+            return Ok(Some(resolved(actual)));
         }
-        Ok(specified)
+        Ok(specified.cloned())
     }
 
     /// Classify one table relative to the exact target population. A
@@ -1592,11 +1595,10 @@ impl Store {
             let mut keys = BTreeSet::new();
             let mut choices = BTreeSet::new();
             if let Some(key) = key {
-                for input in self.inverse_inputs(key)? {
-                    if keys.insert(input) {
-                        dependencies.keys.push(input);
-                    }
-                }
+                // Keep the original application. Only a selected
+                // implementation tells us whether its inputs are needed.
+                keys.insert(key);
+                dependencies.keys.push(key);
             }
             for input in inputs.rev() {
                 let nested = self.recipe_dependencies(&input)?;
@@ -1617,6 +1619,19 @@ impl Store {
             return Err("physical choice requires a nonempty list of implementation cells".into());
         }
         Ok(alternatives)
+    }
+
+    // Revalidate the exact whole-domain key or its original leaf proof.
+    // In both cases inverse_inputs checks the entire chain for totality.
+    fn resolved_inverse_inputs(&self, scope: &Recovery, function: CellId) -> Result<Vec<CellId>> {
+        let inputs = self.inverse_inputs(function)?;
+        if inputs.as_slice() != [function] {
+            let metric = self.physical_declared_metric(&function)?;
+            if scope.lookups.iter().any(|lookup| lookup.key == metric) {
+                return Ok(vec![function]);
+            }
+        }
+        Ok(inputs)
     }
 
     fn physical_recovery_lookups(
@@ -1649,7 +1664,7 @@ impl Store {
             }
             let (key, inputs) = recipe_inputs(&entry);
             if let Some(function) = key {
-                lookups.extend(self.inverse_inputs(function)?.into_iter().map(KeyRead));
+                lookups.extend(self.resolved_inverse_inputs(scope, function)?.into_iter().map(KeyRead));
             }
             pending.extend(inputs);
         }
@@ -1675,8 +1690,10 @@ impl Store {
                     // Name the missing premise at its use site, only on a failure.
                     for field in scope.reads.iter().flat_map(|read| &read.fields) {
                         let Some(cell) = &field.cell else { continue };
-                        if self.recipe_dependencies(&cell.cell(self)?)?.keys.contains(&function) {
-                            return Err(format!("{}: {error}", field.subject).into());
+                        for key in &self.recipe_dependencies(&cell.cell(self)?)?.keys {
+                            if self.resolved_inverse_inputs(scope, *key)?.contains(&function) {
+                                return Err(format!("{}: {error}", field.subject).into());
+                            }
                         }
                     }
                     return Err(error);

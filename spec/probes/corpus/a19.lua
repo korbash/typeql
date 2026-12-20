@@ -11,7 +11,7 @@ local O = tq.file_namespace("output")
 
 s.Rich = User:filter(user.score:gt(2))
 local rich = s.Rich:with_namespace(s)
-local rr = rich.id:inverse(deal.aid)
+local rr = rich.id.key[1]:inverse(deal.aid)
 local I = rr:image()
 I.n = Deal:count{by = rr}
 return I

@@ -13,7 +13,7 @@ local C, c = base("C3", tq.Integer, {a = tq.String, b = tq.String, cc = tq.Strin
 local m = tq.value(tq.Day, "2026-01-02")
 local A, Bv, Cv = c.a:to_date():eq(m), c.b:to_date():eq(m), c.cc:to_date():eq(m)
 local out = C:with_namespace(tq.file_namespace("output"))
-out.id = c.id
+out.identifier = c.id.key[1]
 out.x1 = C:case{{c.k:eq(1), C:case{{A, Bv}}}}
 out.x2 = C:case{{c.k:eq(2), C:case{{Bv, Cv}}}}
 out.x3 = C:case{{c.k:eq(3), C:case{{Cv, A}}}}

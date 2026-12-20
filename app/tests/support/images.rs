@@ -6,7 +6,7 @@ local shop = tq.namespace('shop')
 local reports = tq.namespace('reports')
 tq.set_default_namespace(shop)
 tq.use(shop)
-shop.Order = tq.dimension()
+shop.Order = tq.dimension{key=tq.Integer}
 local Order = shop.Order
 Order:declare('customer', tq.String)
 Order:declare('purchase_day', tq.Integer)
@@ -254,7 +254,7 @@ fn local_root_defers_formula_reads_and_method_calls_until_its_export() {
 local shop = tq.namespace('shop')
 tq.set_default_namespace(shop)
 tq.use(shop)
-local D = tq.dimension()
+local D = tq.dimension{key=tq.Integer}
 D.amount = 7
 D.total = D.amount + 1
 local F = D:filter(true)
@@ -724,7 +724,7 @@ fn factory_preserves_actual_all_and_unit_keys_at_each_level() {
 local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local report = tq.use('probe_cube').build
 local Rows = report(Deal, tq.namespace('metric_sql'), function(input)
-  return {buyer=input:case{{input.id:eq(3),tq.unit},default=input.buyer}}
+  return {buyer=input:case{{input.id.key[1]:eq(3),tq.unit},default=input.buyer}}
 end, {'buyer'}, {{},{'buyer'}}, {
   orders=function(input,key) return input:count{by=key} end,
   mean=function(input,key) return input.amount:avg{by=key} end,
@@ -813,7 +813,7 @@ fn display_setting_is_reserved_and_unique_on_equivalent_dimensions() {
     let source = r#"
 
 local ns = tq.use('shop')
-ns.Item = tq.dimension()
+ns.Item = tq.dimension{key=tq.Integer}
 local Item = ns.Item
 Item._value = 'label'
 local Same = Item | Item

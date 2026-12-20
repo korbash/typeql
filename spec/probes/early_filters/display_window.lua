@@ -17,7 +17,7 @@ d.r = d.at:row_number{partition_by = d.g, order_by = d.at}
 Deal._value = d.r
 O.Rows = Deal:filter(d.g:eq(1))
 local out = O.Rows:with_namespace(O)
-out.id = d.id
+out.identifier = d.id.key[1]
 out.r = d.r
-out.other = d.id:inverse(d.h + 2)
+out.other = d.id.key[1]:inverse(d.h + 2)
 return out

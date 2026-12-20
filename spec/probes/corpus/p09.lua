@@ -6,8 +6,8 @@ tq.set_default_namespace(s)
 local W = tq.use("probe_world").build(s, dwh)
 local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
 local O = tq.file_namespace("output")
-Deal._value = user.id:inverse(deal.aid)
+Deal._value = user.id.key[1]:inverse(deal.aid)
 local out = Deal:with_namespace(O)
-out.id = deal.id
-out.self = deal.id:inverse(deal.id)
+out.identifier = deal.id.key[1]
+out.self = deal.id.key[1]:inverse(deal.id.key[1])
 return out

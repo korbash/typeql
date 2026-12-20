@@ -20,7 +20,13 @@ use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 type Fields = BTreeMap<String, CellId>;
 
-pub(crate) const BATCH_FIELDS: [&str; 4] = ["id", "generation", "published_at", "breaking"];
+/// (Public metric, physical history role). Keep the storage protocol stable.
+pub(crate) const BATCH_FIELDS: [(&str, &str); 4] = [
+    ("batch_id", "id"),
+    ("generation", "generation"),
+    ("published_at", "published_at"),
+    ("breaking", "breaking"),
+];
 const STATE_FIELDS: [&str; 5] = ["id", "key", "revision", "version", "batch"];
 
 pub(crate) fn structural_role(name: &str) -> bool {
@@ -70,10 +76,18 @@ pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
 
 /// Recover the family only from the reserved nominal key carrier.
 pub(crate) fn key_family(root: &NominalDeclKey) -> Option<NominalDeclKey> {
+    family_of(root, "history:key:")
+}
+
+pub(crate) fn batch_family(root: &NominalDeclKey) -> Option<NominalDeclKey> {
+    family_of(root, "history:batch:")
+}
+
+fn family_of(root: &NominalDeclKey, prefix: &str) -> Option<NominalDeclKey> {
     if root.namespace != HISTORY_NAMESPACE {
         return None;
     }
-    let (length, rest) = root.name.strip_prefix("history:key:")?.split_once(':')?;
+    let (length, rest) = root.name.strip_prefix(prefix)?.split_once(':')?;
     let (namespace, name) = rest.split_at_checked(length.parse().ok()?)?;
     Some(NominalDeclKey {
         namespace: namespace.into(),
@@ -399,27 +413,89 @@ fn selected(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<(CellId, S
     Ok(Some((input(&node.formula)?, name.clone())))
 }
 
-fn image_history(key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
-    let node = fetch.cell(&key)?;
-    let source = if matches!(node.formula.operation, Operation::Member(_)) {
-        let Some((receiver, field)) = member_inputs(&node.formula, fetch)? else {
-            return Ok(None);
-        };
-        if !matches!(fetch.cell(&receiver)?.result.value, Value::Set { .. })
-            || !matches!(selected(field, fetch)?, Some((_, name)) if name == "key")
-        {
-            return Ok(None);
+/// Resolve a built-in history projection and its actual receiver. A field
+/// merely called "key" or "batch" in another namespace grants no proof.
+pub(crate) fn structural_input(
+    value: CellId,
+    fetch: &mut dyn ReadCells,
+) -> Result<Option<(CellId, CellId, String)>> {
+    let value = unwrapped(value, fetch)?;
+    let node = fetch.cell(&value)?;
+    let (receiver, field) = match &node.formula.operation {
+        Operation::Member(member) if !member.projection => {
+            let Some((receiver, field)) = member_inputs(&node.formula, fetch)? else {
+                return Ok(None);
+            };
+            (receiver, field)
         }
-        receiver
-    } else {
-        let Some((owner, name)) = selected(key, fetch)? else {
-            return Ok(None);
-        };
-        if name != "key" {
-            return Ok(None);
-        }
-        owner
+        Operation::HistoryProjection(_) => (input(&node.formula)?, value),
+        _ => return Ok(None),
     };
+    Ok(selected(field, fetch)?.map(|(owner, name)| (receiver, owner, name)))
+}
+
+/// Lower a history's flat key to its existing structural metrics. Never look
+/// up a current row just to recover the key already carried by a state.
+/// The caller wraps scalar or empty keys in their canonical tuple layout.
+pub(crate) fn history_key_metric<
+    T: crate::semantic_plan::evaluation::identity::IdentityProjection,
+>(
+    context: &mut T,
+    value: CellId,
+) -> Result<Option<CellId>> {
+    if let Some((receiver, owner, role)) = structural_input(value, context)? {
+        if role == "key" {
+            let key = context.complete(field(owner, "id"))?;
+            return context.apply_id_key(receiver, key).map(Some);
+        }
+        if role == "batch" {
+            let d = domain(owner, context)?.ok_or("missing history batch owner")?;
+            let batch = context.complete(recipe(Operation::HistoryBatch, [d.declaration]))?;
+            let mut parts = Vec::new();
+            for role in ["generation", "id"] {
+                let key = context.complete(field(batch, role))?;
+                parts.push(context.apply_id_key(value, key)?);
+            }
+            return context.key_tuple(parts, value).map(Some);
+        }
+    }
+    let target = match reference_domain(value, context)? {
+        Some(target) => target,
+        None => {
+            let Some(target) = reference(value, context)? else {
+                return Ok(None);
+            };
+            target
+        }
+    };
+    // Keep filters and optional references on the receiver. The structural
+    // projections belong to the declaration underneath the filter.
+    let owner = unfiltered(target.cell, context)?;
+    let mut project = |role| {
+        let key = context.complete(field(owner, role))?;
+        context.apply_id_key(value, key)
+    };
+    if matches!(target.kind, Kind::Current | Kind::Identity) {
+        return project("id").map(Some);
+    }
+    let revision = project("revision")?;
+    if target.id.is_unit_carrier() {
+        return Ok(Some(revision));
+    }
+    let stable = project("id")?;
+    let mut parts = Vec::new();
+    context.key_leaves(stable, &target.id, &mut parts)?;
+    parts.push(revision);
+    context.key_tuple(parts, value).map(Some)
+}
+
+fn image_history(key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let Some((source, _, name)) = structural_input(key, fetch)? else {
+        return Ok(None);
+    };
+    if name != "key" || !matches!(fetch.cell(&source)?.result.value, Value::Set { .. }) {
+        return Ok(None);
+    }
     Ok(domain(source, fetch)?.filter(|d| matches!(d.kind, Kind::History | Kind::Filtered)))
 }
 
@@ -533,10 +609,7 @@ pub(crate) fn domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<D
     Ok(Some(domain))
 }
 
-/// A filter over keys applies after the image or current operation. Preserve
-/// that population separately from the input used for the last-state lookup.
-pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
-    let cell = unwrapped(cell, fetch)?;
+pub(crate) fn unfiltered(cell: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
     let mut candidate = cell;
     loop {
         let node = fetch.cell(&candidate)?;
@@ -551,6 +624,14 @@ pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Resul
         }
         candidate = unwrapped(input(&node.formula)?, fetch)?;
     }
+    Ok(candidate)
+}
+
+/// A filter over keys applies after the image or current operation. Preserve
+/// that population separately from the input used for the last-state lookup.
+pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let cell = unwrapped(cell, fetch)?;
+    let candidate = unfiltered(cell, fetch)?;
     let Some(mut target) = domain(candidate, fetch)? else {
         return Ok(None);
     };

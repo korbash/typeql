@@ -3,7 +3,7 @@ use super::declaration_syntax;
 use super::*;
 use crate::lua_boundary::{FieldPublication, FormulaPublication, LuaDatum, MetricPublication};
 use crate::semantic_plan::identity::MetricDeclKey;
-use crate::storage::{CellInput, CellNameKey, ProjectName};
+use crate::storage::{CellInput, CellNameKey};
 
 #[cfg(test)]
 mod field_when;
@@ -12,7 +12,6 @@ mod field_when;
 enum PublicationKind {
     Formula,
     Property,
-    BaseKey,
 }
 
 impl Graph {
@@ -31,18 +30,13 @@ impl Graph {
             let mut result = self.syntax_cell(
                 returns.ok_or("source metric requires a declared result dimension")?,
             )?;
-            let mut inverse = None;
-            let mut local_key = false;
+            let mut inverse = false;
             let mut doc = None;
             let mut when = None;
             if let Some(options) = options.as_ref().filter(|options| !options.is_null()) {
                 let options =
                     declaration_syntax::options(options, "declare options must be a table")?;
-                declaration_syntax::option_names(
-                    options,
-                    &["inverse", "key", "doc", "when"],
-                    "declare",
-                )?;
+                declaration_syntax::option_names(options, &["inverse", "doc", "when"], "declare")?;
                 if let Some(option) = declaration_syntax::option(options, "when") {
                     if option.scalar().is_none() && option.reference().is_none() {
                         return Err("declare option when expects a Bool expression".into());
@@ -51,14 +45,8 @@ impl Graph {
                 }
                 if let Some(option) = declaration_syntax::option(options, "inverse") {
                     inverse = match option.scalar().map(|value| &value.value) {
-                        Some(LuaDatum::Boolean(value)) => Some(*value),
-                        _ => return Err("declare option inverse must be a boolean".into()),
-                    };
-                }
-                if let Some(option) = declaration_syntax::option(options, "key") {
-                    local_key = match option.scalar().map(|value| &value.value) {
                         Some(LuaDatum::Boolean(value)) => *value,
-                        _ => return Err("declare option key must be a boolean".into()),
+                        _ => return Err("declare option inverse must be a boolean".into()),
                     };
                 }
                 if let Some(option) = declaration_syntax::option(options, "doc") {
@@ -71,35 +59,18 @@ impl Graph {
                 }
             }
             let mut key_name = None;
-            let kind = if local_key {
-                if inverse == Some(false) || when.is_some() {
-                    return Err("key = true cannot be combined with inverse = false or when".into());
-                }
-                PublicationKind::BaseKey
-            } else {
-                let store = &crate::context::current().store;
-                if let Some((key, wrapper)) =
-                    Self::field_reference(result, None, &mut store.fetch())?
+            let store = &crate::context::current().store;
+            if let Some((key, wrapper)) = Self::field_reference(result, None, &mut store.fetch())? {
+                if let Some(keys) =
+                    Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
                 {
-                    if let Some(keys) =
-                        Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
-                    {
-                        result = Self::wrap_field_type(keys, wrapper)?;
-                        key_name = Some(key);
-                    }
+                    result = Self::wrap_field_type(keys, wrapper)?;
+                    key_name = Some(key);
                 }
-                PublicationKind::Property
-            };
-            Ok((
-                result,
-                inverse.unwrap_or(local_key),
-                doc,
-                when,
-                key_name,
-                kind,
-            ))
+            }
+            Ok((result, inverse, doc, when, key_name))
         })();
-        let (result, inverse, doc, when, key_name, kind) = match options {
+        let (result, inverse, doc, when, key_name) = match options {
             Ok(valid) => valid,
             Err(error) if !error.invalidates_command() => {
                 return self.constructor_error(&site, &declaration.name, error.to_string());
@@ -108,28 +79,26 @@ impl Graph {
         };
         // Keep both the declared type and the predicate as ordinary cell
         // inputs. A change to either retypes the field in the name wave.
-        self.publish_metric(declaration, kind, domain_location, doc, |_, key, domain| {
-            let result = if kind == PublicationKind::BaseKey {
-                complete(CellFormula {
-                    operation: Operation::BaseKeyType,
-                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(result)],
-                })?
-            } else {
-                result
-            };
-            let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
-            inputs.extend(when.map(CellInput::Cell));
-            inputs.extend(key_name.map(CellInput::Name));
-            Ok(CellFormula {
-                operation: Operation::SourceField {
-                    key: key.clone(),
-                    #[cfg(test)]
-                    fixture_identity: false,
-                    unique: inverse,
-                },
-                inputs,
-            })
-        })
+        self.publish_metric(
+            declaration,
+            PublicationKind::Property,
+            domain_location,
+            doc,
+            |_, key, domain| {
+                let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
+                inputs.extend(when.map(CellInput::Cell));
+                inputs.extend(key_name.map(CellInput::Name));
+                Ok(CellFormula {
+                    operation: Operation::SourceField {
+                        key: key.clone(),
+                        #[cfg(test)]
+                        fixture_identity: false,
+                        unique: inverse,
+                    },
+                    inputs,
+                })
+            },
+        )
     }
 
     pub(super) fn publish_formula(&mut self, formula: FormulaPublication) -> Result<()> {
@@ -145,7 +114,9 @@ impl Graph {
         };
         // A local result can prepare fields before its symbolic inputs
         // are available. Keep their formula recipes for the name wave.
-        if declaration.name != "_value" && self.local_dimension(domain, declaration.qualified)? {
+        if !matches!(declaration.name.as_str(), "_value" | "id")
+            && self.local_dimension(domain, declaration.qualified)?
+        {
             return self.prepare_field(&site, next, domain, formula);
         }
         let published = matches!(receiver, CellInput::Name(_)) || declaration.namespace.is_some();
@@ -270,6 +241,9 @@ impl Graph {
         } = declaration;
         let mut related = Vec::new();
         let publish = || -> Result<_> {
+            if name == "id" {
+                return Err("id is reserved for the system identity".into());
+            }
             if name == "_value" {
                 return Err("_value is reserved for fact display".into());
             }
@@ -340,16 +314,7 @@ impl Graph {
                     None => Err(error),
                 }
             };
-            // Check both addresses before publishing either. They point at
-            // one field, retire in the same draft and rekey together.
             let waiting = check(&key.name_key())?;
-            let base_key = if kind == PublicationKind::BaseKey {
-                let address = CellNameKey::Project(ProjectName::BaseKey(domain_key));
-                let holder = check(&address)?;
-                Some((address, holder))
-            } else {
-                None
-            };
             let cell = complete_at_subject(
                 build(self, &key, domain)?,
                 &location,
@@ -380,28 +345,12 @@ impl Graph {
                     cell: cell.clone(),
                     metadata,
                 };
-                let put = |address: &CellNameKey, value: &CellName, holder: &Option<CellName>| {
-                    match holder {
-                        Some(holder) => c.store.cell_park_duplicate(address, value, holder),
-                        None => c.store.cell_put_name(address, value),
-                    }
-                };
-                put(&key.name_key(), &value, &waiting)?;
-                if let Some((address, holder)) = &base_key {
-                    put(
-                        address,
-                        &CellName {
-                            source: None,
-                            cell,
-                            metadata: NameMetadata::new(
-                                value.metadata.owner_origin(),
-                                NameProvenance::BaseKey(location.clone()),
-                            ),
-                        },
-                        holder,
-                    )?;
+                match waiting {
+                    Some(holder) => c
+                        .store
+                        .cell_park_duplicate(&key.name_key(), &value, &holder),
+                    None => c.store.cell_put_name(&key.name_key(), &value),
                 }
-                Ok::<_, crate::CoreError>(())
             })?;
             self.validate_family_at(&location, &key.namespace, Some(&name))?;
             Ok(AddressValue::Published {

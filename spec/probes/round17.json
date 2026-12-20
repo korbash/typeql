@@ -1,1980 +1,515 @@
 {
   "i01_image_four_shapes": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "sm",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        1,
-        3,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        1,
-        4,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        401
-      ],
-      [
-        1,
-        6,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        602
-      ],
-      [
-        1,
-        12,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        601
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "project.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 10
+      },
+      {
+        "path": "project.lua",
+        "line": 12
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i02_cube_fact_role": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "level",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "total",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "t",
-        "{\"native\":1,\"source\":\"i\"}",
-        1
-      ],
-      [
-        1,
-        "t",
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        3
-      ],
-      [
-        1,
-        "t",
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        4
-      ],
-      [
-        1,
-        "t",
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        6
-      ],
-      [
-        1,
-        "t",
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        12
-      ],
-      [
-        5,
-        "",
-        "all",
-        26
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":1,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "cube.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 8
+      },
+      {
+        "path": "project.lua",
+        "line": 10
+      },
+      {
+        "path": "project.lua",
+        "line": 11
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i03_tuple_key_with_fact": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "tag",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        "i",
-        101
-      ],
-      [
-        1,
-        null,
-        "j",
-        null
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        "s",
-        301
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        "p",
-        401
-      ],
-      [
-        2,
-        null,
-        "q",
-        null
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        "d",
-        602
-      ],
-      [
-        1,
-        null,
-        null,
-        null
-      ],
-      [
-        1,
-        null,
-        "nomatch",
-        null
-      ],
-      [
-        2,
-        null,
-        "i",
-        null
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        "d",
-        601
-      ],
-      [
-        1,
-        null,
-        "k",
-        null
-      ],
-      [
-        1,
-        null,
-        "t1",
-        null
-      ],
-      [
-        1,
-        null,
-        "t2",
-        null
-      ],
-      [
-        1,
-        null,
-        "t5",
-        null
-      ],
-      [
-        1,
-        null,
-        "t32",
-        null
-      ],
-      [
-        1,
-        null,
-        "e",
-        null
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i04_image_of_image": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "tables": "u16",
+    "diagnostics": [
       {
-        "name": "u",
-        "nullable": true,
-        "type": "String"
+        "path": "project.lua",
+        "line": 7
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "u16.lua",
+        "line": 48
       }
-    ],
-    "rows": [
-      [
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        401
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        602
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        601
-      ]
-    ],
-    "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    ]
   },
   "i05_show_fact_ref": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        2,
-        null,
-        null
-      ],
-      [
-        3,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        4,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        401
-      ],
-      [
-        5,
-        null,
-        null
-      ],
-      [
-        6,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        602
-      ],
-      [
-        7,
-        null,
-        null
-      ],
-      [
-        8,
-        null,
-        null
-      ],
-      [
-        9,
-        null,
-        null
-      ],
-      [
-        10,
-        null,
-        null
-      ],
-      [
-        11,
-        null,
-        null
-      ],
-      [
-        12,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        601
-      ],
-      [
-        13,
-        null,
-        null
-      ],
-      [
-        14,
-        null,
-        null
-      ],
-      [
-        15,
-        null,
-        null
-      ],
-      [
-        16,
-        null,
-        null
-      ],
-      [
-        17,
-        null,
-        null
-      ],
-      [
-        18,
-        null,
-        null
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 4,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      },
+      {
+        "path": "u16.lua",
+        "line": 109
       }
-    }
+    ]
   },
   "i06_show_fact_ref_value": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        "{\"s\":1,\"t\":101}",
-        1,
-        101
-      ],
-      [
-        "{\"s\":2,\"t\":null}",
-        2,
-        null
-      ],
-      [
-        "{\"s\":3,\"t\":301}",
-        3,
-        301
-      ],
-      [
-        "{\"s\":4,\"t\":401}",
-        4,
-        401
-      ],
-      [
-        "{\"s\":5,\"t\":null}",
-        5,
-        null
-      ],
-      [
-        "{\"s\":6,\"t\":602}",
-        6,
-        602
-      ],
-      [
-        "{\"s\":7,\"t\":null}",
-        7,
-        null
-      ],
-      [
-        "{\"s\":8,\"t\":null}",
-        8,
-        null
-      ],
-      [
-        "{\"s\":9,\"t\":null}",
-        9,
-        null
-      ],
-      [
-        "{\"s\":10,\"t\":null}",
-        10,
-        null
-      ],
-      [
-        "{\"s\":11,\"t\":null}",
-        11,
-        null
-      ],
-      [
-        "{\"s\":12,\"t\":601}",
-        12,
-        601
-      ],
-      [
-        "{\"s\":13,\"t\":null}",
-        13,
-        null
-      ],
-      [
-        "{\"s\":14,\"t\":null}",
-        14,
-        null
-      ],
-      [
-        "{\"s\":15,\"t\":null}",
-        15,
-        null
-      ],
-      [
-        "{\"s\":16,\"t\":null}",
-        16,
-        null
-      ],
-      [
-        "{\"s\":17,\"t\":null}",
-        17,
-        null
-      ],
-      [
-        "{\"s\":18,\"t\":null}",
-        18,
-        null
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 4,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      },
+      {
+        "path": "u16.lua",
+        "line": 109
       }
-    }
+    ]
   },
   "i07_image_with_display_value": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "tables": "u16",
+    "diagnostics": [
       {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
+        "path": "project.lua",
+        "line": 7
       },
       {
-        "name": "t",
-        "nullable": true,
-        "type": "Integer"
+        "path": "project.lua",
+        "line": 8
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    ],
-    "rows": [
-      [
-        1,
-        101
-      ],
-      [
-        1,
-        301
-      ],
-      [
-        1,
-        401
-      ],
-      [
-        1,
-        602
-      ],
-      [
-        1,
-        601
-      ]
-    ],
-    "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    ]
   },
   "i08_published_image_fields": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        401
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        602
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        601
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 10
+      },
+      {
+        "path": "project.lua",
+        "line": 12
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i09_union_id_image": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "native",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "sm",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "source",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "1",
-        101,
-        "i"
-      ],
-      [
-        1,
-        "2",
-        102,
-        "i"
-      ],
-      [
-        1,
-        "3",
-        103,
-        "i"
-      ],
-      [
-        1,
-        "1",
-        301,
-        "s"
-      ],
-      [
-        1,
-        "x",
-        302,
-        "s"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}}",
-        701,
-        "e"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}}",
-        702,
-        "e"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}}",
-        601,
-        "d"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}}",
-        602,
-        "d"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"b\":\"b\"}",
-        401,
-        "p"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"b\":\"c\"}",
-        402,
-        "p"
-      ],
-      [
-        1,
-        "{\"a\":\"1\",\"b\":\"2\"}",
-        403,
-        "p"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 3
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i10_cube_union_id": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "level",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "src",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "total",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        "src,k",
-        "i",
-        101
-      ],
-      [
-        1,
-        "{\"native\":2,\"source\":\"i\"}",
-        "src,k",
-        "i",
-        102
-      ],
-      [
-        1,
-        "{\"native\":3,\"source\":\"i\"}",
-        "src,k",
-        "i",
-        103
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        "src,k",
-        "s",
-        301
-      ],
-      [
-        1,
-        "{\"native\":\"x\",\"source\":\"s\"}",
-        "src,k",
-        "s",
-        302
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}",
-        "src,k",
-        "e",
-        701
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}",
-        "src,k",
-        "e",
-        702
-      ],
-      [
-        3,
-        "all",
-        "src",
-        "i",
-        306
-      ],
-      [
-        2,
-        "all",
-        "src",
-        "s",
-        603
-      ],
-      [
-        2,
-        "all",
-        "src",
-        "e",
-        1403
-      ],
-      [
-        7,
-        "all",
-        "",
-        "all",
-        2312
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 1,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "cube.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 4
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i10b_cube_union_id_only": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "level",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "total",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        "k",
-        101
-      ],
-      [
-        1,
-        "{\"native\":2,\"source\":\"i\"}",
-        "k",
-        102
-      ],
-      [
-        1,
-        "{\"native\":3,\"source\":\"i\"}",
-        "k",
-        103
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        "k",
-        301
-      ],
-      [
-        1,
-        "{\"native\":\"x\",\"source\":\"s\"}",
-        "k",
-        302
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}",
-        "k",
-        701
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}",
-        "k",
-        702
-      ],
-      [
-        7,
-        "all",
-        "",
-        2312
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 1,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "cube.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 4
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i10c_cube_union_id_ip": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "level",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "total",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        "k",
-        101
-      ],
-      [
-        1,
-        "{\"native\":2,\"source\":\"i\"}",
-        "k",
-        102
-      ],
-      [
-        1,
-        "{\"native\":3,\"source\":\"i\"}",
-        "k",
-        103
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        "k",
-        401
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"b\":\"c\"},\"source\":\"p\"}",
-        "k",
-        402
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"1\",\"b\":\"2\"},\"source\":\"p\"}",
-        "k",
-        403
-      ],
-      [
-        6,
-        "all",
-        "",
-        1512
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 1,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1
+    "diagnostics": [
+      {
+        "path": "cube.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 4
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i11_five_shapes_intstr_digits": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "mx",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        1,
-        2,
-        "{\"native\":1,\"source\":\"j\"}",
-        201
-      ],
-      [
-        1,
-        3,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        2,
-        11,
-        "{\"native\":{\"a\":1,\"b\":2},\"source\":\"q\"}",
-        501
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":10,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_PAIRI\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "project.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 10
+      },
+      {
+        "path": "project.lua",
+        "line": 12
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i12_relation_then_aggregate": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        401
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}},\"source\":\"d\"}",
-        602
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}},\"source\":\"d\"}",
-        601
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 8
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i13_dyn_tag_map_image": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"j\"}",
-        201
-      ],
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        101
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":6,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_STR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 8
+      },
+      {
+        "path": "project.lua",
+        "line": 10
+      },
+      {
+        "path": "project.lua",
+        "line": 12
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i14_group_by_union_id": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "src",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "total",
-        "nullable": true,
-        "type": "Integer"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}",
-        "i",
-        101
-      ],
-      [
-        1,
-        "{\"native\":2,\"source\":\"i\"}",
-        "i",
-        102
-      ],
-      [
-        1,
-        "{\"native\":3,\"source\":\"i\"}",
-        "i",
-        103
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        "s",
-        301
-      ],
-      [
-        1,
-        "{\"native\":\"x\",\"source\":\"s\"}",
-        "s",
-        302
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}",
-        "e",
-        701
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}",
-        "e",
-        702
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 3
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i15_one_of_union_id": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "tables": "u16",
+    "diagnostics": [
       {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
+        "path": "project.lua",
+        "line": 3
       },
       {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
+        "path": "project.lua",
+        "line": 6
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}"
-      ],
-      [
-        1,
-        "{\"native\":2,\"source\":\"i\"}"
-      ],
-      [
-        1,
-        "{\"native\":3,\"source\":\"i\"}"
-      ],
-      [
-        1,
-        "{\"native\":\"1\",\"source\":\"s\"}"
-      ],
-      [
-        1,
-        "{\"native\":\"x\",\"source\":\"s\"}"
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}"
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}"
-      ],
-      [
-        3,
-        "x"
-      ],
-      [
-        2,
-        "x"
-      ],
-      [
-        2,
-        "x"
-      ]
-    ],
-    "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    ]
   },
   "i16_cube_union_id_unit": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "z",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}",
-        "e"
-      ],
-      [
-        1,
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}",
-        "e"
-      ],
-      [
-        3,
-        "all",
-        "i"
-      ],
-      [
-        2,
-        "all",
-        "s"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 3
+      },
+      {
+        "path": "project.lua",
+        "line": 4
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i17_show_union_id_case": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "v",
-        "nullable": false,
-        "type": "Integer"
-      },
-      {
-        "name": "w",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        "{\"native\":1,\"source\":\"i\"}",
-        101,
-        "{\"k\":{\"native\":1,\"source\":\"i\"},\"v\":101}"
-      ],
-      [
-        "{\"native\":2,\"source\":\"i\"}",
-        102,
-        "{\"k\":{\"native\":2,\"source\":\"i\"},\"v\":102}"
-      ],
-      [
-        "{\"native\":3,\"source\":\"i\"}",
-        103,
-        "{\"k\":{\"native\":3,\"source\":\"i\"},\"v\":103}"
-      ],
-      [
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        301,
-        "{\"k\":{\"native\":\"1\",\"source\":\"s\"},\"v\":301}"
-      ],
-      [
-        "{\"native\":\"x\",\"source\":\"s\"}",
-        302,
-        "{\"k\":{\"native\":\"x\",\"source\":\"s\"},\"v\":302}"
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"}",
-        701,
-        "{\"k\":{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"b\",\"e\":{\"c\":1,\"g\":\"1\"}}},\"source\":\"e\"},\"v\":701}"
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"}",
-        702,
-        "{\"k\":{\"native\":{\"a\":\"a\",\"d\":{\"b\":\"c\",\"e\":{\"c\":2,\"g\":\"x\"}}},\"source\":\"e\"},\"v\":702}"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 4
+      },
+      {
+        "path": "project.lua",
+        "line": 5
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i18_cube_fact_role_ie": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "level",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "t",
-        "{\"native\":1,\"source\":\"i\"}"
-      ],
-      [
-        1,
-        "",
-        "all"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":3,"grouping_sets":1,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1}}
+    "diagnostics": [
+      {
+        "path": "cube.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 5
+      },
+      {
+        "path": "project.lua",
+        "line": 7
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "i19_native_only_image": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "n",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "s",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "1",
-        "i"
-      ],
-      [
-        1,
-        "2",
-        "i"
-      ],
-      [
-        1,
-        "3",
-        "i"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"b\":\"b\"}",
-        "p"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"b\":\"c\"}",
-        "p"
-      ],
-      [
-        1,
-        "{\"a\":\"1\",\"b\":\"2\"}",
-        "p"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 0,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 3
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
       }
-    }
+    ]
   },
   "i20_fact_in_tuple_show": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "id",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
-      },
-      {
-        "name": "w",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        "{\"native\":1,\"source\":\"i\"}",
-        1,
-        "{\"id\":{\"native\":1,\"source\":\"i\"},\"v\":101}"
-      ],
-      [
-        null,
-        2,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        3,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        4,
-        "{\"id\":{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"},\"v\":401}"
-      ],
-      [
-        null,
-        5,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        6,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        7,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        8,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        9,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        10,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        11,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        12,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        13,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        14,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        15,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        16,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        17,
-        "{\"id\":null,\"v\":null}"
-      ],
-      [
-        null,
-        18,
-        "{\"id\":null,\"v\":null}"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 6
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      },
+      {
+        "path": "u16.lua",
+        "line": 109
       }
-    }
+    ]
   },
   "i21_fact_id_parts": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "id",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "nat",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
-      },
-      {
-        "name": "src",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        "{\"native\":1,\"source\":\"i\"}",
-        "1",
-        1,
-        "i"
-      ],
-      [
-        null,
-        null,
-        2,
-        null
-      ],
-      [
-        "{\"native\":\"1\",\"source\":\"s\"}",
-        "1",
-        3,
-        "s"
-      ],
-      [
-        "{\"native\":{\"a\":\"a\",\"b\":\"b\"},\"source\":\"p\"}",
-        "{\"a\":\"a\",\"b\":\"b\"}",
-        4,
-        "p"
-      ],
-      [
-        null,
-        null,
-        5,
-        null
-      ],
-      [
-        null,
-        null,
-        6,
-        null
-      ],
-      [
-        null,
-        null,
-        7,
-        null
-      ],
-      [
-        null,
-        null,
-        8,
-        null
-      ],
-      [
-        null,
-        null,
-        9,
-        null
-      ],
-      [
-        null,
-        null,
-        10,
-        null
-      ],
-      [
-        null,
-        null,
-        11,
-        null
-      ],
-      [
-        null,
-        null,
-        12,
-        null
-      ],
-      [
-        null,
-        null,
-        13,
-        null
-      ],
-      [
-        null,
-        null,
-        14,
-        null
-      ],
-      [
-        null,
-        null,
-        15,
-        null
-      ],
-      [
-        null,
-        null,
-        16,
-        null
-      ],
-      [
-        null,
-        null,
-        17,
-        null
-      ],
-      [
-        null,
-        null,
-        18,
-        null
-      ]
-    ],
     "tables": "u16",
-    "metrics": {
-      "joins": 4,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 6
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      },
+      {
+        "path": "u16.lua",
+        "line": 109
       }
-    }
+    ]
   },
   "i22_image_of_fact_id": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
-      {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
-      },
-      {
-        "name": "native",
-        "nullable": true,
-        "type": "String"
-      },
-      {
-        "name": "source",
-        "nullable": true,
-        "type": "String"
-      }
-    ],
-    "rows": [
-      [
-        1,
-        "1",
-        "i"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"b\":\"b\"}",
-        "p"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":2}}",
-        "d"
-      ],
-      [
-        1,
-        "{\"a\":\"a\",\"d\":{\"b\":\"b\",\"c\":1}}",
-        "d"
-      ]
-    ],
     "tables": "u16",
-    "metrics": {"joins":3,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1}}
+    "diagnostics": [
+      {
+        "path": "project.lua",
+        "line": 6
+      },
+      {
+        "path": "u16.lua",
+        "line": 48
+      }
+    ]
   },
   "k01_depth2_component_union": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
+      },
+      {
+        "path": "project.lua",
+        "line": 5
+      },
+      {
+        "path": "project.lua",
+        "line": 8
+      },
+      {
+        "path": "project.lua",
+        "line": 24
       }
-    ],
-    "rows": [
-      [
-        1,
-        110
-      ],
-      [
-        2,
-        11
-      ],
-      [
-        3,
-        27
-      ],
-      [
-        4,
-        220
-      ],
-      [
-        5,
-        null
-      ],
-      [
-        6,
-        null
-      ],
-      [
-        7,
-        null
-      ],
-      [
-        8,
-        null
-      ],
-      [
-        9,
-        11
-      ],
-      [
-        10,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:4a1a2580d553": 1,
-        "inline:4a83872d482c": 1,
-        "inline:8375a4eea509": 1
-      }
-    }
+    ]
   },
   "k02_both_components_union": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
+      },
+      {
+        "path": "project.lua",
+        "line": 5
+      },
+      {
+        "path": "project.lua",
+        "line": 21
       }
-    ],
-    "rows": [
-      [
-        1,
-        110
-      ],
-      [
-        2,
-        11
-      ],
-      [
-        3,
-        17
-      ],
-      [
-        4,
-        null
-      ],
-      [
-        5,
-        null
-      ],
-      [
-        6,
-        111
-      ],
-      [
-        7,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:128043b42f8b": 1,
-        "inline:bc2e43fbe88f": 1,
-        "inline:c6aacaaf8f77": 1
-      }
-    }
+    ]
   },
   "k03_int_vs_number": {
     "status": "ok",
@@ -2282,38 +817,18 @@
     }
   },
   "k03g_show_fact_int_str": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
+        "path": "k17.lua",
+        "line": 62
       }
-    ],
-    "rows": [
-      [
-        1,
-        "{\"native\":1,\"source\":\"i\"}"
-      ],
-      [
-        2,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 1,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:9d15cbd0e95a": 1,
-        "inline:c7ddcf1643a9": 1
-      }
-    }
+    ]
   },
   "k03h_show_fact_num_only": {
     "status": "ok",
@@ -2351,285 +866,129 @@
     }
   },
   "k04_str_vs_int_digits": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
+      },
+      {
+        "path": "project.lua",
+        "line": 18
       }
-    ],
-    "rows": [
-      [
-        1,
-        10
-      ],
-      [
-        2,
-        30
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        null
-      ],
-      [
-        5,
-        40
-      ],
-      [
-        6,
-        20
-      ],
-      [
-        7,
-        10
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:1ec46a505ae3": 1,
-        "inline:5a19553c7e1d": 1,
-        "inline:cd797b41c641": 1
-      }
-    }
+    ]
   },
   "k05_bool_day_int": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
+      },
+      {
+        "path": "project.lua",
+        "line": 25
       }
-    ],
-    "rows": [
-      [
-        1,
-        1
-      ],
-      [
-        2,
-        2
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        4
-      ],
-      [
-        5,
-        null
-      ],
-      [
-        6,
-        null
-      ],
-      [
-        7,
-        5
-      ],
-      [
-        8,
-        null
-      ],
-      [
-        9,
-        null
-      ],
-      [
-        10,
-        null
-      ],
-      [
-        11,
-        null
-      ],
-      [
-        12,
-        6
-      ]
-    ],
-    "metrics": {
-      "joins": 3,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:0a58af308243": 1,
-        "inline:1c55f044e6ff": 1,
-        "inline:a7904899d7e5": 1,
-        "inline:f90aea7c15e5": 1
-      }
-    }
+    ]
   },
   "k06_null_component_tuple": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
+      },
+      {
+        "path": "project.lua",
+        "line": 5
+      },
+      {
+        "path": "project.lua",
+        "line": 18
       }
-    ],
-    "rows": [
-      [
-        1,
-        1
-      ],
-      [
-        2,
-        2
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        3
-      ],
-      [
-        5,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:21040b811e7d": 1,
-        "inline:366c90c7c857": 1,
-        "inline:447b43976ffe": 1
-      }
-    }
+    ]
   },
   "k07_image_component_union": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "cnt",
-        "nullable": true,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "sm",
-        "nullable": true,
-        "type": "Integer"
+        "path": "project.lua",
+        "line": 6
       },
       {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
+        "path": "project.lua",
+        "line": 9
       },
       {
-        "name": "v",
-        "nullable": true,
-        "type": "Integer"
+        "path": "project.lua",
+        "line": 23
+      },
+      {
+        "path": "project.lua",
+        "line": 25
+      },
+      {
+        "path": "project.lua",
+        "line": 26
+      },
+      {
+        "path": "project.lua",
+        "line": 28
       }
-    ],
-    "rows": [
-      [
-        1,
-        3,
-        "{\"native\":{\"batch\":\"B\",\"detail\":7},\"source\":\"b\"}",
-        27
-      ],
-      [
-        1,
-        4,
-        "{\"native\":{\"batch\":\"B\",\"detail\":{\"code\":1,\"line\":\"L\"}},\"source\":\"a\"}",
-        220
-      ],
-      [
-        2,
-        6,
-        "{\"native\":{\"batch\":\"A\",\"detail\":{\"code\":1,\"line\":\"L\"}},\"source\":\"a\"}",
-        110
-      ],
-      [
-        2,
-        8,
-        "{\"native\":{\"batch\":\"A\",\"detail\":1},\"source\":\"b\"}",
-        11
-      ]
-    ],
-    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:4a1a2580d553":1,"inline:4a83872d482c":1,"inline:f8c94bcc92f7":1}}
+    ]
   },
   "k08_union_component_ref_value": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "k",
-        "nullable": true,
-        "type": "String"
+        "path": "k17.lua",
+        "line": 24
       },
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "k17.lua",
+        "line": 62
       },
       {
-        "name": "t",
-        "nullable": true,
-        "type": "String"
+        "path": "project.lua",
+        "line": 6
+      },
+      {
+        "path": "project.lua",
+        "line": 9
+      },
+      {
+        "path": "project.lua",
+        "line": 19
       }
-    ],
-    "rows": [
-      [
-        "{\"s\":1,\"t\":{\"native\":{\"batch\":\"A\",\"detail\":{\"code\":1,\"line\":\"L\"}},\"source\":\"a\"}}",
-        1,
-        "{\"native\":{\"batch\":\"A\",\"detail\":{\"code\":1,\"line\":\"L\"}},\"source\":\"a\"}"
-      ],
-      [
-        "{\"s\":2,\"t\":{\"native\":{\"batch\":\"A\",\"detail\":1},\"source\":\"b\"}}",
-        2,
-        "{\"native\":{\"batch\":\"A\",\"detail\":1},\"source\":\"b\"}"
-      ],
-      [
-        "{\"s\":3,\"t\":null}",
-        3,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {"inline:3102011554a2":1,"inline:a82aa5068ed6":1}
-    }
+    ]
   },
   "s_absorb_16": {
     "status": "ok",
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -2682,7 +1041,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -2691,7 +1050,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -2744,7 +1103,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -2753,7 +1112,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -2806,7 +1165,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -2815,7 +1174,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -2867,7 +1226,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -3039,7 +1398,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3092,7 +1451,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -3101,7 +1460,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3154,7 +1513,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -3163,7 +1522,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3216,7 +1575,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -3225,7 +1584,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3277,7 +1636,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -3286,7 +1645,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3339,7 +1698,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3348,7 +1707,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3401,7 +1760,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3410,7 +1769,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3463,7 +1822,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3472,7 +1831,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3525,7 +1884,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3534,7 +1893,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3586,7 +1945,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3595,7 +1954,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3648,7 +2007,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3657,7 +2016,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3710,7 +2069,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3719,7 +2078,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3772,7 +2131,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3781,7 +2140,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3834,7 +2193,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3843,7 +2202,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3896,7 +2255,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3905,7 +2264,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -3958,7 +2317,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -3967,7 +2326,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4020,7 +2379,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4029,7 +2388,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4082,7 +2441,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4091,7 +2450,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4143,7 +2502,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4152,7 +2511,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4205,7 +2564,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -4214,7 +2573,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4267,7 +2626,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -4276,7 +2635,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4329,7 +2688,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -4338,7 +2697,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4391,7 +2750,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -4400,7 +2759,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4452,7 +2811,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:17398589ebd2": 1
+        "inline:44b8e11f8690": 1
       }
     }
   },
@@ -4461,7 +2820,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4514,7 +2873,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:0932840fb769": 1
+        "inline:da9ff94876f3": 1
       }
     }
   },
@@ -4523,7 +2882,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4576,7 +2935,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:0932840fb769": 1
+        "inline:da9ff94876f3": 1
       }
     }
   },
@@ -4585,7 +2944,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4638,7 +2997,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:0932840fb769": 1
+        "inline:da9ff94876f3": 1
       }
     }
   },
@@ -4647,7 +3006,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4699,7 +3058,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:0932840fb769": 1
+        "inline:da9ff94876f3": 1
       }
     }
   },
@@ -4708,7 +3067,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4761,7 +3120,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4770,7 +3129,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4823,7 +3182,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4832,7 +3191,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4885,7 +3244,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -4894,7 +3253,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -4946,7 +3305,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -5074,7 +3433,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5141,7 +3500,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5150,7 +3509,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5217,7 +3576,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5226,7 +3585,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5293,7 +3652,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5302,7 +3661,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5368,7 +3727,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5377,7 +3736,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5430,7 +3789,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 1
+        "inline:b9b250c6bd98": 1
       }
     }
   },
@@ -5439,7 +3798,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5492,7 +3851,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 1
+        "inline:b9b250c6bd98": 1
       }
     }
   },
@@ -5501,7 +3860,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5554,7 +3913,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 1
+        "inline:b9b250c6bd98": 1
       }
     }
   },
@@ -5563,7 +3922,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5615,7 +3974,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 1
+        "inline:b9b250c6bd98": 1
       }
     }
   },
@@ -5624,7 +3983,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5677,7 +4036,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5686,7 +4045,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5739,7 +4098,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5748,7 +4107,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5801,7 +4160,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5810,7 +4169,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5862,7 +4221,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5871,7 +4230,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5924,7 +4283,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5933,7 +4292,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -5986,7 +4345,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -5995,7 +4354,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6048,7 +4407,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -6057,7 +4416,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6110,7 +4469,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -6119,7 +4478,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6171,7 +4530,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:6f330dd91c3d": 1
+        "inline:8d4e0ed4ef0f": 1
       }
     }
   },
@@ -6180,7 +4539,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6233,7 +4592,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6242,7 +4601,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6295,7 +4654,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6304,7 +4663,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6357,7 +4716,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6366,7 +4725,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6418,7 +4777,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6427,7 +4786,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6479,7 +4838,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6488,7 +4847,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6540,7 +4899,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6549,7 +4908,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6601,7 +4960,7 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:df4e1a6425c8": 1
+        "inline:eaaef2833236": 1
       }
     }
   },
@@ -6610,7 +4969,7 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "id",
+        "name": "identifier",
         "nullable": false,
         "type": "Integer"
       },
@@ -6662,246 +5021,84 @@
       "joins": 0,
       "grouping_sets": 0,
       "reads": {
-        "inline:8e64e693c46e": 1
+        "inline:4cc928fb5fec": 1
       }
     }
   },
   "v01_union_component_deep": {
-    "status": "ok",
+    "status": "diagnostic",
     "oracle": "manual",
-    "columns": [
+    "tables": "inverse_shapes",
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 20
       },
       {
-        "name": "value",
-        "nullable": true,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 82
       }
-    ],
-    "rows": [
-      [
-        1,
-        10
-      ],
-      [
-        2,
-        220
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        440
-      ],
-      [
-        5,
-        20
-      ],
-      [
-        6,
-        20
-      ]
-    ],
-    "tables": "inverse_shapes",
-    "metrics": {
-      "joins": 3,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"NESTED\"": 1,
-        "\"fixture\".\"OTHER\"": 1,
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"SCALAR\"": 1
-      }
-    }
+    ]
   },
   "big_union_component": {
-    "status": "ok",
+    "status": "diagnostic",
     "tables": "big",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 20
       },
       {
-        "name": "value",
-        "nullable": true,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 82
       }
-    ],
-    "rows": [
-      [
-        1,
-        2
-      ],
-      [
-        2,
-        1
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        220
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"NESTED\"": 1,
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"SCALAR\"": 1
-      }
-    }
+    ]
   },
   "union_component": {
-    "status": "ok",
+    "status": "diagnostic",
     "tables": "inverse_shapes",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 20
       },
       {
-        "name": "value",
-        "nullable": true,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 82
       }
-    ],
-    "rows": [
-      [
-        1,
-        10
-      ],
-      [
-        2,
-        220
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        null
-      ],
-      [
-        5,
-        20
-      ],
-      [
-        6,
-        20
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"NESTED\"": 1,
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"SCALAR\"": 1
-      }
-    }
+    ]
   },
   "strnum": {
-    "status": "ok",
+    "status": "diagnostic",
     "tables": "strnum",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 20
       },
       {
-        "name": "value",
-        "nullable": true,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 82
       }
-    ],
-    "rows": [
-      [
-        1,
-        10
-      ],
-      [
-        3,
-        null
-      ],
-      [
-        4,
-        220
-      ],
-      [
-        5,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"NESTED\"": 1,
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"SCALAR\"": 1
-      }
-    }
+    ]
   },
   "numint": {
-    "status": "ok",
+    "status": "diagnostic",
     "tables": "strnum",
     "oracle": "manual",
-    "columns": [
+    "diagnostics": [
       {
-        "name": "seq",
-        "nullable": false,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 20
       },
       {
-        "name": "value",
-        "nullable": true,
-        "type": "Integer"
+        "path": "inverse_shapes.lua",
+        "line": 82
       }
-    ],
-    "rows": [
-      [
-        1,
-        10
-      ],
-      [
-        3,
-        20
-      ],
-      [
-        4,
-        220
-      ],
-      [
-        5,
-        null
-      ]
-    ],
-    "metrics": {
-      "joins": 2,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"NESTED\"": 1,
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"SCALAR\"": 1
-      }
-    }
+    ]
   },
   "refshow_4": {
     "status": "ok",

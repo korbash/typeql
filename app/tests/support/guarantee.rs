@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "guarantee/identity.rs"]
+mod identity;
+
 #[path = "guarantee/set_union.rs"]
 mod set_union;
 
@@ -9,7 +12,7 @@ fn guarantee_belongs_to_one_declaration_and_requires_an_exact_true_option() {
 local n=tq.namespace("items")
 tq.use(n)
 tq.set_default_namespace(n)
-n.Item=tq.dimension()
+n.Item=tq.dimension{key=tq.Integer}
 local Item=n.Item
 Item:declare("label",tq.String)
 Item:declare("opt",tq.String | nil)
@@ -62,38 +65,35 @@ local n = tq.namespace("items")
 local t = tq.namespace("store")
 tq.set_default_namespace(n)
 tq.use(n)
-n.A = tq.dimension()
-n.B = tq.dimension()
+n.A = tq.dimension{key=tq.Integer}
+n.B = tq.dimension{key=tq.Integer}
 local A,B = n.A,n.B
-A:declare("ka",tq.Integer,{inverse=true})
-B:declare("kb",tq.Integer,{inverse=true})
 A:declare("number",tq.Integer)
 B:declare("token",tq.Integer)
 local ta=A:materialized_as{database="fixture",table="A"}
-ta.K=A.ka
+ta.K=A.id.key[1]
 ta.N=A.number
 t.a=ta
 local tb=B:materialized_as{database="fixture",table="B"}
-tb.K=B.kb
+tb.K=B.id.key[1]
 tb.N=B.token
 t.b=tb
 n.All=tq.one_of{A,B}
 local All=n.All
-All.id=All:case{{All:is(A),tq.tuple{source="a",native_id=A.number}},{All:is(B),tq.tuple{source="b",native_id=B.token}}}
-All.id:guarantee{inverse=true}
-All.label=All:case{{All:is(A),A.ka},{All:is(B),B.kb}}
-n.Link=tq.dimension()
+All.identifier=All:case{{All:is(A),tq.tuple{source="a",native_id=A.number}},{All:is(B),tq.tuple{source="b",native_id=B.token}}}
+All.identifier:guarantee{inverse=true}
+All.label=All:case{{All:is(A),A.id.key[1]},{All:is(B),B.id.key[1]}}
+n.Link=tq.dimension{key=tq.Integer}
 local L=n.Link
-L:declare("key",tq.Integer,{inverse=true})
 L:declare("target",n.All|nil)
 local l=L:materialized_as{database="fixture",table="L"}
-l.K=L.key
-l.S=L.target.id.source
-l.X=L.target.id.native_id
+l.K=L.id.key[1]
+l.S=L.target.identifier.source
+l.X=L.target.identifier.native_id
 t.links=l
 L:require_storage()
 local out=L:with_namespace(tq.file_namespace("out"))
-out.key=L.key
+out.key=L.id.key[1]
 out.match=L.target.label
 return out
 "#;
@@ -141,7 +141,7 @@ fn one_of_key_recovers_optional_references_from_two_roles_and_rejects_mixed_type
     );
     let direct = UNION.replace(
         "out.match=L.target.label",
-        r#"out.match=All.id:inverse(tq.tuple{source="a",native_id=L.key+6}).label"#,
+        r#"out.match=All.identifier:inverse(tq.tuple{source="a",native_id=L.id.key[1]+6}).label"#,
     );
     assert_errors(&model.save(path, &direct), &[]);
     let query = model.command(&["sql", path]);
@@ -196,7 +196,7 @@ All.serial:guarantee{{inverse=true}}
         assert_eq!(item["outcome"], "query", "{item}");
         item["sql"].as_str().unwrap()
     };
-    execute(query("items.id"), data(), json!([]));
+    execute(query("items.identifier"), data(), json!([]));
     let mut broken = data();
     broken[0]["rows"]
         .as_array_mut()
@@ -221,7 +221,7 @@ All.serial:guarantee{{inverse=true}}
         String::from_utf8_lossy(&batch.stderr)
     );
     let batch: Value = serde_json::from_slice(&batch.stdout).unwrap();
-    for name in ["items.serial", "items.id"] {
+    for name in ["items.serial", "items.identifier"] {
         let check = batch["checks"]
             .as_array()
             .unwrap()
@@ -252,7 +252,7 @@ fn the_same_key_rule_applies_at_declaration_and_on_a_published_property() {
             let source = format!(
                 r#"
 local n=tq.namespace("items")
-n.Device=tq.dimension()
+n.Device=tq.dimension{{key=tq.Integer}}
 local D=n.Device:with_namespace(n)
 D:declare("key", {ty}{call}
 "#
@@ -272,7 +272,7 @@ D:declare("key", {ty}{call}
 fn an_unimplemented_formula_does_not_certify_its_own_inverse() {
     let source = r#"
 local n=tq.namespace("items")
-n.Device=tq.dimension()
+n.Device=tq.dimension{key=tq.Integer}
 local D=n.Device:with_namespace(n)
 D:declare("label",tq.String)
 D.code=D.label:lower()

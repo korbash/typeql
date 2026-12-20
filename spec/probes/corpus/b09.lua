@@ -10,7 +10,7 @@ local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
 
 local ct = deal:case{{deal.isu:eq(true), tq.tuple(deal.tag, deal.amt)}}
-local lr = ct:lag{order_by = 0 - deal.id}
+local lr = ct:lag{order_by = 0 - deal.id.key[1]}
 local out = tq.Unit:with_namespace(O)
 out.g = Deal:count{by = lr}:count()
 out.c = lr:count()

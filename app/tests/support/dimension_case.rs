@@ -21,7 +21,7 @@ fn integer() -> Value {
 fn case_rejects_a_metric_receiver_and_non_boolean_conditions() {
     let cases = [
         (
-            "Row.id:case{{true, 1}}",
+            "Row.identifier:case{{true, 1}}",
             "case requires a dimension receiver; use Domain:case{{metric:is(S), ...}}",
         ),
         (
@@ -36,9 +36,9 @@ fn case_rejects_a_metric_receiver_and_non_boolean_conditions() {
     let mut actual = Vec::new();
     for (expression, expected) in cases {
         let source = format!(
-            "local ns=tq.namespace('probe');ns.Row=tq.dimension();\
+            "local ns=tq.namespace('probe');ns.Row=tq.dimension{{key=tq.Integer}};\
             ns.Admin=tq.dimension(ns.Row);local Row=ns.Row:with_namespace(ns);local Admin=ns.Admin;\
-            Row:declare('id',tq.Integer);local bad={expression};return Row"
+            Row:declare('identifier',tq.Integer);local bad={expression};return Row"
         );
         let model = Model::new(&[("demo/model.lua", &source)]);
         actual.push((
@@ -61,25 +61,25 @@ fn case_membership_narrows_the_receiver_and_excludes_unreachable_defaults() {
     let source = r#"
 
 local p = tq.namespace('cases')
-p.User = tq.dimension()
-p.Bot = tq.dimension()
+p.User = tq.dimension{key=tq.Integer}
+p.Bot = tq.dimension{key=tq.Integer}
 local User, Bot = p.User:with_namespace(p), p.Bot:with_namespace(p)
-User:declare('id', tq.Integer, {inverse=true})
-Bot:declare('id', tq.Integer, {inverse=true})
+
+
 local tables = tq.namespace('case_tables')
 local people = tq.catalog{schema=p.User, rows={{id=1}}}
-people.id = User.id
+people.id = User.id.key[1]
 tables.PEOPLE = people
 local bots = tq.catalog{schema=p.Bot, rows={{id=2}}}
-bots.id = Bot.id
+bots.id = Bot.id.key[1]
 tables.BOTS = bots
 User:require_storage{from={tables.PEOPLE}}
 Bot:require_storage{from={tables.BOTS}}
 p.Actor=User|Bot
 local Actor=p.Actor:with_namespace(tq.namespace('report'))
-Actor.complete=Actor:case{{Actor:is(User), User.id}, {Actor:is(Bot), Bot.id}}
-Actor.unreachable=Actor:case{{Actor:is(User), User.id}, {Actor:is(Bot), Bot.id}, default='unreachable'}
-Actor.negated=Actor:case{{Actor:is_not(User), Bot.id}, default=User.id}
+Actor.complete=Actor:case{{Actor:is(User), User.id.key[1]}, {Actor:is(Bot), Bot.id.key[1]}}
+Actor.unreachable=Actor:case{{Actor:is(User), User.id.key[1]}, {Actor:is(Bot), Bot.id.key[1]}, default='unreachable'}
+Actor.negated=Actor:case{{Actor:is_not(User), Bot.id.key[1]}, default=User.id.key[1]}
 return Actor
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -113,30 +113,30 @@ fn case_narrows_its_tested_relation_cell_and_skips_null_boolean_values() {
     let source = r#"
 
 local p = tq.use('cases')
-p.User = tq.dimension()
+p.User = tq.dimension{key=tq.Integer}
 p.Admin = tq.dimension(p.User)
 local User, Admin = p.User:with_namespace(p), p.Admin:with_namespace(p)
-User:declare('id', tq.Integer, {inverse=true})
+
 User:declare('name', tq.String)
 User:declare('manager', p.User | nil)
 User:declare('active', tq.Bool | nil)
 local flags = tq.file_namespace('admin')
 local tables = tq.namespace('case_tables')
 local people = p.User:materialized_as{database='fixture', table='case_users'}
-people.id = User.id; people.name = User.name; people.manager = User.manager.id; people.active = User.active
+people.id = User.id.key[1]; people.name = User.name; people.manager = User.manager.id.key[1]; people.active = User.active
 tables.PEOPLE = people
 User:require_storage{from={tables.PEOPLE}}
 local admin = Admin:with_namespace(flags)
-admin:declare('id', tq.Integer, {inverse=true})
+
 local admins = tq.catalog{schema=p.Admin, rows={{id=3}}}
-admins.id = admin.id
+admins.id = admin.id.key[1]
 tables.ADMINS = admins
 admin:require_storage{from={tables.ADMINS}}
 local out=User:with_namespace(tq.namespace('report'))
-out.id=User.id
+out.identifier=User.id.key[1]
 out.label=User:case{{User.manager:is(Admin), User.manager.name}, {User.active, User.name}, default='none'}
 local special=tq.file_namespace('special')
-special.SelectedAdmin=User:filter(User.id:is(3))
+special.SelectedAdmin=User:filter(User.id.key[1]:is(3))
 local SelectedAdmin=special.SelectedAdmin
 SelectedAdmin:with_namespace(special).badge=User.name
 out.badge=User:case{{User.manager:is(SelectedAdmin), User.manager:with_namespace(special).badge}, default='guest'}
@@ -162,9 +162,9 @@ return out
                 "rows":[{"id":1,"name":"child","manager":3},{"id":2,"name":"null flag","manager":null},
                         {"id":3,"name":"manager","active":true}]}],"queries":[
                 {"name":"relation case and nullable boolean","sql":sql,"parameters":[],"expected":[
-                    {"id":1,"label":"manager","badge":"manager"},
-                    {"id":2,"label":"none","badge":"guest"},
-                    {"id":3,"label":"manager","badge":"guest"}
+                    {"identifier":1,"label":"manager","badge":"manager"},
+                    {"identifier":2,"label":"none","badge":"guest"},
+                    {"identifier":3,"label":"manager","badge":"guest"}
                 ]}
             ]}),
             false
@@ -190,18 +190,18 @@ fn column_types(model: &Model, path: &str) -> std::collections::BTreeMap<String,
 const NARROWED_ROWS: &str = r#"
 
 local ns = tq.namespace('narrow')
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local Row = ns.Row:with_namespace(ns)
-Row:declare('id', tq.Integer, {inverse=true})
+
 Row:declare('code', tq.Integer)
 Row:declare('parent', ns.Row | nil)
 local stored = ns.Row:materialized_as{database='fixture', table='case_rows'}
-stored.id = Row.id; stored.code = Row.code; stored.parent = Row.parent:with_namespace(ns).id
+stored.id = Row.id.key[1]; stored.code = Row.code; stored.parent = Row.parent:with_namespace(ns).id.key[1]
 local tables = tq.namespace('case_tables')
 tables.ROWS = stored
 Row:require_storage{from={tables.ROWS}}
 local out = Row:with_namespace(tq.namespace('report'))
-out.id = Row.id
+out.identifier = Row.id.key[1]
 BODY
 return out
 "#;
@@ -231,7 +231,7 @@ fn narrowed_rows_fixture(sql: String, expected: Value) -> Value {
 fn case_narrowing_does_not_reach_values_read_on_other_facts() {
     let model = narrowed_rows(
         r#"
-out.previous = Row:case{{Row.code:is(1,2), Row.code:lag{order_by=Row.id}}, default=0}
+out.previous = Row:case{{Row.code:is(1,2), Row.code:lag{order_by=Row.id.key[1]}}, default=0}
 out.previous_kind = Row:case{{out.previous:is(0,1,2), 'small'}, {out.previous:is(nil), 'none'}, default='other'}
 out.child = Row:case{{Row.code:is(1,2), Row.code:max{by=Row.parent}}, default=0}
 out.child_kind = Row:case{{out.child:is(0,1,2), 'small'}, {out.child:is(nil), 'none'}, default='other'}
@@ -244,9 +244,9 @@ out.child_kind = Row:case{{out.child:is(0,1,2), 'small'}, {out.child:is(nil), 'n
             &narrowed_rows_fixture(
                 sql,
                 json!([
-                    {"id":1,"previous":null,"previous_kind":"none","child":null,"child_kind":"none"},
-                    {"id":2,"previous":0,"previous_kind":"small","child":0,"child_kind":"small"},
-                    {"id":3,"previous":99,"previous_kind":"other","child":99,"child_kind":"other"}
+                    {"identifier":1,"previous":null,"previous_kind":"none","child":null,"child_kind":"none"},
+                    {"identifier":2,"previous":0,"previous_kind":"small","child":0,"child_kind":"small"},
+                    {"identifier":3,"previous":99,"previous_kind":"other","child":99,"child_kind":"other"}
                 ])
             ),
             false
@@ -257,7 +257,7 @@ out.child_kind = Row:case{{out.child:is(0,1,2), 'small'}, {out.child:is(nil), 'n
     assert_eq!(
         types,
         [
-            ("id", "Integer"),
+            ("identifier", "Integer"),
             ("previous", "Integer | Null"),
             ("previous_kind", "\"none\" | \"other\" | \"small\""),
             ("child", "Integer | Null"),
@@ -282,7 +282,7 @@ fn case_narrowed_types_are_normalized() {
 
 #[test]
 fn case_checks_unreachable_branches_and_defaults_without_typing_them() {
-    let other = "ns.Other = tq.dimension()\nns.Other:with_namespace(ns):declare('x', tq.String)\n";
+    let other = "ns.Other = tq.dimension{key=tq.Integer}\nns.Other:with_namespace(ns):declare('x', tq.String)\n";
     let cases = [
         "out.bad = Row:case{{Row.code:is(1), 1}, default=ns.Other:with_namespace(ns).x}",
         "out.bad = Row:case{{Row.code:is(tq.Integer), 1}, default=ns.Other:with_namespace(ns).x}",
@@ -314,19 +314,19 @@ fn case_checks_unreachable_branches_and_defaults_without_typing_them() {
 
 /// Two parts of one base keyed by a tuple whose native component is an
 /// Integer in the archive and a String in the current table. The parts are a
-/// literal partition of `id.source` (rule 7), so the planner assembles them.
+/// literal partition of `identifier.source` (rule 7), so the planner assembles them.
 const MIXED_DECODER: &str = r#"
 
 local probe = tq.namespace("probe")
-probe.Event = tq.dimension()
+probe.Event = tq.dimension{key=tq.Integer}
 local Event = probe.Event:with_namespace(probe)
 local Source = tq.value(tq.String, "archive") | tq.value(tq.String, "current")
-Event:declare("id", tq.product{source = Source, native_id = tq.Integer | tq.String}, {inverse = true})
+Event:declare("identifier", tq.product{source = Source, native_id = tq.Integer | tq.String}, {inverse = true})
 local tables = tq.namespace("event_tables")
 local function part(source)
-  local stored = probe.Event:filter(Event.id.source:eq(source))
+  local stored = probe.Event:filter(Event.identifier.source:eq(source))
     :materialized_as{database = "fixture", table = source .. "_events", key = {"native_id"}}
-  stored.native_id = Event.id.native_id
+  stored.native_id = Event.identifier.native_id
   return stored
 end
 tables.ARCHIVE = part("archive")
@@ -350,11 +350,11 @@ fn case_requires_a_common_inverse_carrier_and_preserves_distinct_tags() {
         "return Event",
         r#"
 local out = Event:with_namespace(tq.file_namespace("report"))
-out.source = Event.id.source
-out.native_id = Event.id.native_id
-local fact = Event.id:inverse(Event.id)
-out.archive = Event.id:inverse(tq.tuple{source = "archive", native_id = "42"}):eq(fact)
-out.current = Event.id:inverse(tq.tuple{source = "current", native_id = "42"}):eq(fact)
+out.source = Event.identifier.source
+out.native_id = Event.identifier.native_id
+local fact = Event.identifier:inverse(Event.identifier)
+out.archive = Event.identifier:inverse(tq.tuple{source = "archive", native_id = "42"}):eq(fact)
+out.current = Event.identifier:inverse(tq.tuple{source = "current", native_id = "42"}):eq(fact)
 return out
 "#,
     );
@@ -387,7 +387,7 @@ fn published_prepared_alias_of_defined_dimension_preserves_exact_type() {
 
 local ns = tq.namespace('probe')
 tq.set_default_namespace(ns)
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local Row=ns.Row:with_namespace(ns)
 Row:declare('confirmed', tq.Bool|nil)
 local selected=Row.confirmed:defined()
@@ -409,13 +409,13 @@ fn case_narrows_product_inputs_and_casts_before_projection() {
 
 local ns = tq.namespace('entries')
 tq.use(ns)
-ns.Entry = tq.dimension()
+ns.Entry = tq.dimension{key=tq.Integer}
 local Entry = ns.Entry
 local linear = tq.product{order_id=tq.String,item_id=tq.String}
 local num = tq.product{source=tq.value(tq.String,'numeric'),native_id=tq.Integer}
 local line = tq.product{source=tq.value(tq.String,'line'),native_id=linear}
 local d = Entry:with_namespace(ns)
-d:declare('id', num | line)
+d:declare('identifier', num | line)
 d:declare('native', tq.Integer | linear)
 d:declare('s', tq.Integer | tq.String)
 d:declare('requested_source', tq.String)
@@ -424,10 +424,10 @@ local out = Entry:with_namespace(tq.namespace('out'))
 out.direct = Entry:case{{Entry.native:is(linear),Entry.native.order_id}}
 out.cast = Entry:case{{Entry.native:is(linear),Entry.native:as_type(linear).order_id}}
 out.scalar = Entry:case{{Entry.s:is(tq.String),Entry.s:as_type(tq.String)}}
-out.whole = Entry:case{{Entry.id:is(line),Entry.id.native_id.order_id}}
-out.equal = Entry:case{{Entry.id.source:eq('line'),Entry.id.native_id.order_id}}
-out.unequal = Entry:case{{Entry.id.source:ne('numeric'),Entry.id.native_id.order_id}}
-out.conjunction = Entry:case{{Entry.id.source:eq('line'):and_(Entry.native:is(linear)),Entry.id.native_id.order_id}}
+out.whole = Entry:case{{Entry.identifier:is(line),Entry.identifier.native_id.order_id}}
+out.equal = Entry:case{{Entry.identifier.source:eq('line'),Entry.identifier.native_id.order_id}}
+out.unequal = Entry:case{{Entry.identifier.source:ne('numeric'),Entry.identifier.native_id.order_id}}
+out.conjunction = Entry:case{{Entry.identifier.source:eq('line'):and_(Entry.native:is(linear)),Entry.identifier.native_id.order_id}}
 out.otherwise = Entry:case{{Entry.native:is(tq.Integer),'number'},default=Entry.native.order_id}
 out.instant = Entry:case{{Entry.stamp:eq(tq.value(tq.Time,'2026-06-01T00:00:00Z')),Entry.requested_source}}
 return out
@@ -451,7 +451,7 @@ return out
     let bad = source.replace(
         "return out",
         r#"
-out.bad = Entry:case{{Entry.id.source:eq(Entry.requested_source),Entry.id.native_id.order_id}}
+out.bad = Entry:case{{Entry.identifier.source:eq(Entry.requested_source),Entry.identifier.native_id.order_id}}
 return out
 "#,
     );
@@ -495,7 +495,7 @@ return true
 local types = tq.namespace('entry_types')
 local ns = tq.namespace('entries')
 tq.use(ns)
-ns.Entry = tq.dimension()
+ns.Entry = tq.dimension{key=tq.Integer}
 local Entry = ns.Entry
 Entry:with_namespace(ns):declare('native',types.Payload)
 local out = Entry:with_namespace(tq.file_namespace('out'))

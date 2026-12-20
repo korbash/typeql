@@ -8,7 +8,7 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local O = tq.file_namespace("output")
 local k = Deal:case{{deal.isu:is(true), tq.tuple{a = deal.amt, b = deal.tag}}, default = deal.tag}
 local out = Deal:with_namespace(O)
-out.id = deal.id
+out.identifier = deal.id.key[1]
 out.istup = k:is(tq.product{a = tq.Integer | nil, b = tq.String | nil})
 out.isstr = k:is(tq.String)
 return out

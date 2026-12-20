@@ -72,8 +72,8 @@ test('a saved union shows its formula, metric graph and subset graph without a d
   // Keep the publication check around one_of by using no default metric namespace.
   await writeFile(join(root,'stock.lua'),[
    "local stock = tq.use('stock')",
-   'stock.First = tq.dimension()',
-   'stock.Second = tq.dimension()',
+   'stock.First = tq.dimension{key=tq.Integer}',
+   'stock.Second = tq.dimension{key=tq.Integer}',
    'local variants = {stock.First, stock.Second}',
    'stock.All = tq.one_of(variants)',
    'local All = stock.All:with_namespace(stock)',

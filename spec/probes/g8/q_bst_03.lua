@@ -42,7 +42,7 @@ n[7] = P:case{{p.e, p.e}, {p.b, p.c}, default = p.e}
 n[8] = n[6]:coalesce(n[6], D0)
 n[9] = n[6]:eq(J3)
 n[10] = n[8]:to_month()
-n[11] = n[4]:lag{partition_by = p.g, order_by = p.id}
+n[11] = n[4]:lag{partition_by = p.g, order_by = p.id.key[1]}
 n[12] = P:case{{n[3], q}}:max{by = p.g}:at(p.g)
 n[13] = n[12]:eq(J3)
 n[14] = p.e:and_(n[9])

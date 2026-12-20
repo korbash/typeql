@@ -5,16 +5,16 @@ use crate::diagnostic_messages::assert_cli_model_error;
 const ROWS: &str = r#"
 
 local ns = tq.namespace('t')
-ns.Row = tq.dimension()
+ns.Row = tq.dimension{key=tq.Integer}
 local Row = ns.Row:with_namespace(ns)
-Row:declare('id', tq.Integer, {inverse=true})
+
 Row:declare('amount', tq.Integer)
 Row:declare('name', tq.String)
 Row:declare('flag', tq.Bool)
 Row:declare('day', tq.Day)
 Row:declare('stamp', tq.Time)
 local stored = ns.Row:materialized_as{database='fixture', table='rows'}
-stored.ID = Row.id; stored.AMOUNT = Row.amount; stored.NAME = Row.name
+stored.ID = Row.id.key[1]; stored.AMOUNT = Row.amount; stored.NAME = Row.name
 stored.FLAG = Row.flag; stored.DAY = Row.day; stored.STAMP = Row.stamp
 local dwh = tq.namespace('dwh')
 dwh.ROWS = stored
@@ -121,7 +121,7 @@ fn unions_absorb_subsumed_alternatives_and_mixed_columns_follow_the_type() {
     let model = rows(
         r#"
 local v = Row:with_namespace(out)
-v.id = Row.id
+v.identifier = Row.id.key[1]
 v.chosen = Row.flag:choose(Row.day, Row.stamp)
 v.mixed = Row:case{{Row.flag, Row.day}, {Row.amount:gt(1), Row.name}, default=Row.stamp}
 v.dated = Row:case{{Row.flag, Row.day}, default=Row.name}
@@ -132,7 +132,7 @@ return v
     assert_eq!(
         types(&model),
         [
-            ("id", "Integer"),
+            ("identifier", "Integer"),
             ("chosen", "Time"),
             ("mixed", "String | Time"),
             ("dated", "Day | String"),
@@ -143,8 +143,8 @@ return v
     execute(
         &model,
         json!([
-            {"id":1,"chosen":"2024-01-01T00:00:00Z","mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
-            {"id":2,"chosen":"2024-02-02T03:04:05Z","mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
+            {"identifier":1,"chosen":"2024-01-01T00:00:00Z","mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
+            {"identifier":2,"chosen":"2024-02-02T03:04:05Z","mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
         ]),
     );
 }
@@ -155,15 +155,15 @@ fn display_formula_may_return_unit_and_shows_all() {
         r#"
 ns.Row._value = Row:case{{Row.flag, Row.day}, default=tq.unit}
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.fact = Row.id:inverse(Row.id)
+v.identifier = Row.id.key[1]
+v.fact = Row.id.key[1]:inverse(Row.id.key[1])
 return v
 "#,
     );
     assert_errors(&model.rebuild(), &[]);
     execute(
         &model,
-        json!([{"id":1,"fact":"2024-01-01"},{"id":2,"fact":"all"}]),
+        json!([{"identifier":1,"fact":"2024-01-01"},{"identifier":2,"fact":"all"}]),
     );
 }
 
@@ -202,11 +202,11 @@ fn date_conversions_accept_only_the_option_table() {
 fn window_keys_reject_named_tables() {
     for (body, expected) in [
         (
-            "Row.amount:lag{partition_by={byer=Row.name}, order_by=Row.id}",
+            "Row.amount:lag{partition_by={byer=Row.name}, order_by=Row.id.key[1]}",
             "partition_by expects a metric or a list of metrics, not named keys",
         ),
         (
-            "Row.amount:row_number{order_by={first=Row.day, second=Row.id}}",
+            "Row.amount:row_number{order_by={first=Row.day, second=Row.id.key[1]}}",
             "order_by expects a metric or a list of metrics, not named keys",
         ),
     ] {
@@ -245,7 +245,7 @@ return v
 fn intersection_of_independent_roots_is_empty() {
     let model = rows(
         r#"
-ns.Bot = tq.dimension()
+ns.Bot = tq.dimension{key=tq.Integer}
 return ns.Row & ns.Bot
 "#,
     );
@@ -254,7 +254,7 @@ return ns.Row & ns.Bot
     assert_eq!(shown["dimension"]["type"]["name"], "Empty");
     // A field on the empty dimension is reported instead of vanishing.
     let model =
-        rows("ns.Bot = tq.dimension()\nlocal both = ns.Row & ns.Bot\nboth.k = 1\nreturn both");
+        rows("ns.Bot = tq.dimension{key=tq.Integer}\nlocal both = ns.Row & ns.Bot\nboth.k = 1\nreturn both");
     assert_eq!(
         errors(&model),
         ["metric domain is provably empty; no fact can read this metric"]
@@ -262,7 +262,7 @@ return ns.Row & ns.Bot
 }
 
 const DEALS: &str = r#"
-ns.Deal = tq.dimension()
+ns.Deal = tq.dimension{key=tq.Integer}
 local Deal = ns.Deal:with_namespace(ns)
 Deal:declare('amount', tq.Number)
 Deal:declare('note', tq.String)
@@ -307,7 +307,7 @@ fn diagnostics_name_the_types_involved() {
         // A key metric that is not defined on the aggregated facts suggests
         // no same-named metric that may not exist there.
         (
-            "ns.Gift = tq.dimension()\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
+            "ns.Gift = tq.dimension{key=tq.Integer}\nns.Gift:with_namespace(ns):declare('buyer', ns.Row)\nv.a = Deal.amount:sum{by = ns.Gift:with_namespace(ns).buyer}",
             "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
         ),
         (
@@ -332,13 +332,13 @@ fn case_branch_narrows_only_the_inverse_argument() {
     // current fact; the inverted identity keeps its own domain.
     let model = rows(
         r#"
-ns.Row._value = Row.id
+ns.Row._value = Row.id.key[1]
 local key = Row:case{{Row.flag, Row.amount}}
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.missing = Row:case{{key:is(nil), Row.id:inverse(key)}}
-v.found = Row:case{{key:is(tq.Integer), Row.id:inverse(key)}}
-v.plain = Row.id:inverse(key)
+v.identifier = Row.id.key[1]
+v.missing = Row:case{{key:is(nil), Row.id.key[1]:inverse(key)}}
+v.found = Row:case{{key:is(tq.Integer), Row.id.key[1]:inverse(key)}}
+v.plain = Row.id.key[1]:inverse(key)
 return v
 "#,
     );
@@ -353,8 +353,8 @@ return v
     execute(
         &model,
         json!([
-            {"id":1,"missing":null,"found":1,"plain":1},
-            {"id":2,"missing":null,"found":null,"plain":null}
+            {"identifier":1,"missing":null,"found":1,"plain":1},
+            {"identifier":2,"missing":null,"found":null,"plain":null}
         ]),
     );
 }
@@ -402,8 +402,8 @@ fn membership_tests_heterogeneous_scalar_unions_and_top_keeps_null() {
     let model = rows(
         r#"
 local v = Row:with_namespace(out)
-v.id = Row.id
-local text = Row:case{{Row.id:is(3), nil}, default=Row.name}
+v.identifier = Row.id.key[1]
+local text = Row:case{{Row.id.key[1]:is(3), nil}, default=Row.name}
 local ru = Row:case{{Row.flag, tq.unit}, default=text}
 local iu = Row:case{{Row.flag, tq.unit}, default=Row.amount}
 local du = Row:case{{Row.flag, tq.unit}, default=Row.day}
@@ -429,7 +429,7 @@ return v
         let names = [
             "ru_unit", "ru_all", "ru_text", "ru_null", "ru_x", "ru_other", "iu_int", "du_day",
         ];
-        let mut row = json!({"id": id, "top": top});
+        let mut row = json!({"identifier": id, "top": top});
         for (name, flag) in names.into_iter().zip(flags) {
             row[name] = json!(flag);
         }
@@ -440,7 +440,7 @@ return v
     // type (SQLite stores Boolean payloads as integers); the rows below are
     // the check of its value.
     let mixed = rows(
-        "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
+        "local v = Row:with_namespace(out)\nv.identifier = Row.id.key[1]\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
     );
     assert_errors(&mixed.rebuild(), &[]);
     let sql = String::from_utf8(mixed.command(&["sql", "demo/model.lua"]).stdout).unwrap();
@@ -450,8 +450,8 @@ return v
         &mixed,
         semantic_rows(),
         json!([
-            {"id":1,"b":true}, {"id":2,"b":false}, {"id":3,"b":false},
-            {"id":4,"b":true}, {"id":5,"b":false},
+            {"identifier":1,"b":true}, {"identifier":2,"b":false}, {"identifier":3,"b":false},
+            {"identifier":4,"b":true}, {"identifier":5,"b":false},
         ]),
     );
     execute_rows(
@@ -597,11 +597,11 @@ fn guarded_set_application_does_not_constrain_the_total_body() {
     let model = rows(
         r#"
 ns.Active = Row:filter(Row.flag)
-ns.Active:with_namespace(ns).active_id = Row.id
+ns.Active:with_namespace(ns).active_id = Row.id.key[1]
 local v = Row:with_namespace(out)
-v.id = Row.id
-v.inactive = Row:case{{Row.active_id:is(), Row.id}, default = 0}
-v.active = Row:case{{Row.id:eq(2), Row.active_id}, default = Row.id}:coalesce(0)
+v.identifier = Row.id.key[1]
+v.inactive = Row:case{{Row.active_id:is(), Row.id.key[1]}, default = 0}
+v.active = Row:case{{Row.id.key[1]:eq(2), Row.active_id}, default = Row.id.key[1]}:coalesce(0)
 return v
 "#,
     );
@@ -609,8 +609,8 @@ return v
     execute(
         &model,
         json!([
-            {"id": 1, "inactive": 0, "active": 1},
-            {"id": 2, "inactive": 2, "active": 0}
+            {"identifier": 1, "inactive": 0, "active": 1},
+            {"identifier": 2, "inactive": 2, "active": 0}
         ]),
     );
 }

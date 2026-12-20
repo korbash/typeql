@@ -6,7 +6,7 @@ use super::{
     Call, PhysicalType as P, Result, Shape, Sql, ValueOp,
 };
 use crate::{
-    model::{DocumentStorage, StoredKey},
+    model::{DocumentFormat, DocumentPath, DocumentStorage, StoredKey},
     semantic_plan::{identity::BuiltinKind, Type},
     sets::{Node, Predicate},
 };
@@ -48,22 +48,28 @@ fn all(values: impl IntoIterator<Item = Sql>) -> Sql {
 
 // Product role names are identifiers. The dialect printer quotes the
 // complete path as a string literal, never a fragment of SQL.
-struct Path {
+struct Path<'a> {
+    logical: DocumentPath<'a>,
     root: Sql,
     path: String,
     legacy: bool,
 }
 
-impl Path {
-    fn new(raw: Sql, storage: Option<DocumentStorage>) -> Self {
+impl<'a> Path<'a> {
+    fn new(raw: Sql, format: Option<&'a DocumentFormat>) -> Self {
         Self {
-            root: Sql::call(Call::Document(Op::Root(storage)), [raw]),
+            logical: DocumentPath::new(format),
+            root: Sql::call(
+                Call::Document(Op::Root(format.and_then(DocumentFormat::storage))),
+                [raw],
+            ),
             path: String::new(),
             legacy: false,
         }
     }
 
     fn child(&self, name: &str, index: usize) -> Self {
+        let (name, logical) = self.logical.child(name);
         let path = if self.legacy || name.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             format!("{}[{index}]", self.path)
         } else if self.path.is_empty() {
@@ -72,6 +78,7 @@ impl Path {
             format!("{}.{name}", self.path)
         };
         Self {
+            logical,
             root: self.root.clone(),
             path,
             legacy: self.legacy,
@@ -143,7 +150,7 @@ impl Path {
             }
             Some(Node::Negate { parent }) => return Ok(not(self.present(parent)?)),
             Some(Node::Product { fields }) => {
-                let positional = fields[0].name == "1";
+                let positional = fields.first().is_none_or(|field| field.name == "1");
                 let mut tests = vec![self.kind(if positional { "array" } else { "object" })];
                 if positional {
                     tests.push(eq(self.at(Op::Length), Sql::int(fields.len() as u64)));
@@ -225,7 +232,7 @@ pub(super) fn selector(
     raw: Sql,
     roles: &[String],
     carrier: P,
-    storage: Option<DocumentStorage>,
+    storage: Option<&DocumentFormat>,
 ) -> Result<Sql> {
     let mut at = Path::new(raw, storage);
     for role in roles {
@@ -254,7 +261,7 @@ pub(super) fn selector(
 /// SQL NULL of the whole column is checked by the existing row/branch
 /// contract. JSON null at the root is not a product. A missing child or
 /// a JSON null child denotes Null only where the role admits it.
-pub(super) fn invalid(raw: Sql, dtype: &Type, storage: Option<DocumentStorage>) -> Result<Sql> {
+pub(super) fn invalid(raw: Sql, dtype: &Type, storage: Option<&DocumentFormat>) -> Result<Sql> {
     let path = Path::new(raw.clone(), storage);
     Ok(all([raw.is_null(true), not(path.valid(dtype)?)]))
 }
@@ -262,10 +269,12 @@ pub(super) fn invalid(raw: Sql, dtype: &Type, storage: Option<DocumentStorage>) 
 /// Compare only typed observations. Extra keys, whitespace and property
 /// order have no logical meaning, including on an independently packed copy.
 pub(super) fn same(
-    left: Sql, right: Sql, dtype: &Type,
-    formats: [Option<DocumentStorage>; 2],
+    left: Sql,
+    right: Sql,
+    dtype: &Type,
+    formats: [Option<&DocumentFormat>; 2],
 ) -> Result<Sql> {
-    fn compare(a: Path, b: Path, dtype: &Type) -> Result<Sql> {
+    fn compare(a: Path<'_>, b: Path<'_>, dtype: &Type) -> Result<Sql> {
         let null = Type::builtin(BuiltinKind::Null);
         if let Some(fields) = dtype.product_layout(&null)? {
             let mut tests = vec![eq(a.at(Op::Kind), b.at(Op::Kind))];
@@ -281,7 +290,11 @@ pub(super) fn same(
         let read = Op::Read(P::logical(dtype)?);
         Ok(eq(a.at(read), b.at(read)))
     }
-    compare(Path::new(left, formats[0]), Path::new(right, formats[1]), dtype)
+    compare(
+        Path::new(left, formats[0]),
+        Path::new(right, formats[1]),
+        dtype,
+    )
 }
 
 pub(super) fn fixed(layout: &StoredKey) -> bool {
@@ -296,7 +309,7 @@ pub(super) fn fixed(layout: &StoredKey) -> bool {
 
 pub(super) fn decode(
     raw: Sql,
-    storage: Option<DocumentStorage>,
+    storage: Option<&DocumentFormat>,
     layout: &StoredKey,
     shape: &mut impl FnMut(&[String]) -> Shape,
 ) -> Result<Sql> {
@@ -304,7 +317,10 @@ pub(super) fn decode(
     let value = path.decode(layout, shape)?;
     // Before named storage, a trusted Snowflake column could already
     // contain all roles in storage order, recursively, as arrays.
-    if matches!(layout, StoredKey::Product { fields } if fields.len() > 1 && fields[0].0 != "1") {
+    // An explicit key map describes an object, never that legacy layout.
+    if !matches!(storage, Some(DocumentFormat::Mapped(..)))
+        && matches!(layout, StoredKey::Product { fields } if fields.len() > 1 && fields[0].0 != "1")
+    {
         path.legacy = true;
         return Ok(Sql::case(
             [(path.kind("array"), path.decode(layout, shape)?)],

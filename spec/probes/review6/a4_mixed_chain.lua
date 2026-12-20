@@ -11,11 +11,11 @@ for i = 1, 16 do
   local v = F:with_namespace(s)
   if i % 4 == 0 then F = F:filter(v.ds:to_date():gt(tq.value(tq.Day, "2000-01-" .. (10 + i // 4))))
   elseif i % 4 == 1 then F = F:filter((v.a / v.z):is_not())
-  else F = F:filter(v.id:ne(100 + i)) end
+  else F = F:filter(v.id.key[1]:ne(100 + i)) end
 end
 s.F = F
 local f = s.F:with_namespace(s)
 local out = s.F:with_namespace(O)
-out.id = f.id
+out.identifier = f.id.key[1]
 out.d = f.ds:to_date()
 return out

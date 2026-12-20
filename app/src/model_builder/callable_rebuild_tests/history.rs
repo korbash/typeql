@@ -124,7 +124,7 @@ fn documented_fields_follow_live_versions_and_conditions() {
     let prefix = schema.strip_suffix("return Modern\n").unwrap();
     p.write("shop.lua", Some(&format!("{prefix}\n{states}")));
     let history = display(&mut p, "shop.lua");
-    assert_eq!(column(&history, "id")["nullable"], false);
+    assert_eq!(column(&history, "number")["nullable"], false);
     types(
         &history,
         &[
@@ -143,7 +143,7 @@ fn documented_fields_follow_live_versions_and_conditions() {
     types(
         &snapshot,
         &[
-            ("id", "Integer"),
+            ("number", "Integer"),
             ("version", "1 | 2 | 3"),
             ("amount", "Number"),
             ("discount", "Null | Number"),
@@ -272,7 +272,7 @@ fn branch_alias_rekeys_declared_references_when_only_the_receiver_moves() {
 local q = tq.namespace('q')
 local p = tq.use('p')
 tq.set_default_namespace(p)
-q.User = tq.dimension()
+q.User = tq.dimension{key=tq.Integer}
 local U = tq.history{id = tq.Integer, revision = tq.Integer}
 q.H = tq.one_of{U(1), U('deleted')}
 q.Keys = q.H.key:image()
@@ -511,7 +511,7 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
             "revision",
         ),
         (
-            "n.A=tq.dimension(); n.B=tq.dimension(); n.C=tq.one_of{n.A,n.B}:current()",
+            "n.A=tq.dimension{key=tq.Integer}; n.B=tq.dimension{key=tq.Integer}; n.C=tq.one_of{n.A,n.B}:current()",
             "current",
         ),
     ] {
@@ -527,7 +527,8 @@ fn raw_id_is_invertible_on_known_keys_but_can_repeat_on_states() {
     let source = format!("{FAMILY}n.H=tq.one_of{{V,D}}; n.K=n.H.key:image()\n");
     let mut p = Project::new();
     for target in ["n.K", "n.H", "n.K"] {
-        let resolve = format!("{source}n.H.owner={target}.id:inverse(n.H.id)");
+        let key = if target == "n.H" { "n.H.key.id.key[1]" } else { "n.K.id.key[1]" };
+        let resolve = format!("{source}n.H.owner={key}:inverse(n.H.key.id.key[1])");
         p.write("schema.lua", Some(&resolve));
         if target == "n.H" {
             rejected(&mut p, "schema.lua", "invertible");

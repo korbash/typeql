@@ -5,4 +5,4 @@ local key = p:case{
     {p.tag:eq("scalar"), tq.tuple{source = "scalar", native = p.native}},
     {p.tag:eq("nested"), tq.tuple{source = "nested", native = tq.tuple{batch = p.batch, line = p.line}}},
 }
-return f.show(f.scalar.id:inverse(key):with_namespace(tq.namespace("inverse_shapes")).value)
+return f.show(f.scalar.identifier:inverse(key):with_namespace(tq.namespace("inverse_shapes")).value)

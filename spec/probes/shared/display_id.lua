@@ -1,41 +1,41 @@
 local probes = tq.namespace("display_id_probes")
 
 function probes.users(fields, storage, key_name, mode)
-    fields.User = tq.dimension()
+    fields.User = tq.dimension{key = tq.Integer}
     local user = fields.User:with_namespace(fields)
-    user:declare(key_name, tq.Integer, {inverse = true})
+    user[key_name] = user.id.key[1]
     user:declare("label", tq.String | nil)
     if mode == "distinct" then
-        user:declare("id", tq.Integer, {inverse = true})
+        user:declare("identifier", tq.Integer, {inverse = true})
     elseif mode == "tuple" then
-        user.id = tq.tuple{label = user.label, serial = user[key_name]}
+        user.identifier = tq.tuple{label = user.label, serial = user[key_name]}
     elseif mode == "nullable" then
-        user.id = user.label
+        user.identifier = user.label
     end
 
     local records = fields.User:materialized_as{
         database = "fixture", table = "DISPLAY_ID_USER", key = {"UID"},
     }
-    records.UID = user[key_name]
+    records.UID = user.id.key[1]
     records.LABEL = user.label
-    if mode == "distinct" then records.ID = user.id end
+    if mode == "distinct" then records.ID = user.identifier end
     storage.Users = records
     user:require_storage{from = {records}}
     return user
 end
 
 function probes.report(fields, storage, output, key_name, active)
-    fields.Visit = tq.dimension()
+    fields.Visit = tq.dimension{key = tq.Integer}
     local visit = fields.Visit:with_namespace(fields)
-    visit:declare("seq", tq.Integer, {inverse = true})
+    visit.seq = visit.id.key[1]
     visit:declare("user", fields.User)
     if active then visit:declare("active", active | nil) end
     local records = fields.Visit:materialized_as{
         database = "fixture", table = "DISPLAY_ID_VISIT", key = {"SEQ"},
     }
-    records.SEQ = visit.seq
-    records.UID = visit.user:with_namespace(fields)[key_name]
-    if active then records.ACTIVE = visit.active:with_namespace(fields).uid end
+    records.SEQ = visit.id.key[1]
+    records.UID = visit.user.id.key[1]
+    if active then records.ACTIVE = visit.active.id.key[1] end
     storage.Visits = records
     visit:require_storage{from = {records}}
     local out = fields.Visit:with_namespace(output)

@@ -1,12 +1,12 @@
 const AGGREGATE_SOURCE: &str = r#"
 
 local schema=tq.namespace('observations')
-schema.Group=tq.dimension()
-schema.Observation=tq.dimension()
+schema.Group=tq.dimension{key=tq.Number}
+schema.Observation=tq.dimension{key=tq.Number}
 local Group=schema.Group:with_namespace(schema)
 local Observation=schema.Observation:with_namespace(schema)
-Group:declare('id',tq.Number,{inverse=true})
-Observation:declare('id',tq.Number,{inverse=true})
+
+
 Observation:declare('group',schema.Group|nil)
 Observation:declare('amount',tq.Number|nil)
 Observation:declare('flag',tq.Bool|nil)
@@ -14,12 +14,12 @@ Observation:declare('note',tq.String|nil)
 Observation:declare('day',tq.Date|nil)
 local tables=tq.namespace('observation_tables')
 local groups=schema.Group:materialized_as{database='main',table='groups'}
-groups.id=Group.id
+groups.id=Group.id.key[1]
 tables.GROUPS=groups
 Group:require_storage{from={tables.GROUPS}}
 local observations=schema.Observation:materialized_as{database='main',table='observations'}
-observations.id=Observation.id
-observations.group=Observation.group:with_namespace(schema).id
+observations.id=Observation.id.key[1]
+observations.group=Observation.group:with_namespace(schema).id.key[1]
 for _,name in ipairs{'amount','flag','note','day'} do observations[name]=Observation[name] end
 tables.OBSERVATIONS=observations
 Observation:require_storage{from={tables.OBSERVATIONS}}
@@ -33,7 +33,7 @@ const AGGREGATE_QUERY: &str = r#"
 local schema=tq.namespace('observations')
 local Observation=schema.Observation:with_namespace(schema)
 local out=schema.Group:with_namespace(tq.file_namespace('totals'))
-out.id=schema.Group:with_namespace(schema).id
+out.identifier=schema.Group:with_namespace(schema).id.key[1]
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local key={by=Observation.group}
 out.total=Observation.amount:sum(key)
@@ -65,7 +65,7 @@ local schema=tq.use('observations')
 local observed=schema.Observation:with_namespace(schema)
 local total=observed.amount:sum{by=observed.group}
 local out=total:defined()
-out.id=schema.Group:with_namespace(schema).id
+out.identifier=schema.Group:with_namespace(schema).id.key[1]
 out.total=total
 return out
 "#;
@@ -89,9 +89,9 @@ out.facts=selected:count()
 return out
 "#,
         selection = match group {
-            1 => "observations.id:lt(12)",
-            2 => "observations.id:eq(12)",
-            3 => "observations.id:lt(0)",
+            1 => "observations.id.key[1]:lt(12)",
+            2 => "observations.id.key[1]:eq(12)",
+            3 => "observations.id.key[1]:lt(0)",
             _ => unreachable!(),
         }
     )
@@ -111,13 +111,13 @@ fn sums_generalize_integer_subtypes_and_use_the_result_in_filters() {
     let source = r#"
 
 local ns=tq.namespace('sums')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 ns.Small=tq.dimension(tq.Integer)
 local Row=ns.Row:with_namespace(ns)
-Row:declare('id',tq.Integer,{inverse=true})
+
 Row:declare('small',ns.Small)
 local rows=ns.Row:materialized_as{database='main',table='integer_observations'}
-rows.id=Row.id
+rows.id=Row.id.key[1]
 rows.small=Row.small
 local tables=tq.namespace('sum_tables')
 tables.ROWS=rows
@@ -199,7 +199,7 @@ fn builder_option_typos_have_exact_diagnostics() {
     let setup = r#"
 
 local ns=tq.namespace('options')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local row=ns.Row:with_namespace(ns)
 row:declare('amount',tq.Integer)
 row:declare('buyer',tq.String)
@@ -298,13 +298,13 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
         }
     }
     let grouped = json!([
-        {"id":1,"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2,
+        {"identifier":1,"total":0,"amounts":2,"distinct_amounts":1,"mean":0,"low":0,"high":0,"facts":2,
          "earliest":"2026-02-03","latest":"2026-02-03","month":"2026-02-01","latest_day":"2026-02-03",
          "flags":1,"flag_values":1,"notes":1,"note_min":""},
-        {"id":2,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
+        {"identifier":2,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":1,"earliest":null,"latest":null,"month":null,"latest_day":null,
          "flags":null,"flag_values":null,"notes":null,"note_min":null},
-        {"id":3,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
+        {"identifier":3,"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,
          "facts":null,"earliest":null,"latest":null,"month":null,"latest_day":null,
          "flags":null,"flag_values":null,"notes":null,"note_min":null}
     ]);
@@ -323,7 +323,7 @@ fn e1_e3_aggregate_observations_keep_zero_null_temporal_types_and_unit() {
             "demo/total_no_facts.lua",
             json!([{"total":null,"amounts":null,"distinct_amounts":null,"mean":null,"low":null,"high":null,"facts":null}]),
         ),
-        ("demo/populated.lua", json!([{"id":1,"total":0}])),
+        ("demo/populated.lua", json!([{"identifier":1,"total":0}])),
     ] {
         let query = aggregate_sql(&model, file);
         queries.push(json!({"name":file,"sql":query["sql"],"parameters":query["parameters"],"expected":expected}));
@@ -393,9 +393,9 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     let queries = [
         (
             "lookup",
-            &["id", "day", "previous", "filled", "exact", "empty"][..],
+            &["identifier", "day", "previous", "filled", "exact", "empty"][..],
         ),
-        ("renamed", &["id", "rate"][..]),
+        ("renamed", &["identifier", "rate"][..]),
         ("aggregate", &["total"][..]),
     ]
     .into_iter()
@@ -444,9 +444,9 @@ local schema=tq.namespace('observations')
 tq.use(schema,{only={'note'}})
 local Observation=schema.Observation:with_namespace(schema)
 local out=schema.Observation:with_namespace(tq.file_namespace('inverse'))
-out.id=Observation.id
-out.label=Observation.id:inverse(Observation.id).note
-out.next_label=Observation.id:inverse(Observation.id+1).note
+out.identifier=Observation.id.key[1]
+out.label=Observation.id.key[1]:inverse(Observation.id.key[1]).note
+out.next_label=Observation.id.key[1]:inverse(Observation.id.key[1]+1).note
 return out
 "#;
     let model = Model::new(&[
@@ -461,8 +461,8 @@ return out
          {"name":"amount","kind":"number"},{"name":"flag","kind":"boolean"},{"name":"note","kind":"string"},{"name":"day","kind":"date"}],
          "rows":[{"id":10,"note":""},{"id":11,"note":"next"},{"id":13,"note":null}]}
     ],"queries":[{"name":"inverse","sql":query["sql"],"parameters":query["parameters"],
-        "expected":[{"id":10,"label":"","next_label":"next"},{"id":11,"label":"next","next_label":null},
-                    {"id":13,"label":null,"next_label":null}]}]});
+        "expected":[{"identifier":10,"label":"","next_label":"next"},{"identifier":11,"label":"next","next_label":null},
+                    {"identifier":13,"label":null,"next_label":null}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -512,33 +512,33 @@ fn e2_aggregates_published_on_bots_preserve_their_exact_domain() {
     let source = r#"
 
 local schema=tq.namespace('actors')
-local User=tq.dimension()
+local User=tq.dimension{key=tq.Number}
 schema.User=User
 local Bot=tq.dimension(User)
-local Deal=tq.dimension()
+local Deal=tq.dimension{key=tq.Number}
 schema.Bot=Bot;schema.Deal=Deal
 local user,deal=User:with_namespace(schema),Deal:with_namespace(schema)
-user:declare('id',tq.Number,{inverse=true})
+user.identifier=user.id.key[1]
 user:declare('is_bot',tq.Bool)
-deal:declare('id',tq.Number,{inverse=true})
+
 deal:declare('buyer',User|nil)
 deal:declare('amount',tq.Number|nil)
 local tables=tq.namespace('actor_tables')
 local users=User:materialized_as{database='main',table='users'}
-users.id=user.id
+users.id=user.id.key[1]
 users.is_bot=user.is_bot
 tables.USERS=users
 user:require_storage{from={tables.USERS}}
 local bot_view=Bot:with_namespace(schema)
 local bots=Bot:materialized_as{database='main',table='users'}
-bots.id=bot_view.id
+bots.id=bot_view.id.key[1]
 bots.is_bot=bot_view.is_bot
 bots:with_inverse(function(rows) return rows:filter(rows.is_bot:eq(true)) end)
 tables.BOTS=bots
-Bot:with_namespace(schema:only{'id'}):require_storage{from={tables.BOTS}}
+Bot:with_namespace(schema:only{'identifier'}):require_storage{from={tables.BOTS}}
 local deals=Deal:materialized_as{database='main',table='deals'}
-deals.id=deal.id
-deals.buyer=deal.buyer:with_namespace(schema).id
+deals.id=deal.id.key[1]
+deals.buyer=deal.buyer:with_namespace(schema).id.key[1]
 deals.amount=deal.amount
 tables.DEALS=deals
 deal:require_storage{from={tables.DEALS}}
@@ -549,14 +549,14 @@ local key={by=deal.buyer}
 bot.deal_count=Deal:count(key)
 bot.deal_min=deal.amount:min(key)
 local users_out=User:with_namespace(output)
-users_out.id=user.id
+users_out.identifier=user.id.key[1]
 return users_out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let shown = display(&model, "demo/model.lua");
-    assert_eq!(column_names(&shown), vec!["deal_count", "deal_min", "id"]);
+    assert_eq!(column_names(&shown), vec!["deal_count", "deal_min", "identifier"]);
     for column in &shown["columns"].as_array().unwrap()[..2] {
         assert_eq!(column["applicability"], "partial");
         assert_eq!(column["nullable"], true);
@@ -568,8 +568,8 @@ return users_out
         {"database":"main","name":"deals","fields":[{"name":"id","kind":"number"},{"name":"buyer","kind":"number"},{"name":"amount","kind":"number"}],
          "rows":[{"id":100,"buyer":1,"amount":0},{"id":101,"buyer":1},{"id":102,"buyer":3,"amount":99}]}
     ],"queries":[{"name":"Bot on User","sql":query["sql"],"parameters":query["parameters"],"expected":[
-        {"id":1,"deal_count":2,"deal_min":0},{"id":2,"deal_count":null,"deal_min":null},
-        {"id":3,"deal_count":null,"deal_min":null},{"id":4,"deal_count":null,"deal_min":null}]}]});
+        {"identifier":1,"deal_count":2,"deal_min":0},{"identifier":2,"deal_count":null,"deal_min":null},
+        {"identifier":3,"deal_count":null,"deal_min":null},{"identifier":4,"deal_count":null,"deal_min":null}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -579,32 +579,32 @@ fn asof_uses_calendar_date_buckets_with_date_keys() {
 
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=tq.namespace('calendar')
-local Rate,Event=tq.dimension(),tq.dimension()
+local Rate,Event=tq.dimension{key=tq.Date},tq.dimension{key=tq.Number}
 schema.Rate=Rate;schema.Event=Event
 local rate,event=Rate:with_namespace(schema),Event:with_namespace(schema)
-rate:declare('id',tq.Date,{inverse=true})
+
 rate:declare('value',tq.Number)
-event:declare('id',tq.Number,{inverse=true})
+
 event:declare('timestamp',tq.Time|nil)
 local tables=tq.namespace('calendar_tables')
 local function bind(target,view,name,field)
   local stored=target:materialized_as{database='main',table=name}
-  stored.id=view.id
+  stored.id=view.id.key[1]
   stored[field]=view[field]
   tables[name]=stored
   view:require_storage{from={tables[name]}}
 end
 bind(Rate,rate,'rates','value')
 bind(Event,event,'events','timestamp')
-local mapping=rate.value:min{by=rate.id}
+local mapping=rate.value:min{by=rate.id.key[1]}
 local out=Event:with_namespace(tq.file_namespace('asof'))
-out.id=event.id
+out.identifier=event.id.key[1]
 out.hour=event.timestamp:to_hour()
 for _,name in ipairs{'to_day','to_date','to_week','to_month','to_quarter','to_year'} do
   local timestamp=event.timestamp
   out[name]=mapping:asof(timestamp[name](timestamp))
 end
-out.__key=event.id
+out.__key=event.id.key[1]
 out.__value=mapping:asof(event.timestamp:to_day())
 out.__row='row'
 out.__position=mapping:asof(event.timestamp:to_year(),{fallback='next'})
@@ -629,9 +629,9 @@ return out
         {"database":"main","name":"events","fields":[{"name":"id","kind":"number"},{"name":"timestamp","kind":"datetime"}],
          "rows":[{"id":1,"timestamp":"2026-01-08T12:34:56Z"},{"id":2,"timestamp":null}]}
     ],"queries":[{"name":"calendar buckets","sql":sql,"parameters":query["parameters"],"expected":[
-        {"id":1,"hour":"2026-01-08T12:00:00Z","to_day":80,"to_date":80,"to_week":50,"to_month":10,"to_quarter":10,"to_year":10,
+        {"identifier":1,"hour":"2026-01-08T12:00:00Z","to_day":80,"to_date":80,"to_week":50,"to_month":10,"to_quarter":10,"to_year":10,
          "__key":1,"__value":80,"__row":"row","__position":10},
-        {"id":2,"hour":null,"to_day":null,"to_date":null,"to_week":null,"to_month":null,"to_quarter":null,"to_year":null,
+        {"identifier":2,"hour":null,"to_day":null,"to_date":null,"to_week":null,"to_month":null,"to_quarter":null,"to_year":null,
          "__key":2,"__value":null,"__row":"row","__position":null}
     ]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);

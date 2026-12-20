@@ -22,7 +22,7 @@ local Sale, d = base("Sale", tq.Integer, {k = tq.Integer | nil, t = tq.Integer |
   {ID = 8, K = 6, T = 1, AMT = 80},
   {ID = 9, K = 1, T = 1, AMT = 90}})
 local o = Sale:with_namespace(O)
-o.id = d.id
-local p = Sale:case{{d.k:eq(1), a.id:inverse(d.t)}, {d.k:eq(4), nm.id:inverse(d.tn)}}
+o.identifier = d.id.key[1]
+local p = Sale:case{{d.k:eq(1), a.id.key[1]:inverse(d.t)}, {d.k:eq(4), nm.id.key[1]:inverse(d.tn)}}
 o.p = p
 return o

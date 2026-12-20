@@ -242,7 +242,7 @@ pub(super) fn model(delay: f64, dtype: &str) -> String {
         let rounds = (delay * 300.0).ceil();
         format!("for i=1,{rounds} do local s=string.rep('x',1048576) end;")
     };
-    format!("\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
+    format!("\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension{{key=tq.Integer}}\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 pub(super) fn string_hover(reply: &Value) {

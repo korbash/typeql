@@ -11,15 +11,14 @@ local dwh = tq.namespace("dwh")
 tq.use(shop)
 tq.set_default_namespace(shop)
 
-shop.User = tq.dimension()
+shop.User = tq.dimension{key=tq.Integer}
 local User = shop.User
-User:declare("id", tq.Integer, {inverse = true})
 User:declare("buyer", tq.Integer)
 User:declare("amount", tq.Number)
 "#;
 
 const COLUMNS: &str = r#"
-u.ID = User.id
+u.ID = User.id.key[1]
 u.G = User.buyer
 u.AMOUNT = User.amount
 dwh.U = u
@@ -41,11 +40,11 @@ V:declare("fractional", tq.Number | nil)
 history.User=tq.one_of{V, State("deleted")}
 local H=history.User
 local h=H:materialized_as{database="dwh",table="U_HISTORY",changes={input={database="raw",table="U"}}}
-h.id=H.id
+h.id=H.key.id.key[1]
 h.revision=H.revision
 h.VERSION=H.version
 h.GENERATION=H.batch.generation
-h.BATCH_ID=H.batch.id
+h.BATCH_ID=H.batch.batch_id
 h.G = H.buyer
 h.WHOLE = H.whole
 h.FRACTIONAL = H.fractional
@@ -54,7 +53,7 @@ shop.User=H:current()
 local User=shop.User
 User.amount = User.whole:coalesce(User.fractional)
 local u = User:materialized_as{database="dwh",table="U",refresh={mode="incremental"}}
-u.ID = User.id
+u.ID = User.id.key[1]
 u.VERSION=User.version
 u.G = User.buyer
 u.AMOUNT = User.amount
@@ -71,7 +70,7 @@ local u = User:materialized_as{database="dwh", table="U"}
 const COPY: &str = r#"
 local t = User:materialized_as{
     database="dwh",table="T",refresh={mode="incremental"}}
-t.ID = User.id
+t.ID = User.id.key[1]
 t.TXT = User.amount:to_string()
 t.N = User.amount
 dwh.T = t
@@ -541,8 +540,8 @@ fn sum_does_not_require_a_computed_key_that_sqlite_cannot_read() {
         .replace("tq.Integer, {inverse", "tq.String, {inverse")
         .replace(r#"table="U""#, r#"table="U",key={"ID"}"#)
         .replace(
-            "u.ID = User.id",
-            "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id",
+            "u.ID = User.id.key[1]",
+            "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id.key[1]",
         )
         + r#"
 local key = User.buyer
@@ -582,14 +581,13 @@ fn changing_only_a_filtered_facts_alternative_key_keeps_sums_in_sync() {
         .replace(r#"table="U","#, r#"table="U",key={"ID"},"#)
         .replace("u.ID =", "u.ALT = User.alt\nu.ID =")
         + r#"
-shop.Alternative=tq.dimension()
+shop.Alternative=tq.dimension{key=tq.Integer}
 local User=shop.Alternative
-User:declare("id",tq.Integer,{inverse=true})
 User:declare("alt",tq.Integer,{inverse=true})
 User:declare("buyer",tq.Integer)
 User:declare("amount",tq.Number|nil)
 local alias=User:materialized_as{database="dwh",table="U",key={"ID"}}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias.ALT = User.alt
 alias.G=User.buyer
 alias.AMOUNT=User.amount
@@ -619,9 +617,9 @@ dwh.T = t
     // Both metrics are injective. Exercise both rankings of the two
     // declarations for U, while F supplies only the ALT column.
     let swapped = model
-        .replace("alias.ALT = User.alt", "alias.ALT = User.id")
-        .replace("alias.ID = User.id", "alias.ID = User.alt")
-        .replace("f.ALT = F.alt", "f.ALT = F.id");
+        .replace("alias.ALT = User.alt", "alias.ALT = User.id.key[1]")
+        .replace("alias.ID = User.id.key[1]", "alias.ID = User.alt")
+        .replace("f.ALT = F.alt", "f.ALT = F.id.key[1]");
     for model in [model, swapped] {
         let c = fixture(&model);
         c.raw
@@ -815,12 +813,12 @@ fn a_case_alias_cannot_circumvent_an_uninitialized_sqlite_writer() {
         + r#"
 
 local alias = User:materialized_as{database="dwh", table="u"}
-alias.ID = User.id
+alias.ID = User.id.key[1]
 alias.LABEL = User.amount
 dwh.A = alias
 local t = User:materialized_as{
     database="dwh",table="T",refresh={mode="incremental"}}
-t.ID = User.id
+t.ID = User.id.key[1]
 t.LABEL = User.amount
 dwh.T = t
 "#;

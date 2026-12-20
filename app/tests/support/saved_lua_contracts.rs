@@ -6,21 +6,21 @@ fn symbolic_support_uses_unit_and_keeps_false_as_an_observation() {
     let source = r#"
 
 local raw=tq.use('witness_input')
-raw.Row=tq.dimension()
+raw.Row=tq.dimension{key=tq.Number}
 local Row=raw.Row:with_namespace(raw)
-Row:declare('id',tq.Number,{inverse=true})
+
 Row:declare('flag',tq.Bool|nil)
 Row:declare('country',tq.String|nil)
 local stored=tq.catalog{schema=raw.Row,rows={{id=1,flag=false,country='DE'},{id=2}}}
-stored.id=Row.id;stored.flag=Row.flag;stored.country=Row.country
+stored.id=Row.id.key[1];stored.flag=Row.flag;stored.country=Row.country
 local tables=tq.namespace('witness_tables')
 tables.ROWS=stored
 Row:require_storage{from={tables.ROWS}}
 local output=tq.file_namespace('witness_output')
 local shown=Row:with_namespace(output)
-shown.key=Row.id
+shown.key=Row.id.key[1]
 shown.support=tq.witness(Row.flag)
-shown.total=tq.witness(Row.id)
+shown.total=tq.witness(Row.id.key[1])
 shown.explicit=Row.country:is(tq.String):choose(tq.unit,nil)
 shown.any_support=Row.flag:is_not():and_(Row.flag:is(tq.Any)):choose(tq.unit,nil)
 shown.null_support=Row.flag:is_not():and_(Row.flag:is(nil)):choose(tq.unit,nil)
@@ -74,18 +74,18 @@ fn defined_direct_member_removes_null_but_a_self_relation_does_not() {
     let source = r#"
 
 local ns=tq.use('optional_rows')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Number}
 local Row=ns.Row
 local declared=Row:with_namespace(ns)
-declared:declare('id',tq.Number,{inverse=true})
+declared.identifier=declared.id.key[1]
 declared:declare('optional',tq.String|nil)
 declared:declare('parent',Row|nil)
 local stored=Row:materialized_as{database='fixture',table='optional_rows'}
-stored.id=declared.id;stored.optional=declared.optional;stored.parent=declared.parent.id
+stored.id=declared.id.key[1];stored.optional=declared.optional;stored.parent=declared.parent.id.key[1]
 local tables=tq.namespace('optional_tables')
 tables.ROWS=stored
 declared:require_storage{from={tables.ROWS}}
-return Row.optional:defined():with_namespace(ns:only{'id','optional'})
+return Row.optional:defined():with_namespace(ns:only{'identifier','optional'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let tables = json!([{
@@ -96,7 +96,7 @@ return Row.optional:defined():with_namespace(ns:only{'id','optional'})
     let verify = |report: &Value, nullable, expected: Value| {
         assert_eq!(report["errors"], json!([]), "{report}");
         let shown = display(&model, "demo/model.lua");
-        assert_eq!(column_names(&shown), vec!["id", "optional"]);
+        assert_eq!(column_names(&shown), vec!["identifier", "optional"]);
         assert_eq!(shown["columns"][1]["nullable"], nullable, "{shown}");
         let query = aggregate_sql(&model, "demo/model.lua");
         assert_eq!(
@@ -113,13 +113,13 @@ return Row.optional:defined():with_namespace(ns:only{'id','optional'})
     verify(
         &model.rebuild(),
         false,
-        json!([{"id":1,"optional":"present"}]),
+        json!([{"identifier":1,"optional":"present"}]),
     );
     let related = source.replace("Row.optional:defined()", "Row.parent.optional:defined()");
     verify(
         &model.save("demo/model.lua", &related),
         true,
-        json!([{"id":2,"optional":null}]),
+        json!([{"identifier":2,"optional":null}]),
     );
 }
 
@@ -128,17 +128,17 @@ fn inverse_key_recovers_catalog_facts_and_an_invalid_key_repairs() {
     let source = r#"
 
 local ns=tq.namespace('inverse_source')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Number}
 local Item=ns.Item:with_namespace(ns)
-Item:declare('id',tq.Number,{inverse=true})
+Item.identifier=Item.id.key[1]
 Item:declare('account',tq.Number,{inverse=true})
-ns.Item._value=Item.id
+ns.Item._value=Item.id.key[1]
 local stored=tq.catalog{schema=ns.Item,rows={{id=1}}}
-stored.id=Item.id
+stored.id=Item.id.key[1]
 local tables=tq.namespace('inverse_tables')
 tables.ITEMS=stored
-Item:with_namespace(ns:only{'id'}):require_storage{from={tables.ITEMS}}
-local key=Item.id:inverse(Item.id)
+Item:with_namespace(ns:only{'identifier'}):require_storage{from={tables.ITEMS}}
+local key=Item.id.key[1]:inverse(Item.id.key[1])
 return key:image{'key'}
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -157,16 +157,16 @@ return key:image{'key'}
     // Store the account and explicitly use it as the label of the found fact.
     let account_source = source
         .replace("rows={{id=1}}", "rows={{account=99}}")
-        .replace("stored.id=Item.id", "stored.account=Item.account")
-        .replace("ns.Item._value=Item.id", "ns.Item._value=Item.account")
-        .replace("ns:only{'id'}", "ns:only{'account'}")
+        .replace("stored.id=Item.id.key[1]", "stored.account=Item.account")
+        .replace("ns.Item._value=Item.id.key[1]", "ns.Item._value=Item.account")
+        .replace("ns:only{'identifier'}", "ns:only{'account'}")
         .replace(
-            "Item.id:inverse(Item.id)",
+            "Item.id.key[1]:inverse(Item.id.key[1])",
             "Item.account:inverse(Item.account)",
         );
     let changed = model.save("demo/model.lua", &account_source);
     assert_eq!(changed["errors"], json!([]), "{changed}");
-    for field in ["id", "account"] {
+    for field in ["identifier", "account"] {
         assert_eq!(
             metric(&changed, "inverse_source", field),
             metric(&initial, "inverse_source", field)
@@ -193,7 +193,7 @@ fn saved_constructor_errors_keep_independent_causes_and_repair() {
     let source = r#"
 
 local ns=tq.namespace('constructor_errors')
-ns.Row=tq.dimension()
+ns.Row=tq.dimension{key=tq.Integer}
 local Row=ns.Row:with_namespace(ns)
 Row:declare('broken',tq.Number|nil,{inverse=true})
 Row:declare('healthy',tq.Number)
@@ -259,12 +259,12 @@ fn one_project_has_independent_names_and_rows_in_two_stores() {
 
 local data=tq.use('fixture_data').load()
 local ns=tq.namespace('shared_model')
-ns.Item=tq.dimension()
+ns.Item=tq.dimension{key=tq.Number}
 local Item=ns.Item:with_namespace(ns)
-Item:declare('id',tq.Number,{inverse=true})
+
 Item:declare('amount',tq.Number)
 local source=tq.catalog{schema=ns.Item,rows={{id=1,amount=data.amount}}}
-source.id=Item.id;source.amount=Item.amount
+source.id=Item.id.key[1];source.amount=Item.amount
 local tables=tq.namespace('shared_tables')
 tables.ITEMS=source
 Item:require_storage{from={tables.ITEMS}}
@@ -312,18 +312,18 @@ fn assert_seven_bot_columns(population: &str) {
 
 local core=tq.use('core')
 local bots=tq.use('bots')
-core.User=tq.dimension()
+core.User=tq.dimension{key=tq.Number}
 core.Bot=tq.dimension(core.User)
 local User,Bot=core.User,core.Bot
 local user,bot=User:with_namespace(core),Bot:with_namespace(bots)
-user:declare('id',tq.Number,{inverse=true})
+user.identifier=user.id.key[1]
 user:declare('name',tq.String)
 user:declare('email',tq.String|nil)
 user:declare('registration_date',tq.Date|nil)
 user:declare('kind',tq.String)
 user:declare('confirmed',tq.Bool|nil)
 user.upper_name=user.name:upper()
-bot:declare('id',tq.Number,{inverse=true})
+bot.identifier=bot.id.key[1]
 bot:declare('name',tq.String)
 "#;
     let source = format!("{declarations}\ncore.OnlyBots={population}\nreturn core.OnlyBots");
@@ -331,7 +331,7 @@ bot:declare('name',tq.String)
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let view = display(&model, "demo/model.lua");
-    for name in ["id", "name"] {
+    for name in ["identifier", "name"] {
         let selected = view["columns"]
             .as_array()
             .unwrap()
@@ -358,7 +358,7 @@ bot:declare('name',tq.String)
         vec![
             ("confirmed", "core", "full"),
             ("email", "core", "full"),
-            ("id", "bots", "full"),
+            ("identifier", "bots", "full"),
             ("kind", "core", "full"),
             ("name", "bots", "full"),
             ("registration_date", "core", "full"),
@@ -382,7 +382,7 @@ fn saved_filters_with_published_or_conjoined_predicates_keep_the_broad_type() {
     let source = r#"
 
 local ns=tq.use('filter_types')
-ns.User=tq.dimension()
+ns.User=tq.dimension{key=tq.Integer}
 ns.Bot=tq.dimension(ns.User)
 local User,Bot=ns.User:with_namespace(ns),ns.Bot
 User:declare('active',tq.Bool)

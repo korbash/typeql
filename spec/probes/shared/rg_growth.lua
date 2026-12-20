@@ -19,9 +19,9 @@ tq.namespace("rg_growth").build = function(family, count)
     local _, target = base(name, tq.Integer, {}, {{ID = 1}, {ID = 2}})
     sets[#sets + 1] = target
   end
-  local function ref(i) return sets[i % #sets + 1].id:inverse(source.ref) end
+  local function ref(i) return sets[i % #sets + 1].id.key[1]:inverse(source.ref) end
   local out = Source:with_namespace(tq.file_namespace("output"))
-  out.id = source.id
+  out.identifier = source.id.key[1]
   if family == "pairs" or family == "pairs_interleaved" then
     local codes = {source.code}
     if family == "pairs_interleaved" then

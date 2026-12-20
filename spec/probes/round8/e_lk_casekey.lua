@@ -10,6 +10,6 @@ local Cal, cal = W.Cal, W.cal
 s.V = G:filter(g.ok)
 local v = s.V:with_namespace(s)
 local out = s.V:with_namespace(O)
-out.id = v.id
-out.n = cal.id:inverse(s.V:case{{v.k:eq(2), tq.value(tq.Day, "2026-01-02")}, default = v.ds:to_date()}):with_namespace(s).name
+out.identifier = v.id.key[1]
+out.n = cal.id.key[1]:inverse(s.V:case{{v.k:eq(2), tq.value(tq.Day, "2026-01-02")}, default = v.ds:to_date()}):with_namespace(s).name
 return out
