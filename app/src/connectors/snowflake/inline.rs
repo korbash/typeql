@@ -328,7 +328,10 @@ impl Routes {
         })
     }
     pub(crate) fn expand<'a>(&self, sql: &'a str) -> Result<Cow<'a, str>> {
-        self.expand_at(sql, &mut Vec::new(), &mut 4096)
+        match self.expand_at(sql, &mut Vec::new(), &mut 4096)? {
+            Cow::Borrowed(s) => Ok(Cow::Borrowed(s)),
+            Cow::Owned(s) => scope::isolate(s).map(Cow::Owned),
+        }
     }
     fn expand_at<'a>(
         &self,
@@ -495,7 +498,10 @@ pub(crate) fn physical_name(physical: &str, name: &str) -> bool {
         .is_some_and(|(id, tail)| tail == name && typeql_protocol::read_manifest::generation_id(id))
 }
 
+#[cfg(test)]
+mod composition;
 mod display;
+mod scope;
 pub(crate) use display::{cli_sql, read_sql};
 
 // Text-only legacy recipes and refresh jobs predate typed source operands.

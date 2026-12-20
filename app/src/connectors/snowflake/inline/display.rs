@@ -162,7 +162,11 @@ impl Routes {
             cursor = read.end;
         }
         append(&mut out, &sql[cursor..])?;
-        Ok(out)
+        if legacy {
+            super::scope::isolate(out)
+        } else {
+            Ok(out)
+        }
     }
 }
 
