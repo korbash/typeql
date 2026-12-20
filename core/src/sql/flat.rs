@@ -736,7 +736,13 @@ impl TypeLayout {
         match self {
             Self::Reference { base, .. } => Some(base),
             Self::Optional(inner) => inner.nominal_root(),
-            Self::Union(parts) => parts.iter().find_map(|part| part.nominal_root()),
+            // A bare payload is safe only when every alternative has the
+            // same origin. Taking the first reference made this order-dependent.
+            Self::Union(parts) => {
+                let (first, rest) = parts.split_first()?;
+                let root = first.nominal_root()?;
+                rest.iter().all(|part| part.nominal_root() == Some(root)).then_some(root)
+            }
             _ => None,
         }
     }
@@ -3109,6 +3115,31 @@ pub(in crate::sql) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_common_nominal_origin_can_elide_a_type_tag() {
+        use crate::semantic_plan::identity::NominalDeclKey;
+        let scalar = Arc::new(TypeLayout::Scalar { carrier: PhysicalType::Int, literal: None });
+        let origin = |name: &str| BaseIdentity::Declared(NominalDeclKey {
+            namespace: "objects".into(),
+            name: name.into(),
+        });
+        let reference = |name| Arc::new(TypeLayout::Reference {
+            base: origin(name),
+            key: scalar.clone(),
+        });
+        let left = reference("Left");
+        for right in [reference("Right"), scalar.clone()] {
+            for parts in [vec![left.clone(), right.clone()], vec![right.clone(), left.clone()]] {
+                let union = TypeLayout::Union(parts);
+                assert!(union.carries_nominal_sort());
+                assert_eq!(union.nominal_root(), None);
+            }
+        }
+        let same = TypeLayout::Union(vec![left.clone(), Arc::new(TypeLayout::Optional(left))]);
+        assert!(!same.carries_nominal_sort());
+        assert_eq!(same.nominal_root(), Some(&origin("Left")));
+    }
 
     #[test]
     fn staged_probes_rewrite_each_shared_leaf_once_per_stage() {

@@ -40,6 +40,44 @@ fn population(selected: CellId, target: Type, dynamic: bool, whole: bool) -> Res
     })
 }
 
+/// Only a known ID source proves membership. Two ID types may overlap
+/// while their populations do not, so type compatibility alone cannot
+/// justify eliding an inverse lookup.
+fn on_id_image(
+    function: &CellId,
+    operation: &CellFormula,
+    argument: &CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<bool> {
+    if !matches!(
+        operation.operation,
+        Operation::Call {
+            method: Method::Id,
+            ..
+        }
+    ) {
+        return Ok(false);
+    }
+    let Some(CellInput::Cell(original)) = operation.inputs.first() else {
+        return Ok(false);
+    };
+    if !matches!(fetch.read(original)?.1.r#type, StaticType::Set(_)) {
+        // For ID(f(x)) inversion must still recover x, not f(x).
+        return Ok(false);
+    }
+    if argument == function {
+        return Ok(true);
+    }
+    let Some((image, _, path)) = crate::semantic_plan::subject::image_projection(*argument, fetch)?
+    else {
+        return Ok(false);
+    };
+    let (definition, _) = fetch.read(&image)?;
+    Ok(path.is_empty()
+        && matches!(definition.operation, Operation::Image)
+        && definition.inputs.first() == Some(&CellInput::Cell(*function)))
+}
+
 impl Evaluator {
     pub(super) fn lookup_call(
         &mut self,
@@ -163,6 +201,33 @@ impl Evaluator {
         };
         if !compatible {
             return Err(format!("{name} receiver is incompatible with the lookup key").into());
+        }
+        // A whole projection of this very image needs no lookup.
+        if method == Method::Inverse
+            && !nonnull.is_empty()?
+            && on_id_image(function, &function_formula, receiver, fetch)?
+        {
+            let expression = super::super::product::project_role(
+                Expr::Input(*receiver),
+                key,
+                crate::semantic_plan::identity::ID_ROLE,
+                null,
+            )?;
+            return Completed::new(
+                Value::Metric(MetricPlan {
+                    shape: crate::model::MetricShape::Scalar,
+                    source,
+                    expression,
+                    properties: crate::metric_properties::Properties {
+                        nullable: !result.disjoint(null)?,
+                    },
+                    unique: result.disjoint(null)?,
+                }),
+                StaticType::Metric(MetricType {
+                    domain,
+                    result: result.clone(),
+                }),
+            );
         }
         let empty = nonnull.is_empty()?;
         let (expression, result) = if empty {
@@ -331,6 +396,13 @@ impl Evaluator {
         let mut returns = Vec::new();
         let mut domains = Vec::new();
         for (function, value) in selected {
+            let exact = Domain::metric_cell(function, fetch)?.ok_or("missing branch domain")?;
+            // A case branch may narrow a previously selected function to
+            // just part of its domain. Keep the saved selection, but never
+            // apply a disjoint branch to this narrowed receiver.
+            if receiver_domain.disjoint(&exact)? {
+                continue;
+            }
             let applied = self.analyze_application(
                 receiver_id,
                 receiver,
@@ -341,7 +413,6 @@ impl Evaluator {
                 None,
                 fetch,
             )?;
-            let exact = Domain::metric_cell(function, fetch)?.ok_or("missing branch domain")?;
             let check = crate::membership::Check::Lookup(applied.metric_domain.clone());
             let target = population(
                 *function,
@@ -368,25 +439,29 @@ impl Evaluator {
             );
             domains.push(exact);
         }
-        let combined = Domain::union(&domains.iter().collect::<Vec<_>>())?;
-        if !combined.covers(&receiver_domain)? || !input.disjoint(&null)? {
+        if domains.is_empty()
+            || !input.disjoint(&null)?
+            || !Domain::union(&domains.iter().collect::<Vec<_>>())?.covers(&receiver_domain)?
+        {
             returns.push(null.clone());
         }
         let result = Type::join_parts(returns)?;
         let nullable = !result.disjoint(&null)?;
-        let expression = Expr::Node(Box::new(Expression {
-            meta: Metadata {
-                ordered_case: true,
-                ..Default::default()
-            },
-            kind: ExpressionKind::Case {
-                branches,
-                default: Expr::Node(Box::new(Expression {
-                    meta: Metadata::default(),
-                    kind: ExpressionKind::Null {},
-                })),
-            },
+        let default = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Null {},
         }));
+        let expression = if branches.is_empty() {
+            default
+        } else {
+            Expr::Node(Box::new(Expression {
+                meta: Metadata {
+                    ordered_case: true,
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Case { branches, default },
+            }))
+        };
         Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,

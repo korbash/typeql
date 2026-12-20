@@ -154,7 +154,7 @@ struct WalkRecord {
     /// The set the record recovers.
     target: Option<crate::semantic_plan::Type>,
     /// The record: its stored formulas.
-    recovery: crate::storage::bindings::Recovery,
+    recovery: Arc<crate::storage::bindings::Recovery>,
 }
 
 struct Walk<'a> {

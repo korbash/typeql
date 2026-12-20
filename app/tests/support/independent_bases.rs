@@ -65,21 +65,22 @@ fn rows(body: &str, expected: Value) {
 fn aggregates_by_a_reference_to_several_bases_read_the_group_of_the_fact() {
     rows(
         r#"
-User.deals=Deal:count{by=ref}
+User.user_deals=Deal:count{by=ref}
 User.spent=deal.amt:sum{by=ref}
 A.deals=Deal:count{by=ref}
 local out=A:with_namespace(O)
 out.key=A:case{{A:is(User),user.id},{A:is(Bot),bot.id}}
 out.bot=A:is(Bot)
 out.deals=A.deals
+out.user_deals=User.user_deals
 out.spent=User.spent
 return out
 "#,
         json!([
-            {"key": 42, "bot": false, "deals": 1, "spent": 10},
-            {"key": 7, "bot": false, "deals": 1, "spent": 40},
-            {"key": 42, "bot": true, "deals": 2, "spent": null},
-            {"key": 8, "bot": true, "deals": null, "spent": null}
+            {"key": 42, "bot": false, "deals": 1, "user_deals": 1, "spent": 10},
+            {"key": 7, "bot": false, "deals": 1, "user_deals": 1, "spent": 40},
+            {"key": 42, "bot": true, "deals": 2, "user_deals": null, "spent": null},
+            {"key": 8, "bot": true, "deals": null, "user_deals": null, "spent": null}
         ]),
     );
 }

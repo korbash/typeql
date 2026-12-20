@@ -111,3 +111,51 @@ impl Evaluator {
         )
     }
 }
+
+impl Evaluator {
+    pub(super) fn fact_identity(
+        &mut self,
+        formula: &CellFormula,
+        arguments: &[cell_operation::Argument],
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Completed> {
+        use crate::semantic_plan::identity::ID_ROLE;
+        if !arguments.is_empty() {
+            return Err("id expects no arguments".into());
+        }
+        let inputs = self.check_inputs(formula, fetch)?;
+        let [receiver] = inputs.as_slice() else {
+            return Err("id requires one receiver".into());
+        };
+        self.require_public_fact(&receiver.cell, &receiver.value, fetch)?;
+        let (domain, dtype, unique) = match (&receiver.value.value, &receiver.value.r#type) {
+            (Value::Set { .. }, StaticType::Set(dtype)) => (dtype, dtype, true),
+            (Value::Metric(plan), StaticType::Metric(dtype)) => {
+                crate::metrics::require_scalar(plan.shape, "id")?;
+                (&dtype.domain, &dtype.result, plan.unique)
+            }
+            _ => return Err("id requires a dimension or scalar metric".into()),
+        };
+        let result = Type::product_from_roles(vec![crate::sets::Component {
+            name: ID_ROLE.into(),
+            dtype: dtype.clone(),
+        }]);
+        let mut expression = Expr::call("tuple", vec![Expr::Input(receiver.cell)]);
+        if let Expr::Node(node) = &mut expression {
+            node.meta_mut().shape = Some(crate::formula::ValueShape::Roles(vec![ID_ROLE.into()]));
+        }
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(receiver.cell),
+                expression,
+                properties: crate::metric_properties::Properties { nullable: false },
+                unique,
+            }),
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result,
+            }),
+        )
+    }
+}

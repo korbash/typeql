@@ -162,7 +162,7 @@ pub(crate) struct Decision {
 /// A recovery record as one query reads it. Resolve only requested recipes.
 pub(crate) struct Record {
     pub binding: String,
-    pub recovery: Recovery,
+    pub recovery: Arc<Recovery>,
     pub index: FieldIndex,
     pub decision: Decision,
 }
@@ -178,12 +178,12 @@ impl Record {
         }).collect();
         Arc::new(Self {
             binding: "record".into(),
-            recovery: Recovery {
+            recovery: Arc::new(Recovery {
                 role: RecoveryRole::Automatic, target: target.clone(), target_selection: target,
                 target_view: Default::default(), identity: "id".into(), fact_value: vec![],
                 reads, parts: vec![], discriminator: None, sources: BTreeMap::new(),
                 tables: vec![], lookups: vec![], stored: vec![],
-            },
+            }),
             index: FieldIndex { declared: Default::default(), applications: Default::default() },
             decision: Decision {
                 enumerator: 0, reads: vec![0, 1], fields: BTreeMap::new(),

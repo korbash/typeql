@@ -8,7 +8,7 @@
 use super::{
     domains::Domain,
     values::{StaticType, Value},
-    Type,
+    Expr, Type,
 };
 use crate::storage::{
     cell_operation::{Argument, Datum, Method, Operation},
@@ -274,6 +274,59 @@ pub(crate) fn push_conjuncts(formula: &CellFormula, pending: &mut Vec<CellId>) -
         }
         _ => None,
     }
+}
+
+/// The fact dimension and role path followed by a structural projection.
+/// Keep the original root while following nested projections, even when
+/// a named read goes through the prepared fields of an image.
+pub(crate) fn fact_projection(
+    mut cell: CellId,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, Vec<String>)>> {
+    let mut reversed = Vec::new();
+    loop {
+        let (formula, value) = fetch.read(&cell)?;
+        if matches!(value.value, Value::Set { .. }) {
+            reversed.reverse();
+            return Ok(Some((cell, reversed)));
+        }
+        let Value::Metric(plan) = value.value else {
+            return Ok(None);
+        };
+        cell = match (&formula.operation, plan.expression) {
+            (Operation::PreparedProjection(path), _) => {
+                reversed.extend(path.iter().rev().cloned());
+                let Some(CellInput::Cell(receiver)) = formula.inputs.first() else {
+                    return Ok(None);
+                };
+                *receiver
+            }
+            (Operation::Member(member), _) if member.projection => {
+                let (Some(role), Some(CellInput::Cell(receiver))) =
+                    (&member.name, formula.inputs.first())
+                else {
+                    return Ok(None);
+                };
+                reversed.push(role.clone());
+                *receiver
+            }
+            (Operation::Member(_), Expr::Apply { function, receiver })
+                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) => function,
+            (Operation::NamedValue { .. }, Expr::Input(input)) => input,
+            _ => return Ok(None),
+        };
+    }
+}
+
+/// A projection of the exact image population, without a change of domain.
+pub(crate) fn image_projection(
+    cell: CellId,
+    fetch: &mut Fetch<'_>,
+) -> Result<Option<(CellId, Domain, Vec<String>)>> {
+    let Some((root, path)) = fact_projection(cell, fetch)? else { return Ok(None); };
+    let Some(image) = Domain::dimension_cell(&root, fetch)? else { return Ok(None); };
+    let Some(domain) = Domain::metric_cell(&cell, fetch)? else { return Ok(None); };
+    Ok((image.is_image() && domain.equivalent(&image)?).then_some((root, domain, path)))
 }
 
 pub(crate) fn cells(formula: &CellFormula) -> Vec<CellId> {

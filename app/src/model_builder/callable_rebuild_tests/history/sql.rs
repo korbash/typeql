@@ -31,7 +31,7 @@ H.delivering_batch=H.batch.id
 "#;
 
 fn database() -> Connection {
-    let db = Connection::open_in_memory().unwrap();
+    let db = crate::connectors::sqlite::fixture_database();
     db.execute_batch(
         "
         ATTACH ':memory:' AS dwh;
@@ -222,4 +222,55 @@ return Deal:with_namespace(shop:only{"id","original","latest"})
         rows(&mut p, &db, "shop.lua", "id,original,latest", "id"),
         json!([[17, "Gone", null], [21, "Known", "Known"]])
     );
+}
+
+#[test]
+fn state_id_keeps_revision_and_key_id_survives_deletion_and_return() {
+    let mut p = Project::new();
+    let db = database();
+    let source = fixture();
+    p.write(
+        "shop.lua",
+        Some(&format!(
+            r#"{source}
+local S=H:filter(H.id:eq(17))
+local out=S
+out.state=S:id()
+out.object=S.key:id()
+out.raw=S.id:id()
+out.rev=S.revision
+return out
+"#
+        )),
+    );
+    let states = rows(&mut p, &db, "shop.lua", "state,object,raw,rev", "rev");
+    let decode = |row: &Value| serde_json::from_str::<Value>(row.as_str().unwrap()).unwrap();
+    let object = decode(&states[0][1]);
+    assert_eq!(object["key"], json!([17]));
+    let revisions = [10, 15, 18, 20, 25];
+    assert_eq!(states.as_array().unwrap().len(), revisions.len());
+    for (state, revision) in states.as_array().unwrap().iter().zip(revisions) {
+        let version = decode(&state[0]);
+        assert_eq!(state[3], revision);
+        assert_eq!(version["key"], json!([17, revision]));
+        assert_eq!(version["type"], decode(&states[0][0])["type"]);
+        assert_eq!(decode(&state[1]), object);
+        assert_ne!(object["type"], version["type"]);
+        assert_eq!(decode(&state[2]), json!({"type":"Number","key":[17]}));
+        assert_ne!(object["type"], "Number");
+    }
+    p.write(
+        "shop.lua",
+        Some(&format!(
+            r#"{source}
+local C=Deal:filter(Deal.id:eq(17))
+local out=C
+out.object=C:id()
+return out
+"#
+        )),
+    );
+    let current = rows(&mut p, &db, "shop.lua", "object", "object");
+    assert_eq!(current.as_array().unwrap().len(), 1);
+    assert_eq!(decode(&current[0][0]), object);
 }

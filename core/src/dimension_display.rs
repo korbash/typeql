@@ -540,7 +540,10 @@ pub(crate) fn project(
         let domain = store
             .cell_dimension_domain(cell)?
             .ok_or("missing display domain")?;
-        if (domain.is_image() && !dtype.has_product_type())
+        let scalar_image = domain.is_image() && (!dtype.has_product_type()
+            || dtype.product_layout(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
+                .is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields)));
+        if scalar_image
             || store.cell_display_value(&domain)?.is_some()
             || store.cell_display_value_for_type(dtype)?.is_some()
         {

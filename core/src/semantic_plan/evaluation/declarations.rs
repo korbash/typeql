@@ -7,45 +7,7 @@ use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
 mod when;
 pub(crate) use when::when_fields;
 
-/// A local key has one fixed list of primitive bases. SQL carriers alone
-/// cannot prove this: e.g. Number and Duration both use a numeric carrier.
-fn validate_base_key(dtype: &Type, null: &Type) -> Result<()> {
-    use crate::semantic_plan::identity::BuiltinKind;
-
-    fn primitive(dtype: &Type, role: &str) -> Result<()> {
-        for kind in [
-            BuiltinKind::String,
-            BuiltinKind::Number,
-            BuiltinKind::Bool,
-            BuiltinKind::Time,
-            BuiltinKind::TimeOfDay,
-            BuiltinKind::Duration,
-            BuiltinKind::CalendarDuration,
-        ] {
-            if dtype.subtype(&Type::builtin(kind))? {
-                return Ok(());
-            }
-        }
-        Err(format!(
-            "key = true requires one non-null primitive base per position in a flat key; {role} has type {}",
-            dtype.presentation()?
-        ).into())
-    }
-
-    if dtype.is_empty()? || !dtype.disjoint(null)? {
-        return Err("key = true requires a nonempty result type without null".into());
-    }
-    if dtype.is_unit_carrier() {
-        return Ok(());
-    }
-    if let Some(fields) = dtype.product_layout(null)? {
-        for field in fields.iter() {
-            primitive(&field.dtype, &field.name)?;
-        }
-        return Ok(());
-    }
-    primitive(dtype, "key")
-}
+use crate::semantic_plan::identity::validate_base_key;
 
 /// A key can be a tuple. Each role, recursively, has a single carrier
 /// across the entire domain. Literals and refinements of one carrier are

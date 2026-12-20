@@ -4,6 +4,8 @@
 pub mod data_tests;
 #[cfg(any(test, feature = "sql-check"))]
 mod dialect;
+#[cfg(test)]
+pub(crate) use dialect::fixture_database;
 mod discovery;
 pub(crate) mod history_hash;
 mod jobs;

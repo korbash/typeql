@@ -687,7 +687,8 @@ pub(crate) fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool 
             }
             // Membership targets are populations, not values on the fact.
             Method::Is | Method::IsNot => first,
-            Method::Literal
+            Method::Id
+            | Method::Literal
             | Method::AsType
             | Method::Contains
             | Method::Coalesce

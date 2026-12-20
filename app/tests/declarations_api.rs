@@ -9,6 +9,8 @@ mod dimension_case;
 mod from_sets;
 #[path = "support/guarantee.rs"]
 mod guarantee;
+#[path = "support/system_id.rs"]
+mod system_id;
 #[path = "support/independent_bases.rs"]
 mod independent_bases;
 #[path = "support/inverse_rules.rs"]

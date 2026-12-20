@@ -203,7 +203,7 @@ pub(crate) fn projection(
         Operation::Member(Member {
             projection: true, ..
         }) => {
-            let Some((_, path)) = crate::invertibility::fact_projection(selected, fetch)? else {
+            let Some((_, path)) = crate::semantic_plan::subject::fact_projection(selected, fetch)? else {
                 return Ok(None);
             };
             (path, false)

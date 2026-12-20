@@ -5,6 +5,9 @@ use crate::lua_boundary::MemberConstruction;
 impl Graph {
     pub(in crate::module_graph) fn member(&mut self, record: MemberConstruction) -> Result<()> {
         let result = (|| {
+            if record.name == crate::semantic_plan::identity::ID_ROLE {
+                return Err("system ID is opaque; use D:id():inverse(value) on its image".into());
+            }
             if record.name == "_value" {
                 // §7.8: the display setting is not an operand.
                 return Err("x._value is not available as an operand; publish the display computation as an ordinary metric".into());

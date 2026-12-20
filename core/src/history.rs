@@ -124,6 +124,21 @@ pub(crate) fn state_key(history: CellId) -> Result<CellFormula> {
     ))
 }
 
+/// The saved key metric is shared by the whole history and every slice.
+/// Inspect its result directly: a key lookup need not revisit versions or
+/// payload declarations, nor duplicate the product layout in SQL.
+pub(crate) fn state_key_type(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Type>> {
+    let owner = unwrapped(cell, fetch)?;
+    if !matches!(fetch.cell(&owner)?.formula.operation, Operation::History) {
+        return Ok(None);
+    }
+    let key = fetch.cell(&state_key(owner)?.id()?)?;
+    match &key.result.r#type {
+        StaticType::Metric(metric) => Ok(Some(metric.result.clone())),
+        _ => Err("invalid history state key type".into()),
+    }
+}
+
 pub(crate) fn is_state_key(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result<bool> {
     let Some(CellInput::Cell(id)) = formula.inputs.first() else {
         return Ok(false);

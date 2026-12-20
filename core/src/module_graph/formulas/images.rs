@@ -74,7 +74,9 @@ impl Graph {
         {
             return self.prepare_history_image(site, image, names);
         }
-        let fields = dtype.product_layout(&null)?;
+        let fields = dtype.product_layout(&null)?.filter(|fields| {
+            !crate::semantic_plan::identity::is_system_id(fields)
+        });
         let paths = match (names, fields.as_deref()) {
             (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") =>
                 named_paths(fields.iter().map(|field| field.name.clone()))?,

@@ -718,6 +718,12 @@ impl Planner<'_> {
             let selected = self.branch_premise(remaining, &branch.when, true)?;
             if self.rows(selected).impossible { continue; }
             let mut when = self.sql(formula, &branch.when, remaining)?;
+            // A nominal test may become false only after the current read
+            // supplies the fact's concrete base. A disjoint branch has no
+            // property binding on these rows and must not request one.
+            if when.constant_bool() == Some(false) {
+                continue;
+            }
             if when.has_fallible_lookup() {
                 for (earlier, _) in &arms[planned_tests..] {
                     prefix = Some(guard::reject(prefix, earlier));

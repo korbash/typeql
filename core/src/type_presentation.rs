@@ -157,6 +157,10 @@ fn render_uncached(
                 .collect::<Result<_, _>>()?;
             Ok(Form::joined("intersection", parts))
         }
+        Some(Node::Product { fields }) if crate::semantic_plan::identity::is_system_id(fields) => {
+            let fact = render(&fields[0].dtype, aliases, boolean, names, memo, declared_names)?;
+            Ok(Form::leaf(format!("ID({})", fact.name)))
+        }
         Some(Node::Product { fields }) => {
             let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());

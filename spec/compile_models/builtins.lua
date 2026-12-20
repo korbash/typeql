@@ -18,16 +18,13 @@ end
 local Europe=catalog('Europe',{'DE','FR'})
 local Asia=catalog('Asia',{'JP','SG'})
 local Channels=catalog('Channels',{'email','bot'})
-local Countries=tq.one_of{Europe,Asia}
+-- The disjoint declarations of builtin_schema.value define one function.
+-- Its restriction to Countries reads the applicable part on each fact.
+local combined=tq.use('builtin_countries')
+combined.Countries=tq.one_of{Europe,Asia}
+local Countries=combined.Countries
 local shared=Countries:filter(Countries:is(Europe))
 local outside=Countries:filter(Countries:is(Europe):not_())
-local combined=tq.namespace('builtin_countries')
-Countries.value=Countries:case{
-  {Countries:is(Europe),Europe:with_namespace(ns).value},{Countries:is(Asia),Asia:with_namespace(ns).value},
-}
-combined:with_fields_in(combined).Countries=Countries
-Countries=combined.Countries
-tq.use(combined)
 local Grid=tq.product{country=Countries,channel=Channels}
 local CountryPairs=tq.product{origin=Europe,destination=Europe}
 local Nested=tq.product{market=tq.product{country=Europe,channel=Channels},asia=Asia}
@@ -39,7 +36,7 @@ dwh.Events=stored
 Event:require_storage{from = {dwh.Events}}
 local exports=tq.namespace('builtin_queries')
 exports.countries=Countries
-local countries=exports.countries:with_namespace(tq.namespace('builtin_query.countries'));countries.country=Countries:with_namespace(combined).value
+local countries=exports.countries:with_namespace(tq.namespace('builtin_query.countries'));countries.country=Countries.value
 exports.shared=shared
 local common=exports.shared:with_namespace(tq.namespace('builtin_query.shared'));common.country=Europe:with_namespace(ns).value
 exports.outside=outside

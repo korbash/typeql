@@ -133,6 +133,14 @@ impl Resolver<'_> {
         }
         let null = Type::builtin(BuiltinKind::Null);
         let dtype = dtype.without_null(&null)?;
+        // The system ID presents the fact's own constructor and payload.
+        // Traversing its operand as an ordinary tuple field would require
+        // a visible user label (and could introduce joins just to read it).
+        if matches!(dtype.logical_node(), Some(Node::Product { fields })
+            if crate::semantic_plan::identity::is_system_id(fields))
+        {
+            return Ok(());
+        }
         if self.visited.contains(&dtype) || dtype.is_empty()? {
             return Ok(());
         }

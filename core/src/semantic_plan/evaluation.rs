@@ -232,6 +232,7 @@ impl Evaluator {
                 }
                 Evaluation::Parameter => self.parameter(formula, arguments, &mut fetch),
                 Evaluation::Apply => self.application_call(formula, arguments, &mut fetch),
+                Evaluation::Identity => self.fact_identity(formula, arguments, &mut fetch),
                 Evaluation::Lookup => self.lookup_call(formula, *method, arguments, &mut fetch),
                 Evaluation::Window => self.window(formula, *method, arguments, &mut fetch),
                 Evaluation::Top => self.top(formula, arguments, &mut fetch),

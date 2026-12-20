@@ -2,6 +2,7 @@
 //! a fact by its prepared display formula, Unit as `"all"`, and a
 //! union by the alternative each value takes. Display is applied only in the
 //! output projection.
+mod identity;
 use super::scope::RowsId;
 use super::layout::Value;
 use super::{Failure, Planner, Result};
@@ -128,6 +129,9 @@ impl Planner<'_> {
     ) -> Result<Sql> {
         let null = Type::builtin(BuiltinKind::Null);
         let fields = dtype.product_layout(&null)?.ok_or(Failure::Undisplayable)?;
+        if crate::semantic_plan::identity::is_system_id(&fields) {
+            return self.displayed_id(&value, &fields[0].dtype);
+        }
         let positional = fields.first().is_some_and(|field| field.name == "1");
         let mut pieces = vec![Sql::text(if positional { "[" } else { "{" })];
         for (index, field) in fields.iter().enumerate() {

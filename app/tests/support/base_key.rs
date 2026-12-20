@@ -241,6 +241,8 @@ L:require_storage()
 local out = L:with_namespace(tq.file_namespace("out"))
 out.row = L.number
 out.item = L.item.code
+out.identity = L.item:id()
+out.canonical = L.item:id():eq(D.code:inverse("sku-b"):id())
 out.same = L.item:eq(D.code:inverse("sku-b"))
 out.label = L.item.label
 return out
@@ -263,10 +265,10 @@ return out
                     {"database":"main","name":"LINES","fields":[{"name":"K","kind":"integer"},{"name":"N","kind":"integer"}],"rows":[{"K":1,"N":22},{"K":2,"N":11},{"K":3,"N":99},{"K":4}]}
                 ],
                 "queries":[{"name":"canonical keys", "sql":sql, "parameters":[], "expected":[
-                    {"row":1,"item":"sku-b","label":"beta","same":true},
-                    {"row":2,"item":"sku-a","label":"alpha","same":false},
-                    {"row":3,"item":null,"label":null,"same":null},
-                    {"row":4,"item":null,"label":null,"same":null}
+                    {"row":1,"item":"sku-b","identity":r#"{"type":{"@base":["registry","Item"]},"key":["sku-b"]}"#,"canonical":true,"label":"beta","same":true},
+                    {"row":2,"item":"sku-a","identity":r#"{"type":{"@base":["registry","Item"]},"key":["sku-a"]}"#,"canonical":false,"label":"alpha","same":false},
+                    {"row":3,"item":null,"identity":r#"{"type":"Null","key":[]}"#,"canonical":false,"label":null,"same":null},
+                    {"row":4,"item":null,"identity":r#"{"type":"Null","key":[]}"#,"canonical":false,"label":null,"same":null}
                 ]}]
             }),
             false

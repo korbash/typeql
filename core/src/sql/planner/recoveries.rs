@@ -13,6 +13,9 @@ use super::{
 use crate::storage::{bindings::Recovery, CellId};
 pub(super) use continuation::{Continuation, PathRecords};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+type Selected = (String, Arc<Recovery>);
 
 type Core<T> = std::result::Result<T, crate::CoreError>;
 
@@ -110,7 +113,7 @@ struct Probe {
 pub(crate) struct QueryRecoveries {
     // All accesses, including re-reads by binding, see the same read indices.
     selected: BTreeMap<String, Option<String>>,
-    records: BTreeMap<String, Recovery>,
+    records: BTreeMap<String, Arc<Recovery>>,
     continuations: BTreeMap<CellId, Option<Continuation>>,
     choices: Vec<Choice>,
     probe: Probe,
@@ -121,7 +124,7 @@ pub(crate) struct QueryRecoveries {
 }
 
 impl Attempt<'_> {
-    pub(super) fn recovery(&self, population: &str) -> Core<Option<(String, Recovery)>> {
+    pub(super) fn recovery(&self, population: &str) -> Core<Option<Selected>> {
         if let Some(record) = self.recoveries.borrow().selected(population) {
             return Ok(record);
         }
@@ -186,7 +189,7 @@ impl QueryRecoveries {
         false
     }
 
-    fn selected(&self, population: &str) -> Option<Option<(String, Recovery)>> {
+    fn selected(&self, population: &str) -> Option<Option<Selected>> {
         Some(
             self.selected
                 .get(population)?
@@ -195,7 +198,7 @@ impl QueryRecoveries {
         )
     }
 
-    pub(super) fn record(&self, binding: &str) -> Option<Recovery> {
+    pub(super) fn record(&self, binding: &str) -> Option<Arc<Recovery>> {
         self.records.get(binding).cloned()
     }
 
@@ -208,7 +211,7 @@ impl QueryRecoveries {
         context: &Attempt<'_>,
         population: &str,
         mut eligible: Vec<(String, Recovery)>,
-    ) -> Core<Option<(String, Recovery)>> {
+    ) -> Core<Option<Selected>> {
         let store = context.store();
         if let Some(inputs) = &self.reference_inputs {
             independent::restrict(&mut eligible, inputs);
@@ -273,7 +276,7 @@ impl QueryRecoveries {
         population: &str,
         mut eligible: Vec<(String, Recovery)>,
         index: usize,
-    ) -> Core<Option<(String, Recovery)>> {
+    ) -> Core<Option<Selected>> {
         if index >= eligible.len() {
             self.selected.insert(population.into(), None);
             return Ok(None);
@@ -308,6 +311,9 @@ impl QueryRecoveries {
         }
         self.selected
             .insert(population.into(), Some(binding.clone()));
+        // Only share the finished choice inside this attempt. Exclusions
+        // above must never mutate a record seen by another planning pass.
+        let record = Arc::new(record);
         self.records.insert(binding.clone(), record.clone());
         Ok(Some((binding, record)))
     }
