@@ -186,7 +186,7 @@ fn batch(request: &PublishRequest) -> HistoryBatch {
                 version: part.version,
                 schema_version: part.schema_version,
                 rows: part.expected_rows,
-                content_hash: String::new(),
+                content_hash: None,
             })
             .collect(),
     }
@@ -201,6 +201,7 @@ fn instant(batch: &HistoryBatch) -> Option<String> {
 /// Only the sender’s own pair metadata and schema approvals are public.
 pub(crate) fn reply(
     request: &PublishRequest,
+    trusted: bool,
     outcome: std::result::Result<HistoryBatch, PublishError>,
 ) -> PublishReply {
     let refusal = |error: &str, transition: Option<String>| Violation {
@@ -210,6 +211,9 @@ pub(crate) fn reply(
     };
     match outcome {
         Ok(batch) => match instant(&batch) {
+            Some(at) if trusted => request
+                .published_trusted(&batch, at)
+                .unwrap_or(PublishReply::Conflict),
             Some(at) => request
                 .published(&batch, at)
                 .unwrap_or(PublishReply::Conflict),
@@ -283,5 +287,10 @@ pub(super) fn respond(
         let state = load(config, revision, status)?;
         plan(config, resolve, &state, revision, input)
     };
-    reply(request, submit(&delivery, &mut planner))
+    let trusted = config
+        .snowflake
+        .as_ref()
+        .and_then(|v| v.first())
+        .is_some_and(|l| l.slot().is_some());
+    reply(request, trusted, submit(&delivery, &mut planner))
 }

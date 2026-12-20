@@ -85,7 +85,7 @@ pub(super) fn build(
             generation,
             trusted,
         )?;
-        record(p, d, batch, generation);
+        record(p, d, batch, generation, trusted)?;
     }
 
     let mut previous_patch = false;
@@ -156,7 +156,10 @@ fn prepare(
         p.contract(format!(
             "(SELECT N = {} AND DIGEST = {} FROM ({digest}))",
             part.rows,
-            lit(&part.content_hash)
+            lit(part
+                .content_hash
+                .as_deref()
+                .ok_or("missing history digest")?)
         ));
         p.dml(format!(
             "INSERT INTO {delivery} SELECT \"_batch_id\", {fields} FROM {raw}"
@@ -166,7 +169,13 @@ fn prepare(
     Ok(())
 }
 
-fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &str) {
+fn record(
+    p: &mut Program,
+    d: &Definition,
+    batch: &HistoryBatch,
+    generation: &str,
+    trusted: bool,
+) -> Result<()> {
     let id = batch.batch_id;
     let manifest = batches(d);
     // A numeric count of nanoseconds avoids both float conversion and
@@ -176,11 +185,21 @@ fn record(p: &mut Program, d: &Definition, batch: &HistoryBatch, generation: &st
     p.require(format!(
         "(SELECT COUNT(*) = 0 FROM {manifest} WHERE GENERATION = {generation} AND BATCH_ID = {id})"
     ));
+    let (column, value) = if trusted {
+        ("", String::new())
+    } else {
+        (
+            ", CONTENT_HASH",
+            format!(", {}", lit(&batch.content_hash()?)),
+        )
+    };
     p.dml(format!(
-        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, \"ROWS\", CONTENT_HASH) \
-        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, {}, {}",
-        batch.breaking,batch.parts.iter().map(|p|p.rows).sum::<u64>(),lit(&batch.content_hash())
+        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, \"ROWS\"{column}) \
+        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, {}{value}",
+        batch.breaking,
+        batch.parts.iter().map(|p| p.rows).sum::<u64>()
     ));
+    Ok(())
 }
 
 fn projection(

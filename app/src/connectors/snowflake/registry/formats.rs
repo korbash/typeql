@@ -139,10 +139,17 @@ pub(super) fn check_registries(db: &Db) -> Result<Address> {
     let schemas = schemas(db);
     for (address, (_, fields)) in [&db.registry, &schemas].into_iter().zip(REGISTRIES) {
         let layout = schema(db, address)?;
-        if layout.len() != fields.len()
-            || !fields
-                .iter()
-                .all(|(name, ty)| layout.get(*name).is_some_and(|c| c.ty == *ty))
+        // Old input registries can keep historical hashes. In trusted mode
+        // new rows omit this column, so it may be absent or nullable.
+        let optional = db.trusted && address == &db.registry;
+        let absent = optional && !layout.contains_key("CONTENT_HASH");
+        if layout.len() + usize::from(absent) != fields.len()
+            || !fields.iter().all(|(name, ty)| {
+                if optional && *name == "CONTENT_HASH" {
+                    return layout.get(*name).is_none_or(|c| c.ty == *ty && c.nullable);
+                }
+                layout.get(*name).is_some_and(|c| c.ty == *ty)
+            })
         {
             return Err(format!("invalid history v4 {} registry layout", address.table).into());
         }

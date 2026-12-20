@@ -61,6 +61,9 @@ impl Planner<'_> {
         validate_batches(draft.batch_id.saturating_sub(1), &batches)?;
         let dialect = &plan.request.dialect;
         let profile = SchemaProfile::try_from(dialect.as_str())?;
+        if registry.trusted && profile != SchemaProfile::Snowflake {
+            return Err("trusted batches require Snowflake".into());
+        }
         for part in &draft.parts {
             // summaries() bound every part to this exact schema version.
             d.validate_history_schema(&registry.formats[&part.schema_version], profile)?;

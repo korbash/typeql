@@ -9,6 +9,14 @@ pub(in super::super) struct Confirmation {
 }
 
 impl Confirmation {
+    pub(in super::super) fn read(db: &Db, body: &str) -> Result<Self> {
+        let mut saved: Self = serde_json::from_str(body)?;
+        if db.trusted {
+            saved.batch.trust_counts();
+        }
+        Ok(saved)
+    }
+
     pub(in super::super) fn verify(
         &self,
         db: &Db,
@@ -25,6 +33,7 @@ impl Confirmation {
             return Err(PublishError::Conflict.into());
         }
         let registry = HistoryRegistry {
+            trusted: db.trusted,
             batches: vec![manifest.clone()],
             formats: self.formats.clone(),
             ..Default::default()

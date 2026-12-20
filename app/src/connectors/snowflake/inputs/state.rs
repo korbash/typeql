@@ -47,7 +47,7 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
     Err("refresh: expected a single Snowflake aggregate".into())
 }
 
-pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
+pub(in super::super) fn layouts(d: &Definition, trusted: bool) -> Result<Vec<(Address, Layout)>> {
     let mut tables = vec![(d.address.clone(), derived::layout(d)?)];
     if !d.view {
         tables.push((
@@ -65,6 +65,7 @@ pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>
             ("CONTENT_HASH", "VARCHAR"),
         ]
         .into_iter()
+        .filter(|(name, _)| !trusted || *name != "CONTENT_HASH")
         .map(|(name, ty)| {
             (
                 name.to_owned(),
@@ -115,8 +116,8 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
             return Ok(());
         }
     }
-    let old = saved.map(layouts).transpose()?;
-    for (a, expected) in layouts(d)? {
+    let old = saved.map(|d| layouts(d, db.trusted)).transpose()?;
+    for (a, expected) in layouts(d, db.trusted)? {
         let mut actual = registry::schema(db, &a)?;
         if d.view {
             if !db.trusted || db.named_slot().is_none() {
@@ -130,6 +131,15 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
                     column.nullable = slot.nullable;
                 }
             }
+        }
+        if db.trusted
+            && d.history.is_some()
+            && a == d.address.batches()
+            && actual
+                .get("CONTENT_HASH")
+                .is_some_and(|c| c.ty == "VARCHAR" && c.nullable)
+        {
+            actual.remove("CONTENT_HASH");
         }
         if actual != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
@@ -226,7 +236,7 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             Some(
                 db.query(&format!(
                     r#"SELECT GENERATION,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
-                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),"ROWS",CONTENT_HASH
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),"ROWS"
                 FROM {catalog} ORDER BY BATCH_ID"#
                 ))?
                 .into_iter(),
@@ -244,13 +254,6 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
             for batch in &input.batches {
                 let at = u128::from(batch.published_at) * 1_000_000_000
                     + u128::from(batch.published_at_nanos);
-                let hash = run
-                    .bound()?
-                    .history
-                    .as_ref()
-                    .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
-                    .ok_or("missing recorded delivery")?
-                    .content_hash();
                 if let Some(rows) = &mut headers {
                     let expected = [
                         input.to.generation.clone(),
@@ -258,7 +261,6 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                         batch.breaking.to_string(),
                         at.to_string(),
                         batch.rows.to_string(),
-                        hash,
                     ]
                     .map(Some);
                     if rows.next().as_deref() != Some(expected.as_slice()) {
@@ -266,7 +268,18 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                     }
                     continue;
                 }
-                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND CONTENT_HASH={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&hash),lit(&input.to.generation),batch.batch_id,batch.breaking);
+                let digest = if db.trusted {
+                    String::new()
+                } else {
+                    let delivery = run
+                        .bound()?
+                        .history
+                        .as_ref()
+                        .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
+                        .ok_or("missing recorded delivery")?;
+                    format!(" AND CONTENT_HASH={}", lit(&delivery.content_hash()?))
+                };
+                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={}{digest} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&input.to.generation),batch.batch_id,batch.breaking);
                 if scalar(db, &sql)? != "1" {
                     return Err("refresh: changed Snowflake batch reference".into());
                 }

@@ -242,7 +242,7 @@ impl Settings {
                 {
                     let matches:bool=tx.query_row(
                         &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
-                        params![source.generation,b.batch_id,states::instant(&summary)?,b.breaking,summary.rows,b.content_hash()],|r|r.get(0))?;
+                        params![source.generation,b.batch_id,states::instant(&summary)?,b.breaking,summary.rows,b.content_hash()?],|r|r.get(0))?;
                     if !matches {
                         return Err("registry: changed accepted batch".into());
                     }

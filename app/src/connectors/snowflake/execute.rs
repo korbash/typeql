@@ -225,6 +225,13 @@ pub(super) fn history_transaction(
         .discovery
         .as_ref()
         .ok_or("missing history cut")?;
+    if bound
+        .history
+        .as_ref()
+        .is_none_or(|r| r.trusted != db.trusted)
+    {
+        return Err("history evidence does not match the Snowflake loader mode".into());
+    }
     let publication = next_position(plan, bound)?;
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
@@ -285,8 +292,13 @@ fn register_batches(
         let instant =
             u128::from(batch.published_at) * 1_000_000_000 + u128::from(batch.published_at_nanos);
         let rows = batch.parts.iter().map(|p| p.rows).sum::<u64>();
-        let hash = lit(&batch.content_hash());
         let breaking = batch.breaking;
+        if db.trusted {
+            p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS") SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows}"#));
+            p.affected(1);
+            continue;
+        }
+        let hash = lit(&batch.content_hash()?);
         // Hold the shared draft registry only for the final publication.
         // Consume exactly the header whose immutable input we just checked.
         // A changed, missing or duplicated draft rolls back the whole block.

@@ -405,6 +405,7 @@ impl Planner<'_> {
             crate::interrupt::check()?;
             let first = plan.jobs.len();
             let registry = typeql_protocol::refresh::HistoryRegistry {
+                trusted: history.trusted,
                 formats: history.formats.clone(),
                 batches: vec![history.batches[index].clone()],
                 ..Default::default()

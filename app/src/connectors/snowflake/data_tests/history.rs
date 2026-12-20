@@ -85,6 +85,11 @@ pub(super) fn read(
 /// deliveries. Keep an actual mismatching digest: the owner will generate
 /// no_evidence for the prefix and still look for SQL counterexamples.
 fn observe(db: &Db, prefix: &HistoryRegistry, through: u64) -> DbResult<Observed> {
+    if db.trusted {
+        // Prefixes::read already reconciled headers and immutable receipts.
+        // The coverage jobs count the actual rows of each accepted part.
+        return Ok(Observed::new());
+    }
     let mut scans = BTreeMap::<&Address, (&HistorySchema, BTreeMap<u64, u64>)>::new();
     for batch in &prefix.batches {
         for part in &batch.parts {
@@ -242,7 +247,7 @@ mod tests {
                         version: 1,
                         schema_version: 1,
                         rows: 1,
-                        content_hash: "a".repeat(64),
+                        content_hash: Some("a".repeat(64)),
                     }],
                 })
                 .into(),
@@ -280,5 +285,17 @@ mod tests {
             }),
         );
         assert!(observe(&db, &prefix, 2).is_err());
+
+        let mut trusted = Db::mock(
+            db.scope.clone(),
+            Box::new(|_| panic!("a trusted prefix cannot rescan rows for digest evidence")),
+        );
+        trusted.trusted = true;
+        let mut prefix = prefix;
+        prefix.trusted = true;
+        for batch in &mut prefix.batches {
+            batch.trust_counts();
+        }
+        assert!(observe(&trusted, &prefix, 2).unwrap().is_empty());
     }
 }

@@ -204,7 +204,7 @@ fn contents(
                 version: format.version,
                 schema_version: number,
                 rows,
-                content_hash,
+                content_hash: Some(content_hash),
             });
         }
     }
@@ -289,7 +289,7 @@ pub(crate) fn discover(
                 parts: contents(db, &formats, id)?,
             };
             if row.get::<_, u64>(4)? != batch.parts.iter().map(|p| p.rows).sum::<u64>()
-                || row.get::<_, String>(5)? != batch.content_hash()
+                || row.get::<_, String>(5)? != batch.content_hash()?
             {
                 return Err(format!(
                     "registry: rows, _batch_id or content_hash mismatch at batch {id}"
@@ -299,7 +299,7 @@ pub(crate) fn discover(
             let hashes = batch
                 .parts
                 .iter()
-                .map(|p| (p.version, p.content_hash.clone()))
+                .filter_map(|p| p.content_hash.clone().map(|hash| (p.version, hash)))
                 .collect();
             observed = id;
             time = (batch.published_at, batch.published_at_nanos);
@@ -331,6 +331,7 @@ pub(crate) fn discover(
     Ok(Prefix {
         observed: digests,
         registry: HistoryRegistry {
+            trusted: false,
             formats,
             previous,
             batches: deliveries,
@@ -415,7 +416,7 @@ pub(crate) fn observe(
             version: row.get(0)?,
             schema_version: row.get(1)?,
             rows: row.get(2)?,
-            content_hash: row.get(3)?,
+            content_hash: Some(row.get(3)?),
         };
         if row.get::<_, bool>(4)?
             || formats

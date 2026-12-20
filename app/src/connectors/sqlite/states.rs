@@ -145,7 +145,7 @@ pub(super) fn prepare(
                 instant(summary)?,
                 batch.breaking,
                 summary.rows,
-                batch.content_hash()
+                batch.content_hash()?
             ],
         )?;
     }
@@ -248,7 +248,7 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
         for (batch, summary) in registry.batches.iter().zip(&bound.intervals[0].batches) {
             let ok:bool=db.query_row(
                 &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
-                params![position.generation,batch.batch_id, instant(summary)?,batch.breaking,summary.rows,batch.content_hash()],
+                params![position.generation,batch.batch_id, instant(summary)?,batch.breaking,summary.rows,batch.content_hash()?],
                 |row|row.get(0))?;
             if !ok {
                 return Err(lost.into());

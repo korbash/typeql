@@ -64,13 +64,36 @@ fn receipt(delivery: &Request<'_>) -> HistoryBatch {
     batch.published_at = 20;
     batch.published_at_nanos = 123_000_000;
     for part in &mut batch.parts {
-        part.content_hash = if part.rows == 0 { EMPTY } else { DIGEST }.into();
+        part.content_hash = Some(if part.rows == 0 { EMPTY } else { DIGEST }.into());
     }
     batch
 }
 
 fn outcome(reply: &PublishReply) -> (u16, Value) {
     (status(reply), json!(reply))
+}
+
+#[test]
+fn trusted_published_reply_omits_hash_and_uses_the_same_request_checks() {
+    let request = loader_request("raw.USERS", &generation());
+    let mut batch = batch(&request);
+    batch.published_at = 20;
+    let accepted = reply(&request, true, Ok(batch.clone()));
+    let (http, json) = outcome(&accepted);
+    assert_eq!(http, 200);
+    assert!(json.get("content_hash").is_none());
+    assert_eq!(json["rows"], 2);
+    assert_eq!(json["generation"], request.generation);
+    assert_eq!(
+        serde_json::from_value::<PublishReply>(json).unwrap(),
+        accepted
+    );
+    assert_eq!(
+        reply(&request, false, Ok(batch.clone())),
+        PublishReply::Conflict
+    );
+    batch.parts[0].rows = 1;
+    assert_eq!(reply(&request, true, Ok(batch)), PublishReply::Conflict);
 }
 
 #[test]
@@ -91,9 +114,16 @@ fn replay_forwards_counts_and_skips_controller_and_model() {
             let parts: Vec<_> = batch
                 .parts
                 .iter()
-                .map(|p| (p.version, p.schema_version, p.rows, p.content_hash.as_str()))
+                .map(|p| {
+                    (
+                        p.version,
+                        p.schema_version,
+                        p.rows,
+                        p.content_hash.as_deref(),
+                    )
+                })
                 .collect();
-            assert_eq!(parts, [(0, 10, 0, ""), (1, 11, 2, "")]);
+            assert_eq!(parts, [(0, 10, 0, None), (1, 11, 2, None)]);
             Ok(receipt(delivery))
         },
     );

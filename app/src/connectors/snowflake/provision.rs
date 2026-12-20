@@ -158,7 +158,7 @@ pub(crate) fn archive(tech: &str, name: &str) -> Result<Object> {
 }
 
 pub(crate) fn relations(d: &Definition) -> Result<Vec<Object>> {
-    inputs::layouts(d)
+    inputs::layouts(d, true)
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|(address, columns)| {

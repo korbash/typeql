@@ -137,7 +137,7 @@ fn six_hundred_physical_formats_are_observed_without_losing_a_branch() -> Result
     for (part, id) in draft.batch.parts.iter().zip(10..610i64) {
         assert_eq!(part.version, id as u64);
         assert_eq!(part.rows, 1);
-        assert_eq!(part.content_hash, hash(&[&[id, 2, id, 1]]));
+        assert_eq!(part.content_hash, Some(hash(&[&[id, 2, id, 1]])));
     }
     Ok(())
 }

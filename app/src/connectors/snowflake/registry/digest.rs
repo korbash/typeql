@@ -97,7 +97,7 @@ fn verify_rows(
             .remove(&id)
             .ok_or_else(|| format!("batch {id}: undeclared part in {}", table(address)))?;
         if part.rows != required(&row, 1)?.parse::<u64>()?
-            || part.content_hash != required(&row, 2)?
+            || part.content_hash.as_deref() != Some(required(&row, 2)?)
         {
             return Err(format!(
                 "batch {id} version {}: rows or content_hash mismatch",
@@ -109,8 +109,8 @@ fn verify_rows(
     // GROUP BY has no row for an explicitly empty part.
     for (id, part) in expected {
         if part.rows != 0
-            || part.content_hash
-                != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            || part.content_hash.as_deref()
+                != Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         {
             return Err(format!(
                 "batch {id} version {}: missing part or invalid empty digest",
@@ -223,13 +223,15 @@ mod tests {
             version: 1,
             schema_version: 1,
             rows: 0,
-            content_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            content_hash: Some(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            ),
         };
         let full = HistoryPart {
             version: 1,
             schema_version: 1,
             rows: 2,
-            content_hash: "a".repeat(64),
+            content_hash: Some("a".repeat(64)),
         };
         let verify = |rows| verify_rows(&address, BTreeMap::from([(1, &empty), (2, &full)]), rows);
         let row = |id: &str, n: &str, h: &str| {

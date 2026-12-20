@@ -5,6 +5,8 @@ use db::Rows;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+mod trusted;
+
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const INT: &str = "NUMBER(38,0)";
 const SOURCE: &str = "raw.S";
@@ -134,7 +136,7 @@ fn record() -> Confirmation {
                 version,
                 schema_version: 10 + version,
                 rows: 0,
-                content_hash: EMPTY.into(),
+                content_hash: Some(EMPTY.into()),
             })
             .to_vec(),
     };
@@ -225,6 +227,7 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
     discovery.now = record.batch.published_at;
     receipt.completed_at = discovery.now;
     let registry = HistoryRegistry {
+        trusted: record.batch.parts.iter().all(|p| p.content_hash.is_none()),
         formats: record.formats.clone(),
         batches: vec![record.batch.clone()],
         ..Default::default()
@@ -431,14 +434,17 @@ impl Fixture {
                 }
                 if sql.starts_with("DESCRIBE TABLE ") {
                     return Ok(match sql.rsplit('.').next().unwrap().trim_matches('"') {
-                        "BATCHES" => columns(&[
-                            ("SOURCE", "VARCHAR"),
-                            ("BATCH_ID", INT),
-                            ("BREAKING", "BOOLEAN"),
-                            ("PUBLISHED_AT", "TIMESTAMP_TZ"),
-                            ("ROWS", INT),
-                            ("CONTENT_HASH", "VARCHAR"),
-                        ]),
+                        "BATCHES" => {
+                            let mut header = columns(&[
+                                ("SOURCE", "VARCHAR"),
+                                ("BATCH_ID", INT),
+                                ("BREAKING", "BOOLEAN"),
+                                ("PUBLISHED_AT", "TIMESTAMP_TZ"),
+                                ("ROWS", INT),
+                            ]);
+                            header.push(row(&["CONTENT_HASH", "VARCHAR", "COLUMN", "Y"]));
+                            header
+                        }
                         "SCHEMAS" => columns(&[
                             ("SOURCE", "VARCHAR"),
                             ("VERSION", INT),
@@ -580,9 +586,9 @@ fn standalone_draft_mismatches_survive_response_filtering_without_exposing_diges
     batch.batch_id = 2;
     for (part, (count, digit)) in batch.parts.iter_mut().zip([(2, "a"), (3, "b")]) {
         part.rows = count;
-        part.content_hash = digit.repeat(64);
+        part.content_hash = Some(digit.repeat(64));
     }
-    let correct = batch.content_hash();
+    let correct = batch.content_hash().unwrap();
     for (count, digest, failure) in [
         ("4", correct.clone(), Some("check: batch 2 rows mismatch")),
         (
@@ -632,7 +638,7 @@ fn standalone_draft_mismatches_survive_response_filtering_without_exposing_diges
             (None, AdapterResponse::Discovered(cut)) => {
                 let batches = cut.history.unwrap().batches;
                 assert_eq!(batches.len(), 2);
-                assert_eq!(batches[1].content_hash(), correct);
+                assert_eq!(batches[1].content_hash().unwrap(), correct);
             }
             _ => panic!("unexpected discovery result"),
         }
@@ -704,14 +710,8 @@ fn trusted_discovery_uses_the_confirmed_header_and_keeps_empty_parts() {
                 if sql.starts_with("SELECT SOURCE,BATCH_ID") {
                     assert!(sql.contains(r#"FROM "DB"."raw"."BATCHES""#));
                     assert!(sql.contains("BATCH_ID<=1"));
-                    return Ok(vec![row(&[
-                        SOURCE,
-                        "1",
-                        "false",
-                        "20123000000",
-                        "0",
-                        EMPTY,
-                    ])]);
+                    assert!(!sql.contains("CONTENT_HASH"));
+                    return Ok(vec![row(&[SOURCE, "1", "false", "20123000000", "0"])]);
                 }
                 if sql.starts_with("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG") {
                     assert!(sql.contains("BATCH_ID>0 AND BATCH_ID<=1"));
@@ -734,14 +734,18 @@ fn trusted_discovery_uses_the_confirmed_header_and_keeps_empty_parts() {
         } else {
             let (interval, history) = observed.unwrap();
             assert_eq!(interval.to.version, 1);
-            assert_eq!(history.batches, [record().batch]);
+            let mut expected = record().batch;
+            expected.trust_counts();
+            assert!(history.trusted);
+            assert_eq!(history.batches, [expected]);
         }
     }
 }
 
 #[test]
 fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
-    let source = record();
+    let mut source = record();
+    source.batch.trust_counts();
     let row = previous_run(&source).unwrap();
     let head: RefreshReceipt = serde_json::from_str(row[7].as_deref().unwrap()).unwrap();
     let db = Rc::new(Fixture::default()).db();
@@ -775,7 +779,8 @@ fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
 
 #[test]
 fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
-    let source = record();
+    let mut source = record();
+    source.batch.trust_counts();
     let row = previous_run(&source).unwrap();
     let mut plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
     plan.definition.view = true;
@@ -795,6 +800,15 @@ fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
     append(&mut p, &source).unwrap();
     let sql = fixture::unescape(&execute::history_transaction(&db, &plan, 20123, p, None).unwrap());
     assert!(!sql.contains("CREATE TEMPORARY TABLE") && !sql.contains("Sales_CHANGES"));
+    for token in [
+        "SHA2(",
+        "LISTAGG(",
+        "CONTENT_HASH",
+        "content_hash",
+        "_TQ_GUARDS",
+    ] {
+        assert!(!sql.contains(token), "{token}");
+    }
     assert!(!sql.contains(&format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales")));
     fixture::ordered(
         &sql,
@@ -814,7 +828,8 @@ fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
 
 #[test]
 fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
-    let source = record();
+    let mut source = record();
+    source.batch.trust_counts();
     let row = previous_run(&source).unwrap();
     let plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
     let mut db = Rc::new(Fixture::default()).db();
@@ -865,6 +880,7 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
             sql.find("tq_state_hash IS NOT NULL").unwrap() < sql.find("UPDATE _TQ_FENCE").unwrap()
         );
         assert!(!sql.contains("_tq_part_"));
+        assert!(!sql.contains("CONTENT_HASH") && !sql.contains("content_hash"));
         assert!(!sql.contains("DIGEST = "));
         assert!(!sql.contains("_TQ_GUARDS"));
     }
@@ -896,7 +912,7 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     batch.published_at = 0;
     batch.published_at_nanos = 0;
     for part in &mut batch.parts {
-        part.content_hash.clear();
+        part.content_hash = None;
     }
     let req = request(&batch);
     assert_eq!(run(&mut f.db(), &req, bind).unwrap(), original.batch);
@@ -1178,7 +1194,7 @@ fn uncertain_statement_closes_only_its_family_until_the_server_deadline() {
             families.run(&wire, || {
                 let result = run(&mut f.db(), &req, bind)
                     .map_err(|e| *e.downcast::<PublishError>().unwrap());
-                crate::server::batches::snowflake::reply(&wire, result)
+                crate::server::batches::snowflake::reply(&wire, false, result)
             })
         };
         // The SQL API has lost the response before the manifest is visible.

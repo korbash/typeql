@@ -43,7 +43,9 @@ pub struct HistoryPart {
     /// layout key order and hash the row. Sort these row digests with repeats,
     /// hash each consecutive block of up to 4096, then hash the concatenated
     /// block digests. Empty parts use SHA-256 of the empty string.
-    pub content_hash: String,
+    /// Omitted for an immutable Snowflake delivery attested by its loader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -60,6 +62,10 @@ pub struct HistoryBatch {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryRegistry {
+    /// Set only by the trusted Snowflake adapter. An absent hash alone
+    /// never changes the validation rules for a delivery.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trusted: bool,
     pub previous: BTreeMap<u64, SchemaRef>,
     pub formats: BTreeMap<u64, HistorySchema>,
     pub batches: Vec<HistoryBatch>,
@@ -108,17 +114,35 @@ fn digest(value: &str) -> bool {
 }
 
 impl HistoryBatch {
-    pub fn content_hash(&self) -> String {
+    /// Drop legacy hashes on the in-memory copy, leaving original receipts
+    /// and sealed plans untouched.
+    pub fn trust_counts(&mut self) {
+        for part in &mut self.parts {
+            part.content_hash = None;
+        }
+    }
+
+    pub fn content_hash(&self) -> Result<String, String> {
+        self.manifest_rows(false)?;
         let mut parts: Vec<_> = self.parts.iter().filter(|part| part.rows > 0).collect();
         parts.sort_unstable_by_key(|part| part.schema_version);
         let mut digest = Sha256::new();
         for part in parts {
-            digest.update(part.content_hash.as_bytes());
+            digest.update(
+                part.content_hash
+                    .as_deref()
+                    .ok_or("missing history content hash")?
+                    .as_bytes(),
+            );
         }
-        format!("{:x}", digest.finalize())
+        Ok(format!("{:x}", digest.finalize()))
     }
 
-    pub(super) fn manifest_rows(&self) -> Result<u64, String> {
+    pub(super) fn manifest_rows(&self, trusted: bool) -> Result<u64, String> {
+        require(
+            !trusted || !self.parts.is_empty(),
+            "trusted batch requires explicit parts",
+        )?;
         require(
             self.parts.windows(2).all(|p| p[0].version < p[1].version),
             "history batch requires a sorted manifest with unique versions",
@@ -128,10 +152,11 @@ impl HistoryBatch {
         let mut rows = 0u64;
         for part in &self.parts {
             require(part.schema_version > 0, "missing history schema version")?;
-            require(
-                digest(&part.content_hash) && (part.rows == 0) == (part.content_hash == *EMPTY),
-                "invalid history content hash",
-            )?;
+            match (&part.content_hash, trusted) {
+                (None, true) => {}
+                (Some(hash), false) if digest(hash) && (part.rows == 0) == (hash == &*EMPTY) => {}
+                _ => return Err("invalid history content hash".into()),
+            }
             rows = rows
                 .checked_add(part.rows)
                 .ok_or("history batch row count overflow")?;
@@ -150,7 +175,7 @@ impl HistoryRegistry {
         self.batches
             .iter()
             .map(|batch| {
-                let rows = batch.manifest_rows()?;
+                let rows = batch.manifest_rows(self.trusted)?;
                 let mut selected = Vec::new();
                 for part in &batch.parts {
                     let schema = self

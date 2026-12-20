@@ -334,7 +334,7 @@ pub(super) fn verification_archives(
             }
             let mut evidence = BTreeMap::new();
             for (a, p) in generations {
-                evidence.insert(a.clone(), (p, archive.batches(&a)?));
+                evidence.insert(a.clone(), (p, archive.batches(&a, db.trusted)?));
             }
             if accepted.insert(d.address.clone(), evidence).is_some() {
                 return Err("data tests: duplicate release target".into());

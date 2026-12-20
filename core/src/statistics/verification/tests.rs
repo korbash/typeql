@@ -144,7 +144,7 @@ fn publication() -> Publication {
                 version: 1,
                 schema_version: 1,
                 rows,
-                content_hash: format!("{batch_id:064x}"),
+                content_hash: Some(format!("{batch_id:064x}")),
             }],
         });
         for role in std::iter::once(wire::JobRole::Check)

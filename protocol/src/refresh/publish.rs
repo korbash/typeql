@@ -32,7 +32,8 @@ pub enum PublishReply {
         breaking: bool,
         rows: u64,
         published_at: String,
-        content_hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_hash: Option<String>,
     },
     PredecessorNotAccepted {
         reason: PublishReason,
@@ -161,6 +162,23 @@ impl PublishRequest {
         batch: &HistoryBatch,
         published_at: String,
     ) -> Result<PublishReply, String> {
+        self.confirm(batch, published_at, false)
+    }
+
+    pub fn published_trusted(
+        &self,
+        batch: &HistoryBatch,
+        published_at: String,
+    ) -> Result<PublishReply, String> {
+        self.confirm(batch, published_at, true)
+    }
+
+    fn confirm(
+        &self,
+        batch: &HistoryBatch,
+        published_at: String,
+        trusted: bool,
+    ) -> Result<PublishReply, String> {
         if !self.valid()
             || self.batch_id != batch.batch_id
             || self.breaking != batch.breaking
@@ -180,9 +198,13 @@ impl PublishRequest {
             generation: self.generation.clone(),
             batch_id: batch.batch_id,
             breaking: batch.breaking,
-            rows: batch.manifest_rows()?,
+            rows: batch.manifest_rows(trusted)?,
             published_at,
-            content_hash: batch.content_hash(),
+            content_hash: if trusted {
+                None
+            } else {
+                Some(batch.content_hash()?)
+            },
         })
     }
 }

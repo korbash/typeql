@@ -444,7 +444,7 @@ impl Routes {
         let parts = self.parts()?;
         if batches {
             return Ok(format!(
-                r#"SELECT CAST({generation} AS VARCHAR) AS GENERATION,b.BATCH_ID,b.PUBLISHED_AT,b.BREAKING,b."ROWS",b.CONTENT_HASH FROM {headers} b WHERE b.SOURCE={family} AND EXISTS (SELECT 1 FROM {parts} p WHERE p.SOURCE=b.SOURCE AND p.BATCH_ID=b.BATCH_ID)"#
+                r#"SELECT CAST({generation} AS VARCHAR) AS GENERATION,b.BATCH_ID,b.PUBLISHED_AT,b.BREAKING,b."ROWS" FROM {headers} b WHERE b.SOURCE={family} AND EXISTS (SELECT 1 FROM {parts} p WHERE p.SOURCE=b.SOURCE AND p.BATCH_ID=b.BATCH_ID)"#
             ));
         }
         let h = d.history.as_ref().ok_or("missing history contract")?;

@@ -31,7 +31,7 @@ fn publication(text: &str) -> Result<(u64, u32)> {
     Ok(((n / 1_000_000_000) as u64, (n % 1_000_000_000) as u32))
 }
 
-fn batch(row: &Row, mut parts: Vec<HistoryPart>) -> Result<HistoryBatch> {
+fn batch(row: &Row, mut parts: Vec<HistoryPart>, trusted: bool) -> Result<HistoryBatch> {
     let (published_at, published_at_nanos) = publication(required(row, 3)?)?;
     parts.sort_unstable_by_key(|part| part.version);
     let b = HistoryBatch {
@@ -49,7 +49,7 @@ fn batch(row: &Row, mut parts: Vec<HistoryPart>) -> Result<HistoryBatch> {
     if rows != Some(required(row, 4)?.parse::<u64>()?) {
         return Err(format!("check: batch {} rows mismatch", b.batch_id).into());
     }
-    if b.content_hash() != required(row, 5)? {
+    if !trusted && b.content_hash()? != required(row, 5)? {
         return Err(format!("check: batch {} content_hash mismatch", b.batch_id).into());
     }
     Ok(b)
@@ -97,13 +97,16 @@ fn read_batches(
         let records = db.query(&format!("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID>{after} AND BATCH_ID<={through} ORDER BY BATCH_ID",lit(source)))?;
         for row in records {
             let id = required(&row, 0)?.parse::<u64>()?;
-            let saved: publish::Confirmation = serde_json::from_str(required(&row, 1)?)?;
+            let saved = publish::Confirmation::read(db, required(&row, 1)?)?;
             saved.verify(db, source, &fingerprint(input), &saved.batch)?;
             if id != saved.batch.batch_id
                 || id <= after
                 || id > through
-                || batch(&rows[(id - after - 1) as usize], saved.batch.parts.clone())?
-                    != saved.batch
+                || batch(
+                    &rows[(id - after - 1) as usize],
+                    saved.batch.parts.clone(),
+                    db.trusted,
+                )? != saved.batch
                 || saved
                     .formats
                     .iter()
@@ -126,7 +129,7 @@ fn read_batches(
                         version: format.version,
                         schema_version: number,
                         rows: required(&row, 1)?.parse()?,
-                        content_hash: required(&row, 2)?.into(),
+                        content_hash: Some(required(&row, 2)?.into()),
                     });
             }
         }
@@ -134,7 +137,7 @@ fn read_batches(
     let mut batches = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let id = after + i as u64 + 1;
-        let item = batch(row, parts.remove(&id).unwrap_or_default())?;
+        let item = batch(row, parts.remove(&id).unwrap_or_default(), db.trusted)?;
         if item.batch_id != id {
             return Err("registry: missing or repeated batch".into());
         }
@@ -149,6 +152,7 @@ fn read_batches(
         .collect::<BTreeSet<_>>();
     formats.retain(|number, _| used.contains(number));
     Ok(HistoryRegistry {
+        trusted: db.trusted,
         formats,
         batches,
         ..Default::default()
@@ -161,9 +165,10 @@ fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
 
 fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Result<Vec<Row>> {
     let registry = table(headers);
+    let digest = if db.trusted { "" } else { ",CONTENT_HASH" };
     let rows = db.query(&format!(
         "SELECT SOURCE,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
-                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),\"ROWS\",CONTENT_HASH
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),\"ROWS\"{digest}
          FROM {registry} WHERE {predicate}
          ORDER BY BATCH_ID"
     ))?;
@@ -178,7 +183,7 @@ fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Res
 
 /// One registry pair is shared by every family in a pinned verification.
 /// Only the shared layout is reusable. Every source still needs its own
-/// headers, branch layouts, exact prefix and content digests.
+/// headers, branch layouts, exact prefix and evidence for the selected mode.
 pub(super) struct Prefixes<'a> {
     db: &'a Db,
     checked: bool,
@@ -385,7 +390,7 @@ mod tests {
         ]
         .map(|v| Some(v.into()))
         .to_vec();
-        let batches = [batch(&row, vec![]).unwrap()];
+        let batches = [batch(&row, vec![], false).unwrap()];
         assert_eq!(batches[0].published_at, 1_700_000_000);
         assert_eq!(batches[0].published_at_nanos, 1);
         assert_eq!(

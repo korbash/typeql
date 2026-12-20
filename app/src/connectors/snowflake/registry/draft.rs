@@ -25,8 +25,8 @@ pub(in super::super) fn get(
     let [record] = records.as_slice() else {
         return Err(publish::PublishError::Conflict.into());
     };
-    let confirmation: publish::Confirmation = serde_json::from_str(required(record, 0)?)?;
-    if batch(header, confirmation.batch.parts.clone())? != confirmation.batch {
+    let confirmation = publish::Confirmation::read(db, required(record, 0)?)?;
+    if batch(header, confirmation.batch.parts.clone(), db.trusted)? != confirmation.batch {
         return Err(publish::PublishError::Conflict.into());
     }
     Ok(Some(confirmation))
@@ -78,7 +78,7 @@ fn unselected(db: &Db, source: &str, selected: &BTreeSet<&str>) -> Result<Vec<Ad
 
 /// One round trip for counts, raw digests and omitted carriers in the usual
 /// case. Keep wide inputs in separate requests, never split a single digest.
-fn probe(db: &Db, probes: &[String]) -> Result<Vec<(u64, String)>> {
+fn probe(db: &Db, probes: &[String]) -> Result<Vec<(u64, Option<String>)>> {
     const LIMIT: usize = 256 * 1024;
     const UNION: &str = " UNION ALL ";
     let mut measurements = Vec::with_capacity(probes.len());
@@ -96,7 +96,12 @@ fn probe(db: &Db, probes: &[String]) -> Result<Vec<(u64, String)>> {
             if required(&row, 0)?.parse::<usize>()? != measurements.len() {
                 return Err("registry: unexpected draft part index".into());
             }
-            measurements.push((required(&row, 1)?.parse()?, required(&row, 2)?.into()));
+            let hash = if db.trusted {
+                None
+            } else {
+                Some(required(&row, 2)?.into())
+            };
+            measurements.push((required(&row, 1)?.parse()?, hash));
         }
         if measurements.len() != end {
             return Err("registry: incomplete draft measurement".into());
@@ -135,20 +140,23 @@ pub(in super::super) fn measure(
             return Ok(None);
         }
         let relation = format!(r#"{} WHERE "_batch_id"={id}"#, table(&schema.address));
-        let digest = digest_sql(&relation, &schema.layout)?;
-        probes.push(format!(
-            "SELECT {} AS PART_INDEX, N, DIGEST FROM ({digest})",
-            probes.len()
-        ));
+        let index = probes.len();
+        probes.push(if db.trusted {
+            format!("SELECT {index} AS PART_INDEX, COUNT(*) AS N FROM {relation}")
+        } else {
+            let digest = digest_sql(&relation, &schema.layout)?;
+            format!("SELECT {index} AS PART_INDEX, N, DIGEST FROM ({digest})")
+        });
     }
 
     // A delta can name a subset of branches. Rows in *other* registered
     // carriers for this batch are an undeclared part, even for a newly
     // registered table which has never appeared in a published manifest.
     let others = unselected(db, &source, &selected)?;
+    let extra = if db.trusted { "" } else { ", ''" };
     for address in &others {
         probes.push(format!(
-            r#"SELECT {} AS PART_INDEX, COUNT(*), '' FROM (SELECT 1 FROM {} WHERE "_batch_id"={id} LIMIT 1)"#,
+            r#"SELECT {} AS PART_INDEX, COUNT(*){extra} FROM (SELECT 1 FROM {} WHERE "_batch_id"={id} LIMIT 1)"#,
             probes.len(),table(address)
         ));
     }

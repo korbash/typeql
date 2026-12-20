@@ -153,7 +153,7 @@ impl Settings {
     /// of the saved receipt. A truncated/deleted manifest cannot be replayed.
     fn matches(&self, db: &Connection, source: &str, batch: &HistoryBatch) -> Result<bool> {
         let at = instant(batch)?;
-        Ok(db.query_row(&format!("SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=? AND breaking=? AND published_at=? AND rows=? AND content_hash=?", table(&self.registry)),params![source,batch.batch_id,batch.breaking,at,batch.parts.iter().map(|p|p.rows).sum::<u64>(),batch.content_hash()],|r|r.get(0))?)
+        Ok(db.query_row(&format!("SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=? AND breaking=? AND published_at=? AND rows=? AND content_hash=?", table(&self.registry)),params![source,batch.batch_id,batch.breaking,at,batch.parts.iter().map(|p|p.rows).sum::<u64>(),batch.content_hash()?],|r|r.get(0))?)
     }
 
     /// Resolve uncertain outcomes before consulting the *current* contract.
@@ -310,7 +310,7 @@ impl Settings {
                     batch.breaking,
                     instant(batch)?,
                     count,
-                    batch.content_hash()
+                    batch.content_hash()?
                 ],
             )? != 1
             {

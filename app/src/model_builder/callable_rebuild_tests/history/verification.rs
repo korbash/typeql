@@ -361,6 +361,40 @@ dwh.ORDER_HISTORY = orders
     let registry = input(&supplier, "USERS");
     let orders = input(&supplier, "ORDERS");
     let both = [registry.clone(), orders.clone()];
+    // The same accepted cut in trusted Snowflake has no observed digests.
+    // Every independent history check must still be executable.
+    let mut trusted = both.clone();
+    for input in &mut trusted {
+        input.profile = SchemaProfile::Snowflake;
+        input.registry.trusted = true;
+        input.observed.clear();
+        for batch in &mut input.registry.batches {
+            batch.trust_counts();
+        }
+        for schema in input.registry.formats.values_mut() {
+            for field in schema.layout.values_mut() {
+                field.ty = match field.ty.as_str() {
+                    "INTEGER" => "NUMBER(38,0)",
+                    "TEXT" => "VARCHAR",
+                    _ => unreachable!(),
+                }
+                .into();
+            }
+        }
+    }
+    let checks = build(&trusted, "trusted").checks;
+    for kind in [
+        CheckKind::HistoryPart,
+        CheckKind::HistoryBatch,
+        CheckKind::HistoryConflict,
+        CheckKind::Current,
+    ] {
+        let matching = checks.iter().filter(|c| c.kind == kind).collect::<Vec<_>>();
+        assert!(!matching.is_empty(), "{kind:?}: {checks:?}");
+        for check in matching {
+            assert!(matches!(check.evidence, Evidence::Sql { .. }), "{check:?}");
+        }
+    }
     let manifest = build(&both, "clean");
     assert!(data_tests::server(manifest.clone(), &managed, None, &scope, "clean").is_err());
     let report = execute(&manifest);

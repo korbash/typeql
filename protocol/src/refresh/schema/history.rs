@@ -124,6 +124,10 @@ impl HistoryRegistry {
         source: &Address,
         profile: SchemaProfile,
     ) -> Result<(), String> {
+        require(
+            !self.trusted || profile == SchemaProfile::Snowflake,
+            "trusted batches require Snowflake",
+        )?;
         let history = def.history.as_ref().ok_or("missing history contract")?;
         let mut selected = BTreeSet::new();
         for (version, prior) in &self.previous {

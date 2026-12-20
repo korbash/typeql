@@ -148,7 +148,7 @@ fn live_snowflake_guarded_snapshot() {
                 version,
                 schema_version: 10 + version,
                 rows: version,
-                content_hash: String::new(),
+                content_hash: None,
             })
             .to_vec(),
     };
@@ -170,9 +170,9 @@ fn live_snowflake_guarded_snapshot() {
         })
     })
     .unwrap();
-    assert_eq!(receipt.parts[0].content_hash, EMPTY);
-    assert_eq!(receipt.parts[1].content_hash.len(), 64);
-    assert_ne!(receipt.parts[1].content_hash, EMPTY);
+    assert_eq!(receipt.parts[0].content_hash.as_deref(), Some(EMPTY));
+    assert_eq!(receipt.parts[1].content_hash.as_ref().unwrap().len(), 64);
+    assert_ne!(receipt.parts[1].content_hash.as_deref(), Some(EMPTY));
     assert!(receipt.published_at > 0);
     let committed = load(&scope, project).unwrap();
     let repeat = || {

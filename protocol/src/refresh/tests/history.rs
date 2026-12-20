@@ -40,11 +40,11 @@ fn part(version: u64, schema_version: u64, rows: u64) -> HistoryPart {
         version,
         schema_version,
         rows,
-        content_hash: if rows == 0 {
+        content_hash: Some(if rows == 0 {
             format!("{:x}", Sha256::digest([]))
         } else {
             fingerprint(&(version, rows))
-        },
+        }),
     }
 }
 
@@ -324,7 +324,7 @@ fn manifest_requires_unique_branches_and_immutable_data_even_with_equal_counts()
         |r| r.batches[0].parts.push(part(2, 20, 0)),
         |r| r.batches[0].parts.swap(1, 2),
         |r| r.batches[0].parts[2].schema_version = 10,
-        |r| r.batches[0].parts[0].content_hash = fingerprint(&1),
+        |r| r.batches[0].parts[0].content_hash = Some(fingerprint(&1)),
         |r| {
             r.batches[0].parts[1].rows = u64::MAX;
             r.batches[0].parts[2] = part(2, 20, 1);
@@ -361,7 +361,7 @@ fn manifest_requires_unique_branches_and_immutable_data_even_with_equal_counts()
         change(&mut r);
         assert!(valid(&r).is_err(), "mutation {i}");
     }
-    registry(&mut plan).batches[0].parts[1].content_hash = fingerprint(&"changed");
+    registry(&mut plan).batches[0].parts[1].content_hash = Some(fingerprint(&"changed"));
     plan.seal();
     assert!(plan.validate().is_err());
     refresh(&mut plan);
@@ -545,6 +545,7 @@ fn continued(parts: Vec<(HistoryBatch, u64)>) -> (RefreshPlan, RefreshReceipt) {
         previous,
         batches: parts.into_iter().map(|(b, _)| b).collect(),
         confirmations: Default::default(),
+        trusted: false,
     });
     refresh(&mut plan);
     receipt.plan_id = plan.plan_id.clone();
@@ -743,6 +744,45 @@ fn history_branch_migration_preserves_every_old_projection_and_checks_new_predic
 }
 
 #[test]
+fn trusted_counts_preserve_part_identity_and_cannot_downgrade_other_deliveries() {
+    let (mut plan, _) = history(4);
+    let source = plan.definition.input.clone().unwrap();
+    let mut evidence = registry(&mut plan).clone();
+    assert!(!serde_json::to_value(&evidence)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("trusted"));
+    evidence.batches[0].trust_counts();
+    assert!(evidence.summaries(&source).is_err());
+    assert!(evidence.batches[0].content_hash().is_err());
+    evidence.trusted = true;
+    let summary = evidence.summaries(&source).unwrap();
+    let wire = serde_json::to_string(&evidence).unwrap();
+    assert!(!wire.contains("content_hash"));
+    assert_eq!(
+        serde_json::from_str::<HistoryRegistry>(&wire).unwrap(),
+        evidence
+    );
+    assert_eq!(summary[0].rows, 4);
+    let mut changed = evidence.clone();
+    changed.batches[0].parts.remove(0);
+    assert_ne!(changed.summaries(&source).unwrap(), summary);
+    changed.batches[0].parts[0].content_hash = Some(fingerprint(&1));
+    assert!(changed.summaries(&source).is_err());
+    changed.batches[0].parts.clear();
+    assert!(changed.summaries(&source).is_err());
+    let position = &plan.request.discovery.as_ref().unwrap().intervals[0].to;
+    let error = evidence
+        .validate_prefix(&plan.definition, position, SchemaProfile::Sqlite)
+        .unwrap_err();
+    assert!(
+        error.contains("trusted batches require Snowflake"),
+        "{error}"
+    );
+}
+
+#[test]
 fn batch_hash_orders_nonempty_table_digests_by_schema_number() {
     let mut batch = HistoryBatch {
         batch_id: 1,
@@ -753,11 +793,13 @@ fn batch_hash_orders_nonempty_table_digests_by_schema_number() {
             version: 0,
             schema_version: 7,
             rows: 0,
-            content_hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            content_hash: Some(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            ),
         }],
     };
     assert_eq!(
-        batch.content_hash(),
+        batch.content_hash().unwrap(),
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
     batch.parts.extend([
@@ -765,17 +807,17 @@ fn batch_hash_orders_nonempty_table_digests_by_schema_number() {
             version: 1,
             schema_version: 3,
             rows: 1,
-            content_hash: "a".repeat(64),
+            content_hash: Some("a".repeat(64)),
         },
         HistoryPart {
             version: 2,
             schema_version: 2,
             rows: 1,
-            content_hash: "b".repeat(64),
+            content_hash: Some("b".repeat(64)),
         },
     ]);
     assert_eq!(
-        batch.content_hash(),
+        batch.content_hash().unwrap(),
         "85bd847f072a1a7c2d0a0497416c0d823b478aeb77dccddadbb37bd0f51c47a2"
     );
 }

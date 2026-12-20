@@ -16,7 +16,7 @@ use typeql_protocol::refresh::{Address, HistoryContract, SchemaProfile};
 
 impl PublishedModel {
     /// Each input covers all deliveries through source.version in this slice.
-    /// The caller attests the actual hashes independently of the manifest.
+    /// Outside trusted Snowflake, the caller attests each actual part hash.
     pub fn history_statistics_manifest(
         &self,
         scope: AccessScope,
@@ -287,21 +287,24 @@ impl History<'_> {
                 return Ok(required);
             }
 
-            let expected: BTreeMap<u64, BTreeMap<u64, String>> = input
-                .registry
-                .batches
-                .iter()
-                .map(|delivery| {
-                    (
-                        delivery.batch_id,
-                        delivery
-                            .parts
-                            .iter()
-                            .map(|p| (p.version, p.content_hash.clone()))
-                            .collect(),
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
+            // Trusted receipts bind each part to its schema and count. The
+            // independent SQL checks below still count each branch, compare
+            // the complete population, and test id/revision uniqueness.
+            let deliveries = &input.registry.batches;
+            incomplete |= deliveries.is_empty()
+                || if input.registry.trusted {
+                    !input.observed.is_empty()
+                } else {
+                    input.observed.len() != deliveries.len()
+                        || deliveries.iter().any(|batch| {
+                            input.observed.get(&batch.batch_id).is_none_or(|parts| {
+                                parts.len() != batch.parts.len()
+                                    || batch.parts.iter().any(|part| {
+                                        part.content_hash.as_ref() != parts.get(&part.version)
+                                    })
+                            })
+                        })
+                };
             let (db, table) = rows
                 .representation
                 .storage
@@ -324,7 +327,6 @@ impl History<'_> {
                     contract.clone(),
                 );
             }
-            incomplete |= expected != input.observed || expected.is_empty();
         }
         let missing_parts = if incomplete {
             let missing = record.missing(

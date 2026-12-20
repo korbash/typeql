@@ -272,6 +272,7 @@ fn submit(
     let mut formats = draft::previous(db, &input.address, &latest)?;
     formats.extend(record.formats.clone());
     let registry = HistoryRegistry {
+        trusted: db.trusted,
         previous: latest,
         formats,
         batches: vec![record.batch.clone()],

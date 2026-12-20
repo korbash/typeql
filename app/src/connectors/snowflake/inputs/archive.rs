@@ -287,7 +287,7 @@ impl Archive {
         Ok(())
     }
 
-    pub fn batches(&self, input: &Address) -> Result<BTreeMap<u64, Batch>> {
+    pub fn batches(&self, input: &Address, trusted: bool) -> Result<BTreeMap<u64, Batch>> {
         let mut batches = BTreeMap::new();
         for run in &self.writes {
             if run.plan.definition.input.as_ref() != Some(input) {
@@ -300,8 +300,15 @@ impl Archive {
                 .clone()
                 .ok_or("missing history evidence")?;
             for batch in &mut observed.batches {
-                batch.parts.retain(|p| p.rows > 0);
+                if trusted {
+                    // The trusted log preserves explicit empty parts. Normalize
+                    // old runs only after checking the original sealed plan.
+                    batch.trust_counts();
+                } else {
+                    batch.parts.retain(|p| p.rows > 0);
+                }
             }
+            observed.trusted = trusted;
             for b in &observed.summaries(input)? {
                 if batches
                     .insert(b.batch_id, b.clone())
