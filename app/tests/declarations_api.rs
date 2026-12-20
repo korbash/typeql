@@ -1643,7 +1643,7 @@ ns.Row:require_storage{from={tq.namespace('dwh').ROWS}}
 local salted=Row.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
 local low=Row:filter(salted:lte(8))
 local high=Row:filter(salted:gte(8))
-return tq.one_of{low,high}:with_namespace(ns:only{'label'})
+return (low | high):with_namespace(ns:only{'label'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();

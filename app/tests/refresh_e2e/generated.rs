@@ -199,7 +199,7 @@ fn accumulated_batches_and_lost_acknowledgement() {
 
 const TRACKED: &str = r#"
 local Paid=Deal:filter(Deal.status:eq("paid"))
-local tracked = tq.one_of{Paid, Deal:filter(Deal.amount:gt(90))}
+local tracked = Paid | Deal:filter(Deal.amount:gt(90))
 local lines = tracked:materialized_as{
     database="dwh", table="LINES", refresh={mode="incremental"}}
 lines.ID = tracked.id

@@ -84,7 +84,7 @@ fn inserting_between_revisions_rewrites_the_successor_but_not_current() {
 }
 
 const CURRENT_WINDOW: &str = r#"
-local tracked = tq.one_of{Paid, Deal:filter(Deal.amount:gt(90))}
+local tracked = Paid | Deal:filter(Deal.amount:gt(90))
 local lines = tracked:materialized_as{
     database="dwh", table="TRACKED", refresh={mode="incremental"}}
 lines.ID = tracked.id

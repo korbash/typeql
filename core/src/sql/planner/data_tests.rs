@@ -330,6 +330,57 @@ pub(in crate::sql) fn row_scalars(
 /// Keep every row until the final grouping. In particular neither display
 /// coercions nor an inverse lookup may identify two different typed keys.
 impl Planner<'_> {
+    /// Enumerate each immediate member independently. Resolving the whole
+    /// union first would erase the very intersections we are checking.
+    /// The branch number is an observation, never part of a fact's identity.
+    pub(super) fn partition_contract(&mut self, root: &CellId, parts: &[usize]) -> Result<Query> {
+        use crate::semantic_plan::{source, values::{Source, Value as Plan}};
+        use crate::sql::relation::{Clause, NativeOp};
+        let cell = self.fetch().cell(root)?;
+        let Plan::Set { source: Some(Source::Union(members)), .. } = &cell.result.value else {
+            return defect("one_of contract without its declared members");
+        };
+        let mut keys = Vec::new();
+        let mut scopes = Vec::new();
+        for &index in parts {
+            let member = &members[index];
+            let recipe = source::resolve(member, &cell.formula, self.fetch())?;
+            for scope in self.rows_with_conditions(&cell.formula, member, Some(&recipe), &mut Vec::new())? {
+                keys.push(self.fact_of(recipe.address(), scope.rows)?);
+                scopes.push((scope, index));
+            }
+        }
+        if scopes.is_empty() {
+            let mut empty = Select::new(vec![Sql::int(0).aliased("branches")]);
+            empty.clauses.push(Clause::Where(vec![Sql::bool(false)]));
+            return Ok(empty.query());
+        }
+        let (_, values) = self.union_inputs(&keys);
+        let mut selects = Vec::with_capacity(scopes.len());
+        for ((scope, index), key) in scopes.into_iter().zip(values) {
+            selects.push(self.select(vec![
+                key.aliased("fact"),
+                Sql::int(index as i64).aliased("branch"),
+            ], scope)?);
+        }
+        let rows = self.cte(&Query::union(selects, true), "one_of_members")?;
+        let branch = Sql::column("m", "branch", PhysicalType::Int, false);
+        let count = Sql::native(NativeOp::DistinctCount, [branch]).group_aggregate();
+        let mut grouped = Select::new(vec![count.aliased("branches")]);
+        grouped.from = Some(From::aliased(rows, "m"));
+        grouped.clauses.push(Clause::Group(vec![
+            Sql::column("m", "fact", PhysicalType::Variant, true),
+        ]));
+        let groups = self.cte(&grouped.query(), "one_of_facts")?;
+        let branches = Sql::column("g", "branches", PhysicalType::Int, false);
+        let mut bad = Select::new(vec![branches.clone().aliased("branches")]);
+        bad.from = Some(From::aliased(groups, "g"));
+        bad.clauses.push(Clause::Where(vec![
+            Sql::binary(crate::formula::Operator::Greater, branches, Sql::int(1), false),
+        ]));
+        Ok(bad.query())
+    }
+
     pub(super) fn inverse_contract(&mut self, root: &CellId, metric: &CellId) -> Result<Query> {
         use crate::sql::relation::{Call, Clause, From, Select};
         let scopes = self.populations(root)?;

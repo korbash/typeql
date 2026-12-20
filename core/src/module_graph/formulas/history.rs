@@ -90,14 +90,21 @@ impl Graph {
         if matches!(formula.operation, Operation::History) {
             return self.prepare_history(site, formula, "history");
         }
+        // A local one_of can be nested inside a metric or another union.
+        // Keep the original assertion (including repetitions) independently
+        // of any normalized or materialized population used by its readers.
+        let cell = complete(formula)?;
+        if let Some(location) = &site.location {
+            self.keep_local_check(cell, location)?;
+        }
         if prepared {
             // An unbound object may turn out to be a branch. Keep a local
             // descriptor to gain or lose fields on subsequent name waves.
-            let cell = complete(formula)?;
             self.complete_expression(site, name, descriptor(cell, vec![]))?;
             return self.record_local_dimension(site, site.location.clone());
         }
-        self.complete_expression(site, name, formula)
+        self.values.insert(site.reference.clone(), AddressValue::Cell(cell));
+        Ok(())
     }
 
     // Only peel an explicit union with the built-in Null. Preserve the
@@ -254,12 +261,9 @@ impl Graph {
             )));
         }
         if variants.len() != alternatives.len() || variants.is_empty() {
-            // In particular retain repetitions of unresolved aliases. A
-            // history must reject repeated versions, unlike a set union.
+            // Repetitions matter both for version labels in a history
+            // and for one_of's pairwise disjointness contract.
             plain.sort_unstable();
-            if !can_be_history {
-                plain.dedup();
-            }
             *formula = recipe(Operation::OneOf, plain);
             return Ok(can_be_history);
         }

@@ -45,7 +45,7 @@ local rich = s.Rich:with_namespace(s)
 local function richref(k) return rich.id:inverse(k):with_namespace(s) end
 s.Buyers = p.id:inverse(D:filter(d.amt:gt(5)):with_namespace(s).bk):image()
 s.Sellers = p.id:inverse(D:filter(d.g:eq(2)):with_namespace(s).sk):image()
-s.Traders = tq.one_of{s.Buyers, s.Sellers}
+s.Traders = s.Buyers | s.Sellers
 local o = D:with_namespace(O)
 o.id = d.id
 o.t = buyer:is(s.Traders)

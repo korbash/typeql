@@ -106,11 +106,17 @@ fn align(ctes: &mut Ctes, rows: &mut Rows, other: &Rows) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn inverse_contract(
-    store: &Store, root: &CellId, metric: CellId, inputs: Arc<BTreeSet<String>>,
+pub(crate) enum Assertion {
+    Inverse(CellId),
+    /// Input positions with another possibly intersecting branch.
+    Partition(Vec<usize>),
+}
+
+pub(crate) fn contract(
+    store: &Store, root: &CellId, assertion: &Assertion, inputs: Arc<BTreeSet<String>>,
 ) -> Result<Comparison> {
     relation::with_interning(|| Type::with_proof_memo(|| {
-        let (mut stages, query) = QueryRecoveries::inverse_contract(store, root, metric, inputs)?;
+        let (mut stages, query) = QueryRecoveries::contract(store, root, assertion, inputs)?;
         let mut scans = BTreeSet::new();
         for part in stages.iter().map(|(_, body)| body).chain([&query]) {
             part.visit_tables(&mut |name| { scans.insert(name.to_owned()); });

@@ -16,7 +16,7 @@ describe('Set union identity', function()
     require('spec.saved_support').bind(schema.Row,Row,{'stored_id','label'},'parameterized_facts',{{stored_id=1,label=5},{stored_id=2,label=5}})
     local first=Row:filter(Row.id:lte(8))
     local second=Row:filter(Row.id:gte(8))
-    local both=tq.one_of{first,second}
+    local both=first | second
     local display=both:with_namespace(schema:only{'label'})
     expect.truthy(symbolic.sets.is(display))
     local count=tq.Unit:with_namespace(tq.file_namespace('hidden_id_count'))
@@ -24,7 +24,7 @@ describe('Set union identity', function()
   end)
   it('uses metric inputs as Defined(f), including repeated and empty populations',function()
     ns.Row=tq.dimension();ns.Row:with_namespace(ns):declare('flag',tq.Bool|nil)
-    local full=tq.one_of{ns.Row.flag:choose(false,false),ns.Row.flag:choose(0,0),ns.Row.flag:choose('','')}
+    local full=ns.Row.flag:choose(false,false) | ns.Row.flag:choose(0,0) | ns.Row.flag:choose('','')
     expect.truthy(symbolic.sets.is(full))
     local empty=tq.one_of{ns.Row.flag:choose(nil,nil),ns.Row.flag:choose(nil,nil)}
     expect.truthy(symbolic.sets.is(empty))

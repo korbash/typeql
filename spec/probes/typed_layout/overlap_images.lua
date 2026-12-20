@@ -11,7 +11,7 @@ local _, deal = base("Deal", tq.Integer, {buyer=tq.Integer, seller=tq.Integer}, 
 })
 local buyers = person.id:inverse(deal.buyer):image()
 local sellers = person.id:inverse(deal.seller):image()
-fields.People = tq.one_of{buyers, sellers}
+fields.People = buyers | sellers
 local result = fields.People:with_namespace(tq.file_namespace("output"))
 result.name = person.name
 return result

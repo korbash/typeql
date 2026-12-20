@@ -206,7 +206,7 @@ local O = tq.file_namespace("output")
 local function cn(k) return cal.id:inverse(k):with_namespace(s) end
 s.A = P:filter(P:case{{p.b, cn(p.d1:to_date()).name}}:eq("jan1"))
 s.B = P:filter(p.k:eq(1))
-s.U = tq.one_of{s.A, s.B}
+s.U = s.A | s.B
 local u = s.U:with_namespace(s)
 local out = s.U:with_namespace(O)
 out.id = u.id

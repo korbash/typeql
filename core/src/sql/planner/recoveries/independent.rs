@@ -1,6 +1,7 @@
 //! Rebuild a reference on base rows only. A table under test must not
 //! participate in enumeration, key decoding, or a late translation miss.
 use super::*;
+use crate::sql::data_tests::derived::Assertion;
 use crate::sql::relation::{flat, Query};
 use crate::sql::{
     planner::{self, Untrusted},
@@ -40,15 +41,15 @@ type Input = (Vec<(String, Query)>, Query, Vec<ResultColumn>);
 #[derive(Clone, Copy)]
 enum Projection<'a> {
     Display(&'a [(String, Option<CellId>)]),
-    Inverse(CellId),
+    Contract(&'a Assertion),
 }
 
 impl QueryRecoveries {
-    pub(in crate::sql) fn inverse_contract(
-        store: &Store, root: &CellId, metric: CellId, inputs: Arc<BTreeSet<String>>,
+    pub(in crate::sql) fn contract(
+        store: &Store, root: &CellId, assertion: &Assertion, inputs: Arc<BTreeSet<String>>,
     ) -> Core<(Vec<(String, Query)>, Query)> {
         let (stages, query, _) = Self::plan_reference(
-            store, &LocalCells::default(), root, Projection::Inverse(metric), inputs, None
+            store, &LocalCells::default(), root, Projection::Contract(assertion), inputs, None
         )?;
         Ok((stages, query))
     }
@@ -135,7 +136,8 @@ fn attempt(
     plan.untrusted = pin;
     let (mut output, result_columns) = match columns {
         Projection::Display(columns) => plan.display(root, columns, &[], None, None)?,
-        Projection::Inverse(metric) => (plan.inverse_contract(root, &metric)?, vec![]),
+        Projection::Contract(Assertion::Inverse(metric)) => (plan.inverse_contract(root, metric)?, vec![]),
+        Projection::Contract(Assertion::Partition(parts)) => (plan.partition_contract(root, parts)?, vec![]),
     };
     if let Some(pin) = pin {
         if matches!(pin.scan, ReadConstraint::Catalog) && !plan.reads.reads_catalog(&pin.binding) {

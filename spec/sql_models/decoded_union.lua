@@ -107,7 +107,7 @@ query('mixed_display', Badge, {
 
 local grid = tq.product{order=Order, marker=tq.Unit}
 local partial_grid = tq.product{order=Order:filter(Order.id:lte(2)), marker=tq.Unit}
-local grids = tq.one_of{grid,partial_grid}
+local grids = grid | partial_grid
 query('products', tq.Unit, {products=grids:count()})
 local distinct_roles = tq.one_of{grid, tq.product{other=Order, marker=tq.Unit}}
 query('product_roles', tq.Unit, {products=distinct_roles:count()})

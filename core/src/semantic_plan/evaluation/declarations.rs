@@ -227,16 +227,9 @@ impl Evaluator {
                         }))
                     }
                     SetOperator::PublicUnion => {
-                        let left = dtype(0)?;
-                        let right = dtype(1)?;
-                        let null = self.builtins.require("Null")?;
-                        if &left != null
-                            && &right != null
-                            && inputs.iter().any(|(_, value)| is_defined(value))
-                        {
-                            return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
-                        }
-                        let union = left.public_union(&right, null)?;
+                        // Only the type is normalized. The source retains both
+                        // populations even when their static types coincide.
+                        let union = dtype(0)?.join(&dtype(1)?)?;
                         let source = Source::Union(
                             inputs
                                 .iter()

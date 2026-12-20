@@ -1,18 +1,44 @@
-//! A formula's inverse is a contract over its declaration domain, not
-//! over a stored column, an individual branch, or a displayed value.
+//! Contracts over logical populations, checked before display and
+//! independently of any stored realization of the derived population.
 use super::*;
+use crate::sql::{ResultColumn, ResultColumnType};
+use crate::storage::{CellInput, CellNameKey};
+use sql::Assertion;
 
 pub(super) struct Guarantee {
     label: String,
     id: String,
     root: CellId,
-    metric: CellId,
+    assertion: Assertion,
     location: Option<crate::lua_boundary::DeclarationLocation>,
 }
 
 pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
     let mut contracts = Vec::new();
+    let mut partitions = BTreeMap::new();
     for (key, name) in store.cell_names()? {
+        if matches!(
+            key,
+            CellNameKey::LocalValidation { .. } | CellNameKey::Object { .. }
+        ) && name.source.is_none()
+            && !key.builtin()
+        {
+            let root = crate::history::unwrapped(name.cell, &mut store.fetch())?;
+            let cell = store.require_cell(&root)?;
+            if matches!(cell.formula.operation, Operation::OneOf)
+                && matches!(cell.result.value, Value::Set { .. })
+            {
+                let label = if matches!(key, CellNameKey::Object { .. }) {
+                    key.diagnostic()
+                } else {
+                    "one_of".to_owned()
+                };
+                partitions
+                    .entry(root)
+                    .or_insert((label, name.metadata.definition().cloned()));
+            }
+            continue;
+        }
         if key.domain().is_none() {
             continue;
         }
@@ -29,11 +55,66 @@ pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
             label: key.diagnostic(),
             id: fingerprint(&("metric_inverse", &key, name.cell))?,
             root: *root,
-            metric: name.cell,
+            assertion: Assertion::Inverse(name.cell),
             location: name.metadata.definition().cloned(),
         });
     }
+    for (root, (label, location)) in partitions {
+        let parts = possible_intersections(store, &root)?;
+        if !parts.is_empty() {
+            contracts.push(Guarantee {
+                label,
+                id: fingerprint(&("one_of", root))?,
+                root,
+                assertion: Assertion::Partition(parts),
+                location,
+            });
+        }
+    }
     Ok(contracts)
+}
+
+/// Independent roots and distinct cube levels require no SQL. In a mixed
+/// union, an unrelated branch must not require storage to check the rest.
+fn possible_intersections(store: &Store, root: &CellId) -> Result<Vec<usize>> {
+    let cell = store.require_cell(root)?;
+    let mut domains = Vec::new();
+    for input in &cell.formula.inputs {
+        let CellInput::Cell(input) = input else {
+            continue;
+        };
+        let member = store.require_cell(input)?;
+        domains.push(match &member.result.r#type {
+            StaticType::Set(dtype) => dtype.clone(),
+            // As in membership_target, an ordinary metric denotes Defined(f).
+            // A parameter selects a value of its result type instead.
+            StaticType::Metric(metric)
+                if crate::semantic_plan::values::is_parameter(input, store.fetch())? =>
+            {
+                metric.result.clone()
+            }
+            StaticType::Metric(metric)
+                if metric.result.subtype(&Type::builtin(BuiltinKind::Null))? =>
+            {
+                Type::empty()
+            }
+            StaticType::Metric(metric) => metric.domain.clone(),
+            _ => return Err(CoreError::Internal("invalid one_of member".into())),
+        });
+    }
+    let mut needed = vec![false; domains.len()];
+    Type::compare_candidates(domains.iter(), |i, j| {
+        if !(needed[i] && needed[j]) && !domains[i].disjoint(&domains[j])? {
+            needed[i] = true;
+            needed[j] = true;
+        }
+        Ok(true)
+    })?;
+    Ok(needed
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, yes)| yes.then_some(i))
+        .collect())
 }
 
 impl Guarantee {
@@ -49,14 +130,21 @@ impl Guarantee {
             label,
             id,
             root,
-            metric,
+            assertion,
             location,
         } = self;
         let mut inputs = BTreeMap::new();
-        let query = sql::inverse_contract(store, &root, metric, allowed).and_then(|query| {
+        let query = sql::contract(store, &root, &assertion, allowed).and_then(|query| {
+            // A standalone query can compare constants (e.g. Unit).
+            // A batch job must have an independently pinned physical input.
+            if query.scans.is_empty() && batch.is_some() {
+                return Err(CoreError::UnavailableReference(
+                    "нет физического входа пакетной проверки гарантии".into(),
+                ));
+            }
             for scan in &query.scans {
                 let input = base.get(scan.as_str()).ok_or_else(|| {
-                    CoreError::UnavailableReference("не подтверждён вход проверки метрики".into())
+                    CoreError::UnavailableReference("не подтверждён вход проверки гарантии".into())
                 })?;
                 inputs.extend(batch::inputs(
                     store,
@@ -70,7 +158,16 @@ impl Guarantee {
             Ok(q) => (Some(q.violations), Some(q.summary), None),
             Err(error) => (None, None, Some(error.data_test_reason()?)),
         };
-        let guarantee = format!("Метрика {label} определена и инъективна на всей области объявления. Нарушение — NULL или значение, которое несут несколько фактов.");
+        let (check, kind, unit, guarantee) = match assertion {
+            Assertion::Inverse(_) => (
+                "unique", CheckKind::Unique, Unit::Values,
+                format!("Метрика {label} определена и инъективна на всей области объявления. Нарушение — NULL или значение, которое несут несколько фактов."),
+            ),
+            Assertion::Partition(_) => (
+                "partition", CheckKind::Partition, Unit::Facts,
+                format!("Ветви one_of ({label}) попарно не пересекаются. Нарушение — факт в нескольких ветвях."),
+            ),
+        };
         if let Some(batch) = batch {
             let evidence = match sql {
                 Some(sql) => Evidence::Sql {
@@ -88,20 +185,32 @@ impl Guarantee {
                 summary,
                 Check {
                     id,
-                    kind: CheckKind::Unique,
+                    kind,
                     declarations: location.into_iter().collect(),
                     guarantee,
                     prerequisites: vec![],
-                    unit: Unit::Values,
+                    unit,
                     evidence,
                 },
             );
         }
-        use crate::sql::{ResultColumn, ResultColumnType};
+        let column = |name: &str, kind| ResultColumn {
+            name: name.into(),
+            kind,
+            nullable: false,
+        };
+        let result_columns = match (&sql, assertion) {
+            (None, _) => vec![],
+            (_, Assertion::Partition(_)) => vec![column("branches", ResultColumnType::Integer)],
+            (_, Assertion::Inverse(_)) => vec![
+                column("missing", ResultColumnType::Bool),
+                column("occurrences", ResultColumnType::Integer),
+            ],
+        };
         tests.push(DataTest {
-            id: format!("unique:{label}:{id}"),
+            id: format!("{check}:{label}:{id}"),
             fingerprint: id,
-            check: "unique".into(),
+            check: check.into(),
             table: label.clone(),
             storage: TestStorage {
                 database: String::new(),
@@ -121,22 +230,7 @@ impl Guarantee {
                 "no_evidence"
             }
             .into(),
-            result_columns: if sql.is_some() {
-                vec![
-                    ResultColumn {
-                        name: "missing".into(),
-                        kind: ResultColumnType::Bool,
-                        nullable: false,
-                    },
-                    ResultColumn {
-                        name: "occurrences".into(),
-                        kind: ResultColumnType::Integer,
-                        nullable: false,
-                    },
-                ]
-            } else {
-                vec![]
-            },
+            result_columns,
             reason,
             sql,
             error: None,

@@ -68,7 +68,7 @@ query('pullback', Reading, {id=Reading.id, sensor=sensor, total_value=sensor.tot
   relative_value=Reading.value/sensor.mean_value})
 
 local shared = Reading:filter(Reading.value:gte(10))
-query('shared_union', tq.Unit, {value=tq.one_of{shared,shared}:count()})
+query('shared_union', tq.Unit, {value=(shared | shared):count()})
 query('count', tq.Unit, {value=Reading:count()})
 query('empty', tq.Unit, {value=Empty:count()})
 query('flags', Flags, {enabled=Flags.enabled})

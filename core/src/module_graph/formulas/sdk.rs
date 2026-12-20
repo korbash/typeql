@@ -267,7 +267,7 @@ impl Graph {
             StaticType::Set(_) | StaticType::Error => Ok(cell),
             StaticType::Literal(dtype) => type_cell_for(&dtype, &mut complete),
             StaticType::Metric(_)
-                if matches!(operator, SetOperator::Intersection | SetOperator::Product) =>
+                if matches!(operator, SetOperator::PublicUnion | SetOperator::Intersection | SetOperator::Product) =>
             {
                 complete(CellFormula {
                     operation: Operation::Defined,

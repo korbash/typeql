@@ -1057,36 +1057,51 @@ impl Type {
         self.intersection(&null.negate())
     }
 
-    fn permits_union_operand(&self) -> bool {
-        match self {
-            Self::Absent => false,
-            Self::Set(node) => match node.as_ref() {
-                Node::Product { fields } => fields.iter().all(|field| field.dtype.permits_union_operand()),
-                Node::Union { parts } => parts.iter().all(Self::permits_union_operand),
-                Node::Refinement { .. } | Node::Literal { .. } => true,
-                Node::Empty | Node::Any | Node::Intersection { .. } | Node::Negate { .. } => false,
-            },
-            _ => true,
+    /// Independently declared roots are disjoint by definition. Send only
+    /// shared roots and unknown carriers to the ordinary set solver. One
+    /// unknown carrier should add a single scan, not all pairs of known roots.
+    pub(crate) fn compare_candidates<'a>(
+        domains: impl Iterator<Item = &'a Type>,
+        mut compare: impl FnMut(usize, usize) -> Result<bool>,
+    ) -> Result<bool> {
+        let mut by_root = HashMap::<_, Vec<usize>>::new();
+        let mut unknown = Vec::new();
+        let mut considered = Vec::new();
+        for (i, domain) in domains.enumerate() {
+            let mut visit = |j| {
+                crate::interrupt::planning_charge(1)?;
+                compare(i, j)
+            };
+            match domain.nominal_roots() {
+                Some(roots) => {
+                    for root in roots {
+                        let candidates = by_root.entry(root).or_default();
+                        for &j in candidates.iter() {
+                            if considered[j] != i && !visit(j)? {
+                                return Ok(false);
+                            }
+                            considered[j] = i;
+                        }
+                        candidates.push(i);
+                    }
+                    for &j in &unknown {
+                        if !visit(j)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                None => {
+                    for j in 0..i {
+                        if !visit(j)? {
+                            return Ok(false);
+                        }
+                    }
+                    unknown.push(i);
+                }
+            }
+            considered.push(i);
         }
-    }
-
-    pub(crate) fn public_union(&self, other: &Self, null: &Self) -> Result<Self> {
-        // Empty is the identity of `|`; any other operand is checked.
-        let empty = |dtype: &Self| matches!(dtype.plain_node(), Some(Node::Empty));
-        if empty(self) {
-            return Ok(other.clone());
-        }
-        if empty(other) {
-            return Ok(self.clone());
-        }
-        if self != null
-            && other != null
-            && !(self.permits_union_operand() && other.permits_union_operand())
-        {
-            return Err("| accepts base dimensions, products and their unions; use intersection for derived dimensions".into());
-        }
-        // Written and declared unions are stored in normal form (§4.2).
-        self.join(other)
+        Ok(true)
     }
 
     pub(crate) fn union(&self, other: &Self) -> Result<Self> {
