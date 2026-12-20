@@ -309,9 +309,11 @@ impl Planner<'_> {
             // A pointwise formula may read the held fact. Its actual rows
             // bind just the populations they enumerate; a filtered sibling
             // is never presumed true because the union contains the fact.
-            let pointwise = self.aggregate_depth(function)? == 0;
+            let pointwise = self.aggregate_depth(function)? == 0
+                || (self.holds_population(fact, population)
+                    && crate::semantic_plan::values::pointwise_field(function, self.fetch())?);
             if pointwise {
-                if let Access::Fact { base: Some(_), rows: at, .. } = &fact.shape {
+                if let Access::Fact { rows: at, .. } = &fact.shape {
                     if let Some(holds) = self.known_membership(&cell.formula, fact, &source)? {
                         if holds == Sql::bool(false) {
                             return Ok(Value::null());
@@ -347,6 +349,14 @@ impl Planner<'_> {
                     results.push((when, result));
                 }
                 return Ok(self.choice(results, Value::null()));
+            }
+            // A scalar image contains values, not the declared facts
+            // that happen to use those values as their local keys.
+            Access::Fact { base: None, rows: Some(at), product: None, .. }
+                if self.rows(*at).scalar_image(fact.sql.physical())
+                    && source.nominal_domain().is_some_and(|domain| domain.nominal_root().is_some()) =>
+            {
+                return Ok(Value::null());
             }
             // A fact of a base outside the function's domain gives null.
             Access::Fact {

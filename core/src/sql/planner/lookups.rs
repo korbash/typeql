@@ -156,7 +156,16 @@ impl Planner<'_> {
                 None => lookup,
             };
             let rows_found = self.found(target, lookup.clone());
-            let identity = self.fact_of(&key, rows_found)?;
+            let mut identity = self.fact_of(&key, rows_found)?;
+            // Keep the witness of a scalar image fact on the exact row
+            // found by this inverse, just as for facts of declared bases.
+            if self.rows(rows_found).scalar_image(identity.sql.physical()) {
+                if let super::layout::Access::Fact {
+                    base: None, rows: rows @ None, product: None, ..
+                } = &mut identity.shape {
+                    *rows = Some(rows_found);
+                }
+            }
             let witness = Sql::found(&lookup, &witness, carrier);
             let strict = identity.held_row().map_or(&identity.sql, |(_, key)| key)
                 .nulls_with(&witness);
@@ -551,6 +560,18 @@ impl Planner<'_> {
         self.membership(formula, &found, candidate, candidate_source, rows)
     }
 
+    /// For a choice, every branch must carry an actual lookup of the
+    /// exact set. A matching carrier alone says nothing about membership.
+    pub(super) fn holds_population(&self, fact: &Value, population: &str) -> bool {
+        let held = |v: &Value| v.held_row().is_some_and(|(at, _)| {
+            self.rows(at).binding(population).is_some()
+        });
+        match &fact.shape {
+            super::layout::Access::Routes(routes) => routes.arms().iter().all(|(_, v)| held(v)),
+            _ => held(fact),
+        }
+    }
+
     /// The same evidence serves both a membership test and the domain check
     /// on a pointwise application. Presence belongs to the fact, not to the
     /// requested field (a matched row may have a NULL in that field).
@@ -561,6 +582,9 @@ impl Planner<'_> {
         fact: &Value,
         source: &ResolvedSource,
     ) -> Result<Option<Sql>> {
+        if source.union_members().is_some() && self.holds_population(fact, source.address()) {
+            return Ok(Some(super::layout::missing(fact, true)));
+        }
         let super::layout::Access::Fact { base, rows, .. } = &fact.shape else {
             return Ok(None);
         };

@@ -529,6 +529,15 @@ impl Rows {
             .map(|(key, _)| key.clone())
     }
 
+    /// A grouped scalar value cannot be confused with a nominal fact
+    /// that uses the same SQL carrier for its key.
+    pub fn scalar_image(&self, carrier: PhysicalType) -> bool {
+        self.image_stage.is_some()
+            && self.domain.is_none()
+            && carrier != PhysicalType::Variant
+            && self.value_binding() == Some((carrier, false))
+    }
+
     /// The fact value of rows whose facts are values (an image).
     pub fn value_binding(&self) -> Option<(PhysicalType, bool)> {
         self.bindings.iter().find_map(|(_, binding)| match binding {

@@ -414,3 +414,82 @@ I.address=tq.tuple{zone=I.zone,num=I.id.key[1]}
         );
     }
 }
+
+// Part of the key space is supplied by the pages themselves. The aggregate
+// decides which numbers are absent, before any lookup on the union.
+#[test]
+fn the_number_and_attributes_of_a_mixed_reference_reuse_its_matches() {
+    let source = r#"
+local n=tq.namespace("archive")
+local db=tq.namespace("sources")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Document=tq.dimension{key=tq.String}
+local D=n.Document
+n.Author=tq.dimension{key=tq.String}
+local A=n.Author
+A:declare("title",tq.String)
+local a=A:materialized_as{database="fixture",table="AUTHORS"}
+a.K=A.id.key[1]
+a.TITLE=A.title
+db.Authors=a
+D:declare("author",A|nil)
+local d=D:materialized_as{database="fixture",table="DOCUMENTS"}
+d.K=D.id.key[1]
+d.TITLE=D.author.id.key[1]
+db.Documents=d
+n.Page=tq.dimension{key=tq.product{ref=tq.String,seq=tq.String}}
+local P=n.Page
+local known=D:count{by=D.id.key[1]}
+local unknown=P:filter(known:at(P.id.key.ref):coalesce(0):eq(0))
+n.Stub=unknown.id.key.ref:image()
+n.Index=tq.one_of{D,n.Stub}
+local I=n.Index
+I.token=I:case{{I:is(D),D.id.key[1]},{I:is(n.Stub),n.Stub.id.key[1]}}
+I.token:guarantee{inverse=true}
+I.state=I:case{{I:is(D),1},default=0}
+P:declare("document",I)
+local p=P:materialized_as{database="fixture",table="PAGES",key={"REF","SEQ"}}
+local row=p:row{REF=tq.String}
+p.REF=P.id.key.ref
+p.SEQ=P.id.key.seq
+p[row.REF]=P.document.token
+db.Pages=p
+P:require_storage()
+"#;
+    let display = r#"
+local n=tq.namespace("archive")
+local row=n.Page:with_namespace(n)
+local out=n.Page:with_namespace(tq.file_namespace("result"))
+out.ref=row.document:with_namespace(n).token
+out.state=row.document:with_namespace(n).state
+out.title=row.document:with_namespace(n).author:with_namespace(n).title
+return out
+"#;
+    let mut tables = pages();
+    tables[1] = json!({
+        "database":"fixture", "name":"AUTHORS",
+        "fields":[{"name":"K","kind":"string"},{"name":"TITLE","kind":"string"}],
+        "rows":[{"K":"Example","TITLE":"Example"}]
+    });
+    let number = r#"
+local n=tq.namespace("archive")
+local row=n.Page:with_namespace(n)
+local out=n.Page:with_namespace(tq.file_namespace("result"))
+out.ref=row.document:with_namespace(n).token
+return out
+"#;
+    let sql = query(source, number);
+    execute(&sql, tables.clone(), json!([{"ref":"first"},{"ref":"first"},{"ref":"second"}]));
+    assert!(sql.matches(" JOIN ").count() <= 3, "{sql}");
+
+    let sql = query(source, display);
+    execute(&sql, tables.clone(), page_results());
+    assert!(sql.matches(" JOIN ").count() <= 4, "{sql}");
+    tables[1]["rows"] = json!([]);
+    let mut missing = page_results();
+    missing[0]["title"] = Value::Null;
+    missing[1]["title"] = Value::Null;
+    execute(&sql, tables, missing);
+    assert_eq!(sql.matches("LEFT JOIN \"authors\"").count(), 1, "{sql}");
+}

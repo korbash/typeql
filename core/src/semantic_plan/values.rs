@@ -630,6 +630,53 @@ impl ValueProperty for ConditionalRead {
     }
 }
 
+/// Whether the field expression needs its own aggregate or window stage.
+/// A set operand is tested for membership in its original population.
+/// Computing that population can require earlier stages even for a
+/// pointwise field on a row already found in it.
+#[derive(Clone, Copy)]
+pub(crate) struct PointwiseField(bool);
+
+pub(crate) fn pointwise_field(cell: &CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    Ok(PointwiseField::derive(cell, fetch)?.0)
+}
+
+impl ValueProperty for PointwiseField {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
+        &cell.pointwise_field
+    }
+
+    fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
+        let expression = match &cell.result.value {
+            Value::Metric(plan) => &plan.expression,
+            Value::Literal { expression } => expression,
+            Value::Set { .. } => return Ok(Self(true)),
+            _ => return Ok(Self(false)),
+        };
+        if introduces_stage(expression) {
+            return Ok(Self(false));
+        }
+        expression.visit_inputs(&mut |input| {
+            pending.push(*input);
+            Ok(())
+        })?;
+        Ok(Self(true))
+    }
+
+    fn combine(&mut self, input: Self) {
+        self.0 &= input.0;
+    }
+
+    fn complete(&self) -> bool { !self.0 }
+
+    fn finish(self, _: &Completed) -> Result<Self> { Ok(self) }
+}
+
+fn introduces_stage(expression: &Expr) -> bool {
+    matches!(expression, Expr::Node(node) if matches!(node.kind,
+        ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }))
+}
+
 /// Maximum number of aggregate/window operations on an input path.
 /// Follow the completed value's actual dependencies, not all formula edges
 /// (which include name resolution). Physical stage placement remains local.
@@ -659,8 +706,7 @@ impl ValueProperty for StageDepth {
             Value::Literal { expression } => Some(expression),
             _ => None,
         };
-        let stage = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind,
-            ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
+        let stage = expression.is_some_and(introduces_stage);
         crate::interrupt::count_work(crate::interrupt::WorkKind::StageDepths);
         Ok(Self(self.0 + u32::from(stage)))
     }
