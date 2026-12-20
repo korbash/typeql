@@ -108,6 +108,9 @@ impl FixedRoles {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowKey {
     pub rule: RowKeyRule,
+    /// Only a column holding the entire key makes a row absent on NULL.
+    /// A projected role is part of a present tuple, even if it is the only one.
+    pub null_excludes_row: bool,
     /// Key columns. Empty for a single-row representation and for a catalog,
     /// whose key is the record number.
     pub parts: Vec<RowKeyPart>,
@@ -117,10 +120,15 @@ pub(crate) struct RowKey {
 }
 
 impl RowKey {
-    /// One physical column may be the remaining role of a tuple. Only a
-    /// missing scalar key makes the whole fact absent.
-    pub(crate) fn is_scalar(&self) -> bool {
-        self.parts.len() == 1 && self.fixed.is_none()
+    /// Older readers dropped NULL in any unreduced one-column key. Keep
+    /// receipts and check results reusable only for unchanged populations.
+    pub(crate) fn population_rule(&self) -> std::borrow::Cow<'static, str> {
+        let rule = self.rule.name();
+        if !self.null_excludes_row && self.parts.len() == 1 && self.fixed.is_none() {
+            format!("{rule}: tuple role").into()
+        } else {
+            rule.into()
+        }
     }
 
     pub(crate) fn validate_managed(&self) -> Result<()> {
@@ -310,6 +318,7 @@ pub(crate) fn infer_row_key(
     let Some(table) = table else {
         return Ok(RowKey {
             rule: RowKeyRule::Ordinal,
+            null_excludes_row: false,
             parts: vec![],
             fixed: None,
             premises: vec![],
@@ -347,6 +356,7 @@ pub(crate) fn infer_row_key(
     if explicit.is_none_or(|key| key.is_empty()) && unit_domain(dtype)? {
         return Ok(RowKey {
             rule: RowKeyRule::SingleRow,
+            null_excludes_row: false,
             parts: vec![],
             fixed: None,
             premises: vec![],
@@ -360,6 +370,7 @@ pub(crate) fn infer_row_key(
             return Ok(key);
         }
     }
+    let null = Type::builtin(BuiltinKind::Null);
     if let Some(explicit) = explicit {
         let mut parts = Vec::new();
         for column in explicit {
@@ -371,14 +382,27 @@ pub(crate) fn infer_row_key(
                 })?;
             parts.push(part(index, vec![], None, fetch)?);
         }
+        // The user promises uniqueness, not that a complete tuple encoded
+        // in its single role should lose the fact with a NULL role.
+        let null_excludes_row = if let [key] = parts.as_slice() {
+            let selected = [(key.name.clone(), key.metric)];
+            let projected = dtype.has_product_type()
+                && fact_projections(dtype, &selected, fetch)?
+                    .is_some_and(|paths| paths.iter().any(|(_, path)| !path.is_empty()));
+            !projected
+                && tuple_key(domain_cell, &selected, &|_, _, _, _| Ok(key.clone()), fetch)?
+                    .is_none()
+        } else {
+            false
+        };
         return Ok(RowKey {
             rule: RowKeyRule::Explicit,
+            null_excludes_row,
             parts,
             fixed: None,
             premises: vec![],
         });
     }
-    let null = Type::builtin(BuiltinKind::Null);
     // A stored total injective metric (declared or derived by rule 3 of
     // semantics §5.4.1) identifies each fact by one column.
     // A declared inverse, its restriction or a published alias of one is
@@ -389,6 +413,7 @@ pub(crate) fn infer_row_key(
         if unique || proof.is_some() {
             return Ok(RowKey {
                 rule: RowKeyRule::InjectiveMetric,
+                null_excludes_row: true,
                 parts: vec![part(index, vec![], None, fetch)?],
                 fixed: None,
                 premises: proof
@@ -424,6 +449,7 @@ pub(crate) fn infer_row_key(
         }
         return Ok(RowKey {
             rule: RowKeyRule::Projections,
+            null_excludes_row: false,
             parts,
             fixed: None,
             premises: vec![],
@@ -460,6 +486,7 @@ fn history_key(
     use super::history::{key_paths, projections, same_carrier, selected_copy};
     use crate::semantic_plan::evaluation::Evaluator;
     let paths = key_paths(history)?;
+    let whole_id = paths.len() == 1;
     let columns = projections(history, members, false, fetch)?;
     if matches!(
         history.kind,
@@ -529,6 +556,7 @@ fn history_key(
     fixed.sort_by_key(|role| role.index);
     Ok(Some(RowKey {
         rule: RowKeyRule::InjectiveMetric,
+        null_excludes_row: whole_id,
         parts,
         fixed: FixedRoles::from_ordered(fixed),
         premises: vec![],
@@ -555,6 +583,9 @@ fn tuple_key(
                 .entry(role)
                 .or_insert(index);
         }
+    }
+    if groups.is_empty() {
+        return Ok(None);
     }
     let test = crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)?;
     let fixed = match test.as_ref().and_then(|(_, test)| {
@@ -609,6 +640,7 @@ fn tuple_key(
         }
         return Ok(Some(RowKey {
             rule: RowKeyRule::InjectiveMetric,
+            null_excludes_row: false,
             parts,
             fixed: fixed.map(FixedRoles::One),
             premises: proof.premises.into_iter().collect(),
@@ -698,6 +730,7 @@ fn branch_key(
     parts.push(part(index, vec![], None, fetch)?);
     Ok(Some(RowKey {
         rule: RowKeyRule::BranchDiscriminator,
+        null_excludes_row: false,
         parts,
         fixed: None,
         premises,

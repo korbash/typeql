@@ -345,7 +345,7 @@ fn value_check(store: &Store, declared: &Type) -> Result<std::result::Result<boo
 
 impl<'a> TestRelation<'a> {
     pub(crate) fn scalar_key(&self) -> Option<&String> {
-        self.row_key.is_scalar().then(|| &self.key[0])
+        self.row_key.null_excludes_row.then(|| &self.key[0])
     }
 
     pub(crate) fn new(
@@ -493,7 +493,7 @@ fn table_tests(
         table,
         domain,
         representation.optional,
-        row_key.rule.name(),
+        row_key.population_rule(),
         key_roles,
         &relation.conditions,
         condition_slots,

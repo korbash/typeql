@@ -51,28 +51,14 @@ pub(crate) fn key_paths(domain: &Domain) -> Result<Vec<Vec<String>>> {
     Ok(keys)
 }
 
-/// When the tuple itself is optional, a present tuple whose leaves all
-/// encode as NULL would have the same slots as an absent tuple. Compute
-/// that possibility in the original type, preserving correlated alternatives.
-fn empty_encoding(dtype: &Type, null: &Type, name: &str) -> Result<Type> {
-    let Some(fields) = dtype.product_layout(null)? else {
-        return Ok(dtype.intersection(null)?);
-    };
-    let mut fields = fields.into_owned();
-    for field in &mut fields {
-        field.dtype = empty_encoding(&field.dtype, null, name)?;
-    }
-    let present = dtype.intersection(&Type::product_from_roles(fields))?;
-    if dtype.disjoint(null)? {
-        return Ok(present);
-    }
-    if !present.is_empty()? {
+fn check_presence(dtype: &Type, null: &Type, name: &str) -> Result<()> {
+    if !crate::semantic_plan::product::leaves_preserve_presence(dtype, null)? {
         return Err(format!(
             "changes field {name} cannot distinguish an absent tuple from a tuple of NULLs"
         )
         .into());
     }
-    Ok(null.clone())
+    Ok(())
 }
 
 /// A restriction preserves row identity even if the result can no longer
@@ -274,7 +260,7 @@ fn check(
                 paths.push(vec![name.clone()]);
                 None
             } else {
-                empty_encoding(&dtype.result, &null, name)?;
+                check_presence(&dtype.result, &null, name)?;
                 leaves(
                     &dtype.result.without_null(&null)?,
                     &mut vec![name.clone()],
@@ -522,11 +508,11 @@ mod tests {
             Type::named_product(&[("a".into(), first), ("b".into(), second)])
         };
         let nullable = tuple(optional.clone(), optional.clone())?;
-        assert!(empty_encoding(&nullable, &null, "payload").is_ok());
-        assert!(empty_encoding(&nullable.union(&null)?, &null, "payload").is_err());
+        assert!(check_presence(&nullable, &null, "payload").is_ok());
+        assert!(check_presence(&nullable.union(&null)?, &null, "payload").is_err());
         let left = tuple(text.clone(), optional.clone())?;
         let right = tuple(optional, text)?;
-        assert!(empty_encoding(&left.union(&right)?.union(&null)?, &null, "payload").is_ok());
+        assert!(check_presence(&left.union(&right)?.union(&null)?, &null, "payload").is_ok());
         Ok(())
     }
 
@@ -550,6 +536,7 @@ mod tests {
         };
         let mut key = RowKey {
             rule: RowKeyRule::InjectiveMetric,
+            null_excludes_row: false,
             parts: vec![part(1, "id")],
             fixed: None,
             premises: vec![],

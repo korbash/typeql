@@ -1388,10 +1388,9 @@ impl Planner<'_> {
                     if self.untrusted.is_some_and(|test| test.null_keys(binding)) {
                         (Vec::new(), false)
                     } else {
-                        let scalar = row_key.is_scalar();
                         (
                             row_key.parts.into_iter().map(|part| part.name).collect(),
-                            scalar,
+                            row_key.null_excludes_row,
                         )
                     };
                 (

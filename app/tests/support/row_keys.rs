@@ -262,3 +262,203 @@ return events
              "expected":[{"id":"duplicate","copies":2},{"id":"another","copies":1}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 3);
 }
+
+#[test]
+fn a_single_nullable_role_is_a_key_even_when_its_only_column_is_null() {
+    let source = r#"
+local n=tq.namespace('roles')
+n.Event=tq.dimension()
+local e=n.Event:with_namespace(n)
+e:declare('serial',tq.Integer,{inverse=true})
+e:declare('label',tq.String|nil)
+local key=tq.tuple{x=e.label}
+local groups=key:image()
+groups.n=e:count{by=key}
+n:with_fields_in(n).Groups=groups
+local g=n.Groups:with_namespace(n)
+local w=tq.namespace('warehouse')
+STORAGE
+return g
+"#;
+    let events = r#"
+local t=n.Event:materialized_as{database='main',table='EVENTS'}
+t.K=e.serial
+t.V=e.label
+w.Events=t
+"#;
+    let stored = r#"
+local t=n.Groups:materialized_as{database='main',table='GROUPS'}
+t.V=g.x
+t.N=g.n
+w.Groups=t
+"#;
+    let model = Model::new(&[("model.lua", &source.replace("STORAGE", events))]);
+    assert_errors(&model.rebuild(), &[]);
+    let computed = compiled(&model, "model.lua");
+    let expected = json!([{"x":null,"n":1},{"x":"x","n":1}]);
+    let mut reads = vec![json!({
+        "name":"computed image","sql":computed["sql"],"parameters":computed["parameters"],
+        "expected":expected
+    })];
+    let mut duplicates = vec![];
+    for (name, storage) in [
+        ("inferred", stored.to_owned()),
+        (
+            "explicit",
+            stored.replace("table='GROUPS'", "table='GROUPS',key={'V'}"),
+        ),
+    ] {
+        assert_errors(
+            &model.save("model.lua", &source.replace("STORAGE", &storage)),
+            &[],
+        );
+        let query = compiled(&model, "model.lua");
+        reads.push(json!({
+            "name":name,"sql":query["sql"],"parameters":query["parameters"],"expected":expected
+        }));
+        let checks = model.command(&["data-tests"]);
+        assert!(
+            checks.status.success(),
+            "{}",
+            String::from_utf8_lossy(&checks.stderr)
+        );
+        let catalog: Value = serde_json::from_slice(&checks.stdout).unwrap();
+        let checks = catalog.as_array().unwrap();
+        assert!(
+            !checks.iter().any(|c| c["check"] == "fact_key"),
+            "{catalog}"
+        );
+        let uniqueness = checks.iter().find(|c| c["check"] == "row_key").unwrap();
+        duplicates.push(json!({
+            "name":format!("{name} duplicate NULL group"),
+            "sql":uniqueness["sql"],"parameters":[],
+            "expected":[[null,2]]
+        }));
+    }
+    let mut fixture = json!({"tables":[
+        {"database":"main","name":"EVENTS","fields":[{"name":"K","kind":"number"},
+         {"name":"V","kind":"string"}],"rows":[{"K":1,"V":null},{"K":2,"V":"x"}]},
+        {"database":"main","name":"GROUPS","fields":[{"name":"V","kind":"string"},
+         {"name":"N","kind":"number"}],"rows":[{"V":null,"N":1},{"V":"x","N":1}]}],
+        "queries":reads});
+    assert_eq!(sql_execution::check(&fixture, false), 3);
+    fixture["tables"][1]["rows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"V":null,"N":1}));
+    fixture["queries"] = json!(duplicates);
+    assert_eq!(sql_execution::check(&fixture, false), 2);
+}
+
+#[test]
+fn an_injective_tuple_metric_can_be_stored_as_its_only_nullable_role() {
+    let source = r#"
+local n=tq.namespace('codes')
+n.Item=tq.dimension()
+local i=n.Item:with_namespace(n)
+i:declare('code',tq.product{x=tq.String|nil},{inverse=true})
+local t=n.Item:materialized_as{database='main',table='ITEMS'}
+t.V=i.code.x
+tq.namespace('warehouse').Items=t
+i:require_storage()
+local out=n.Item:with_namespace(tq.file_namespace('output'))
+out.x=i.code.x
+return out
+"#;
+    for lua in [
+        source.to_owned(),
+        source.replace("table='ITEMS'", "table='ITEMS',key={'V'}"),
+    ] {
+        let model = Model::new(&[("model.lua", &lua)]);
+        assert_errors(&model.rebuild(), &[]);
+        let query = compiled(&model, "model.lua");
+        let fixture = json!({"tables":[{"database":"main","name":"ITEMS",
+            "fields":[{"name":"V","kind":"string"}],"rows":[{"V":null},{"V":"x"}]}],
+            "queries":[{"name":"single role of an injective key","sql":query["sql"],
+                "parameters":query["parameters"],"expected":[{"x":null},{"x":"x"}]}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+    }
+}
+
+#[test]
+fn cube_distinguishes_a_missing_axis_real_all_and_unit_from_the_total() {
+    let source = r#"
+local n=tq.namespace('levels')
+n.Event=tq.dimension()
+local e=n.Event:with_namespace(n)
+e:declare('serial',tq.Integer,{inverse=true})
+e:declare('label',tq.String|nil)
+local t=tq.catalog{schema=n.Event,rows={{K=1},{K=2,V='all'},{K=3}}}
+t.K=e.serial
+t.V=e.label
+tq.namespace('warehouse').Events=t
+local axis=e.serial:eq(3):choose(tq.unit,e.label)
+local key=tq.tuple{axis=axis,level='axis'}
+local detail=key:image()
+detail.n=e:count{by=key}
+local grand=tq.tuple{axis=tq.unit,level=''}:image()
+grand.n=e:count():at(tq.unit)
+local rows=tq.one_of{detail,grand}
+for _,name in ipairs{'axis','level','n'} do
+  rows[name]=rows:case{{rows:is(detail),detail[name]},{rows:is(grand),grand[name]}}
+end
+rows.is_unit=rows.axis:is(tq.Unit)
+return rows
+"#;
+    let model = Model::new(&[("model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = compiled(&model, "model.lua");
+    let fixture = json!({"tables":[],"queries":[{
+        "name":"nullable cube axis","sql":query["sql"],"parameters":query["parameters"],
+        "expected":[
+            {"axis":null,"level":"axis","is_unit":false,"n":1},
+            {"axis":"all","level":"axis","is_unit":false,"n":1},
+            {"axis":"all","level":"axis","is_unit":true,"n":1},
+            {"axis":"all","level":"","is_unit":true,"n":3}
+        ]
+    }]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn a_nullable_parent_must_be_distinguishable_from_a_present_tuple_of_nulls() {
+    let source = r#"
+local n=tq.namespace('nested')
+n.Event=tq.dimension()
+local e=n.Event:with_namespace(n)
+e:declare('value',tq.product{x=tq.String|nil,y=tq.Integer|nil}|nil)
+local groups=tq.tuple{p=e.value}:image()
+n:with_fields_in(n).Groups=groups
+local g=n.Groups:with_namespace(n)
+BODY
+"#;
+    let storage = r#"
+local t=n.Groups:materialized_as{database='main',table='NESTED'}
+t.X=g.p.x
+t.Y=g.p.y
+tq.namespace('warehouse').Groups=t
+"#;
+    let model = Model::new(&[("model.lua", &source.replace("BODY", storage))]);
+    let rejected = model.rebuild();
+    assert!(
+        messages(&rejected["errors"]).any(|s| s.contains("не сохранены роли ключа p")),
+        "{rejected}"
+    );
+    let inverse = r#"
+local flattened=tq.tuple{x=g.p.x,y=g.p.y}
+g.lookup=flattened:inverse(flattened)
+"#;
+    let rejected = model.save("model.lua", &source.replace("BODY", inverse));
+    assert!(
+        messages(&rejected["errors"]).any(|s| s.contains("not invertible")),
+        "{rejected}"
+    );
+    let required = source.replace("x=tq.String|nil", "x=tq.String");
+    for valid in [
+        required.replace("BODY", storage),
+        required.replace("BODY", inverse),
+        source.replace("BODY", &storage.replace("t.X=g.p.x\nt.Y=g.p.y", "t.P=g.p")),
+    ] {
+        assert_errors(&model.save("model.lua", &valid), &[]);
+    }
+}

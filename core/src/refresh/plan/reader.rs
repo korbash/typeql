@@ -52,7 +52,7 @@ impl Table {
             "read_population_v1",
             rep.domain.cell(store)?,
             rep.optional,
-            key.rule.name(),
+            key.population_rule(),
             super::definition::key_parts(&key),
             &key.premises,
             &key.fixed,

@@ -603,7 +603,7 @@ impl Table {
             &rep.name,
             rep.domain.cell(store)?,
             rep.optional,
-            key.rule.name(),
+            key.population_rule(),
             key_parts(&key),
             &key.premises,
             inverse,
