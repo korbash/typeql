@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct HistoryContract {
     /// Stable family identity, independent of the set of live branches.
     pub identity: String,
-    /// The physical ID is a single column named id. The row key also includes revision.
-    pub key: String,
+    /// Physical ID components in logical role order. Unit has no columns.
+    /// A state's row key appends the revision to this sequence.
+    pub key: Vec<String>,
     pub revision: String,
     pub version: String,
     pub generation: String,
@@ -28,7 +29,7 @@ pub struct HistorySchema {
     pub address: Address,
     /// All physical columns, including _batch_id, revision and unused columns.
     pub layout: BTreeMap<String, SchemaColumn>,
-    /// Only id (mapped to itself) and payload slots. Read revision by its exact name.
+    /// ID components (mapped to themselves) and payload slots. Read revision directly.
     pub columns: BTreeMap<String, String>,
 }
 
@@ -327,8 +328,8 @@ impl Definition {
 impl HistoryContract {
     pub(super) fn validate(&self, d: &Definition) -> Result<(), String> {
         require(
-            self.key == "id" && self.revision == "revision",
-            "history requires exact id and revision columns",
+            self.revision == "revision",
+            "history requires the exact revision column",
         )?;
         let slots = d
             .slots
@@ -351,9 +352,22 @@ impl HistoryContract {
                 && d.single_row.is_none()
                 && !self.identity.trim().is_empty()
                 && !d.contract.trim().is_empty()
-                && d.key.iter().eq([&self.key, &self.revision])
-                && role(&self.key, None, false)
-                && matches!(slots[&self.key].ty.as_str(), "int" | "text")
+                && d.key.iter().eq(self.key.iter().chain([&self.revision]))
+                && self.key.iter().all(|name| {
+                    role(name, None, false)
+                        && matches!(
+                            slots[name].ty.as_str(),
+                            "bool"
+                                | "int"
+                                | "decimal"
+                                | "double"
+                                | "text"
+                                | "date"
+                                | "timestamp"
+                                | "time"
+                                | "duration"
+                        )
+                })
                 && role(&self.revision, None, false)
                 && matches!(
                     slots[&self.revision].ty.as_str(),
@@ -527,7 +541,7 @@ impl RefreshPlan {
 impl HistoryContract {
     /// A collision witness never includes the payload.
     pub fn pair_fields(&self) -> Vec<String> {
-        let mut fields = vec![self.key.clone()];
+        let mut fields = self.key.clone();
         fields.extend([
             self.revision.clone(),
             self.version.clone(),
@@ -567,13 +581,12 @@ impl HistoryContract {
             .get(&schema.version)
             .ok_or("unknown history branch")?;
         let mut roles = BTreeMap::new();
-        for name in [
-            &self.key,
+        for name in self.key.iter().chain([
             &self.version,
             &self.batch_id,
             &self.revision,
             &self.generation,
-        ] {
+        ]) {
             let slot = slots
                 .iter()
                 .find(|s| s.name == *name)
@@ -593,7 +606,7 @@ impl HistoryContract {
                 read(name)
             } else if let Some(raw) = schema.columns.get(name) {
                 read(raw)
-            } else if branch.contains_key(name) || self.key == *name {
+            } else if branch.contains_key(name) || self.key.contains(name) {
                 return Err(format!("missing history mapping for {name}"));
             } else {
                 "NULL".into()

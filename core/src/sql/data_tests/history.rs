@@ -26,7 +26,12 @@ fn project(fields: &[Field], alias: &str) -> Vec<Sql> {
         .collect()
 }
 
-fn select(source: &RelationRef, projection: Vec<Sql>) -> Select {
+fn select(source: &RelationRef, mut projection: Vec<Sql>) -> Select {
+    // A Unit key has no physical components. Keep the row, including
+    // repeated rows of an invalid stored snapshot, without inventing a key.
+    if projection.is_empty() {
+        projection.push(Sql::int(1).aliased("witness"));
+    }
     let mut rows = Select::new(projection);
     rows.from = Some(From::aliased(source.clone(), "h"));
     rows
@@ -85,9 +90,15 @@ fn image(
         );
     }
     let mut grouped = select(&states.source, fields);
-    grouped.clauses.push(Clause::Group(
-        states.keys.iter().map(|f| column("h", f)).collect(),
-    ));
+    if states.keys.is_empty() {
+        // DISTINCT over the witness yields no row for an empty history.
+        // MAX alone yields NULL then, which will not join to a revision.
+        grouped.distinct = current.is_none();
+    } else {
+        grouped.clauses.push(Clause::Group(
+            states.keys.iter().map(|f| column("h", f)).collect(),
+        ));
+    }
     let keys = stage(ctes, grouped.query());
     let Some((version, payload)) = current else {
         return keys;

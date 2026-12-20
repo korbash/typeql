@@ -315,7 +315,7 @@ fn repeated_pairs_leave_the_previous_cut_intact() {
         for witness in [
             "repeated history pair",
             "raw.DEALS",
-            "new_id=17",
+            "id=[17]",
             "new_revision=",
             "old_batch=",
             "old_version=",

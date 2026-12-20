@@ -50,6 +50,22 @@ pub(crate) fn validate_document_layout(dtype: &Type) -> Result<()> {
     Ok(())
 }
 
+/// Durations share the numeric SQL carrier, but their values are not
+/// members of Number. Remove refinements within the correct primitive.
+pub(crate) fn numeric_carrier(clean: &Type) -> Result<Type> {
+    for kind in [
+        BuiltinKind::Number,
+        BuiltinKind::Duration,
+        BuiltinKind::CalendarDuration,
+    ] {
+        let base = Type::builtin(kind);
+        if clean.subtype(&base)? {
+            return Ok(base);
+        }
+    }
+    Ok(Type::builtin(BuiltinKind::Number))
+}
+
 /// An incoming scalar, before the table's row predicate and refinements.
 /// Keep the physical integer class. Structured and nominal representations
 /// use their own decoding rules.
@@ -62,11 +78,13 @@ pub(crate) fn row_carrier(declared: &Type) -> Result<Option<Type>> {
     let base = match ScalarKind::logical(declared)? {
         ScalarKind::Text => Type::builtin(BuiltinKind::String),
         ScalarKind::Int => Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer),
-        ScalarKind::Decimal | ScalarKind::Double => Type::builtin(BuiltinKind::Number),
+        ScalarKind::Decimal | ScalarKind::Double => numeric_carrier(&clean)?,
         ScalarKind::Bool => Type::builtin(BuiltinKind::Bool),
         ScalarKind::Variant => return Ok(None),
         _ => match clean.finite_literals() {
-            Some(parts) => parts.into_iter().try_fold(Type::empty(), |set, (ty, _)| set.union(&ty))?,
+            Some(parts) => parts
+                .into_iter()
+                .try_fold(Type::empty(), |set, (ty, _)| set.union(&ty))?,
             None => clean,
         },
     };

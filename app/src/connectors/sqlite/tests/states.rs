@@ -7,6 +7,7 @@ mod adoption;
 mod approvals;
 mod deliveries;
 mod publication;
+mod tuple;
 
 // Every column of this fixture is an INTEGER. Include the service column
 // in canonical name order ([V,] _batch_id, id, revision), not declaration order.
@@ -79,7 +80,7 @@ CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);
     ]);
     plan.definition.history = Some(HistoryContract {
         identity: "events".into(),
-        key: "id".into(),
+        key: vec!["id".into()],
         revision: "revision".into(),
         version: "VER".into(),
         generation: "GEN".into(),

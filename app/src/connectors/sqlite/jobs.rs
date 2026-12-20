@@ -45,7 +45,7 @@ pub(super) fn execute_jobs(
                     db.execute_batch(&format!("CREATE TEMP VIEW {changed} AS SELECT {projection} FROM temp._tq_delta WHERE is_present"))?;
                     after_patch = false;
                 }
-                check_row(db, &job.id, sql, &d.key, d.history.as_ref())?;
+                check_row(db, &job.id, sql, &d.key, Some(d))?;
                 0
             }
             JobRole::Candidates { slot } => {
@@ -111,7 +111,7 @@ pub(super) fn check_row(
     id: &str,
     sql: &str,
     keys: &[String],
-    layout: Option<&HistoryContract>,
+    definition: Option<&Definition>,
 ) -> Result<()> {
     use rusqlite::types::ValueRef;
     let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
@@ -163,27 +163,41 @@ pub(super) fn check_row(
         }
         let id: String = id.chars().take(128).collect();
         let diagnostic = format!("check: {id} {}", sample.join(", "));
-        if let Some(h) = layout {
+        if let Some((definition, h)) = definition.and_then(|d| d.history.as_ref().map(|h| (d, h))) {
             // HTTP diagnostics may expose the sender's key, never a payload
             // sample or the contents of a related integrity input.
-            let field = |name: &str| {
-                let key = format!("new_{name}");
-                match row.get_ref(key.as_str()).ok()? {
-                    ValueRef::Null => Some(serde_json::Value::Null),
-                    ValueRef::Integer(n) => Some(n.into()),
-                    ValueRef::Real(n) => Some(n.into()),
-                    ValueRef::Text(s) if s.len() <= 256 => {
-                        Some(std::str::from_utf8(s).ok()?.into())
-                    }
-                    _ => None,
+            let value = |alias: &str, name: &str| match row.get_ref(alias).ok()? {
+                ValueRef::Null => Some(serde_json::Value::Null),
+                ValueRef::Integer(n @ (0 | 1))
+                    if definition
+                        .slots
+                        .iter()
+                        .any(|s| s.name == name && s.ty == "bool") =>
+                {
+                    Some((n == 1).into())
                 }
+                ValueRef::Integer(n) => Some(n.into()),
+                ValueRef::Real(n) if n.is_finite() => Some(n.into()),
+                ValueRef::Text(s) => Some(std::str::from_utf8(s).ok()?.into()),
+                _ => None,
             };
+            let field = |name: &str| value(&format!("new_{name}"), name);
             if row.as_ref().column_index("pair_conflict").is_ok() {
+                // Pair diagnostics have positional aliases, so a physical key
+                // named "batch" or "version" cannot shadow the delivery fields.
+                let new_id = h
+                    .key
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| value(&format!("key_{i}"), name))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("missing history key in pair diagnostic")?;
                 let violation = publish::PairConflict {
                     pair_conflict: row.get("pair_conflict")?,
                     source: row.get("source")?,
-                    new_id: field("id").unwrap_or_default(),
-                    new_revision: field("revision").unwrap_or_default(),
+                    new_id,
+                    new_revision: field(&h.revision)
+                        .ok_or("missing revision in pair diagnostic")?,
                     old_batch: row.get("old_batch")?,
                     old_version: row.get("old_version")?,
                     new_batch: row.get("new_batch")?,
@@ -191,7 +205,7 @@ pub(super) fn check_row(
                 }
                 .violation();
                 return Err(FailedCheck {
-                    diagnostic: format!("{diagnostic} (repeated history pair)"),
+                    diagnostic: format!("{diagnostic} ({})", violation.error),
                     violation,
                 }
                 .into());
@@ -205,7 +219,7 @@ pub(super) fn check_row(
                     reason.chars().take(256).collect()
                 },
                 version,
-                id: field(&h.key),
+                id: h.key.iter().map(|name| field(name)).collect(),
                 revision: field(&h.revision),
                 column: reason
                     .split_once(" for ")

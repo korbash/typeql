@@ -115,8 +115,8 @@ struct Target {
 }
 
 // The adapter attests these exact layouts before every publication.
-// Quote slot names verbatim: a history stores the state key of its
-// contract under the exact lower-case "id" and "revision", both NOT NULL.
+// Quote slots verbatim. Each stable ID component and the revision
+// appear in both the history contract and the physical row key.
 fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Result<Target> {
     let history = definition["history"].is_object();
     let keys = definition["key"].as_array().ok_or("missing keys")?;
@@ -126,10 +126,18 @@ fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Resu
             .iter()
             .any(|slot| slot["name"] == name && slot["nullable"] == false)
     };
-    require(
-        !history || (*keys == ["id", "revision"] && exact("id") && exact("revision")),
-        "history_state_key",
-    )?;
+    if history {
+        let contract = &definition["history"];
+        let components = contract["key"].as_array().ok_or("history_state_key")?;
+        require(
+            contract["revision"] == "revision"
+                && keys
+                    .iter()
+                    .eq(components.iter().chain([&contract["revision"]]))
+                && keys.iter().all(|key| key.as_str().is_some_and(exact)),
+            "history_state_key",
+        )?;
+    }
     let mut ddl = vec!["UPDATED_AT TIMESTAMP_TZ(9) NOT NULL".to_owned()];
     let mut journal = [
         "GENERATION VARCHAR NOT NULL",
@@ -142,7 +150,9 @@ fn target(definition: &Value, carrier: fn(&str) -> Option<&'static str>) -> Resu
     for slot in slots {
         let name = slot["name"].as_str().ok_or("slot name")?;
         require(
-            (history && matches!(name, "id" | "revision"))
+            (history
+                && keys.contains(&slot["name"])
+                && name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric()))
                 || name.bytes().all(|c| c == b'_' || c.is_ascii_uppercase()),
             "unexpected_slot",
         )?;
@@ -367,6 +377,35 @@ mod tests {
         derived.as_object_mut().unwrap().remove("history");
         for definition in [upper, nullable, missing, lower, derived] {
             assert!(target(&definition, carrier).is_err(), "{definition}");
+        }
+    }
+
+    #[test]
+    fn history_journal_has_every_component_even_when_the_id_is_empty() {
+        for roles in [vec![], vec!["region", "number"]] {
+            let mut def = users();
+            def["history"]["key"] = json!(roles);
+            let mut key = roles.clone();
+            key.push("revision");
+            def["key"] = json!(key);
+            let slots = def["slots"].as_array_mut().unwrap();
+            slots.remove(0);
+            slots.extend(roles.iter().map(|name| slot(name, "int", false)));
+            let physical = target(&def, carrier).unwrap();
+            assert_eq!(
+                physical
+                    .journal
+                    .iter()
+                    .filter(|s| s.starts_with("\"key_"))
+                    .count(),
+                key.len()
+            );
+            for role in key {
+                assert!(physical
+                    .journal
+                    .iter()
+                    .any(|s| s.starts_with(&format!("\"key_{role}\" "))));
+            }
         }
     }
 

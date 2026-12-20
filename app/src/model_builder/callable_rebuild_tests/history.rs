@@ -427,15 +427,25 @@ fn invalid_histories_and_derived_declarations_have_local_diagnostics() {
         p.write("schema.lua", Some(&format!("{source}{valid}")));
         accepted(&mut p);
     }
+    for ty in [
+        "tq.Unit",
+        "tq.Number",
+        "tq.Bool",
+        "tq.Date",
+        "tq.product{tenant=tq.String,seq=tq.Integer}",
+        "tq.product(tq.Integer,tq.String)",
+        "tq.product{tenant=tq.String}",
+    ] {
+        let source = FAMILY.replace("id=tq.Integer", &format!("id={ty}"));
+        p.write("schema.lua", Some(&format!("{source}{valid}")));
+        accepted(&mut p);
+    }
     for (param, invalid, expected) in [
         ("id=tq.Integer", "id=tq.Integer | nil", "id"),
-        ("id=tq.Integer", "id=tq.Number", "id"),
-        ("id=tq.Integer", "id=tq.Bool", "id"),
-        ("id=tq.Integer", "id=tq.Date", "id"),
         ("id=tq.Integer", "id=tq.String | tq.Integer", "id"),
         (
             "id=tq.Integer",
-            "id=tq.product{tenant=tq.String,seq=tq.Integer}",
+            "id=tq.product{tenant=tq.String,seq=tq.product{x=tq.Integer}}",
             "id",
         ),
         (

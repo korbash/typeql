@@ -344,7 +344,7 @@ impl Settings {
         (self.progress)(Checkpoint::BeforePrepare)?;
         let receipt = self.apply(tx, plan, bound, start)?;
         plan.accept(&receipt)?;
-        self.record_batches(tx, bound)?;
+        self.record_batches(tx, bound, &plan.definition)?;
         storage::save(tx, plan, &receipt)?;
         (self.progress)(Checkpoint::BeforeCommit)?;
         schema_approvals::recheck(self, bound)?;

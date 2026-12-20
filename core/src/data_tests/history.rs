@@ -392,15 +392,22 @@ fn snapshot(
     }
     let base = projections(store, &source.rows)?;
     let target = projections(store, rows)?;
-    let path = base.get(&source.contract.key).ok_or("missing history id")?;
-    let name = target
-        .iter()
-        .find(|(_, p)| p == &path)
-        .map(|(name, _)| name.clone())
-        .ok_or_else(|| {
-            CoreError::UnavailableReference("не удалось независимо восстановить ID".into())
-        })?;
-    let keys = vec![name];
+    let mut keys = Vec::with_capacity(source.contract.key.len());
+    for column in &source.contract.key {
+        let path = base.get(column).ok_or("missing history id component")?;
+        let name = target
+            .iter()
+            .filter(|(_, projection)| *projection == path)
+            .map(|(name, _)| name)
+            .min_by_key(|name| !rows.key.contains(name))
+            .ok_or_else(|| {
+                CoreError::UnavailableReference(format!(
+                    "не удалось независимо восстановить {}",
+                    path.join(".")
+                ))
+            })?;
+        keys.push(name.clone());
+    }
     let mut values = vec![];
     if current {
         for (name, path) in &target {
@@ -408,7 +415,7 @@ fn snapshot(
                 continue;
             }
             if let Some((column, _)) = base.iter().find(|(_, p)| p == &path) {
-                if source.contract.key != *column {
+                if !source.contract.key.contains(column) {
                     values.push((name.clone(), column.clone()));
                 }
             } else {

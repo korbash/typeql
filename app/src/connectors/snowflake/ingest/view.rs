@@ -60,8 +60,6 @@ pub(super) fn validate(
         ));
         pending.push(format!("SELECT {columns} FROM {name}"));
     }
-    let id = quote(&h.key);
-    let rev = quote(&h.revision);
     let batch = quote(&h.batch_id);
     let changed = quote(&Stage::Changed(&d.address).name());
     let latest = quote(&Stage::Latest(&d.address).name());
@@ -72,8 +70,23 @@ pub(super) fn validate(
         // new deliveries, which are not yet visible in the accepted prefix.
         p.ddl("CREATE TEMPORARY TABLE _tq_progress (N NUMBER(38,0))");
         p.dml("INSERT INTO _tq_progress VALUES (0)");
-        p.contract(format!(
-            "NOT EXISTS (SELECT 1 FROM ({delivered}) GROUP BY {id},{rev} HAVING COUNT(*)>1)"
+        let state = d
+            .key
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let components = h
+            .key
+            .iter()
+            .map(|name| witness(&d.slots, name, name))
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
+        let revision = witness(&d.slots, &h.revision, &h.revision)?;
+        p.pair_guard(&format!(
+            r#"SELECT ARRAY_CONSTRUCT({components}) AS "new_id", {revision} AS "new_revision",
+                    MIN({batch}) AS "old_batch", MAX({batch}) AS "new_batch"
+                FROM ({delivered}) GROUP BY {state} HAVING COUNT(*)>1"#
         ));
         p.ddl(format!("CREATE TEMPORARY VIEW {changed} AS SELECT * FROM ({delivered}) WHERE {batch}=(SELECT N FROM _tq_progress)"));
         delivered =
@@ -84,11 +97,13 @@ pub(super) fn validate(
         return Err("missing history view batches".into());
     }
     if !plan.current_fields().is_empty() {
-        p.ddl(format!("CREATE TEMPORARY VIEW {latest} AS SELECT * FROM (SELECT {columns} FROM {} UNION ALL {delivered}) QUALIFY {rev}=MAX({rev}) OVER (PARTITION BY {id})",table(&d.address)));
+        p.ddl(format!("CREATE TEMPORARY VIEW {latest} AS SELECT * FROM (SELECT {columns} FROM {} UNION ALL {delivered}) {}",table(&d.address), latest_revision(h)));
     }
     for job in &plan.jobs {
         match job.role {
-            JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => p.pair_check(&job.sql),
+            JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => {
+                pair_check(p, d, h, &job.sql)?
+            }
             JobRole::Check => p.check(&discovery.intervals[0].to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } => {
                 if multiple {

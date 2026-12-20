@@ -71,7 +71,7 @@ pub struct Violation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<serde_json::Value>,
+    pub id: Option<Vec<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +245,7 @@ mod tests {
 pub struct PairConflict {
     pub pair_conflict: u8,
     pub source: String,
-    pub new_id: serde_json::Value,
+    pub new_id: Vec<serde_json::Value>,
     pub new_revision: serde_json::Value,
     pub old_batch: u64,
     pub old_version: u64,
@@ -254,6 +254,6 @@ pub struct PairConflict {
 }
 impl PairConflict {
     pub fn violation(self) -> Violation {
-        Violation{error:format!("{} repeated history pair id={} revision={} old_batch={} old_version={} new_batch={} new_version={}",self.source,self.new_id,self.new_revision,self.old_batch,self.old_version,self.new_batch,self.new_version), id:Some(self.new_id),revision:Some(self.new_revision), version:Some(self.new_version),..Default::default()}
+        Violation{error:format!("{} repeated history pair id={} revision={} old_batch={} old_version={} new_batch={} new_version={}",self.source,serde_json::Value::Array(self.new_id.clone()),self.new_revision,self.old_batch,self.old_version,self.new_batch,self.new_version), id:Some(self.new_id),revision:Some(self.new_revision), version:Some(self.new_version),..Default::default()}
     }
 }

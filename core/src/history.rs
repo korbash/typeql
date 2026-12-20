@@ -68,6 +68,19 @@ pub(crate) fn role(family: &NominalDeclKey, role: &str) -> NominalDeclKey {
     }
 }
 
+/// Recover the family only from the reserved nominal key carrier.
+pub(crate) fn key_family(root: &NominalDeclKey) -> Option<NominalDeclKey> {
+    if root.namespace != HISTORY_NAMESPACE {
+        return None;
+    }
+    let (length, rest) = root.name.strip_prefix("history:key:")?.split_once(':')?;
+    let (namespace, name) = rest.split_at_checked(length.parse().ok()?)?;
+    Some(NominalDeclKey {
+        namespace: namespace.into(),
+        name: name.into(),
+    })
+}
+
 /// History branch, key and current populations are nominal subsets in
 /// the reserved history namespace. Their union can include Null or several
 /// target populations. Batch is a separate structural type, not a subset.

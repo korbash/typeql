@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 pub const VERSION: u32 = 1;
 /// Immutable state deliveries use a separate wire version, including their
 /// schema fingerprints and unordered, typed content hashes.
-pub const HISTORY_VERSION: u32 = 4;
+pub const HISTORY_VERSION: u32 = 5;
 
 /// Call with deterministic inputs (ordered collections, stable field order).
 pub fn fingerprint(value: &impl Serialize) -> String {

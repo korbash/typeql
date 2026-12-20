@@ -14,7 +14,7 @@ fn history() -> Definition {
     }
     d.history = Some(HistoryContract {
         identity: "deal.id:Integer,revision:Integer".into(),
-        key: "id".into(),
+        key: vec!["id".into()],
         revision: "revision".into(),
         version: "VERSION".into(),
         generation: "GENERATION".into(),

@@ -40,8 +40,18 @@ fn leaves(dtype: &Type, path: &mut Path, result: &mut Vec<Path>) -> Result<()> {
     Ok(())
 }
 
+/// The same ordered projections define intake, lookup and change journals.
+/// Unit is the empty product. It never needs a dummy physical column.
+fn id_paths(domain: &Domain) -> Result<Vec<Path>> {
+    let mut keys = Vec::new();
+    if !domain.id.is_unit_carrier() {
+        leaves(&domain.id, &mut vec!["id".into()], &mut keys)?;
+    }
+    Ok(keys)
+}
+
 pub(crate) fn key_paths(domain: &Domain) -> Result<Vec<Vec<String>>> {
-    let mut keys = vec![vec!["id".into()]];
+    let mut keys = id_paths(domain)?;
     if matches!(
         domain.kind,
         Kind::History | Kind::Filtered | Kind::Branch(_)
@@ -138,9 +148,17 @@ pub(super) fn projections(
     // independent of aliases or declaration order. Derived slices, known
     // keys and current() retain their ordinary choice of columns.
     if matches!(domain.kind, Kind::History | Kind::Branch(_)) {
-        for name in ["id", "revision"] {
-            let copies = found.entry(vec![name.to_owned()]).or_default();
-            let index = copies.iter().position(|&i| members[i].0 == name).ok_or_else(|| {
+        for path in keys {
+            let copies = found.entry(path.clone()).or_default();
+            if copies.is_empty() {
+                return Err(
+                    format!("history requires a direct binding of {}", path.join(".")).into(),
+                );
+            }
+            // Scalar id and revision use reserved physical column names.
+            // Product components take their physical names from the bindings.
+            let [name] = path.as_slice() else { continue };
+            let index = copies.iter().position(|&i| members[i].0 == *name).ok_or_else(|| {
                 format!("history requires a direct binding of {name} to the exact NOT NULL column {name}")
             })?;
             copies.swap(0, index);
@@ -214,7 +232,10 @@ fn check(
         let index = selected_copy(indices, members, explicit).unwrap_or(indices[0]);
         Ok(members[index].0.clone())
     };
-    let key = structure(vec!["id".into()])?;
+    let key = id_paths(domain)?
+        .into_iter()
+        .map(&mut structure)
+        .collect::<Result<Vec<_>>>()?;
     let revision = structure(vec!["revision".into()])?;
     let version = structure(vec!["version".into()])?;
     let generation = structure(vec!["batch".into(), "generation".into()])?;
@@ -248,7 +269,13 @@ fn check(
             }
             let mut paths = Vec::new();
             let target = if let Some(target) = history::reference(field, fetch)? {
-                for mut path in key_paths(&target)? {
+                let roles = key_paths(&target)?;
+                if roles.is_empty()
+                    && (!dtype.result.disjoint(&null)? || source.formula.source_when().is_some())
+                {
+                    return Err(format!("changes field {name}: an optional reference with an empty key needs an explicit presence discriminator").into());
+                }
+                for mut path in roles {
                     path.insert(0, name.clone());
                     paths.push(path);
                 }
@@ -390,7 +417,12 @@ pub(crate) fn validate_key(expected: &[Path], key: &RowKey) -> Result<()> {
     let mut parts = key.parts.iter();
     let fixed = key.fixed.as_ref().map_or(&[][..], |roles| roles.as_slice());
     let mut literals = fixed.iter().peekable();
-    let complete = key.rule == RowKeyRule::InjectiveMetric
+    let rule = if expected.is_empty() {
+        RowKeyRule::SingleRow
+    } else {
+        RowKeyRule::InjectiveMetric
+    };
+    let complete = key.rule == rule
         && expected.len() == key.parts.len() + fixed.len()
         && expected.iter().enumerate().all(|(index, path)| {
             if let Some(fixed) = literals.next_if(|fixed| fixed.index == index) {

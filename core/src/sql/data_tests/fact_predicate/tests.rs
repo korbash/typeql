@@ -209,6 +209,92 @@ fn a_stored_predicate_cannot_mask_an_invalid_physical_value() -> Result<()> {
 }
 
 #[test]
+fn history_id_roles_must_belong_to_one_tuple_even_on_deleted_rows() -> Result<()> {
+    model(Binding::Direct, |store, binding, table, _| {
+        let relation = TestRelation::new(store, binding, table)?;
+        let key = |number: i64, tag: &str| {
+            Type::named_product(&[
+                (
+                    "n".into(),
+                    Type::builtin(BuiltinKind::Number).literal(&number.into())?,
+                ),
+                (
+                    "tag".into(),
+                    Type::builtin(BuiltinKind::String).literal(&tag.into())?,
+                ),
+            ])
+        };
+        let id = key(1, "a")?.union(&key(2, "b")?)?;
+        let paths = BTreeMap::from([
+            ("RAW_VERSION".into(), vec!["id".into(), "n".into()]),
+            ("RAW_STATUS".into(), vec!["id".into(), "tag".into()]),
+        ]);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE raw(ID, BRANCH, RAW_VERSION, RAW_STATUS);
+             INSERT INTO raw VALUES (1,1,1,'a'),(2,NULL,2,'b'),(3,NULL,1,'b'),
+                 (4,1,2,'a'),(5,1,1,NULL),(6,1,NULL,'a');",
+        )
+        .unwrap();
+        for incoming in [true, false] {
+            let problems = history::promises(
+                store,
+                &relation,
+                incoming,
+                &id,
+                &BTreeMap::new(),
+                &paths,
+                Sql::column("d", "BRANCH", PhysicalType::Int, true),
+                |name| {
+                    Ok(Sql::column(
+                        "d",
+                        name,
+                        PhysicalType::logical(&relation.columns[name])?,
+                        true,
+                    ))
+                },
+            )?;
+            let (bad, _, _) = problems
+                .iter()
+                .find(|(_, _, reason)| reason == "invalid tuple for id")
+                .expect("full ID checked independently");
+            assert_eq!(
+                evaluate(&db, "raw", bad.clone())?,
+                [
+                    (1, Some(0)),
+                    (2, Some(0)),
+                    (3, Some(1)),
+                    (4, Some(1)),
+                    (5, Some(1)),
+                    (6, Some(1))
+                ]
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn history_key_checks_widen_literals_within_their_physical_primitive() -> Result<()> {
+    let null = Type::builtin(BuiltinKind::Null);
+    for (kind, value) in [
+        (BuiltinKind::Duration, 2.into()),
+        (BuiltinKind::CalendarDuration, 2.into()),
+        (BuiltinKind::Bool, false.into()),
+        (BuiltinKind::String, "".into()),
+        (BuiltinKind::Time, "2024-01-01T10:00:00Z".into()),
+        (BuiltinKind::TimeOfDay, "10:00:00".into()),
+    ] {
+        let primitive = Type::builtin(kind);
+        let literal = primitive.literal(&value)?;
+        let wide = primitive.union(&null)?;
+        assert_eq!(crate::scalar::row_carrier(&literal)?, Some(wide.clone()));
+        assert_eq!(crate::data_tests::untrusted_type(&literal)?.0, wide);
+    }
+    Ok(())
+}
+
+#[test]
 fn history_when_is_checked_against_unmasked_branch_inputs() -> Result<()> {
     model(Binding::Direct, |store, binding, table, _| {
         let relation = TestRelation::new(store, binding, table)?;
@@ -224,6 +310,7 @@ fn history_when_is_checked_against_unmasked_branch_inputs() -> Result<()> {
             store,
             &relation,
             true,
+            &Type::builtin(BuiltinKind::Number),
             &BTreeMap::from([(1, fields)]),
             &paths,
             Sql::column("d", "BRANCH", PhysicalType::Int, true),

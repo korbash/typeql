@@ -114,6 +114,48 @@ fn typed_keys_include_tombstones_but_latest_joins_before_live_filter() -> Result
 }
 
 #[test]
+fn empty_identity_image_emits_one_witness_only_for_observed_states() -> Result<()> {
+    relation::with_interning(|| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE states(revision,version,amount);
+             CREATE TABLE snapshot(amount);",
+        )
+        .unwrap();
+        let mut ctes = vec![];
+        let states = table("states", &[]);
+        let revision = field("revision");
+        let version = field("version");
+        let mut observed = table("snapshot", &[]);
+        observed.source = stage(&mut ctes, select(&observed.source, vec![]).query());
+        let known = Rows {
+            source: image(&mut ctes, &states, &revision, None),
+            keys: vec![],
+            value: None,
+        };
+        let current = Rows {
+            source: image(&mut ctes, &states, &revision, Some((&version, &[]))),
+            keys: vec![],
+            value: None,
+        };
+        let known_bad = crosschecks::coverage(&mut ctes, &observed, &known, false)?;
+        let live_bad = crosschecks::coverage(&mut ctes, &observed, &current, false)?;
+        for (change, expected_known, expected_current) in [
+            ("", 0, 0),
+            ("INSERT INTO states VALUES (2,NULL,NULL),(1,1,7)", 1, 0),
+            ("INSERT INTO snapshot VALUES (7)", 0, 1),
+            ("INSERT INTO states VALUES (3,1,9)", 0, 0),
+            ("INSERT INTO snapshot VALUES (9)", 1, 1),
+        ] {
+            db.execute_batch(change).unwrap();
+            assert_eq!(count(&db, &ctes, &known_bad)?, expected_known, "{change}");
+            assert_eq!(count(&db, &ctes, &live_bad)?, expected_current, "{change}");
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn scoped_latest_selection_preserves_missing_and_repeated_current_rows() -> Result<()> {
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();

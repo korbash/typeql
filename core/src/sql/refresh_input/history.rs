@@ -59,20 +59,11 @@ struct History<'s, 'a> {
 impl<'s, 'a> History<'s, 'a> {
     fn new(schema: &'s Schema<'a>, layout: &'s HistoryContract) -> Result<Self> {
         let history = Self { schema, layout };
-        for name in [
-            &layout.key,
-            &layout.revision,
-            &layout.generation,
-            &layout.batch_id,
-            &layout.version,
-        ] {
+        for name in [&layout.generation, &layout.batch_id, &layout.version] {
             history.field(name)?;
         }
-        if schema.keys().count() != 2
-            || schema
-                .keys()
-                .any(|f| f.name != layout.key && f.name != layout.revision)
-        {
+        let state = layout.key.iter().chain([&layout.revision]);
+        if schema.keys().map(|f| f.name).ne(state.map(String::as_str)) {
             return Err("history key must contain the complete ID and revision".into());
         }
         Ok(history)
@@ -186,11 +177,16 @@ impl<'s, 'a> History<'s, 'a> {
             Sql::int(1).aliased("pair_conflict"),
             Sql::text(input.scan()).aliased("source"),
         ];
-        output.extend(
-            self.schema
-                .keys()
-                .map(|f| f.read(alias).aliased(&format!("new_{}", f.name))),
-        );
+        // A physical key component named "batch" or "version" must not
+        // shadow either of the branch witnesses that follow this prefix.
+        for (index, field) in self.schema.keys().enumerate() {
+            let name = if index == self.layout.key.len() {
+                "new_revision".into()
+            } else {
+                format!("key_{index}")
+            };
+            output.push(field.read(alias).aliased(&name));
+        }
         output
     }
 

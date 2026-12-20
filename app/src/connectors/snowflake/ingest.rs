@@ -4,6 +4,58 @@ use super::*;
 use std::collections::BTreeMap;
 mod view;
 
+fn latest_revision(h: &HistoryContract) -> String {
+    let partition = if h.key.is_empty() {
+        String::new()
+    } else {
+        let fields = h
+            .key
+            .iter()
+            .map(|name| quote(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("PARTITION BY {fields}")
+    };
+    let revision = quote(&h.revision);
+    format!("QUALIFY {revision} = MAX({revision}) OVER ({partition})")
+}
+
+// Keep native comparisons in the compiler's SQL. Only the diagnostic row
+// crosses the JSON boundary, where temporal and wide numeric keys would
+// otherwise depend on session display settings or lose precision.
+fn witness(slots: &[Slot], name: &str, alias: &str) -> Result<String> {
+    let slot = slots
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or("missing history key slot")?;
+    let c = quote(alias);
+    Ok(match slot.ty.as_str() {
+        "date" => format!("TO_VARCHAR({c}, 'YYYY-MM-DD')"),
+        "time" => format!("TO_VARCHAR({c}, 'HH24:MI:SS.FF9')"),
+        "timestamp" => format!(r#"TO_VARCHAR(CONVERT_TIMEZONE('UTC', {c}), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')"#),
+        "decimal" => format!("TO_VARCHAR({c})"),
+        "int" => format!("IFF({c} BETWEEN -9223372036854775808 AND 9223372036854775807, TO_VARIANT({c}), TO_VARIANT(TO_VARCHAR({c})))"),
+        _ => c,
+    })
+}
+
+fn pair_check(p: &mut Program, d: &Definition, h: &HistoryContract, sql: &str) -> Result<()> {
+    let id = h
+        .key
+        .iter()
+        .enumerate()
+        .map(|(i, name)| witness(&d.slots, name, &format!("key_{i}")))
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
+    let revision = witness(&d.slots, &h.revision, "new_revision")?;
+    p.pair_check(&format!(
+        r#"SELECT "pair_conflict", "source", ARRAY_CONSTRUCT({id}) AS "new_id",
+            {revision} AS "new_revision", "old_batch", "old_version", "new_batch", "new_version"
+           FROM ({sql})"#
+    ));
+    Ok(())
+}
+
 pub(super) fn build(
     p: &mut Program,
     plan: &RefreshPlan,
@@ -52,11 +104,9 @@ pub(super) fn build(
     // transaction after each append and retains no rows between deliveries.
     if !plan.current_fields().is_empty() && plan.action != Action::Verify {
         let latest = quote(&Stage::Latest(&d.address).name());
-        let id = quote(&contract.key);
-        let rev = quote(&contract.revision);
         p.ddl(format!(
-            "CREATE TEMPORARY VIEW {latest} AS SELECT * FROM {target} \
-             QUALIFY {rev} = MAX({rev}) OVER (PARTITION BY {id})"
+            "CREATE TEMPORARY VIEW {latest} AS SELECT * FROM {target} {}",
+            latest_revision(contract)
         ));
     }
     let columns = d
@@ -91,7 +141,9 @@ pub(super) fn build(
     let mut previous_patch = false;
     for job in &plan.jobs {
         match job.role {
-            JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => p.pair_check(&job.sql),
+            JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => {
+                pair_check(p, d, contract, &job.sql)?
+            }
             JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } if plan.action != Action::Verify => {
                 append(p, d, publication, id, &job.sql, &columns, previous_patch)?;
@@ -338,7 +390,7 @@ mod tests {
         .collect();
         let contract = HistoryContract {
             identity: "family".into(),
-            key: "id".into(),
+            key: vec!["id".into()],
             revision: "revision".into(),
             version: "V".into(),
             generation: "G".into(),

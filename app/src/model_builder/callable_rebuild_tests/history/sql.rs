@@ -274,3 +274,191 @@ return out
     assert_eq!(current.as_array().unwrap().len(), 1);
     assert_eq!(decode(&current[0][0]), object);
 }
+
+#[test]
+fn documented_history_keys_keep_component_order_across_states_known_and_current() {
+    let [example] = examples(
+        include_str!("../../../../../docs/fact-contracts.md"),
+        "```lua\n",
+    );
+    let mut p = Project::new();
+    p.write("stock.lua", Some(example));
+    accepted(&mut p);
+    let db = database();
+    db.execute_batch(
+        "
+        CREATE TABLE dwh.STOCK(SHOP TEXT NOT NULL, SKU INTEGER NOT NULL, revision INTEGER NOT NULL,
+            TQ_VERSION INTEGER,TQ_GENERATION TEXT,TQ_BATCH_ID INTEGER,QTY INTEGER);
+        INSERT INTO dwh.STOCK VALUES
+          ('A',4,1,1,'g',1,5),('B',4,1,1,'g',1,6),('A',4,3,NULL,'g',2,NULL),
+          ('A',4,2,1,'g',3,50),('A',7,1,1,'g',1,10);
+    ",
+    )
+    .unwrap();
+    let source = example.split_once("return n.Current").unwrap().0.replace(
+        r#"H:changes{input = {database = "A.IN", table = "STOCK"}}"#,
+        r#"H:materialized_as{database = "dwh", table = "STOCK"}"#,
+    );
+    let positional = source
+        .replace(
+            "tq.product{shop = tq.String, sku = tq.Integer}",
+            "tq.product(tq.String, tq.Integer)",
+        )
+        .replace("H.id.shop", "H.id[1]")
+        .replace("H.id.sku", "H.id[2]");
+    for schema in [source, positional] {
+        for (domain, expected) in [
+            (
+                "H",
+                json!([
+                    ["A", 4, 1],
+                    ["A", 4, 2],
+                    ["A", 4, 3],
+                    ["A", 7, 1],
+                    ["B", 4, 1]
+                ]),
+            ),
+            ("n.Known", json!([["A", 4], ["A", 7], ["B", 4]])),
+            ("n.Current", json!([["A", 7], ["B", 4]])),
+        ] {
+            let code = format!("{schema}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out:id()\nreturn out");
+            p.write("stock.lua", Some(&code));
+            let result = rows(&mut p, &db, "stock.lua", "identity", "identity");
+            let mut keys: Vec<_> = result
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    let id: Value = serde_json::from_str(row[0].as_str().unwrap()).unwrap();
+                    id["key"].clone()
+                })
+                .collect();
+            keys.sort_by_key(Value::to_string);
+            assert_eq!(json!(keys), expected, "{domain}");
+        }
+    }
+}
+
+#[test]
+fn empty_history_key_never_manufactures_a_current_or_known_fact() {
+    let source = r#"
+local n=tq.namespace("items")
+tq.use(n)
+tq.set_default_namespace(n)
+local S=tq.history{id=tq.Unit, revision=tq.Integer}
+n.States=tq.one_of{S(1),S("deleted")}
+local H=n.States
+local t=H:materialized_as{database="dwh",table="STREAM"}
+t.revision=H.revision
+t.V=H.version
+t.G=H.batch.generation
+t.B=H.batch.id
+tq.namespace("tables").Input=t
+n.Known=H.key:image()
+n.Live=H:current()
+"#;
+    let mut p = Project::new();
+    let db = database();
+    db.execute_batch(
+        "CREATE TABLE dwh.STREAM(revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER)",
+    )
+    .unwrap();
+    let mut keys = |domain: &str| {
+        let code = format!("{source}\nlocal out={domain}:with_namespace(tq.namespace('out'))\nout.identity=out:id()\nreturn out");
+        p.write("stream.lua", Some(&code));
+        let result = rows(&mut p, &db, "stream.lua", "identity", "identity");
+        let keys: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let id: Value = serde_json::from_str(row[0].as_str().unwrap()).unwrap();
+                id["key"].clone()
+            })
+            .collect();
+        json!(keys)
+    };
+    assert_eq!(keys("n.Live"), json!([]));
+    assert_eq!(keys("n.Known"), json!([]));
+    db.execute_batch("INSERT INTO dwh.STREAM VALUES(1,1,'g',1),(3,1,'g',1)")
+        .unwrap();
+    assert_eq!(keys("H"), json!([[1], [3]]));
+    assert_eq!(keys("n.Known"), json!([[]]));
+    assert_eq!(keys("n.Live"), json!([[]]));
+    db.execute_batch("INSERT INTO dwh.STREAM VALUES(5,NULL,'g',2),(4,1,'g',3)")
+        .unwrap();
+    assert_eq!(keys("n.Live"), json!([]));
+    assert_eq!(keys("n.Known"), json!([[]]));
+}
+
+#[test]
+fn tuple_history_references_recover_the_selected_state_and_current_independently() {
+    let source = r#"
+local n=tq.namespace("items")
+local db=tq.namespace("physical")
+tq.use(n)
+tq.set_default_namespace(n)
+local A=tq.history{id=tq.product{site=tq.String,seq=tq.Integer},revision=tq.Integer}
+local V=A(1)
+V:declare("label",tq.String)
+n.Items=tq.one_of{V,A("deleted")}
+local H=n.Items
+local t=H:materialized_as{database="dwh",table="ITEMS"}
+t.SITE=H.id.site
+t.SEQ=H.id.seq
+t.revision=H.revision
+t.V=H.version
+t.G=H.batch.generation
+t.B=H.batch.id
+t.LABEL=H.label
+db.Items=t
+n.Known=H.key:image()
+n.Live=H:current()
+
+local B=tq.history{id=tq.Integer,revision=tq.Integer}
+local W=B(1)
+W:declare("seen",n.Items | nil)
+W:declare("item",n.Known | nil)
+n.Changes=tq.one_of{W,B("deleted")}
+local E=n.Changes
+local u=E:materialized_as{database="dwh",table="SELECTIONS"}
+u.id=E.id
+u.revision=E.revision
+u.V=E.version
+u.G=E.batch.generation
+u.B=E.batch.id
+u.SITE=E.seen.id.site
+u.SEQ=E.seen.id.seq
+u.REV=E.seen.revision
+u.LATEST_SITE=E.item.id.site
+u.LATEST_SEQ=E.item.id.seq
+db.Selections=u
+n.Selected=E:current()
+local R=n.Selected:with_namespace(tq.namespace("report"))
+R.index=n.Selected.id
+R.previous=n.Selected.seen.label
+R.latest=n.Selected.item.label
+return R
+"#;
+    let mut p = Project::new();
+    p.write("refs.lua", Some(source));
+    let db = database();
+    db.execute_batch("
+        CREATE TABLE dwh.ITEMS(SITE TEXT NOT NULL,SEQ INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER,LABEL TEXT);
+        INSERT INTO dwh.ITEMS VALUES ('A',7,1,1,'g',1,'a1'),('B',7,1,1,'g',1,'b1'),
+          ('A',7,2,NULL,'g',2,NULL),('B',7,2,1,'g',2,'b2');
+        CREATE TABLE dwh.SELECTIONS(id INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER,SITE TEXT,SEQ INTEGER,REV INTEGER,LATEST_SITE TEXT,LATEST_SEQ INTEGER);
+        INSERT INTO dwh.SELECTIONS VALUES(1,1,1,'g',1,'A',7,1,'A',7),(2,1,1,'g',1,'B',7,1,'B',7),
+          (3,1,1,'g',1,NULL,NULL,NULL,NULL,NULL);
+    ").unwrap();
+    assert_eq!(
+        rows(
+            &mut p,
+            &db,
+            "refs.lua",
+            r#""index",previous,latest"#,
+            r#""index""#
+        ),
+        json!([[1, "a1", null], [2, "b1", "b2"], [3, null, null]])
+    );
+}

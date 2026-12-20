@@ -139,7 +139,7 @@ impl RefreshPlan {
         copy.seal();
         require(
             self.version == self.definition.protocol_version(),
-            "unsupported refresh protocol version (history requires v4)",
+            "unsupported refresh protocol version (history requires v5)",
         )?;
         require(
             self.plan_id == copy.plan_id,

@@ -6,7 +6,7 @@ impl HistorySchema {
     /// Called on catalog-attested layouts before scanning, and independently
     /// on the wire. SQLite's identifier folding must not accept case aliases.
     pub fn validate_state_columns(&self) -> Result<(), String> {
-        for name in ["_batch_id", "id", "revision"] {
+        for name in ["_batch_id", "revision"] {
             if self.layout.get(name).is_none_or(|column| column.nullable) {
                 return Err(format!(
                     "history input requires exact NOT NULL column {name}"
@@ -14,11 +14,23 @@ impl HistorySchema {
             }
         }
         require(
-            self.columns.get("id").is_some_and(|name| name == "id")
-                && !self.columns.contains_key("revision")
-                && !self.columns.contains_key("_batch_id"),
-            "history requires id mapped to id and reads revision and _batch_id directly",
+            !self.columns.contains_key("revision") && !self.columns.contains_key("_batch_id"),
+            "history reads revision and _batch_id directly",
         )
+    }
+
+    pub fn validate_key_columns(&self, history: &HistoryContract) -> Result<(), String> {
+        self.validate_state_columns()?;
+        for name in &history.key {
+            if self.columns.get(name) != Some(name)
+                || self.layout.get(name).is_none_or(|c| c.nullable)
+            {
+                return Err(format!(
+                    "history input requires exact NOT NULL column {name} mapped to itself"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -30,7 +42,7 @@ impl Definition {
     ) -> Result<(), String> {
         let history = self.history.as_ref().ok_or("missing history contract")?;
         history.validate(self)?;
-        schema.validate_state_columns()?;
+        schema.validate_key_columns(history)?;
         let fields = history
             .branches
             .get(&schema.version)
@@ -73,7 +85,10 @@ impl Definition {
             .ok_or("missing revision slot")?;
         bind(&history.revision, &revision.ty, false, &history.revision)?;
         let mut mappings = schema.columns.keys().collect::<BTreeSet<_>>();
-        for (name, nullable) in std::iter::once((&history.key, false))
+        for (name, nullable) in history
+            .key
+            .iter()
+            .map(|name| (name, false))
             .chain(fields.iter().map(|(key, &nullable)| (key, nullable)))
         {
             let slot = slots
@@ -135,7 +150,7 @@ impl HistoryRegistry {
                 .formats
                 .get(&prior.schema_version)
                 .ok_or("missing previous history schema")?;
-            schema.validate_state_columns()?;
+            schema.validate_key_columns(history)?;
             require(
                 prior.schema_version > 0
                     && schema.version == *version
@@ -160,7 +175,7 @@ impl HistoryRegistry {
         // Per-slot losslessness alone permits both INTEGER and REAL for
         // Number in SQLite. A family must use one carrier for each role,
         // including Deleted and the preceding format of every branch.
-        for name in ["id", "revision"] {
+        for name in history.key.iter().chain([&history.revision]) {
             let mut types = self.formats.values().filter_map(|s| s.layout.get(name));
             if let Some(first) = types.next() {
                 if types.any(|c| !profile.same_carrier(&first.ty, &c.ty)) {
@@ -197,7 +212,7 @@ impl Definition {
     ) -> Result<Vec<SchemaChange>, String> {
         require(
             discovery.version == HISTORY_VERSION,
-            "state histories require a v4 history registry",
+            "state histories require a v5 history registry",
         )?;
         let registry = discovery
             .history

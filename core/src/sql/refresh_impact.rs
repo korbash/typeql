@@ -84,6 +84,23 @@ impl Request<'_> {
         Ok(matches!(cell.result.value, Value::Metric(_)).then_some(id))
     }
 
+    fn project_role(&mut self, parent: CellId, role: &str) -> Result<CellId> {
+        let mut evaluator =
+            crate::semantic_plan::evaluation::Evaluator::new(&self.store.sdk_types())?;
+        let formula = CellFormula {
+            operation: Operation::Member(crate::storage::cell_operation::Member {
+                projection: true,
+                name: Some(role.to_owned()),
+                ..Default::default()
+            }),
+            inputs: vec![CellInput::Cell(parent)],
+        };
+        Ok(self
+            .store
+            .temporary_cell(&mut evaluator, &mut self.local, formula)?
+            .0)
+    }
+
     fn project_both(
         &mut self,
         root: CellId,

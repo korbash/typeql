@@ -757,12 +757,14 @@ impl Table {
             None => (source::for_cell(&root, &mut fetch)?.id().to_string(), None),
         };
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
-        let single_row = if row_key::unit_domain(&dtype)? {
-            Some(if row_key::requires_unit(store, &root)? {
-                SingleRow::Required
-            } else {
-                SingleRow::Optional
-            })
+        let single_row = if row_key.rule == row_key::RowKeyRule::SingleRow {
+            Some(
+                if row_key::unit_domain(&dtype)? && row_key::requires_unit(store, &root)? {
+                    SingleRow::Required
+                } else {
+                    SingleRow::Optional
+                },
+            )
         } else {
             None
         };

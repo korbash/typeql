@@ -57,7 +57,7 @@ fn proposal() -> RefreshPlan {
     let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
     d.history = Some(HistoryContract {
         identity: "family".into(),
-        key: "id".into(),
+        key: vec!["id".into()],
         revision: "revision".into(),
         batch_id: "B".into(),
         generation: "G".into(),
@@ -190,30 +190,52 @@ fn request(batch: &HistoryBatch) -> Request<'_> {
 fn pair_checks_return_only_the_key_and_both_deliveries() {
     let batch = record().batch;
     let req = request(&batch);
-    let sample = serde_json::json!({"pair_conflict":1,"source":SOURCE,"new_id":17,"new_revision":21,"old_batch":3,"old_version":0,"new_batch":batch.batch_id,"new_version":2,"amount":"private"});
-    let PublishError::RepeatedPair(v) =
-        check_error(&req, &format!("check: changed-label {sample}"))
+    let sample = serde_json::json!({"pair_conflict":1,"source":SOURCE,"new_id":[17],"new_revision":21,"old_batch":3,"old_version":0,"new_batch":batch.batch_id,"new_version":2,"amount":"private"});
+    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {sample}"), 1)
     else {
         panic!("missing pair conflict")
     };
     assert_eq!(
         (v.id, v.revision, v.version),
-        (Some(17.into()), Some(21.into()), Some(2))
+        (Some(vec![17.into()]), Some(21.into()), Some(2))
     );
     assert!(!v.error.contains("private"));
     let mut aliased = sample.clone();
     let long = "buyer".repeat(300);
     aliased["source"] = "physical.TABLE".into();
-    aliased["new_id"] = long.clone().into();
-    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}")) else {
+    aliased["new_id"] = serde_json::json!([long, 12, false]);
+    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}"), 3)
+    else {
         panic!("lost long witness")
     };
-    assert_eq!(v.id, Some(long.into()));
+    assert_eq!(v.id, Some(vec![long.into(), 12.into(), false.into()]));
     assert!(v.error.contains(req.source));
+    aliased["new_id"] = serde_json::json!([]);
+    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}"), 0)
+    else {
+        panic!("lost Unit witness")
+    };
+    assert_eq!(v.id, Some(vec![]));
+    for bad in [
+        serde_json::json!(17),
+        serde_json::json!([]),
+        serde_json::json!([null]),
+        serde_json::json!([{"amount":"private"}]),
+    ] {
+        aliased["new_id"] = bad;
+        assert_eq!(
+            check_error(&req, &format!("check: pair {aliased}"), 1),
+            PublishError::Rejected
+        );
+    }
+    assert_eq!(
+        check_error(&req, &format!("check: other {sample}"), 1),
+        PublishError::Rejected
+    );
     let mut invalid = sample;
     invalid["new_batch"] = 0.into();
     assert!(matches!(
-        check_error(&req, &format!("check: label {invalid}")),
+        check_error(&req, &format!("check: pair {invalid}"), 1),
         PublishError::Rejected
     ));
 }
@@ -778,6 +800,88 @@ fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
 }
 
 #[test]
+fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() -> Result<()> {
+    let mut source = record();
+    source.batch.trust_counts();
+    let row = previous_run(&source)?;
+    let receipt: RefreshReceipt = serde_json::from_str(row[7].as_deref().unwrap())?;
+    for unit in [false, true] {
+        let mut plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap())?;
+        let d = &mut plan.definition;
+        d.slots.retain(|s| s.name != "id");
+        let h = d.history.as_mut().unwrap();
+        h.key.clear();
+        let registry = plan
+            .request
+            .discovery
+            .as_mut()
+            .unwrap()
+            .history
+            .as_mut()
+            .unwrap();
+        let mut next = registry.batches[0].clone();
+        next.batch_id += 1;
+        registry.batches.push(next);
+        for schema in registry.formats.values_mut() {
+            schema.columns.clear();
+            schema.layout.remove("id");
+        }
+        if !unit {
+            for (name, ty) in [("ZONE", "text"), ("AT", "timestamp"), ("N", "decimal")] {
+                h.key.push(name.into());
+                d.slots.push(Slot {
+                    name: name.into(),
+                    ty: ty.into(),
+                    nullable: false,
+                    formula: name.into(),
+                });
+                for schema in registry.formats.values_mut() {
+                    schema.columns.insert(name.into(), name.into());
+                    schema.layout.insert(
+                        name.into(),
+                        SchemaColumn {
+                            ty: SchemaProfile::snowflake_type(ty).unwrap().into(),
+                            nullable: false,
+                        },
+                    );
+                }
+            }
+        }
+        d.key = h.key.clone();
+        d.key.push(h.revision.clone());
+        for schema in registry.formats.values() {
+            d.validate_history_schema(schema, SchemaProfile::Snowflake)?;
+        }
+        let version = d.slots.iter().find(|s| s.name == "V").unwrap().clone();
+        plan.check_reads.push((d.address.clone(), vec![version]));
+        for view in [false, true] {
+            plan.definition.view = view;
+            let mut program = Program::default();
+            ingest::build(&mut program, &plan, &receipt.publication, true)?;
+            let sql = fixture::unescape(&program.server_transaction()?);
+            let (over, group, id) = if unit {
+                (
+                    r#"MAX("revision") OVER ()"#,
+                    r#"GROUP BY "revision" HAVING"#,
+                    r#"ARRAY_CONSTRUCT() AS "new_id""#,
+                )
+            } else {
+                (
+                    r#"OVER (PARTITION BY "ZONE", "AT", "N")"#,
+                    r#"GROUP BY "ZONE", "AT", "N", "revision" HAVING"#,
+                    r#"ARRAY_CONSTRUCT("key_0", TO_VARCHAR(CONVERT_TIMEZONE('UTC', "key_1"), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"'), TO_VARCHAR("key_2")) AS "new_id""#,
+                )
+            };
+            assert!(sql.contains(over), "{sql}");
+            assert!(sql.contains(id), "{sql}");
+            assert_eq!(sql.contains(group), view, "{sql}");
+            assert!(!sql.contains(r#""id""#), "{sql}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
     let mut source = record();
     source.batch.trust_counts();
@@ -1023,7 +1127,7 @@ fn repeated_pairs_only_expose_delivery_witnesses() {
     let req = request(&saved.batch);
     for data in ["incomplete", "{}", "{\"new_id\":17,\"new_revision\":8}"] {
         assert!(matches!(
-            check_error(&req, &format!("check: other {data}")),
+            check_error(&req, &format!("check: pair {data}"), 1),
             PublishError::Rejected
         ));
     }

@@ -75,7 +75,7 @@ fn validate_times(db: &Connection, d: &Definition, delivery: &str) -> Result<()>
     )
 }
 
-// Use the history's (id, revision) index for the correlated maximum.
+// Use the history's (key..., revision) index for the correlated maximum.
 // Value indexes accelerate equality probes without storing a second
 // population. A tombstone still wins over a late live row.
 fn prepare_inverse(db: &Connection, plan: &RefreshPlan, h: &HistoryContract) -> Result<()> {
@@ -98,11 +98,25 @@ fn prepare_inverse(db: &Connection, plan: &RefreshPlan, h: &HistoryContract) -> 
     }
     let latest = quote(&Stage::Latest(a).name());
     let history = table(a);
-    let id = quote(&h.key);
+    let same_key = h
+        .key
+        .iter()
+        .map(|name| {
+            let column = quote(name);
+            format!("p.{column} = r.{column}")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    // Unit has a single global maximum, including tombstones.
+    let predicate = if same_key.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {same_key}")
+    };
     let rev = quote(&h.revision);
     db.execute_batch(&format!(
         "CREATE TEMP VIEW {latest} AS SELECT r.* FROM {history} r
-         WHERE r.{rev} = (SELECT MAX(p.{rev}) FROM {history} p WHERE p.{id} = r.{id})"
+         WHERE r.{rev} = (SELECT MAX(p.{rev}) FROM {history} p{predicate})"
     ))?;
     Ok(())
 }
@@ -287,10 +301,17 @@ pub(super) fn verify(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
             })
             .collect::<Vec<_>>()
             .join(" AND ");
-        let (rows,missing):(u64,u64)=db.query_row(
-            &format!("SELECT count(*),count(*) FILTER(WHERE t.id IS NULL OR NOT ({equal}))
-            FROM {log} j LEFT JOIN {state} t ON t.id=j.key_id AND t.revision=j.key_revision AND t.{}=?",quote(&h.generation)),
-            [source], |r|Ok((r.get(0)?,r.get(1)?)))?;
+        let pair = key_match(&before, "t", "j");
+        let (rows, missing): (u64, u64) = db.query_row(
+            &format!(
+                "SELECT count(*),count(*) FILTER(WHERE t.{} IS NULL OR NOT ({equal}))
+                 FROM {log} j LEFT JOIN {state} t ON {pair} AND t.{}=?",
+                quote(&h.revision),
+                quote(&h.generation)
+            ),
+            [source],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if missing != 0 {
             return Err(lost.into());
         }

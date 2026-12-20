@@ -318,7 +318,7 @@ impl<'a> Analysis<'a> {
                     }
                     // A current ID applied on all known keys becomes NULL
                     // when the key is deleted and returns on restoration.
-                    if path.len() == 1 && path[0] == "id" && !plan.properties.nullable {
+                    if path.first().is_some_and(|role| role == "id") && !plan.properties.nullable {
                         if let crate::semantic_plan::values::StaticType::Metric(ty) =
                             &cell.result.r#type
                         {

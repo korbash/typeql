@@ -107,13 +107,8 @@ impl Evaluator {
                 else {
                     return Err("history id and revision must be dimensions".into());
                 };
-                if id.is_empty()?
-                    || !id.disjoint(null)?
-                    || !(id.subtype(self.builtins.require("Integer")?)?
-                        || id.subtype(self.builtins.require("String")?)?)
-                {
-                    return Err("tq.history id requires one non-null integer or string. Combine source fields in the loader".into());
-                }
+                crate::semantic_plan::identity::validate_base_key(id, null)
+                    .map_err(|error| format!("tq.history id: {error}"))?;
                 if revision.is_empty()? || !revision.disjoint(null)? {
                     return Err(
                         "history revision must be a non-empty ordered type without Null".into(),

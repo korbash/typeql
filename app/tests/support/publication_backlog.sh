@@ -153,11 +153,11 @@ post third 3 200
 [[ $(sqlite3 -readonly "$db" "SELECT max(batch_id) FROM USER_HISTORY") == 3 ]]
 [[ $(sqlite3 -readonly "$TYPEQL_REFRESH_RAW" 'SELECT max(batch_id) FROM BATCHES') == 3 ]]
 post bad 4 422
-jq -e '.violations[0].id==91 and .violations[0].revision==2' "$work/bad.json" >/dev/null
+jq -e '.violations[0].id==[91] and .violations[0].revision==2' "$work/bad.json" >/dev/null
 [[ $(sqlite3 -readonly "$TYPEQL_REFRESH_RAW" 'SELECT max(batch_id) FROM BATCHES') == 3 ]]
 sqlite3 -bail "$TYPEQL_REFRESH_RAW" 'UPDATE USERS_V1 SET revision=1 WHERE _batch_id=4'
 post archived 4 422
-jq -e '.violations[0].id==91 and .violations[0].revision==1' "$work/archived.json" >/dev/null
+jq -e '.violations[0].id==[91] and .violations[0].revision==1' "$work/archived.json" >/dev/null
 [[ $(sqlite3 -readonly "$TYPEQL_REFRESH_RAW" 'SELECT max(batch_id) FROM BATCHES') == 3 ]]
 sqlite3 -bail "$TYPEQL_REFRESH_RAW" 'UPDATE USERS_V1 SET revision=4 WHERE _batch_id=4'
 post fourth 4 200

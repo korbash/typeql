@@ -409,7 +409,12 @@ fn submit(
                     return Err(PublishError::Rejected.into());
                 }
                 if message.starts_with("check: ") {
-                    return Err(check_error(req, message).into());
+                    let history = bound
+                        .definition
+                        .history
+                        .as_ref()
+                        .ok_or("missing history contract")?;
+                    return Err(check_error(req, message, history.key.len()).into());
                 }
             }
         }
@@ -477,16 +482,22 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
 
 // Only the two pair checks have a payload-free projection. Keep every other
 // sample private, including malformed or truncated diagnostics.
-fn check_error(req: &Request, message: &str) -> PublishError {
-    let Some((_, json)) = message.split_once(" {") else {
+fn check_error(req: &Request, message: &str, key_width: usize) -> PublishError {
+    let Some(json) = message.strip_prefix("check: pair ") else {
         return PublishError::Rejected;
     };
-    let Ok(mut pair) = serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(
-        &format!("{{{json}"),
-    ) else {
+    let Ok(mut pair) =
+        serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(json)
+    else {
         return PublishError::Rejected;
     };
-    if pair.pair_conflict != 1 || pair.new_batch != req.batch.batch_id {
+    let scalar = |v: &serde_json::Value| v.is_string() || v.is_number() || v.is_boolean();
+    if pair.pair_conflict != 1
+        || pair.new_batch != req.batch.batch_id
+        || pair.new_id.len() != key_width
+        || !pair.new_id.iter().all(scalar)
+        || !scalar(&pair.new_revision)
+    {
         return PublishError::Rejected;
     }
     // The model uses a physical address. Report the external source whose

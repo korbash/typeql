@@ -798,23 +798,30 @@ pub(crate) fn implementation(
         }
         Recipe::Constant { dtype } => {
             // A literal lifted onto the read population with its original carrier.
-            let Some(value) = recovery_literal(dtype) else {
-                return Err("constant recipe requires a singleton type".into());
+            let value = if dtype.is_unit_carrier() {
+                build.complete(CellFormula {
+                    operation: Operation::Unit,
+                    inputs: vec![],
+                })?
+            } else {
+                let Some(value) = recovery_literal(dtype) else {
+                    return Err("constant recipe requires a singleton type".into());
+                };
+                let declared = build.complete(CellFormula {
+                    operation: Operation::Set(
+                        crate::storage::cell_operation::SetRecipe::Structural(dtype.clone()),
+                    ),
+                    inputs: vec![],
+                })?;
+                build.complete(CellFormula {
+                    operation: Operation::TypedLiteral {
+                        value: value.clone(),
+                        singleton: true,
+                        duration: false,
+                    },
+                    inputs: vec![CellInput::Cell(declared)],
+                })?
             };
-            let declared = build.complete(CellFormula {
-                operation: Operation::Set(crate::storage::cell_operation::SetRecipe::Structural(
-                    dtype.clone(),
-                )),
-                inputs: vec![],
-            })?;
-            let value = build.complete(CellFormula {
-                operation: Operation::TypedLiteral {
-                    value: value.clone(),
-                    singleton: true,
-                    duration: false,
-                },
-                inputs: vec![CellInput::Cell(declared)],
-            })?;
             let read = build.read();
             build.complete(CellFormula {
                 operation: Operation::Case,
@@ -1456,8 +1463,13 @@ impl Deriver<'_, '_> {
         // Rule 7: a narrowed Null can supply a missing column. A property
         // declared as Null has no such proof, and a stored Null still has
         // its own equation and physical dependencies.
-        if recovery_literal(dtype)
-            .is_some_and(|literal| !literal.is_null() || (declared != dtype && direct.is_none()))
+        if (direct.is_none()
+            && dtype.is_unit_carrier()
+            && dtype.disjoint(&null())?
+            && !dtype.is_empty()?)
+            || recovery_literal(dtype).is_some_and(|literal| {
+                !literal.is_null() || (declared != dtype && direct.is_none())
+            })
         {
             return Ok(Ok(vec![(
                 Recipe::Constant {
@@ -2046,7 +2058,7 @@ impl Deriver<'_, '_> {
             }
         }
         for (key, (root, pair)) in states {
-            let [Some(id), Some(revision)] = pair else {
+            let [id, Some(revision)] = pair else {
                 continue;
             };
             let crate::semantic_plan::values::StaticType::Metric(key_type) =
@@ -2059,7 +2071,20 @@ impl Deriver<'_, '_> {
             } else {
                 key_type.result.union(&null())?
             };
-            let tuple = Term::Tuple(vec![("id".into(), id), ("revision".into(), revision)]);
+            // With an empty stable ID the revision alone identifies a state.
+            // The product rule reconstructs the omitted Unit role and uses
+            // revision for presence on an optional reference.
+            let mut fields = vec![("revision".into(), revision)];
+            if let Some(id) = id {
+                fields.insert(0, ("id".into(), id));
+            } else if !stored_type
+                .without_null(&null())?
+                .role_projection("id", &null())?
+                .is_some_and(|field| field.dtype.is_unit_carrier())
+            {
+                continue;
+            }
+            let tuple = Term::Tuple(fields);
             if let Some(Ok((recipe, premises))) = self.tuple(
                 subject,
                 &tuple,

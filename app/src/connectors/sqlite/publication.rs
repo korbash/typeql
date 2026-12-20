@@ -271,7 +271,12 @@ impl Settings {
         Ok((last.checked_add(1) != Some(id)).then_some(PublishReply::Conflict))
     }
 
-    pub(super) fn record_batches(&self, tx: &Connection, bound: &Discovery) -> Result<()> {
+    pub(super) fn record_batches(
+        &self,
+        tx: &Connection,
+        bound: &Discovery,
+        d: &Definition,
+    ) -> Result<()> {
         let Some(history) = &bound.history else {
             return Ok(());
         };
@@ -287,6 +292,7 @@ impl Settings {
         }
         let registry = &self.registry;
         let schema = quote(&registry.database);
+        let state_key = keys(d, |name| format!("{} COLLATE BINARY", quote(name)), ", ");
         let mut names = tx.prepare(&format!(
             "SELECT input_table FROM {schema}.SCHEMAS WHERE source=?"
         ))?;
@@ -295,7 +301,7 @@ impl Settings {
             let index = fingerprint(&(registry, &table));
             tx.execute_batch(&format!(
                 "CREATE INDEX IF NOT EXISTS {schema}._tq_source_{index}
-            ON {}(_batch_id,id COLLATE BINARY,revision COLLATE BINARY)",
+            ON {}(_batch_id,{state_key})",
                 quote(&table)
             ))?;
         }

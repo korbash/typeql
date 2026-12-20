@@ -170,12 +170,10 @@ async fn stale_queue_records_cannot_be_replayed() {
         .contains("unsupported history publication version"));
     op.as_object_mut().unwrap().remove("version");
     row.3 = op.to_string();
-    assert!(queue
-        .0
-        .decode(row)
-        .err()
-        .unwrap()
-        .contains("invalid history v4"));
+    assert!(queue.0.decode(row).err().unwrap().contains(&format!(
+        "invalid history v{}",
+        typeql_protocol::refresh::HISTORY_VERSION
+    )));
 }
 
 fn receipt(source: &str, batch: u64, rows: u64) -> Value {

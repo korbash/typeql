@@ -88,9 +88,9 @@ pub(crate) fn load(
             .map(String::from)
             .into()
     {
-        return Err(
-            "registry: expected history v4 BATCHES (source, batch_id, breaking, published_at, rows, content_hash) and SCHEMAS layouts".into(),
-        );
+        return Err(format!(
+            "registry: expected history v{HISTORY_VERSION} BATCHES (source, batch_id, breaking, published_at, rows, content_hash) and SCHEMAS layouts"
+        ).into());
     }
     if selected.is_empty() {
         return Err("registry: no published initial batch".into());
@@ -230,6 +230,15 @@ pub(crate) fn discover(
     let source = input.scan();
     let selected = selected_versions(db, registry, &source)?;
     let mut formats = load(db, registry, &source, selected)?;
+    let history = d
+        .history
+        .as_ref()
+        .ok_or("registry: missing history definition")?;
+    for schema in formats.values() {
+        schema
+            .validate_key_columns(history)
+            .map_err(|why| format!("registry: {why}"))?;
+    }
     register(db)?;
     let mut headers = table(registry);
     if matches!(mode, Input::Standalone) {

@@ -219,6 +219,12 @@ END IF;",
     /// Pair jobs only return typed key and delivery fields. Truncating the
     /// serialized witness would lose long IDs or cut through JSON escapes.
     pub(super) fn pair_check(&mut self, sql: &str) {
+        self.pair_guard(sql);
+        self.job("0");
+    }
+
+    // Cross-delivery validation is an adapter guard, not an extra plan job.
+    pub(super) fn pair_guard(&mut self, sql: &str) {
         writeln!(
             self.body,
             "SELECT MAX(example) INTO :tq_example FROM (
@@ -231,7 +237,6 @@ END IF;",
         END IF;"
         )
         .unwrap();
-        self.job("0");
     }
 
     /// Return one bounded violation from the compiler's diagnostic projection.

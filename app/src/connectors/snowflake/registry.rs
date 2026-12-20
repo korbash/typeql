@@ -59,7 +59,7 @@ fn read_batches(
     db: &Db,
     headers: &Address,
     input: &Address,
-    target: &Address,
+    target: &Definition,
     after: u64,
     pinned: Option<u64>,
 ) -> Result<HistoryRegistry> {
@@ -83,12 +83,19 @@ fn read_batches(
     }
     let mut formats = formats::load_selected(
         db,
-        Some(target),
+        Some(&target.address),
         &formats::schemas(db),
         source,
         input,
         &BTreeSet::new(),
     )?;
+    let history = target
+        .history
+        .as_ref()
+        .ok_or("registry: missing history definition")?;
+    for schema in formats.values() {
+        schema.validate_key_columns(history)?;
+    }
     let mut parts = BTreeMap::<u64, Vec<HistoryPart>>::new();
     if db.trusted {
         // A GROUP BY cannot reconstruct an explicitly declared empty part.
@@ -207,7 +214,7 @@ impl<'a> Prefixes<'a> {
             self.db,
             &self.db.registry,
             &position.address,
-            &target.address,
+            target,
             0,
             Some(position.version),
         )
@@ -290,7 +297,7 @@ pub(super) fn discover(
         db,
         &headers,
         input,
-        &plan.definition.address,
+        &plan.definition,
         after,
         if db.trusted { Some(high) } else { pinned },
     )?;

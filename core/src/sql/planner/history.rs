@@ -3,7 +3,11 @@
 use super::layout::{Access, Value};
 use super::scope::{Binding, RecoveredBinding, RowsId, Scope};
 use super::{defect, unsupported, Planner, Result, RowChange};
-use crate::semantic_plan::{values::Source, Type};
+use crate::semantic_plan::{
+    identity::{BaseIdentity, BuiltinKind},
+    values::Source,
+    Type,
+};
 use crate::sql::relation::{JoinKey, Lookup, RelationRef};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::{bindings::Contract, CellFormula, CellId};
@@ -34,6 +38,33 @@ pub(super) struct Current {
 }
 
 impl Planner<'_> {
+    /// States and keys have a declared identity even when a branch, a
+    /// filtered history or its key image has no recovery record of its own.
+    /// The state keeps the logical {id, revision} structure. A key image
+    /// and current() use precisely its id, including Unit and tuple roles.
+    pub(super) fn history_identity(&self, dtype: &Type) -> Result<Option<Type>> {
+        let Some(BaseIdentity::Declared(root)) = super::stored::nominal_domain(dtype)? else {
+            return Ok(None);
+        };
+        let family = crate::history::key_family(&root);
+        let owner = family.as_ref().unwrap_or(&root);
+        let name = crate::storage::CellNameKey::object(owner.namespace.as_str(), &owner.name);
+        let Some(owner) = self.store.cell_get_name(&name)? else {
+            return Ok(None);
+        };
+        let Some(state) = crate::history::state_key_type(owner.cell, &mut self.store.fetch())?
+        else {
+            return Ok(None);
+        };
+        if family.is_none() {
+            return Ok(Some(state));
+        }
+        let Some(id) = state.role_projection("id", &Type::builtin(BuiltinKind::Null))? else {
+            return defect("history state without an id role");
+        };
+        Ok(Some(id.dtype))
+    }
+
     pub(super) fn history_rows(
         &mut self,
         formula: &CellFormula,
@@ -175,6 +206,15 @@ impl Planner<'_> {
             _ => {}
         }
         match name {
+            // A zero-width key is defined on a bound row only. Leave
+            // enumeration to the history, including on an empty input.
+            "id" if matches!(binding, Some(Binding::Recovered(_)))
+                && self
+                    .declared_value_type(&formula.id()?)?
+                    .is_some_and(|dtype| dtype.is_unit_carrier()) =>
+            {
+                Ok(Some(Value::unit()))
+            }
             "key" => {
                 let id = graph::fields(owner, self.fetch())?
                     .get("id")
@@ -222,10 +262,7 @@ impl Planner<'_> {
         }
     }
 
-    fn projection_base(
-        &mut self,
-        formula: &CellFormula,
-    ) -> Result<Option<crate::semantic_plan::identity::BaseIdentity>> {
+    fn projection_base(&mut self, formula: &CellFormula) -> Result<Option<BaseIdentity>> {
         let Some(dtype) = self.declared_value_type(&formula.id()?)? else {
             return defect("history projection without a declared type");
         };

@@ -349,7 +349,7 @@ fn http_publication() {
     assert_eq!(send(&fourth, 409)["predecessor_batch_id"], 3);
     assert_eq!(send(&request, 422), conflict);
     assert_eq!(poll(&second, 0, 200), published);
-    assert_eq!(conflict["violations"][0]["id"], 10);
+    assert_eq!(conflict["violations"][0]["id"], json!([10]));
     assert_eq!(conflict["violations"][0]["revision"], 9);
     let error = conflict["violations"][0]["error"].as_str().unwrap();
     for witness in [

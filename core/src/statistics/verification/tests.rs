@@ -41,7 +41,7 @@ fn publication() -> Publication {
     let definition = wire::Definition {
         history: Some(wire::HistoryContract {
             identity: "deals".into(),
-            key: "id".into(),
+            key: vec!["id".into()],
             revision: "revision".into(),
             version: "V".into(),
             batch_id: "B".into(),

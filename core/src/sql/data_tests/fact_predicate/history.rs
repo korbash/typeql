@@ -50,10 +50,15 @@ pub(in crate::sql) fn history_violations(
             let right = column(name)?;
             let dtype = &relation.columns[name];
             let same = if dtype.has_product_type() {
-                crate::sql::document::same(left, right, dtype, [
-                    relation.documents.get(representative).copied(),
-                    relation.documents.get(name).copied(),
-                ])?
+                crate::sql::document::same(
+                    left,
+                    right,
+                    dtype,
+                    [
+                        relation.documents.get(representative).copied(),
+                        relation.documents.get(name).copied(),
+                    ],
+                )?
             } else {
                 Sql::compare(Binary::SameObservation, left, right, true)
             };
@@ -68,6 +73,7 @@ pub(in crate::sql) fn history_violations(
         store,
         relation,
         incoming,
+        &domain.id,
         &domain.branches,
         &paths,
         column(&history.version)?,
@@ -85,12 +91,12 @@ pub(in crate::sql) fn shape(
     column: impl Fn(&str) -> Result<Sql>,
 ) -> Result<Vec<Violation>> {
     let mut bad = Vec::new();
-    for name in [
-        &history.key,
-        &history.revision,
-        &history.generation,
-        &history.batch_id,
-    ] {
+    for name in
+        history
+            .key
+            .iter()
+            .chain([&history.revision, &history.generation, &history.batch_id])
+    {
         bad.push((
             column(name)?.is_null(false),
             HistoryCheck::Required,
@@ -277,6 +283,91 @@ struct Product {
     components: Components,
 }
 
+// A nullable reference is absent only when its entire physical key is
+// absent. A state also needs its revision. Membership in the target set
+// remains a separate check, independent of delivery order.
+fn reference_key(target: &crate::history::Domain, nullable: bool) -> Result<Option<Type>> {
+    use crate::history::Kind;
+    let mut fields = Vec::new();
+    if !target.id.is_unit_carrier() {
+        fields.push(("id".into(), target.id.clone()));
+    }
+    if matches!(
+        target.kind,
+        Kind::History | Kind::Filtered | Kind::Branch(_)
+    ) {
+        fields.push(("revision".into(), target.revision.clone()));
+    }
+    if fields.len() < 2 && !target.id.has_product_type() {
+        return Ok(None);
+    }
+    let mut key = Type::named_product(&fields)?;
+    if nullable {
+        key = key.union(&Type::builtin(BuiltinKind::Null))?;
+    }
+    Ok(Some(key))
+}
+
+#[test]
+fn nullable_state_reference_is_all_or_none_including_revision() -> Result<()> {
+    use crate::semantic_plan::identity::NominalDeclKey;
+    use crate::sql::{
+        relation::{self, Dialect, Select},
+        PhysicalType,
+    };
+    relation::with_interning(|| {
+        let number = Type::builtin(BuiltinKind::Number);
+        let target = crate::history::Domain {
+            cell: CellId::fixture("states"),
+            declaration: CellId::fixture("source"),
+            family: NominalDeclKey {
+                namespace: "test".into(),
+                name: "items".into(),
+            },
+            id: Type::named_product(&[("a".into(), number.clone()), ("b".into(), number.clone())])?,
+            revision: number,
+            kind: crate::history::Kind::History,
+            fields: BTreeMap::new(),
+            branches: BTreeMap::new(),
+            variants: BTreeMap::new(),
+            state_key: None,
+        };
+        let key = reference_key(&target, true)?.unwrap();
+        let columns = BTreeMap::from([
+            (vec!["item".into(), "id".into(), "a".into()], "a".into()),
+            (vec!["item".into(), "id".into(), "b".into()], "b".into()),
+            (vec!["item".into(), "revision".into()], "r".into()),
+        ]);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for mask in 0..8 {
+            let components = Components::prepare(
+                &key,
+                &mut vec!["item".into()],
+                &columns,
+                &|name| {
+                    let bit = match name {
+                        "a" => 1,
+                        "b" => 2,
+                        "r" => 4,
+                        _ => unreachable!(),
+                    };
+                    Ok(if mask & bit == 0 {
+                        crate::sql::typed_null(PhysicalType::Int)
+                    } else {
+                        Sql::int(0)
+                    })
+                },
+                &mut |_, _| Ok(None),
+            )?;
+            let query = Select::new(vec![components.valid(&BTreeMap::new())]).query();
+            let sql = relation::print_for(&[], &query, Dialect::Sqlite)?;
+            let valid: bool = db.query_row(&sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(valid, mask == 0 || mask == 7, "{sql}");
+        }
+        Ok(())
+    })
+}
+
 // Keep the branch's declarations as the only possible direct inputs of
 // each predicate. In particular a cached copy of the predicate, or the
 // projection of another branch, cannot witness it.
@@ -284,6 +375,7 @@ pub(super) fn promises(
     store: &Store,
     relation: &TestRelation<'_>,
     incoming: bool,
+    id: &Type,
     branches: &BTreeMap<i64, BTreeMap<String, CellId>>,
     paths: &BTreeMap<String, Vec<String>>,
     version: Sql,
@@ -331,6 +423,11 @@ pub(super) fn promises(
         });
         Ok(())
     };
+    // The full ID type can correlate roles of a union of products.
+    // Its promise applies to every version, including Deleted.
+    if id.has_product_type() {
+        product(&mut rows, "id", id, None, None)?;
+    }
     for (name, declared) in &relation.columns {
         // A whole product is checked below against the active branch.
         // Its untrusted carrier alone says nothing about the inner roles.
@@ -379,18 +476,27 @@ pub(super) fn promises(
                     result: declared.clone(),
                 });
             }
-            let reference = !direct && crate::history::reference(field, &mut fetch)?.is_some();
-            if !direct && !reference {
-                tuples.insert(head, declared.clone());
-            }
-            let declared = if reference {
+            let reference = if direct {
+                None
+            } else {
+                crate::history::reference(field, &mut fetch)?
+            };
+            let declared = if let Some(target) = &reference {
+                if !tuples.contains_key(head) {
+                    if let Some(key) = reference_key(target, !declared.disjoint(&null)?)? {
+                        tuples.insert(head, key);
+                    }
+                }
                 declared
             } else {
+                if !direct {
+                    tuples.insert(head, declared.clone());
+                }
                 declared
                     .project_roles(tail, &null)?
                     .ok_or("missing history field role")?
             };
-            observed.push((name, declared, predicate, reference));
+            observed.push((name, declared, predicate, reference.is_some()));
         }
         for (name, declared, predicate, reference) in observed {
             let predicate = predicate
@@ -410,7 +516,11 @@ pub(super) fn promises(
             // A reference uses its full physical key. Every role has the
             // same presence obligation; the key image is checked separately.
             let membership = if !reference && declared.has_product_type() {
-                let invalid = crate::sql::document::invalid(column(name)?, &declared, relation.documents.get(name).copied())?;
+                let invalid = crate::sql::document::invalid(
+                    column(name)?,
+                    &declared,
+                    relation.documents.get(name).copied(),
+                )?;
                 bad.push((
                     Sql::predicates(
                         true,

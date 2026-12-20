@@ -80,7 +80,7 @@ fn inspect(db: &Connection, address: &Address) -> Result<Physical> {
     inspect_columns(db, address, false)
 }
 
-// Histories require a declared NOT NULL on both columns even when no
+// Histories require a declared NOT NULL on every key column even when no
 // states have arrived yet. A rowid alias can synthesize a missing ID.
 fn inspect_columns(db: &Connection, address: &Address, history: bool) -> Result<Physical> {
     let mut query = db.prepare(
@@ -136,11 +136,11 @@ pub(super) fn stored_columns(
 ) -> Result<BTreeMap<String, SchemaColumn>> {
     let columns = inspect_columns(db, &d.address, d.history.is_some())?.layout;
     if d.history.is_some() {
-        for name in ["id", "revision"] {
+        for name in &d.key {
             let slot = d
                 .slots
                 .iter()
-                .find(|s| s.name == name)
+                .find(|s| &s.name == name)
                 .ok_or("missing history key slot")?;
             let ty = storage::affinity(slot)?;
             if columns.get(name).is_none_or(|c| c.nullable || c.ty != ty) {

@@ -159,12 +159,12 @@ fn legacy_pair_receipts_require_the_entire_original_proof() {
 }
 
 #[test]
-fn approximate_or_unscaled_numeric_history_ids_are_not_supported() {
+fn history_roles_admit_primitive_carriers() {
     let (plan, _) = history(1);
-    for ty in ["double", "decimal"] {
+    for ty in ["double", "decimal", "bool", "date", "time", "timestamp"] {
         let mut d = plan.definition.clone();
         d.slots[0].ty = ty.into();
-        assert!(d.history.as_ref().unwrap().validate(&d).is_err());
+        d.history.as_ref().unwrap().validate(&d).unwrap();
     }
 }
 
@@ -172,7 +172,7 @@ pub(super) fn history(rows: u64) -> (RefreshPlan, RefreshReceipt) {
     let (mut plan, mut receipt) = ingest();
     let h = HistoryContract {
         identity: "family".into(),
-        key: "id".into(),
+        key: vec!["id".into()],
         revision: "revision".into(),
         version: "V".into(),
         generation: "GEN".into(),
@@ -490,7 +490,7 @@ fn history_number_keys_keep_one_carrier_across_empty_parts() {
 }
 
 #[test]
-fn history_definition_cannot_rename_a_key_even_with_consistent_slots() {
+fn history_component_names_follow_bound_slots_but_revision_is_reserved() {
     let (plan, _) = history(0);
     for role in ["id", "revision"] {
         let mut d = plan.definition.clone();
@@ -500,11 +500,14 @@ fn history_definition_cannot_rename_a_key_even_with_consistent_slots() {
         *d.key.iter_mut().find(|k| k.as_str() == role).unwrap() = renamed.clone();
         let h = d.history.as_mut().unwrap();
         if role == "id" {
-            h.key = renamed;
+            h.key = vec![renamed];
         } else {
             h.revision = renamed;
         }
-        assert!(d.history.as_ref().unwrap().validate(&d).is_err());
+        assert_eq!(
+            d.history.as_ref().unwrap().validate(&d).is_ok(),
+            role == "id"
+        );
     }
 }
 
@@ -820,4 +823,51 @@ fn batch_hash_orders_nonempty_table_digests_by_schema_number() {
         batch.content_hash().unwrap(),
         "85bd847f072a1a7c2d0a0497416c0d823b478aeb77dccddadbb37bd0f51c47a2"
     );
+}
+
+#[test]
+fn tuple_roles_cover_deleted_and_wire_rejects_a_scalar_key() {
+    let (plan, _) = history(0);
+    let mut def = plan.definition;
+    let mut old = serde_json::to_value(def.history.as_ref().unwrap()).unwrap();
+    old["key"] = "id".into();
+    assert!(serde_json::from_value::<HistoryContract>(old).is_err());
+    let mut deleted = schema(0, "");
+    let check =
+        |d: &Definition, raw: &HistorySchema| d.validate_history_schema(raw, SchemaProfile::Sqlite);
+    let mut empty = def.clone();
+    empty.history.as_mut().unwrap().key.clear();
+    empty.slots.remove(0);
+    empty.key.remove(0);
+    let mut raw = deleted.clone();
+    raw.layout.remove("id");
+    raw.columns.clear();
+    check(&empty, &raw).unwrap();
+    assert!(check(&empty, &deleted).is_err());
+
+    def.history.as_mut().unwrap().key.insert(0, "region".into());
+    def.key.insert(0, "region".into());
+    def.slots.push(Slot {
+        name: "region".into(),
+        ty: "text".into(),
+        nullable: false,
+        formula: "region".into(),
+    });
+    let field = SchemaColumn {
+        ty: "TEXT".into(),
+        nullable: false,
+    };
+    assert!(check(&def, &deleted).is_err());
+    deleted.layout.insert("region".into(), field.clone());
+    deleted.columns.insert("region".into(), "region".into());
+    check(&def, &deleted).unwrap();
+    let mut wrong_order = def.clone();
+    wrong_order.key.swap(0, 1);
+    assert!(check(&wrong_order, &deleted).is_err());
+    deleted.layout.insert("alias".into(), field);
+    deleted.columns.insert("region".into(), "alias".into());
+    assert!(check(&def, &deleted).is_err());
+    deleted.columns.insert("region".into(), "region".into());
+    deleted.layout.get_mut("region").unwrap().nullable = true;
+    assert!(check(&def, &deleted).is_err());
 }

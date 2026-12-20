@@ -607,7 +607,7 @@ mod tests {
         d.input = Some(pin.address.clone());
         d.history = Some(HistoryContract {
             identity: "item".into(),
-            key: "id".into(),
+            key: vec!["id".into()],
             revision: "revision".into(),
             generation: "gen".into(),
             batch_id: "delivery".into(),

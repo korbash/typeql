@@ -706,17 +706,8 @@ impl Planner<'_> {
     }
 
     pub(super) fn reference_identity(&self, dtype: &Type) -> Result<Option<Type>> {
-        // A history may be read directly through its branches or a
-        // filtered slice, without a recovery record for the whole family.
-        // Its state key is always (id, revision), independently of the
-        // selected version, physical tables and visible projections.
-        if let Some(root) = dtype.nominal_root() {
-            let name = crate::storage::CellNameKey::object(root.namespace.as_str(), &root.name);
-            if let Some(owner) = self.store.cell_get_name(&name)? {
-                if let Some(key) = crate::history::state_key_type(owner.cell, &mut self.store.fetch())? {
-                    return Ok(Some(key));
-                }
-            }
+        if let Some(key) = self.history_identity(dtype)? {
+            return Ok(Some(key));
         }
         Ok(self.reference_key_metric(dtype)?.map(|(_, dtype)| dtype))
     }

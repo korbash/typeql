@@ -99,7 +99,7 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
             let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
             def.history = Some(typeql_protocol::refresh::HistoryContract {
                 identity: "items".into(),
-                key: "id".into(),
+                key: vec!["id".into()],
                 revision: "revision".into(),
                 version: "VER".into(),
                 generation: "GEN".into(),

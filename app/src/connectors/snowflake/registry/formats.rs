@@ -151,7 +151,11 @@ pub(super) fn check_registries(db: &Db) -> Result<Address> {
                 layout.get(*name).is_some_and(|c| c.ty == *ty)
             })
         {
-            return Err(format!("invalid history v4 {} registry layout", address.table).into());
+            return Err(format!(
+                "invalid history v{HISTORY_VERSION} {} registry layout",
+                address.table
+            )
+            .into());
         }
     }
     Ok(schemas)

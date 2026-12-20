@@ -89,20 +89,16 @@ fn compare(
         // delivery. Its product slots are native in the Snowflake profile.
         let product = actual.value.as_ref().and_then(|(name, _)| {
             let dtype = table.columns.get(name)?;
-            dtype.has_product_type().then_some((dtype, [
-                table.documents.get(name).copied(),
-                Some(crate::model::DocumentStorage::Variant),
-            ]))
+            dtype.has_product_type().then_some((
+                dtype,
+                [
+                    table.documents.get(name).copied(),
+                    Some(crate::model::DocumentStorage::Variant),
+                ],
+            ))
         });
         (
-            crosschecks::compare_values(
-                &mut ctes,
-                &observed,
-                &required,
-                None,
-                &[],
-                product,
-            )?,
+            crosschecks::compare_values(&mut ctes, &observed, &required, None, &[], product)?,
             Unit::Facts,
         )
     } else {
@@ -156,7 +152,7 @@ pub(crate) fn accepted(
     contract: &HistoryContract,
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
-        let mut rows = physical_rows(table, std::slice::from_ref(&contract.key))?;
+        let mut rows = physical_rows(table, &contract.key)?;
         rows.keys.push(field(table, &contract.revision)?);
         let mut ctes = vec![];
         let mut checks = row_checks(store, table, contract, &ctes, &rows, false)?;
@@ -181,7 +177,7 @@ pub(crate) fn deliveries(
     inputs: &[&HistoryInput],
 ) -> Result<Vec<Claim>> {
     relation::with_interning(|| {
-        let mut actual = physical_rows(table, std::slice::from_ref(&contract.key))?;
+        let mut actual = physical_rows(table, &contract.key)?;
         actual.keys.push(field(table, &contract.revision)?);
         let all = fields(table, &table.columns.keys().cloned().collect::<Vec<_>>())?;
         let fingerprints =
@@ -216,8 +212,7 @@ pub(crate) fn deliveries(
                             Sql::text(&input.source.generation)
                         } else if role(name, &contract.revision) {
                             Sql::column("h", &contract.revision, *ty, true)
-                        } else if role(name, &contract.key) {
-                            let key = &contract.key;
+                        } else if let Some(key) = contract.key.iter().find(|key| role(name, key)) {
                             let raw = format
                                 .columns
                                 .get(key)
@@ -368,7 +363,7 @@ pub(crate) fn snapshot(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let mut observed = physical_rows(table, keys)?;
-        let states = physical_rows(base, std::slice::from_ref(&contract.key))?;
+        let states = physical_rows(base, &contract.key)?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         let mut expected = Rows {
@@ -443,7 +438,7 @@ pub(crate) fn reference(
     relation::with_interning(|| {
         let mut ctes = vec![];
         let observed = physical_rows(table, &table.key)?;
-        let mut states = physical_rows(base, std::slice::from_ref(&contract.key))?;
+        let mut states = physical_rows(base, &contract.key)?;
         let revision = field(base, &contract.revision)?;
         let version = field(base, &contract.version)?;
         if kind == Kind::History {
@@ -519,7 +514,8 @@ pub(crate) fn key_columns(
     contract: &HistoryContract,
     count: bool,
 ) -> Result<Vec<ResultColumn>> {
-    let names = [contract.key.clone(), contract.revision.clone()];
+    let mut names = contract.key.clone();
+    names.push(contract.revision.clone());
     let mut columns = vec![];
     for (name, ty) in fields(table, &names)? {
         let kind = match ty {

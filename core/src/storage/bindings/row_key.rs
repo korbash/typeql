@@ -17,7 +17,7 @@ pub(crate) enum RowKeyRule {
     /// Stored projections of the fact values of an image, a grouping or a
     /// cube: one column per role of the `by` key.
     Projections,
-    /// A subset of Unit has at most one fact and uses the empty key.
+    /// Unit and history images with an empty ID have at most one fact.
     SingleRow,
     /// `materialized_as { key = {...} }`: a trusted uniqueness condition.
     Explicit,
@@ -486,18 +486,33 @@ fn history_key(
     use super::history::{key_paths, projections, same_carrier, selected_copy};
     use crate::semantic_plan::evaluation::Evaluator;
     let paths = key_paths(history)?;
-    let whole_id = paths.len() == 1;
+    if paths.is_empty() {
+        if explicit.is_some_and(|key| !key.is_empty()) {
+            return Err("a history population with an empty ID uses the empty row key".into());
+        }
+        return Ok(Some(RowKey {
+            rule: RowKeyRule::SingleRow,
+            null_excludes_row: false,
+            parts: vec![],
+            fixed: None,
+            premises: vec![],
+        }));
+    }
+    let whole_id = paths.len() == 1 && paths[0] == ["id"];
     let columns = projections(history, members, false, fetch)?;
     if matches!(
         history.kind,
         crate::history::Kind::History | crate::history::Kind::Branch(_)
     ) && explicit.is_some_and(|key| {
-        key.len() != 2
-            || !["id", "revision"]
-                .iter()
-                .all(|role| key.iter().any(|k| k == role))
+        key.len() != paths.len()
+            || paths.iter().any(|path| match path.as_slice() {
+                [reserved] => !key.contains(reserved),
+                _ => !columns
+                    .get(path)
+                    .is_some_and(|copies| selected_copy(copies, members, Some(key)).is_some()),
+            })
     }) {
-        return Err("history row key requires the exact columns id and revision".into());
+        return Err("history row key requires all ID components and revision".into());
     }
     let mut parts = Vec::new();
     let mut missing = BTreeMap::new();
@@ -541,9 +556,7 @@ fn history_key(
         let Some(index) = missing.remove(&path) else {
             continue;
         };
-        let Some(&metric) = history.fields.get(&path[0]) else {
-            return Ok(None);
-        };
+        let metric = test.subject;
         fixed.push(FixedRole {
             metric,
             role: path.join("."),

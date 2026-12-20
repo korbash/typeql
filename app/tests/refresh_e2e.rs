@@ -11,6 +11,7 @@ mod fallback;
 mod fixture;
 mod generated;
 mod history;
+mod history_keys;
 mod migration_equations;
 mod migrations;
 mod nested;

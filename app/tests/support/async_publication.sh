@@ -179,7 +179,7 @@ position 3
 # Batch four conflicts with the already accepted third revision.
 enqueue bad 4
 poll bad rejected 20 422
-jq -e '.violations[0].id==91 and .violations[0].revision==3' "$work/rejected.json" >/dev/null
+jq -e '.violations[0].id==[91] and .violations[0].revision==3' "$work/rejected.json" >/dev/null
 enqueue fifth 5
 poll fifth blocked 1 202
 jq -e '.status=="queued"' "$work/blocked.json" >/dev/null
