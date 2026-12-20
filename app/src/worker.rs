@@ -32,6 +32,8 @@ use typeql_core::read_model::{ExpressionRead, Namespace, Reference};
 use typeql_core::{ModulePath, ModuleStep};
 
 fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure> {
+    use crate::saved::EditorPresentation::{Definition, Hover};
+
     let EditorRead {
         path,
         presentation,
@@ -43,6 +45,34 @@ fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure
         return Ok(empty());
     };
     let publication = host.published_revision()?;
+    // Namespace navigation needs locations only. Completion still reads the
+    // full member list and its types through expression_at.
+    let call_sources = match (&presentation, &probe.reference) {
+        (
+            Hover { method: false, .. } | Definition { method: false },
+            Some(Reference::Namespace {
+                namespace,
+                object: None,
+            }),
+        ) if !matches!(namespace, Namespace::Sdk) && probe.declaration.is_none() => {
+            let sources = publication.model.namespace_sources(&path, namespace)?;
+            return Ok(sources
+                .as_ref()
+                .map(|sources| crate::native_lsp::namespace_navigation(&presentation, sources))
+                .unwrap_or_else(empty));
+        }
+        (
+            Hover { .. },
+            Some(Reference::Namespace {
+                namespace: Namespace::Sdk,
+                object: Some(_),
+            }),
+        ) => match probe.call_namespace {
+            Some(namespace) => publication.model.namespace_sources(&path, &namespace)?,
+            None => None,
+        },
+        _ => None,
+    };
     let (sdk_callables, sdk_exports) = match probe.reference.as_ref() {
         Some(Reference::Namespace {
             namespace: Namespace::Sdk,
@@ -74,7 +104,14 @@ fn read_editor(host: &Host, request: EditorRead) -> Result<Value, RequestFailure
     }
     Ok(view
         .as_ref()
-        .and_then(|view| crate::native_lsp::render(&presentation, view, explorer.as_ref()))
+        .and_then(|view| {
+            crate::native_lsp::render(
+                &presentation,
+                view,
+                explorer.as_ref(),
+                call_sources.as_ref(),
+            )
+        })
         .unwrap_or_else(empty))
 }
 fn receive_reply(

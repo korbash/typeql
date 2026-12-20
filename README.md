@@ -489,6 +489,17 @@ Use `typeql test` in a project with a `spec/` suite. In this SDK run
 with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
 creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
+### Namespace navigation
+
+In a saved file, hover over `tq.namespace`, `tq.use` or `tq.file_namespace` for
+the function's documentation. When the LSP can resolve the namespace, the
+hover links to the first publication in each contributing file. Files that
+only import or read the namespace are omitted.
+
+For `local shop = tq.use("shop")`, use **Go to Definition** on `"shop"` or
+the local `shop` to see those locations. On `use` the same command opens
+the SDK function. On `Item` in `shop.Item` it opens that object's declaration.
+
 ### Local Explorer
 
 Run `typeql --web` and open the printed URL, or follow **Открыть в TypeQL**

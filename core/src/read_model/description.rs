@@ -3,6 +3,12 @@ use crate::lua_boundary::{CallableDescription, DeclarationLocation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// First current publication in each contributing file, keyed by project path.
+pub struct NamespaceSources {
+    pub name: String,
+    pub files: BTreeMap<String, DeclarationLocation>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExpressionView {

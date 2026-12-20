@@ -439,6 +439,52 @@ impl PublishedModel {
         self.with_reader(|store| inspect_model(store, &self.plans, selector))
     }
 
+    /// Navigate publications without resolving every member's type for completion.
+    /// Acquiring a namespace or importing its metrics is not a publication.
+    pub fn namespace_sources(
+        &self,
+        path: &str,
+        namespace: &Namespace,
+    ) -> Result<Option<NamespaceSources>, CoreError> {
+        self.with_reader(|store| {
+            if matches!(namespace, Namespace::Sdk) || store.module_unavailable(path)? {
+                return Ok(None);
+            }
+            let Some(name) = namespace_address(store, path, namespace)? else {
+                return Ok(None);
+            };
+            if store
+                .cell_get_name(&Key::Project(ProjectName::Namespace(name.clone())))?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            let mut files = BTreeMap::<String, DeclarationLocation>::new();
+            let mut record = |location: &DeclarationLocation| {
+                if location.line > 0 && !location.path.is_empty() {
+                    let path = store.canonical_file_path(&location.path);
+                    let first = files.entry(path).or_insert_with(|| location.clone());
+                    if location.line < first.line {
+                        *first = location.clone();
+                    }
+                }
+            };
+            // The namespace range includes objects, exact metric domains and includes.
+            for (_, binding) in store.cell_namespace_members(&name.as_str().into())? {
+                if let Some(location) = binding.metadata.definition() {
+                    record(location);
+                }
+            }
+            // Tables and catalogs have physical binding keys outside that range.
+            for (_, table) in published_tables(store, &name)? {
+                if let Some(location) = table.definition(store)? {
+                    record(&location);
+                }
+            }
+            Ok(Some(NamespaceSources { name, files }))
+        })
+    }
+
     pub fn expression(
         &self,
         request: ExpressionRead,
@@ -1071,6 +1117,12 @@ pub(crate) struct PublishedTable {
 }
 
 impl PublishedTable {
+    fn definition(&self, store: &Store) -> Result<Option<DeclarationLocation>, CoreError> {
+        Ok(store
+            .cell_get_name(&Key::Project(ProjectName::Binding(self.key.clone())))?
+            .and_then(|binding| binding.metadata.definition().cloned()))
+    }
+
     pub(crate) fn domain(&self, store: &Store) -> Result<crate::storage::CellId, CoreError> {
         Ok(self.representation.domain.cell(store)?)
     }
@@ -1086,9 +1138,7 @@ impl PublishedTable {
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>();
         columns.extend(self.representation.unused.iter().cloned());
-        let definition = store
-            .cell_get_name(&Key::Project(ProjectName::Binding(self.key.clone())))?
-            .and_then(|binding| binding.metadata.definition().cloned());
+        let definition = self.definition(store)?;
         Ok(metrics::TableHeader {
             name: self.representation.name.clone(),
             storage,

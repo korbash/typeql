@@ -13,7 +13,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources`"
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 4
+          },
+          "start": {
+            "character": 6,
+            "line": 4
+          }
         }
       }
     ],
@@ -37,7 +47,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
         },
         "range": {
           "end": {
@@ -530,6 +540,28 @@
     [
       "examples/reverse_sources.lua",
       "hover",
+      4,
+      26,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 43,
+            "line": 4
+          },
+          "start": {
+            "character": 26,
+            "line": 4
+          }
+        }
+      }
+    ],
+    [
+      "examples/reverse_sources.lua",
+      "hover",
       5,
       0,
       {
@@ -547,7 +579,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
         },
         "range": {
           "end": {
@@ -943,7 +975,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources`"
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 5
+          },
+          "start": {
+            "character": 7,
+            "line": 5
+          }
         }
       }
     ],
@@ -1889,7 +1931,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources`"
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 6,
+            "line": 7
+          },
+          "start": {
+            "character": 0,
+            "line": 7
+          }
         }
       }
     ],
@@ -2563,7 +2615,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources`"
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 8
+          },
+          "start": {
+            "character": 12,
+            "line": 8
+          }
         }
       }
     ],
@@ -3128,7 +3190,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources`"
+          "value": "**namespace:** `reverse_sources`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:8`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 9
+          },
+          "start": {
+            "character": 33,
+            "line": 9
+          }
         }
       }
     ],
@@ -8530,7 +8602,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.dwh`"
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 19
+          },
+          "start": {
+            "character": 6,
+            "line": 19
+          }
         }
       }
     ],
@@ -8554,7 +8636,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
         },
         "range": {
           "end": {
@@ -9042,6 +9124,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/reverse_sources.lua",
+      "hover",
+      19,
+      23,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 44,
+            "line": 19
+          },
+          "start": {
+            "character": 23,
+            "line": 19
+          }
+        }
       }
     ],
     [
@@ -12429,7 +12533,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.dwh`"
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 27
+          },
+          "start": {
+            "character": 0,
+            "line": 27
+          }
         }
       }
     ],
@@ -15921,7 +16035,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.dwh`"
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 34
+          },
+          "start": {
+            "character": 0,
+            "line": 34
+          }
         }
       }
     ],
@@ -16534,7 +16658,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.dwh`"
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 31,
+            "line": 37
+          },
+          "start": {
+            "character": 28,
+            "line": 37
+          }
         }
       }
     ],
@@ -16642,7 +16776,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.dwh`"
+          "value": "**namespace:** `reverse_sources.dwh`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:28`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 37
+          },
+          "start": {
+            "character": 36,
+            "line": 37
+          }
         }
       }
     ],
@@ -16818,7 +16962,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.output`"
+          "value": "**namespace:** `reverse_sources.output`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:42`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 39
+          },
+          "start": {
+            "character": 6,
+            "line": 39
+          }
         }
       }
     ],
@@ -16842,7 +16996,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `reverse_sources.output`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:42`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)"
         },
         "range": {
           "end": {
@@ -17335,6 +17489,28 @@
     [
       "examples/reverse_sources.lua",
       "hover",
+      39,
+      26,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `reverse_sources.output`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:42`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)"
+        },
+        "range": {
+          "end": {
+            "character": 50,
+            "line": 39
+          },
+          "start": {
+            "character": 26,
+            "line": 39
+          }
+        }
+      }
+    ],
+    [
+      "examples/reverse_sources.lua",
+      "hover",
       40,
       6,
       {
@@ -17769,7 +17945,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `reverse_sources.output`"
+          "value": "**namespace:** `reverse_sources.output`\n\n**Объявления в файлах**\n\n- [`examples/reverse_sources.lua:42`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 40
+          },
+          "start": {
+            "character": 33,
+            "line": 40
+          }
         }
       }
     ],

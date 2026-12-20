@@ -16,7 +16,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 2
+          },
+          "start": {
+            "character": 6,
+            "line": 2
+          }
         }
       }
     ],
@@ -40,7 +50,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
         },
         "range": {
           "end": {
@@ -533,12 +543,44 @@
     [
       "examples/dimensions/builtin_schema.lua",
       "hover",
+      2,
+      26,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 42,
+            "line": 2
+          },
+          "start": {
+            "character": 26,
+            "line": 2
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtin_schema.lua",
+      "hover",
       3,
       6,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 3
+          },
+          "start": {
+            "character": 6,
+            "line": 3
+          }
         }
       }
     ],
@@ -562,7 +604,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
         },
         "range": {
           "end": {
@@ -1050,6 +1092,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtin_schema.lua",
+      "hover",
+      3,
+      27,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 44,
+            "line": 3
+          },
+          "start": {
+            "character": 27,
+            "line": 3
+          }
+        }
       }
     ],
     [
@@ -1619,7 +1683,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 40,
+            "line": 5
+          },
+          "start": {
+            "character": 33,
+            "line": 5
+          }
         }
       }
     ],
@@ -1809,7 +1883,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 33,
+            "line": 6
+          },
+          "start": {
+            "character": 27,
+            "line": 6
+          }
         }
       }
     ],
@@ -2902,7 +2986,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 34,
+            "line": 8
+          },
+          "start": {
+            "character": 27,
+            "line": 8
+          }
         }
       }
     ],
@@ -3240,7 +3334,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 9
+          },
+          "start": {
+            "character": 33,
+            "line": 9
+          }
         }
       }
     ],
@@ -7123,7 +7227,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 13
+          },
+          "start": {
+            "character": 7,
+            "line": 13
+          }
         }
       }
     ],
@@ -7135,7 +7249,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 8,
+            "line": 3
+          },
+          "start": {
+            "character": 6,
+            "line": 3
+          }
         }
       }
     ],
@@ -7159,7 +7283,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
         },
         "range": {
           "end": {
@@ -7653,11 +7777,43 @@
       "examples/dimensions/builtins.lua",
       "hover",
       3,
+      22,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 38,
+            "line": 3
+          },
+          "start": {
+            "character": 22,
+            "line": 3
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      3,
       46,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 53,
+            "line": 3
+          },
+          "start": {
+            "character": 46,
+            "line": 3
+          }
         }
       }
     ],
@@ -7681,7 +7837,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
         },
         "range": {
           "end": {
@@ -8174,6 +8330,28 @@
     [
       "examples/dimensions/builtins.lua",
       "hover",
+      3,
+      67,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 84,
+            "line": 3
+          },
+          "start": {
+            "character": 67,
+            "line": 3
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
       4,
       0,
       {
@@ -8191,7 +8369,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
         },
         "range": {
           "end": {
@@ -8587,7 +8765,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 4
+          },
+          "start": {
+            "character": 7,
+            "line": 4
+          }
         }
       }
     ],
@@ -8599,7 +8787,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_tables`"
+          "value": "**namespace:** `builtin_tables`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:12`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L12)"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 5
+          },
+          "start": {
+            "character": 6,
+            "line": 5
+          }
         }
       }
     ],
@@ -8623,7 +8821,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_tables`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:12`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L12)"
         },
         "range": {
           "end": {
@@ -9116,6 +9314,28 @@
     [
       "examples/dimensions/builtins.lua",
       "hover",
+      5,
+      23,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_tables`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:12`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L12)"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 5
+          },
+          "start": {
+            "character": 23,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
       6,
       15,
       null
@@ -9149,7 +9369,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 25,
+            "line": 7
+          },
+          "start": {
+            "character": 18,
+            "line": 7
+          }
         }
       }
     ],
@@ -9884,7 +10114,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_tables`"
+          "value": "**namespace:** `builtin_tables`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:12`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L12)"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 11
+          },
+          "start": {
+            "character": 2,
+            "line": 11
+          }
         }
       }
     ],
@@ -10780,7 +11020,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 14,
+            "line": 23
+          },
+          "start": {
+            "character": 6,
+            "line": 23
+          }
         }
       }
     ],
@@ -10804,7 +11054,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
         },
         "range": {
           "end": {
@@ -11297,6 +11547,28 @@
     [
       "examples/dimensions/builtins.lua",
       "hover",
+      23,
+      28,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 47,
+            "line": 23
+          },
+          "start": {
+            "character": 28,
+            "line": 23
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
       24,
       0,
       null
@@ -11670,7 +11942,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 48,
+            "line": 25
+          },
+          "start": {
+            "character": 46,
+            "line": 25
+          }
         }
       }
     ],
@@ -11979,7 +12261,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 99,
+            "line": 25
+          },
+          "start": {
+            "character": 97,
+            "line": 25
+          }
         }
       }
     ],
@@ -12073,7 +12365,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 8,
+            "line": 27
+          },
+          "start": {
+            "character": 0,
+            "line": 27
+          }
         }
       }
     ],
@@ -12242,7 +12544,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 32,
+            "line": 27
+          },
+          "start": {
+            "character": 24,
+            "line": 27
+          }
         }
       }
     ],
@@ -12390,7 +12702,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 28
+          },
+          "start": {
+            "character": 10,
+            "line": 28
+          }
         }
       }
     ],
@@ -12606,7 +12928,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
         },
         "range": {
           "end": {
@@ -13002,7 +13324,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 29
+          },
+          "start": {
+            "character": 7,
+            "line": 29
+          }
         }
       }
     ],
@@ -15055,7 +15387,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_objects`"
+          "value": "**namespace:** `builtin_objects`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:6`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)"
+        },
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 33
+          },
+          "start": {
+            "character": 12,
+            "line": 33
+          }
         }
       }
     ],
@@ -15644,7 +15986,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 61,
+            "line": 33
+          },
+          "start": {
+            "character": 59,
+            "line": 33
+          }
         }
       }
     ],
@@ -19507,7 +19859,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_tables`"
+          "value": "**namespace:** `builtin_tables`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:12`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L12)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 37
+          },
+          "start": {
+            "character": 0,
+            "line": 37
+          }
         }
       }
     ],
@@ -19691,7 +20053,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 39
+          },
+          "start": {
+            "character": 6,
+            "line": 39
+          }
         }
       }
     ],
@@ -19715,7 +20087,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
         },
         "range": {
           "end": {
@@ -20208,12 +20580,44 @@
     [
       "examples/dimensions/builtins.lua",
       "hover",
+      39,
+      27,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 44,
+            "line": 39
+          },
+          "start": {
+            "character": 27,
+            "line": 39
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
       40,
       0,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 40
+          },
+          "start": {
+            "character": 0,
+            "line": 40
+          }
         }
       }
     ],
@@ -20494,7 +20898,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 41
+          },
+          "start": {
+            "character": 16,
+            "line": 41
+          }
         }
       }
     ],
@@ -21137,7 +21551,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:42`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)"
         },
         "range": {
           "end": {
@@ -21631,6 +22045,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       41,
+      62,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:42`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)"
+        },
+        "range": {
+          "end": {
+            "character": 87,
+            "line": 41
+          },
+          "start": {
+            "character": 62,
+            "line": 41
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      41,
       90,
       {
         "contents": {
@@ -22011,7 +22447,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_countries`"
+          "value": "**namespace:** `builtin_countries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:28`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L28)"
+        },
+        "range": {
+          "end": {
+            "character": 141,
+            "line": 41
+          },
+          "start": {
+            "character": 133,
+            "line": 41
+          }
         }
       }
     ],
@@ -22105,7 +22551,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 42
+          },
+          "start": {
+            "character": 0,
+            "line": 42
+          }
         }
       }
     ],
@@ -22341,7 +22797,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 43
+          },
+          "start": {
+            "character": 13,
+            "line": 43
+          }
         }
       }
     ],
@@ -22939,7 +23405,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.shared`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:44`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L44)"
         },
         "range": {
           "end": {
@@ -23433,6 +23899,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       43,
+      56,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.shared`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:44`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L44)"
+        },
+        "range": {
+          "end": {
+            "character": 78,
+            "line": 43
+          },
+          "start": {
+            "character": 56,
+            "line": 43
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      43,
       81,
       {
         "contents": {
@@ -23813,7 +24301,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 120,
+            "line": 43
+          },
+          "start": {
+            "character": 118,
+            "line": 43
+          }
         }
       }
     ],
@@ -23907,7 +24405,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 44
+          },
+          "start": {
+            "character": 0,
+            "line": 44
+          }
         }
       }
     ],
@@ -24154,7 +24662,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 45
+          },
+          "start": {
+            "character": 12,
+            "line": 45
+          }
         }
       }
     ],
@@ -24763,7 +25281,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.outside`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:46`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L46)"
         },
         "range": {
           "end": {
@@ -25257,6 +25775,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       45,
+      56,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.outside`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:46`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L46)"
+        },
+        "range": {
+          "end": {
+            "character": 79,
+            "line": 45
+          },
+          "start": {
+            "character": 56,
+            "line": 45
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      45,
       82,
       {
         "contents": {
@@ -25637,7 +26177,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 118,
+            "line": 45
+          },
+          "start": {
+            "character": 116,
+            "line": 45
+          }
         }
       }
     ],
@@ -25731,7 +26281,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 46
+          },
+          "start": {
+            "character": 0,
+            "line": 46
+          }
         }
       }
     ],
@@ -25912,7 +26472,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\n```lua\nfile_namespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\nВозвращает пространство имён по пути текущего файла и необязательному имени.\nНапример, `tq.file_namespace()` и `tq.file_namespace(\"storage\")` дают разные пространства.\nДля импорта их метрик используйте `tq.use`.\n\n```lua\nfile_namespace(name)\n```\n\n**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"grid_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:47`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L47)"
         },
         "range": {
           "end": {
@@ -26491,6 +27051,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       46,
+      41,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"grid_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:47`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L47)"
+        },
+        "range": {
+          "end": {
+            "character": 53,
+            "line": 46
+          },
+          "start": {
+            "character": 41,
+            "line": 46
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      46,
       56,
       {
         "contents": {
@@ -26611,7 +27193,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 47
+          },
+          "start": {
+            "character": 11,
+            "line": 47
+          }
         }
       }
     ],
@@ -27169,7 +27761,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.grid`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:48`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L48)"
         },
         "range": {
           "end": {
@@ -27657,6 +28249,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      47,
+      52,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.grid`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:48`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L48)"
+        },
+        "range": {
+          "end": {
+            "character": 72,
+            "line": 47
+          },
+          "start": {
+            "character": 52,
+            "line": 47
+          }
+        }
       }
     ],
     [
@@ -28891,7 +29505,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 48
+          },
+          "start": {
+            "character": 0,
+            "line": 48
+          }
         }
       }
     ],
@@ -29072,7 +29696,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\n```lua\nfile_namespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\nВозвращает пространство имён по пути текущего файла и необязательному имени.\nНапример, `tq.file_namespace()` и `tq.file_namespace(\"storage\")` дают разные пространства.\nДля импорта их метрик используйте `tq.use`.\n\n```lua\nfile_namespace(name)\n```\n\n**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"pair_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:49`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L49)"
         },
         "range": {
           "end": {
@@ -29651,6 +30275,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       48,
+      41,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"pair_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:49`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L49)"
+        },
+        "range": {
+          "end": {
+            "character": 53,
+            "line": 48
+          },
+          "start": {
+            "character": 41,
+            "line": 48
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      48,
       56,
       {
         "contents": {
@@ -29851,7 +30497,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 29,
+            "line": 49
+          },
+          "start": {
+            "character": 22,
+            "line": 49
+          }
         }
       }
     ],
@@ -30551,7 +31207,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.self_product`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:50`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L50)"
         },
         "range": {
           "end": {
@@ -31039,6 +31695,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      49,
+      71,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.self_product`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:50`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L50)"
+        },
+        "range": {
+          "end": {
+            "character": 99,
+            "line": 49
+          },
+          "start": {
+            "character": 71,
+            "line": 49
+          }
+        }
       }
     ],
     [
@@ -32044,7 +32722,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 50
+          },
+          "start": {
+            "character": 0,
+            "line": 50
+          }
         }
       }
     ],
@@ -32225,7 +32913,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\n```lua\nfile_namespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`file_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:file_namespace)\n\nВозвращает пространство имён по пути текущего файла и необязательному имени.\nНапример, `tq.file_namespace()` и `tq.file_namespace(\"storage\")` дают разные пространства.\nДля импорта их метрик используйте `tq.use`.\n\n```lua\nfile_namespace(name)\n```\n\n**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"nested_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:51`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L51)"
         },
         "range": {
           "end": {
@@ -32804,6 +33492,28 @@
       "examples/dimensions/builtins.lua",
       "hover",
       50,
+      41,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `file-named:[\"file:examples/dimensions/builtins\",\"nested_roles\"]`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:51`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L51)"
+        },
+        "range": {
+          "end": {
+            "character": 55,
+            "line": 50
+          },
+          "start": {
+            "character": 41,
+            "line": 50
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      50,
       58,
       {
         "contents": {
@@ -32944,7 +33654,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 51
+          },
+          "start": {
+            "character": 13,
+            "line": 51
+          }
         }
       }
     ],
@@ -33536,7 +34256,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.nested`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:52`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L52)"
         },
         "range": {
           "end": {
@@ -34024,6 +34744,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      51,
+      56,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.nested`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:52`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L52)"
+        },
+        "range": {
+          "end": {
+            "character": 78,
+            "line": 51
+          },
+          "start": {
+            "character": 56,
+            "line": 51
+          }
+        }
       }
     ],
     [
@@ -35896,7 +36638,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 52
+          },
+          "start": {
+            "character": 0,
+            "line": 52
+          }
         }
       }
     ],
@@ -36141,7 +36893,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 53
+          },
+          "start": {
+            "character": 13,
+            "line": 53
+          }
         }
       }
     ],
@@ -36739,7 +37501,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.values`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:55`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L55)"
         },
         "range": {
           "end": {
@@ -37227,6 +37989,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      53,
+      56,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.values`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:55`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L55)"
+        },
+        "range": {
+          "end": {
+            "character": 78,
+            "line": 53
+          },
+          "start": {
+            "character": 56,
+            "line": 53
+          }
+        }
       }
     ],
     [
@@ -42012,7 +42796,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 56
+          },
+          "start": {
+            "character": 0,
+            "line": 56
+          }
         }
       }
     ],
@@ -42291,7 +43085,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 57
+          },
+          "start": {
+            "character": 15,
+            "line": 57
+          }
         }
       }
     ],
@@ -42923,7 +43727,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.temporal`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:59`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)"
         },
         "range": {
           "end": {
@@ -43411,6 +44215,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      57,
+      60,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.temporal`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:59`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)"
+        },
+        "range": {
+          "end": {
+            "character": 84,
+            "line": 57
+          },
+          "start": {
+            "character": 60,
+            "line": 57
+          }
+        }
       }
     ],
     [
@@ -61122,7 +61948,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_schema`"
+          "value": "**namespace:** `builtin_schema`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtin_schema.lua:7`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+        },
+        "range": {
+          "end": {
+            "character": 68,
+            "line": 63
+          },
+          "start": {
+            "character": 66,
+            "line": 63
+          }
         }
       }
     ],
@@ -63933,7 +64769,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `builtin_queries`"
+          "value": "**namespace:** `builtin_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:41`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L41)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 68
+          },
+          "start": {
+            "character": 0,
+            "line": 68
+          }
         }
       }
     ],
@@ -64114,7 +64960,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `builtin_query.daily`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:69`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L69)"
         },
         "range": {
           "end": {
@@ -64602,6 +65448,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/builtins.lua",
+      "hover",
+      68,
+      36,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `builtin_query.daily`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/builtins.lua:69`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L69)"
+        },
+        "range": {
+          "end": {
+            "character": 57,
+            "line": 68
+          },
+          "start": {
+            "character": 36,
+            "line": 68
+          }
+        }
       }
     ],
     [

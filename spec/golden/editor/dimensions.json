@@ -19,7 +19,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 1
+          },
+          "start": {
+            "character": 6,
+            "line": 1
+          }
         }
       }
     ],
@@ -43,7 +53,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -536,6 +546,28 @@
     [
       "examples/dimensions/schema.lua",
       "hover",
+      1,
+      24,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 30,
+            "line": 1
+          },
+          "start": {
+            "character": 24,
+            "line": 1
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/schema.lua",
+      "hover",
       2,
       0,
       {
@@ -553,7 +585,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\n```lua\nset_default_namespace(ns)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\nЗадаёт пространство по умолчанию для публикации метрик в этом файле.\nЧтобы читать его метрики, используйте `tq.use` или `:with_namespace`.\n\n```lua\nset_default_namespace(ns)\n```"
         },
         "range": {
           "end": {
@@ -1267,7 +1299,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 29,
+            "line": 2
+          },
+          "start": {
+            "character": 25,
+            "line": 2
+          }
         }
       }
     ],
@@ -1291,7 +1333,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -1687,7 +1729,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 3
+          },
+          "start": {
+            "character": 7,
+            "line": 3
+          }
         }
       }
     ],
@@ -1699,7 +1751,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 4
+          },
+          "start": {
+            "character": 0,
+            "line": 4
+          }
         }
       }
     ],
@@ -2346,7 +2408,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 5
+          },
+          "start": {
+            "character": 0,
+            "line": 5
+          }
         }
       }
     ],
@@ -2976,7 +3048,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 26,
+            "line": 5
+          },
+          "start": {
+            "character": 22,
+            "line": 5
+          }
         }
       }
     ],
@@ -3107,7 +3189,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 6
+          },
+          "start": {
+            "character": 0,
+            "line": 6
+          }
         }
       }
     ],
@@ -3820,7 +3912,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 7
+          },
+          "start": {
+            "character": 20,
+            "line": 7
+          }
         }
       }
     ],
@@ -3951,7 +4053,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 34,
+            "line": 7
+          },
+          "start": {
+            "character": 30,
+            "line": 7
+          }
         }
       }
     ],
@@ -4065,7 +4177,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 43,
+            "line": 7
+          },
+          "start": {
+            "character": 39,
+            "line": 7
+          }
         }
       }
     ],
@@ -9364,7 +9486,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 15
+          },
+          "start": {
+            "character": 6,
+            "line": 15
+          }
         }
       }
     ],
@@ -9388,7 +9520,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
         },
         "range": {
           "end": {
@@ -9881,6 +10013,28 @@
     [
       "examples/dimensions/schema.lua",
       "hover",
+      15,
+      24,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 30,
+            "line": 15
+          },
+          "start": {
+            "character": 24,
+            "line": 15
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/schema.lua",
+      "hover",
       16,
       0,
       {
@@ -10293,7 +10447,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 16
+          },
+          "start": {
+            "character": 19,
+            "line": 16
+          }
         }
       }
     ],
@@ -10849,7 +11013,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 17
+          },
+          "start": {
+            "character": 19,
+            "line": 17
+          }
         }
       }
     ],
@@ -11531,7 +11705,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 60,
+            "line": 17
+          },
+          "start": {
+            "character": 56,
+            "line": 17
+          }
         }
       }
     ],
@@ -13922,7 +14106,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 21
+          },
+          "start": {
+            "character": 7,
+            "line": 21
+          }
         }
       }
     ],
@@ -13934,7 +14128,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 1
+          },
+          "start": {
+            "character": 6,
+            "line": 1
+          }
         }
       }
     ],
@@ -13958,7 +14162,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -14451,12 +14655,44 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
+      1,
+      24,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 30,
+            "line": 1
+          },
+          "start": {
+            "character": 24,
+            "line": 1
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/storage.lua",
+      "hover",
       2,
       6,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dwh`"
+          "value": "**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 2
+          },
+          "start": {
+            "character": 6,
+            "line": 2
+          }
         }
       }
     ],
@@ -14480,7 +14716,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
         },
         "range": {
           "end": {
@@ -14973,6 +15209,28 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
+      2,
+      23,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
+        },
+        "range": {
+          "end": {
+            "character": 28,
+            "line": 2
+          },
+          "start": {
+            "character": 23,
+            "line": 2
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/storage.lua",
+      "hover",
       3,
       6,
       {
@@ -15044,7 +15302,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 3
+          },
+          "start": {
+            "character": 20,
+            "line": 3
+          }
         }
       }
     ],
@@ -15175,7 +15443,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 34,
+            "line": 3
+          },
+          "start": {
+            "character": 30,
+            "line": 3
+          }
         }
       }
     ],
@@ -15289,7 +15567,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 43,
+            "line": 3
+          },
+          "start": {
+            "character": 39,
+            "line": 3
+          }
         }
       }
     ],
@@ -15849,7 +16137,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 35,
+            "line": 4
+          },
+          "start": {
+            "character": 31,
+            "line": 4
+          }
         }
       }
     ],
@@ -18542,7 +18840,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dwh`"
+          "value": "**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 8
+          },
+          "start": {
+            "character": 0,
+            "line": 8
+          }
         }
       }
     ],
@@ -19126,7 +19434,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 35,
+            "line": 9
+          },
+          "start": {
+            "character": 31,
+            "line": 9
+          }
         }
       }
     ],
@@ -20508,7 +20826,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 67,
+            "line": 11
+          },
+          "start": {
+            "character": 63,
+            "line": 11
+          }
         }
       }
     ],
@@ -20975,7 +21303,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dwh`"
+          "value": "**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 12
+          },
+          "start": {
+            "character": 0,
+            "line": 12
+          }
         }
       }
     ],
@@ -22597,7 +22935,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dwh`"
+          "value": "**namespace:** `dwh`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/storage.lua:9`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 17
+          },
+          "start": {
+            "character": 0,
+            "line": 17
+          }
         }
       }
     ],
@@ -23142,7 +23490,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 18
+          },
+          "start": {
+            "character": 20,
+            "line": 18
+          }
         }
       }
     ],
@@ -24026,7 +24384,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 19
+          },
+          "start": {
+            "character": 20,
+            "line": 19
+          }
         }
       }
     ],
@@ -24910,7 +25278,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 20
+          },
+          "start": {
+            "character": 19,
+            "line": 20
+          }
         }
       }
     ],
@@ -25387,7 +25765,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 3
+          },
+          "start": {
+            "character": 6,
+            "line": 3
+          }
         }
       }
     ],
@@ -25411,7 +25799,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -25904,6 +26292,28 @@
     [
       "examples/dimensions/main.lua",
       "hover",
+      3,
+      26,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 32,
+            "line": 3
+          },
+          "start": {
+            "character": 26,
+            "line": 3
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
       5,
       0,
       {
@@ -25921,7 +26331,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -26313,6 +26723,28 @@
       "examples/dimensions/main.lua",
       "hover",
       5,
+      7,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 5
+          },
+          "start": {
+            "character": 7,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      5,
       15,
       {
         "contents": {
@@ -26329,7 +26761,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\n```lua\nuse(value, options)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`use`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:use)\n\nИмпортирует метрики в текущий файл и возвращает исходное пространство имён\nдля доступа к объектам. Вызывается на верхнем уровне файла.\nМожно передать имя, пространство или его представление. Параметры `only`,\n`hide`, `rename`, `prefix` и `suffix` действуют только на метрики.\n\n```lua\nuse(value, options)\n```\n\n**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
         },
         "range": {
           "end": {
@@ -26720,12 +27152,44 @@
     [
       "examples/dimensions/main.lua",
       "hover",
+      5,
+      22,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 28,
+            "line": 5
+          },
+          "start": {
+            "character": 22,
+            "line": 5
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
       6,
       6,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 6
+          },
+          "start": {
+            "character": 6,
+            "line": 6
+          }
         }
       }
     ],
@@ -26737,7 +27201,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 6
+          },
+          "start": {
+            "character": 11,
+            "line": 6
+          }
         }
       }
     ],
@@ -26761,7 +27235,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
         },
         "range": {
           "end": {
@@ -27255,6 +27729,28 @@
       "examples/dimensions/main.lua",
       "hover",
       6,
+      29,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 35,
+            "line": 6
+          },
+          "start": {
+            "character": 29,
+            "line": 6
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      6,
       37,
       {
         "contents": {
@@ -27271,7 +27767,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
         },
         "range": {
           "end": {
@@ -27764,6 +28260,28 @@
     [
       "examples/dimensions/main.lua",
       "hover",
+      6,
+      50,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 56,
+            "line": 6
+          },
+          "start": {
+            "character": 50,
+            "line": 6
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
       7,
       6,
       {
@@ -27835,7 +28353,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 26,
+            "line": 7
+          },
+          "start": {
+            "character": 20,
+            "line": 7
+          }
         }
       }
     ],
@@ -27966,7 +28494,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 38,
+            "line": 7
+          },
+          "start": {
+            "character": 32,
+            "line": 7
+          }
         }
       }
     ],
@@ -28080,7 +28618,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 49,
+            "line": 7
+          },
+          "start": {
+            "character": 43,
+            "line": 7
+          }
         }
       }
     ],
@@ -28662,7 +29210,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 40,
+            "line": 8
+          },
+          "start": {
+            "character": 36,
+            "line": 8
+          }
         }
       }
     ],
@@ -29081,7 +29639,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `core`"
+          "value": "**namespace:** `core`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:5`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)"
+        },
+        "range": {
+          "end": {
+            "character": 66,
+            "line": 8
+          },
+          "start": {
+            "character": 62,
+            "line": 8
+          }
         }
       }
     ],
@@ -29093,7 +29661,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 9
+          },
+          "start": {
+            "character": 6,
+            "line": 9
+          }
         }
       }
     ],
@@ -29117,7 +29695,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
         },
         "range": {
           "end": {
@@ -29610,12 +30188,44 @@
     [
       "examples/dimensions/main.lua",
       "hover",
+      9,
+      27,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 46,
+            "line": 9
+          },
+          "start": {
+            "character": 27,
+            "line": 9
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
       10,
       0,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 10
+          },
+          "start": {
+            "character": 0,
+            "line": 10
+          }
         }
       }
     ],
@@ -30301,7 +30911,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.profiles`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:13`](file://$SDK_ROOT/examples/dimensions/main.lua#L13)"
         },
         "range": {
           "end": {
@@ -30789,6 +31399,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      11,
+      48,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.profiles`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:13`](file://$SDK_ROOT/examples/dimensions/main.lua#L13)"
+        },
+        "range": {
+          "end": {
+            "character": 74,
+            "line": 11
+          },
+          "start": {
+            "character": 48,
+            "line": 11
+          }
+        }
       }
     ],
     [
@@ -32940,7 +33572,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 14
+          },
+          "start": {
+            "character": 0,
+            "line": 14
+          }
         }
       }
     ],
@@ -33224,7 +33866,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 15
+          },
+          "start": {
+            "character": 16,
+            "line": 15
+          }
         }
       }
     ],
@@ -33855,7 +34507,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.confirmed`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:17`](file://$SDK_ROOT/examples/dimensions/main.lua#L17)"
         },
         "range": {
           "end": {
@@ -34343,6 +34995,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      15,
+      62,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.confirmed`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:17`](file://$SDK_ROOT/examples/dimensions/main.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 89,
+            "line": 15
+          },
+          "start": {
+            "character": 62,
+            "line": 15
+          }
+        }
       }
     ],
     [
@@ -35215,7 +35889,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_query.sales`"
+          "value": "**namespace:** `dimension_query.sales`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:24`](file://$SDK_ROOT/examples/dimensions/main.lua#L24)"
+        },
+        "range": {
+          "end": {
+            "character": 21,
+            "line": 17
+          },
+          "start": {
+            "character": 6,
+            "line": 17
+          }
         }
       }
     ],
@@ -35239,7 +35923,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.sales`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:24`](file://$SDK_ROOT/examples/dimensions/main.lua#L24)"
         },
         "range": {
           "end": {
@@ -35732,6 +36416,28 @@
     [
       "examples/dimensions/main.lua",
       "hover",
+      17,
+      35,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.sales`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:24`](file://$SDK_ROOT/examples/dimensions/main.lua#L24)"
+        },
+        "range": {
+          "end": {
+            "character": 58,
+            "line": 17
+          },
+          "start": {
+            "character": 35,
+            "line": 17
+          }
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
       18,
       0,
       {
@@ -35749,7 +36455,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\n```lua\nset_default_namespace(ns)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`set_default_namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:set_default_namespace)\n\nЗадаёт пространство по умолчанию для публикации метрик в этом файле.\nЧтобы читать его метрики, используйте `tq.use` или `:with_namespace`.\n\n```lua\nset_default_namespace(ns)\n```"
         },
         "range": {
           "end": {
@@ -36463,7 +37169,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_query.sales`"
+          "value": "**namespace:** `dimension_query.sales`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:24`](file://$SDK_ROOT/examples/dimensions/main.lua#L24)"
+        },
+        "range": {
+          "end": {
+            "character": 40,
+            "line": 18
+          },
+          "start": {
+            "character": 25,
+            "line": 18
+          }
         }
       }
     ],
@@ -38868,7 +39584,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 23
+          },
+          "start": {
+            "character": 0,
+            "line": 23
+          }
         }
       }
     ],
@@ -39037,7 +39763,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_query.sales`"
+          "value": "**namespace:** `dimension_query.sales`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:24`](file://$SDK_ROOT/examples/dimensions/main.lua#L24)"
+        },
+        "range": {
+          "end": {
+            "character": 38,
+            "line": 23
+          },
+          "start": {
+            "character": 23,
+            "line": 23
+          }
         }
       }
     ],
@@ -39153,7 +39889,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 24
+          },
+          "start": {
+            "character": 0,
+            "line": 24
+          }
         }
       }
     ],
@@ -39771,7 +40517,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:27`](file://$SDK_ROOT/examples/dimensions/main.lua#L27)"
         },
         "range": {
           "end": {
@@ -40259,6 +41005,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      25,
+      47,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:27`](file://$SDK_ROOT/examples/dimensions/main.lua#L27)"
+        },
+        "range": {
+          "end": {
+            "character": 69,
+            "line": 25
+          },
+          "start": {
+            "character": 47,
+            "line": 25
+          }
+        }
       }
     ],
     [
@@ -40825,7 +41593,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 37,
+            "line": 26
+          },
+          "start": {
+            "character": 33,
+            "line": 26
+          }
         }
       }
     ],
@@ -40974,7 +41752,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 27
+          },
+          "start": {
+            "character": 0,
+            "line": 27
+          }
         }
       }
     ],
@@ -41643,7 +42431,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.inverse`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:30`](file://$SDK_ROOT/examples/dimensions/main.lua#L30)"
         },
         "range": {
           "end": {
@@ -42131,6 +42919,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      28,
+      47,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.inverse`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:30`](file://$SDK_ROOT/examples/dimensions/main.lua#L30)"
+        },
+        "range": {
+          "end": {
+            "character": 72,
+            "line": 28
+          },
+          "start": {
+            "character": 47,
+            "line": 28
+          }
+        }
       }
     ],
     [
@@ -43015,7 +43825,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 30
+          },
+          "start": {
+            "character": 0,
+            "line": 30
+          }
         }
       }
     ],
@@ -43735,7 +44555,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.membership`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:33`](file://$SDK_ROOT/examples/dimensions/main.lua#L33)"
         },
         "range": {
           "end": {
@@ -44223,6 +45043,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      31,
+      50,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.membership`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:33`](file://$SDK_ROOT/examples/dimensions/main.lua#L33)"
+        },
+        "range": {
+          "end": {
+            "character": 78,
+            "line": 31
+          },
+          "start": {
+            "character": 50,
+            "line": 31
+          }
+        }
       }
     ],
     [
@@ -46358,7 +47200,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 34
+          },
+          "start": {
+            "character": 0,
+            "line": 34
+          }
         }
       }
     ],
@@ -46625,7 +47477,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `dimension_queries`"
+          "value": "**namespace:** `dimension_queries`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:11`](file://$SDK_ROOT/examples/dimensions/main.lua#L11)"
+        },
+        "range": {
+          "end": {
+            "character": 22,
+            "line": 35
+          },
+          "start": {
+            "character": 15,
+            "line": 35
+          }
         }
       }
     ],
@@ -47239,7 +48101,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\nВозвращает общее пространство имён проекта. В разных файлах можно добавлять\nв него объекты и обращаться к ним по имени, например `shop.Item`.\nДля импорта метрик в текущий файл вызовите `tq.use(shop)`.\n\n```lua\nnamespace(name)\n```\n\n**namespace:** `dimension_query.narrowed`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:37`](file://$SDK_ROOT/examples/dimensions/main.lua#L37)"
         },
         "range": {
           "end": {
@@ -47727,6 +48589,28 @@
             "sortText": "1_namespace"
           }
         ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      35,
+      60,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `dimension_query.narrowed`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/main.lua:37`](file://$SDK_ROOT/examples/dimensions/main.lua#L37)"
+        },
+        "range": {
+          "end": {
+            "character": 86,
+            "line": 35
+          },
+          "start": {
+            "character": 60,
+            "line": 35
+          }
+        }
       }
     ],
     [
@@ -48607,7 +49491,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 57,
+            "line": 36
+          },
+          "start": {
+            "character": 53,
+            "line": 36
+          }
         }
       }
     ],
@@ -49458,7 +50352,17 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**namespace:** `bots`"
+          "value": "**namespace:** `bots`\n\n**Объявления в файлах**\n\n- [`examples/dimensions/schema.lua:17`](file://$SDK_ROOT/examples/dimensions/schema.lua#L17)"
+        },
+        "range": {
+          "end": {
+            "character": 107,
+            "line": 36
+          },
+          "start": {
+            "character": 103,
+            "line": 36
+          }
         }
       }
     ],

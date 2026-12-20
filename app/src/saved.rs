@@ -459,6 +459,8 @@ pub(crate) struct EditorProbe {
     pub(crate) access: Option<typeql_core::read_model::SourceAccess>,
     pub(crate) declaration: Option<ExportSite>,
     pub(crate) reference: Option<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) call_namespace: Option<typeql_core::read_model::Namespace>,
 }
 
 impl EditorRead {
@@ -507,7 +509,17 @@ impl EditorRead {
                     syntax::saved_namespace_reference(source, syntax.identifier_offset, expression),
                 ),
             };
+            let call_namespace = syntax.namespace_call.as_deref().and_then(|call| {
+                match syntax::saved_namespace_reference(source, syntax.identifier_offset, call)? {
+                    Reference::Namespace {
+                        namespace,
+                        object: None,
+                    } => Some(namespace),
+                    _ => None,
+                }
+            });
             EditorProbe {
+                call_namespace,
                 expression: expression.into(),
                 access: syntax::access_offset(source, syntax)
                     .or_else(|| declaration.as_ref().map(|_| syntax.identifier_offset))
@@ -549,6 +561,7 @@ impl EditorRead {
             _ => None,
         };
         let probe = Some(EditorProbe {
+            call_namespace: None,
             access,
             reference,
             expression: syntax.receiver,
