@@ -8,7 +8,8 @@ Develop and test on `development`. Release batches go through a
 
 [Documentation index](docs/README.md) · [Быстрый запуск в Zed](STARTUP.md)
 
-[Language semantics](docs/semantics.md) defines the public contract.
+[Language semantics](docs/semantics.md) and [fact identity](docs/typeql_identity.md)
+define the public contract.
 [Architecture](docs/architecture.md) describes the target engine.
 [SQL generation](docs/sql-generation.md) refines its planning and printing rules.
 See the [Lua/Rust boundary](docs/lua-rust-boundary.md) for the path from a saved
@@ -30,7 +31,7 @@ In a server-managed project, **all changes to shared `main` go through a
 pull request and the TypeQL bot**. Direct pushes and manual merges stop
 the GitHub-connected server. See [GitHub App setup and recovery](docs/typeql-server-github.md).
 
-[Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-прежнем-автономном-режиме)
+[Direct publication by the supplier](docs/materialization-refresh-producer.md#прямая-публикация-в-автономном-режиме)
 is limited to the standalone SDK, migration and local tests. The Snowflake
 profile is for tests only until [acceptance S6](docs/typeql-server-plan.md#s6-установка-и-сквозная-приёмка).
 
@@ -110,22 +111,41 @@ using several published tables, such as current and archived events.
 
 ### Set unions and fact identity
 
-`tq.one_of` accepts dimensions and returns their set union. Each fact occurs
-once, including repeated inputs, overlapping filters and nested unions.
-Filtering and changing displayed metric names/columns preserve fact identity,
-even when the visible ID is omitted. Equal displayed values of
-different facts remain separate. Independent nominal dimensions retain their
-distinct identities when their raw IDs happen to match.
+Use `A | B` for any set union, including filters and images. For example,
+`Order.buyer:image() | Order.seller:image()` counts each person once,
+even if they were both a buyer and a seller. Use `tq.one_of{A, B}` only when the branches
+are pairwise disjoint. A shared fact violates that contract. Neither operation
+adds a branch number to a fact.
 
-A physical implementation must recover the logical identity from its
-bindings, for example through a total injective property. The compiler
-cannot invent an identity from row order or all visible values. Products
-use component identities. Images use typed keys. Cubes preserve grouping
-levels. See [storage and recovery](docs/semantics.md#54-ключ-строки-и-восстановление).
+`x:id()` returns the [system ID](docs/typeql_identity.md) of the fact.
+It combines a concrete type with a flat key. Two independent roots can have
+equal `x.id` fields and still have different IDs. Filtering, changing a
+display label or adding an alias preserves ID. Check whether a reference
+is missing with `Order.buyer:is()`. Even a missing buyer has a defined
+`Order.buyer:id()`, the ID of `null`.
 
-Repeated occurrences must agree on requested metrics. Conflicting values for
-one fact raise a query error; no arbitrary first row is selected. This includes
-an absent metric on an overlapping branch conflicting with a present value.
+In a history, `history.User:id()` identifies one state, including its
+revision. A live user has the same ID in `identity.User` and `shop.User`
+across revisions. Tuple IDs preserve roles and nesting. Cubes also preserve
+the grouping level, including when a retained axis is `null` or `tq.unit`.
+Every [storage binding](docs/semantics.md#54-ключ-строки-и-восстановление)
+used for recovery must preserve this identity. Row order and display
+values cannot establish it.
+
+An independent root can declare its local key once. For example, a warehouse
+can identify items by code.
+
+```lua
+local stock = tq.namespace("stock")
+tq.set_default_namespace(stock)
+stock.Item = tq.dimension()
+stock.Item:declare("code", tq.String, {key = true})
+```
+
+The code must be present and unique for every item. The key can also be a
+flat tuple of required primitive fields. Without an explicit declaration
+the root keeps an opaque key. Other `inverse = true` properties can still
+identify the same item. A table's `key` option identifies physical rows.
 
 ### Declarations, namespaces and display
 
@@ -146,9 +166,12 @@ return User
 ```
 
 Name base declarations immediately. Computed expressions can remain
-anonymous. A metric key includes the exact declaration domain. The same
-name can apply to provably disjoint or nested domains. Incomparable
-overlapping domains are rejected.
+anonymous. Each declaration has an exact domain. In a namespace, one
+metric name denotes one function. Its definitions must have provably
+disjoint domains. For example, definitions of `label` on independent
+`User` and `Bot` roots can serve `User | Bot` together. A second definition
+on a nonempty subset of `User` conflicts with the first. Use a separate
+namespace for a different function with the same name.
 
 `tq.use` returns the namespace for explicit access to objects such as
 `finance.User`. Its `only`, `hide`, `rename`, `prefix` and `suffix` options

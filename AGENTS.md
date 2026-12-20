@@ -1,6 +1,8 @@
 # Source of truth
 
-Language semantics: [docs/semantics.md](docs/semantics.md). Target architecture:
+Language semantics: [docs/semantics.md](docs/semantics.md), with
+[docs/typeql_identity.md](docs/typeql_identity.md) defining fact identity.
+Target architecture:
 [docs/architecture.md](docs/architecture.md); its SQL planning and printing part is refined by
 [docs/sql-generation.md](docs/sql-generation.md), reached by [docs/sql-generation-plan.md](docs/sql-generation-plan.md).
 They override every other document,
@@ -13,13 +15,29 @@ Key rules:
 
 - Facts, dimensions (sets of facts) and metrics (functions). There is no "model"
   entity; the metrics of a dimension are determined by their domains and visibility.
-- `f(null) = null`; `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
+- A fact has one system ID `x:id() = (Type(x), Key(x))`. The concrete type
+  encodes origin and structure. The key is a flat tuple of non-null primitive
+  values with a fixed layout per concrete type. Tuple keys concatenate component
+  keys in positional or canonical field-name order. Preserve nesting in the type.
+  `ID(null) = (Null, ())` and `ID(unit) = (Unit, ())`. An ordinary `.id` field,
+  an alternative inverse metric or a physical row key cannot redefine system ID.
+  History states use `History(S)` and the stable key plus revision. The key image
+  and current facts share `KeyOf(S)` and the stable key alone.
+- For ordinary metrics, `f(null) = null` and `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
   `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
   not metrics. Null grouping keys are dropped before aggregation.
 - Independently declared roots are disjoint. `tq.dimension()` declares a root; `tq.dimension(T)` declares a subset of an eligible built-in or declared base and preserves fact identity. Subtyping is semantic:
   `A <: B ⇔ Empty(A ∩ ¬B)`. Without a provable narrowing the wider type stays.
+- `A | B` is set union, including filters, defined sets and images. Count
+  a shared fact once. `tq.one_of{A, B}` additionally requires disjoint branches.
+  Branch position never contributes to identity. A retained cube axis may
+  contain `null`. Only the level marks which axes have been rolled up.
 - Base properties are named immediately with `Dimension:declare(name, type)`.
   Only declared bases (including base descendants) admit `:declare`; derived dimensions admit formulas. A relation may return a derived union.
+  An independent root may declare one local key via `D:declare("code", T, {key = true})`.
+  This implies totality and injectivity. Subsets inherit their base key.
+  A root with no explicit key keeps an opaque key. Alternative `inverse = true`
+  properties and the `key` option on a table remain independent of this choice.
   Anonymous base properties are absent; computed expressions may be anonymous.
   For a published receiver, `Receiver.name = expression` publishes a metric on that exact domain, using
   `tq.set_default_namespace(ns)` or `Receiver:with_namespace(ns)`.
@@ -56,15 +74,15 @@ Key rules:
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
   Export/default alone does not import metrics. Mutual imports do not create execution dependencies.
-- For same-name metrics in a namespace, proven inclusion in both directions means
-  a duplicate key. Inclusion proved in exactly one direction permits both metrics
-  without a witness of strictness. Proven disjointness also permits both.
-  Incomparable overlapping domains and unproved compatibility are distinct
-  registration errors, even without readers.
+- One metric name per namespace denotes one function. Reject duplicate domains,
+  overlaps (including nonempty nested domains) and unproved disjointness at
+  registration, even without readers. Combine provably disjoint definitions of
+  the same function before selection. Equal visible names from distinct imports
+  do not merge unrelated functions.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
   A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
   The positional product of sets is flat and associative (`A * B * C` is a set of triples).
-  Select full coverage before partial applicability, then the most specific domain.
+  Across distinct functions select full coverage before partial applicability, then the most specific domain.
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
   fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
