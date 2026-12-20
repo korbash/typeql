@@ -253,6 +253,90 @@ fn history_rejects_repeated_labels_missing_deleted_and_invalid_role_declarations
 }
 
 #[test]
+fn history_keys_and_revisions_exclude_empty_nullable_and_mixed_carriers() -> Result<()> {
+    for (operator, right) in [
+        ("intersection", "string"),
+        ("public_union", "null"),
+        ("public_union", "string"),
+    ] {
+        for role in ["id", "revision"] {
+            let mut rows = family("Reading", "label", json!("string"));
+            rows[0]["options"]["entries"][format!("s:{role}")]["dimension"] =
+                json!("@typeql:invalid");
+            rows.insert(
+                0,
+                json!({"kind":"sdk","name":"set_operation","operator":operator,
+                "ref":"@typeql:invalid","left":{"dimension":"integer"},
+                "right":{"dimension":right}}),
+            );
+            let mut engine = declarations(rows)?;
+            engine.saved_names_finish()?;
+            engine.command(Transaction::Commit)?;
+            let errors = engine.declaration_diagnostics(None)?;
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.message.contains(&format!("history {role}"))),
+                "{role} with {operator} {right}: {errors:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn current_keys_belong_to_the_image_of_the_same_history_slice() -> Result<()> {
+    let mut syntax = family("Reading", "label", json!("string"));
+    syntax.extend(family("Other", "label", json!("string")));
+    syntax.push(member("revision", named("past", "Reading"), "revision"));
+    for (name, limit) in [("early", 3), ("late", 9)] {
+        let token = |suffix: &str| format!("@typeql:{name}:{suffix}");
+        syntax.extend([
+            json!({"kind":"call","ref":token("before"),"callee":"@typeql:revision",
+                "method":"lte","arguments":[{"value":limit}]}),
+            json!({"kind":"call","ref":token("states"),"callee":named("past", "Reading"),
+                "method":"filter","arguments":[{"reference":token("before")}]}),
+            member(&format!("{name}:key"), json!(token("states")), "key"),
+            json!({"kind":"sdk","name":"image","ref":token("keys"),
+                "value":token("key"),"argument_count":0}),
+            json!({"kind":"sdk","name":"current","ref":token("live"),
+                "receiver":token("states"),"argument_count":0}),
+        ]);
+    }
+    let mut engine = declarations(syntax)?;
+    engine.with(|| {
+        let c = crate::context::current();
+        let graph = c.module_graph.borrow();
+        let mut fetch = c.store.fetch();
+        let mut lookup = |address: &str| -> Result<_> {
+            let cell = reference(&graph, &json!(format!("@typeql:{address}")))?;
+            Ok(Domain::dimension_cell(&cell, &mut fetch)?.expect("history population"))
+        };
+        let keys = lookup("Reading:image")?;
+        let early = lookup("early:keys")?;
+        let live = lookup("early:live")?;
+        let later = lookup("late:live")?;
+        assert!(keys.covers(&early)?);
+        assert!(early.covers(&live)?);
+        // Deletions stay in the image. A later slice can also see new keys.
+        assert!(!live.covers(&early)?);
+        assert!(!early.covers(&later)?);
+        assert!(!early.covers(&keys)?);
+        let family = keys.nominal_roots().expect("KeyOf family");
+        assert_eq!(live.nominal_roots().as_ref(), Some(&family));
+        assert_eq!(later.nominal_roots().as_ref(), Some(&family));
+        assert!(live.disjoint(&lookup("Other:current")?)?);
+        assert!(live.disjoint(&lookup("early:states")?)?);
+        assert!(live.upper().disjoint(&Type::builtin(BuiltinKind::Number))?);
+        Ok::<(), crate::CoreError>(())
+    })?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(Transaction::Commit)?;
+    Ok(())
+}
+
+#[test]
 fn history_subsets_preserve_identity_but_have_different_current_sets() -> Result<()> {
     let mut syntax = family("Deal", "amount", json!("number"));
     let mut part = syntax[6].clone();

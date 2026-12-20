@@ -212,6 +212,28 @@ impl Domain {
         }
     }
 
+    /// Keys observed in a slice are a subset of the family's keys. Only
+    /// membership depends on the state population, never the fact carrier.
+    fn observed_keys(&self, keys: Type, fetch: &mut dyn ReadCells) -> Result<(Type, CellId)> {
+        let states = crate::semantic_plan::domains::Domain::dimension_cell(&self.cell, fetch)?
+            .ok_or("expected a set of history states")?;
+        let exact = states.key()?;
+        let keys = if states.population().dynamic(true) {
+            Type::subset(role(&self.family, &format!("observed:{exact}")), keys)
+        } else {
+            keys
+        };
+        Ok((keys, exact))
+    }
+
+    pub(crate) fn current_type(&self, fetch: &mut dyn ReadCells) -> Result<Type> {
+        let (keys, exact) = self.observed_keys(self.key_type(), fetch)?;
+        Ok(Type::subset(
+            role(&self.family, &format!("current:{exact}")),
+            keys,
+        ))
+    }
+
     pub(crate) fn batch_type(&self) -> Type {
         Type::Base(BaseIdentity::Declared(role(&self.family, "batch")))
     }
@@ -373,8 +395,25 @@ fn image_history(key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain
     Ok(domain(source, fetch)?.filter(|d| matches!(d.kind, Kind::History | Kind::Filtered)))
 }
 
-/// Only the complete key image enumerates the key carrier. An ordinary image
-/// (even another metric with the same result type) is still a dynamic domain.
+/// A direct, total projection of the history key enumerates exactly the
+/// observed keys, including deleted ones. A partial application of another
+/// branch's projection cannot supply this proof.
+pub(crate) fn key_image_type(key: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Type>> {
+    let Some(d) = image_history(key, fetch)? else {
+        return Ok(None);
+    };
+    let keys = d.key_type();
+    if !matches!(&fetch.cell(&key)?.result.r#type, StaticType::Metric(m) if m.result == keys) {
+        return Ok(None);
+    }
+    if d.kind == Kind::Filtered {
+        return Ok(Some(d.observed_keys(keys, fetch)?.0));
+    }
+    Ok(Some(keys))
+}
+
+/// Only the exact key image enumerates its declared population. An ordinary
+/// image (even another metric of the same type) is still a dynamic domain.
 pub(crate) fn total_key_image(
     dtype: &Type,
     source: &ResolvedSource,
@@ -390,8 +429,7 @@ pub(crate) fn total_key_image(
     if !reference_type(dtype) {
         return Ok(false);
     }
-    Ok(image_history(*key, fetch)?
-        .is_some_and(|d| d.kind == Kind::History && d.key_type() == *dtype))
+    Ok(key_image_type(*key, fetch)?.as_ref() == Some(dtype))
 }
 
 pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {

@@ -147,13 +147,7 @@ impl Evaluator {
                 let d = history::domain(source, fetch)?
                     .filter(|d| matches!(d.kind, HistoryKind::History | HistoryKind::Filtered))
                     .ok_or("current requires a history or a filtered history")?;
-                let exact = super::super::domains::Domain::dimension_cell(&source, fetch)?
-                    .ok_or("current requires a set of history states")?
-                    .key()?;
-                nominal(Type::subset(
-                    history::role(&d.family, &format!("current:{exact}")),
-                    d.key_type(),
-                ))
+                nominal(d.current_type(fetch)?)
             }
             HistoryProjection(name) => {
                 let domain = set_type(value)?;

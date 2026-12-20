@@ -20,6 +20,11 @@ impl Evaluator {
             _ => return Err("image requires a scalar metric".into()),
         };
         let dtype = dtype.without_null(self.builtins.require("Null")?)?;
+        let dtype = if !nullable && crate::history::reference_type(&dtype) {
+            crate::history::key_image_type(*key, fetch)?.unwrap_or(dtype)
+        } else {
+            dtype
+        };
         let source = Source::Input(*key);
         let input = if nullable {
             Source::Filter {
