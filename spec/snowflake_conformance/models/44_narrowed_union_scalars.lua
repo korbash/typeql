@@ -5,7 +5,7 @@ local tables = tq.namespace("tables")
 model.Row = tq.dimension()
 local row = model.Row:with_namespace(model)
 local native = tq.String | tq.Integer
-row:declare("ref", tq.product{branch = tq.String, native = native}, {inverse = true})
+row:declare("ref", tq.product{branch = tq.String, native = native})
 row:declare("label", tq.String, {inverse = true})
 local data = tq.catalog{schema = model.Row, rows = {
   {BRANCH = "text", ID = " Alpha ", LABEL = "first"},

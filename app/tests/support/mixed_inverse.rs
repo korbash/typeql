@@ -13,7 +13,10 @@ local alias = tq.product{family=tq.value(tq.String, "alias"), token=tq.String}
 local serial = tq.product{family=tq.value(tq.String, "serial"), token=tq.Integer}
 map.Asset = tq.dimension()
 local asset = map.Asset:with_namespace(map)
-asset:declare("key", word | serial | alias, {inverse=true})
+asset:declare("key", word | alias, {inverse=true})
+map.Meter = tq.dimension()
+local meter = map.Meter:with_namespace(map)
+meter:declare("key", serial, {inverse=true})
 local function supply(name, kind)
     local portion = map.Asset:filter(asset.key:is(kind))
     local storage = portion:materialized_as{database="lab",table=name,key={"TOKEN"}}
@@ -21,7 +24,9 @@ local function supply(name, kind)
     db[name] = storage
 end
 supply("WORDS", word)
-supply("SERIALS", serial)
+local readings = map.Meter:materialized_as{database="lab",table="SERIALS",key={"TOKEN"}}
+readings.TOKEN = meter.key.token
+db.SERIALS = readings
 supply("ALIASES", alias)
 local function feed(name, kind)
     map[name] = tq.dimension()
@@ -44,9 +49,10 @@ local log = map.Log
 local id = log:case{{log:is(map.Scans),w.token},{log:is(map.Ticks),s.token}}
 local family = FAMILY
 local probe = log:case{{id:is_not(),tq.tuple{family=family,token=id}}}
-local link = log:with_namespace(map)
-link.asset = asset.key:inverse(probe)
-local found = link.asset:with_namespace(map).key
+local found = log:case{
+    {id:is(tq.String), asset.key:inverse(probe):with_namespace(map).key},
+    {id:is(tq.Integer), meter.key:inverse(probe):with_namespace(map).key},
+}
 local out = log:with_namespace(tq.file_namespace())
 local k = found.token
 out.family = found.family

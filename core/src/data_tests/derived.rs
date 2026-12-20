@@ -201,7 +201,17 @@ fn record(
     )
 }
 
+mod guarantee;
+
 pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
+    build(store, Some(batch), &mut Vec::new())
+}
+
+pub(super) fn build(store: &Store, mut batch: Option<&mut Batch>, tests: &mut Vec<DataTest>) -> Result<()> {
+    let guarantees = guarantee::declarations(store)?;
+    if batch.is_none() && guarantees.is_empty() {
+        return Ok(());
+    }
     let published = store.published_bindings(BindingKind::Table)?;
     let mut tables = Vec::new();
     let mut counts = BTreeMap::<String, usize>::new();
@@ -261,6 +271,10 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
             .map(|table| table.rows.binding.to_owned())
             .collect::<BTreeSet<_>>(),
     );
+    for contract in guarantees {
+        contract.record(store, tests, batch.as_deref_mut(), &base, Arc::clone(&allowed))?;
+    }
+    let Some(batch) = batch else { return Ok(()) };
     for table in &tables {
         if table.derived.is_none() && table.measures.is_empty() {
             continue;

@@ -171,6 +171,7 @@ pub(crate) fn data_tests(store: &Store) -> Result<Vec<DataTest>> {
             error: None,
         });
     }
+    derived::build(store, None, &mut tests)?;
     tests.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(tests)
 }

@@ -6,8 +6,8 @@ local text_key = tq.product{branch = tq.value(tq.String, "text"), native = tq.St
 local number_key = tq.product{branch = tq.value(tq.String, "number"), native = tq.Integer}
 model.Row = tq.dimension()
 local row = model.Row:with_namespace(model)
-row:declare("ref", text_key | number_key, {inverse = true})
-row:declare("label", tq.String)
+row:declare("ref", text_key | number_key)
+row:declare("label", tq.String, {inverse = true})
 local text = tq.catalog{schema = model.Row:filter(row.ref:is(text_key)), rows = {
   {ID = "alpha", LABEL = "alpha"},
 }}

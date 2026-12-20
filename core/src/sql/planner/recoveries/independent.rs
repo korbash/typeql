@@ -37,7 +37,22 @@ pub(super) fn restrict(eligible: &mut Vec<(String, Recovery)>, inputs: &BTreeSet
 
 type Input = (Vec<(String, Query)>, Query, Vec<ResultColumn>);
 
+#[derive(Clone, Copy)]
+enum Projection<'a> {
+    Display(&'a [(String, Option<CellId>)]),
+    Inverse(CellId),
+}
+
 impl QueryRecoveries {
+    pub(in crate::sql) fn inverse_contract(
+        store: &Store, root: &CellId, metric: CellId, inputs: Arc<BTreeSet<String>>,
+    ) -> Core<(Vec<(String, Query)>, Query)> {
+        let (stages, query, _) = Self::plan_reference(
+            store, &LocalCells::default(), root, Projection::Inverse(metric), inputs, None
+        )?;
+        Ok((stages, query))
+    }
+
     /// Also applies to implementation reads reached directly, without
     /// selecting another group (for example during inverse decoding).
     pub(in crate::sql) fn permits_reference(&self, binding: &str) -> bool {
@@ -57,7 +72,7 @@ impl QueryRecoveries {
         pin: &Untrusted,
     ) -> Core<Input> {
         let inputs = Arc::new(BTreeSet::from([pin.binding.clone()]));
-        let result = Self::plan_reference(store, temporary, root, columns, inputs, Some(pin))?;
+        let result = Self::plan_reference(store, temporary, root, Projection::Display(columns), inputs, Some(pin))?;
         // Inline reads are checked by binding before lowering. Still verify
         // all SQL scans: even a deferred physical lookup is prohibited there.
         if !pin.verify(&result.0, &result.1)? && !matches!(pin.scan, ReadConstraint::Catalog) {
@@ -75,14 +90,14 @@ impl QueryRecoveries {
         columns: &[(String, Option<CellId>)],
         inputs: Arc<BTreeSet<String>>,
     ) -> Core<Input> {
-        Self::plan_reference(store, temporary, root, columns, inputs, None)
+        Self::plan_reference(store, temporary, root, Projection::Display(columns), inputs, None)
     }
 
     fn plan_reference(
         store: &Store,
         temporary: &LocalCells,
         root: &CellId,
-        columns: &[(String, Option<CellId>)],
+        columns: Projection<'_>,
         inputs: Arc<BTreeSet<String>>,
         pin: Option<&Untrusted>,
     ) -> Core<Input> {
@@ -107,7 +122,7 @@ fn attempt(
     context: &Attempt<'_>,
     temporary: &LocalCells,
     root: &CellId,
-    columns: &[(String, Option<CellId>)],
+    columns: Projection<'_>,
     pin: Option<&Untrusted>,
 ) -> Result<Input> {
     // Do not push reader restrictions through an independently checked
@@ -118,7 +133,10 @@ fn attempt(
     let decisions = Default::default();
     let mut plan = planner::planner(context, temporary, &formulas, &conditions, &decisions, None)?;
     plan.untrusted = pin;
-    let (mut output, result_columns) = plan.display(root, columns, &[], None, None)?;
+    let (mut output, result_columns) = match columns {
+        Projection::Display(columns) => plan.display(root, columns, &[], None, None)?,
+        Projection::Inverse(metric) => (plan.inverse_contract(root, &metric)?, vec![]),
+    };
     if let Some(pin) = pin {
         if matches!(pin.scan, ReadConstraint::Catalog) && !plan.reads.reads_catalog(&pin.binding) {
             return Err(crate::CoreError::UnavailableReference(

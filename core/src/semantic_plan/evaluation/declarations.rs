@@ -7,6 +7,28 @@ use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
 mod when;
 pub(crate) use when::when_fields;
 
+/// A key can be a tuple. Each role, recursively, has a single carrier
+/// across the entire domain. Literals and refinements of one carrier are
+/// compatible. Nullable components are valid; the key itself must be total.
+fn validate_inverse_key(dtype: &Type, null: &Type, role: &str) -> Result<()> {
+    use crate::storage_kind::StorageKind;
+    let present = dtype.without_null(null)?;
+    if present.is_empty()? { return Ok(()); }
+    if let Some(fields) = present.product_layout(null)? {
+        for field in fields.iter() {
+            validate_inverse_key(&field.dtype, null, &format!("{role}.{}", field.name))?;
+        }
+        return Ok(());
+    }
+    if matches!(present.storage_kind()?, StorageKind::Any | StorageKind::Unknown)
+        && !present.is_unit_carrier()
+        && !present.nominal_roots().is_some_and(|roots| roots.len() == 1)
+    {
+        return Err(format!("inverse requires one type per key component across all variants; {role} has type {}", dtype.presentation()?).into());
+    }
+    Ok(())
+}
+
 fn is_defined(value: &Completed) -> bool {
     matches!(
         value.value,
@@ -521,6 +543,7 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
+                if unique { validate_inverse_key(&returns, null, &key.name)?; }
                 let source = Source::Input(domain_id.clone());
                 let expression = Expr::Node(Box::new(Expression {
                     meta: Metadata::default(),
@@ -621,6 +644,7 @@ impl Evaluator {
                 if unique && nullable {
                     return Err("invertible metric cannot return null on its domain".into());
                 }
+                if unique { validate_inverse_key(&returns, self.builtins.require("Null")?, "key")?; }
                 let unique = unique
                     || (!nullable
                         && matches!(&expression, Expr::Apply { .. })

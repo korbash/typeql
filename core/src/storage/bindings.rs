@@ -14,6 +14,7 @@ pub(crate) mod constraints;
 pub(crate) mod equations;
 pub(crate) mod fact;
 pub(crate) mod history;
+mod inverse;
 mod lag;
 pub(crate) mod row_key;
 pub(crate) use lag::meets_lag;
@@ -1488,9 +1489,8 @@ impl Store {
         available: &impl Fn(&str) -> Result<bool>,
     ) -> Result<InverseBinding<'a>> {
         let mut fetch = self.fetch();
-        let domain = Domain::metric_cell(function, &mut fetch)?
-            .ok_or("inverse lookup requires a metric domain")?;
-        let metric = Self::declared_key(function, true, |id| fetch.read(id))?;
+        // inverse_inputs already checked the complete key, including every selection.
+        let (domain, metric) = self.inverse_input_domain(function)?;
         for lookup in &scope.lookups {
             let recovery = &lookup.recovery;
             if lookup.key != metric {
@@ -1530,9 +1530,10 @@ impl Store {
             };
             self.require_sources(recovery, max_lag)?;
             let target = columns(self, &recovery.target_selection.cell(self)?)?;
+            let population = matches!(self.require_result(&required)?.r#type, StaticType::Set(_));
             let (field, _) = target
                 .iter()
-                .find(|(_, cell)| *cell == required)
+                .find(|(name, cell)| if population { name == &recovery.identity } else { *cell == required })
                 .ok_or("recovery lost its inverse key field")?;
             let mut cells = Vec::new();
             // checked_group retained only proven alternatives. Recheck
@@ -1591,8 +1592,11 @@ impl Store {
             let mut keys = BTreeSet::new();
             let mut choices = BTreeSet::new();
             if let Some(key) = key {
-                dependencies.keys.push(key);
-                keys.insert(key);
+                for input in self.inverse_inputs(key)? {
+                    if keys.insert(input) {
+                        dependencies.keys.push(input);
+                    }
+                }
             }
             for input in inputs.rev() {
                 let nested = self.recipe_dependencies(&input)?;
@@ -1645,7 +1649,7 @@ impl Store {
             }
             let (key, inputs) = recipe_inputs(&entry);
             if let Some(function) = key {
-                lookups.push(KeyRead(function));
+                lookups.extend(self.inverse_inputs(function)?.into_iter().map(KeyRead));
             }
             pending.extend(inputs);
         }

@@ -619,6 +619,7 @@ builtins! {
         InSeconds => "in_seconds", Basic(Special), None;
         InMonths => "in_months", Basic(Special), None;
         Current => "current", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
+        Guarantee => "guarantee", Evaluation::Construction, Some(("metric", 2, 2));
     }
     scalar {
         Round => "round", "Number", 1, 2, ScalarOp::Function;

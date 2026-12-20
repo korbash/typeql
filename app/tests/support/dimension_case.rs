@@ -336,20 +336,24 @@ return Event
 "#;
 
 #[test]
-fn case_recovers_mixed_native_keys_from_distinct_selected_sources() {
+fn case_requires_a_common_inverse_carrier_and_preserves_distinct_tags() {
     let model = Model::new(&[("demo/model.lua", MIXED_DECODER)]);
+    let errors = model.rebuild();
+    assert!(messages(&errors["errors"]).any(|s| s.contains("native_id") && s.contains("one type")), "{errors:?}");
+    let compatible = MIXED_DECODER.replace("tq.Integer | tq.String", "tq.String");
+    assert_errors(&model.save("demo/model.lua", &compatible), &[]);
     let check = model.command(&["check"]);
     let checked: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_errors(&checked, &[]);
     assert!(check.status.success(), "{check:?}");
-    let source = MIXED_DECODER.replace(
+    let source = compatible.replace(
         "return Event",
         r#"
 local out = Event:with_namespace(tq.file_namespace("report"))
 out.source = Event.id.source
 out.native_id = Event.id.native_id
 local fact = Event.id:inverse(Event.id)
-out.archive = Event.id:inverse(tq.tuple{source = "archive", native_id = 42}):eq(fact)
+out.archive = Event.id:inverse(tq.tuple{source = "archive", native_id = "42"}):eq(fact)
 out.current = Event.id:inverse(tq.tuple{source = "current", native_id = "42"}):eq(fact)
 return out
 "#,
@@ -366,7 +370,7 @@ return out
     assert_eq!(
         sql_execution::check(
             &json!({"tables":[
-              {"database":"fixture","name":"archive_events","fields":[{"name":"native_id","kind":"any"}],"rows":[{"native_id":42}]},
+              {"database":"fixture","name":"archive_events","fields":[{"name":"native_id","kind":"string"}],"rows":[{"native_id":"42"}]},
               {"database":"fixture","name":"current_events","fields":[{"name":"native_id","kind":"string"}],"rows":[{"native_id":"42"}]}],
               "queries":[{"name":"case recovery preserves both native keys","sql":sql,"parameters":[],"expected":[
                 {"source":"archive","native_id":"42","archive":true,"current":false},

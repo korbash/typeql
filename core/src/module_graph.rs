@@ -75,6 +75,7 @@ pub(crate) use derivation::metric_name;
 mod dimensions;
 mod executor;
 mod fields;
+mod guarantee;
 mod project;
 mod references;
 #[cfg(test)]

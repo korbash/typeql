@@ -5,6 +5,8 @@ mod catalog_when;
 mod dimension_case;
 #[path = "support/from_sets.rs"]
 mod from_sets;
+#[path = "support/guarantee.rs"]
+mod guarantee;
 #[path = "support/independent_bases.rs"]
 mod independent_bases;
 #[path = "support/inverse_rules.rs"]

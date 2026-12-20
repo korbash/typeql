@@ -970,15 +970,14 @@ impl Graph {
         let store = &crate::context::current().store;
         let mut fetch = store.fetch();
         let value = store.require_result(&function)?;
-        let domain = crate::semantic_plan::domains::Domain::metric_cell(&function, &mut fetch)?
-            .ok_or("inverse lookup requires a metric domain")?;
+        let (domain, metric) = store.inverse_input_domain(&function)?;
         let set = match &value.r#type {
             crate::semantic_plan::values::StaticType::Metric(dtype) => {
                 dtype.domain.presentation()?
             }
+            crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
             _ => return Err("inverse lookup requires a metric".into()),
         };
-        let metric = store.physical_declared_metric(&function)?;
         let name = super::derivation::metric_name(store, &metric)?;
         let field = match store.formula(&metric)?.map(|formula| formula.operation) {
             Some(Operation::SourceField { key, .. }) => key.name,
@@ -1163,7 +1162,8 @@ impl Graph {
             }
             fields.push((candidate.clone(), cell));
         }
-        if !fields.iter().any(|(_, cell)| *cell == metric) {
+        if !matches!(store.require_result(&metric)?.r#type, crate::semantic_plan::values::StaticType::Set(_))
+            && !fields.iter().any(|(_, cell)| *cell == metric) {
             let field = if fields.iter().any(|(known, _)| known == field) {
                 format!("(lookup:{metric})")
             } else {

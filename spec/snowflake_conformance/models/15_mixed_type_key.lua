@@ -8,8 +8,8 @@ local numeric_key = tq.product{source = tq.value(tq.String, "number"), native_id
 local text_key = tq.product{source = tq.value(tq.String, "text"), native_id = tq.String}
 s.Entry = tq.dimension()
 local Entry = s.Entry:with_namespace(s)
-Entry:declare("id", numeric_key | text_key, {inverse = true})
-Entry:declare("w", tq.Integer)
+Entry:declare("id", numeric_key | text_key)
+Entry:declare("w", tq.Integer, {inverse = true})
 local is_numeric = Entry.id.source:eq("number")
 local na = tq.catalog{schema = s.Entry:filter(is_numeric), rows = {
   {ID = 7, W = 1}, {ID = 9, W = 2}, {ID = 9007199254740993, W = 3}, {ID = 9007199254740992, W = 4}}}

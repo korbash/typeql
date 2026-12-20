@@ -1123,6 +1123,22 @@ fn literal_product(dtype: &Type) -> bool {
     }
 }
 
+fn inverse_probe_type(key: &Type) -> Result<Type> {
+    let absent = null();
+    let present = key.without_null(&absent)?;
+    if matches!(present.logical_node(), Some(crate::sets::Node::Product { .. })) {
+        return Ok(key.clone());
+    }
+    let Some(layout) = present.product_layout(&absent)? else { return Ok(key.clone()) };
+    let mut fields = layout.to_vec();
+    for field in &mut fields {
+        let Some(role) = present.role_projection(&field.name, &absent)? else { return Ok(key.clone()) };
+        field.dtype = role.dtype;
+    }
+    let probe = Type::product_from_roles(fields);
+    if key.disjoint(&absent)? { Ok(probe) } else { probe.union(&absent) }
+}
+
 /// Declared nominal bases of a reference type, without Null.
 pub(crate) fn bases(dtype: &Type) -> Result<Option<Vec<Type>>> {
     use crate::sets::Node;
@@ -1977,8 +1993,13 @@ impl Deriver<'_, '_> {
                     } else {
                         key_type.result.union(&null())?
                     };
+                    // These roles form a probe, never the guaranteed result.
+                    // A tag/payload pair outside a correlated union is a miss
+                    // under rule 4. Keep the product rule strict everywhere
+                    // else, including when reconstructing the tuple itself.
+                    let probe = inverse_probe_type(&stored_type)?;
                     if let Some(Ok((recipe, premises))) =
-                        self.tuple(subject, head, &stored_type, &stored_type, values, depth + 1)?
+                        self.tuple(subject, head, &probe, &probe, values, depth + 1)?
                     {
                         candidates.push((
                             Unfolded {

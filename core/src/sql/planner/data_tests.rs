@@ -326,3 +326,44 @@ pub(in crate::sql) fn row_scalars(
     scalars.values_mut().for_each(&mut substitute);
     Ok(scalars)
 }
+
+/// Keep every row until the final grouping. In particular neither display
+/// coercions nor an inverse lookup may identify two different typed keys.
+impl Planner<'_> {
+    pub(super) fn inverse_contract(&mut self, root: &CellId, metric: &CellId) -> Result<Query> {
+        use crate::sql::relation::{Call, Clause, From, Select};
+        let scopes = self.populations(root)?;
+        let keys = scopes.iter().map(|s| self.cell(metric, s.rows)).collect::<Result<Vec<_>>>()?;
+        let (_, values) = self.union_inputs(&keys);
+        let parts = scopes.into_iter().zip(values).map(|(scope, value)| {
+            self.select(vec![value.aliased("key")], scope)
+        }).collect::<Result<Vec<_>>>()?;
+        let rows = self.cte(&Query::union(parts, true), "inverse_rows")?;
+        let key = Sql::column("r", "key", PhysicalType::Variant, true);
+        let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
+        // For a scalar, count the actual values. A logical IS NULL can
+        // fold to false using the very totality promise under test.
+        let dtype = self.declared_value_type(metric)?.ok_or("missing inverse key type")?;
+        let missing = if dtype.has_product_type() || dtype.needs_fact_key() || dtype.is_unit_carrier() {
+            key.clone().is_null(false)
+        } else {
+            let present = Sql::call(Call::Count, [key.clone()]).group_aggregate();
+            Sql::binary(crate::formula::Operator::NotEqual, present, count.clone(), false)
+        };
+        let mut groups = Select::new(vec![
+            missing.aliased("missing"),
+            count.aliased("occurrences"),
+        ]);
+        groups.from = Some(From::aliased(rows, "r"));
+        groups.clauses.push(Clause::Group(vec![key]));
+        let grouped = self.cte(&groups.query(), "inverse_groups")?;
+        let occurrences = Sql::column("g", "occurrences", PhysicalType::Int, false);
+        let missing = Sql::column("g", "missing", PhysicalType::Bool, false);
+        let repeated = Sql::binary(crate::formula::Operator::Greater, occurrences.clone(), Sql::int(1), false);
+        let mut bad = Select::new(vec![missing.clone().aliased("missing"), occurrences.aliased("occurrences")]);
+        bad.from = Some(From::aliased(grouped, "g"));
+        bad.clauses.push(Clause::Where(vec![Sql::predicates(false, false, [missing, repeated])]));
+        Ok(bad.query())
+    }
+}
+

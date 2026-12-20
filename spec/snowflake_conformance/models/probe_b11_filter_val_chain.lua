@@ -8,9 +8,9 @@ n.Entry = tq.dimension()
 local Entry = n.Entry
 local numeric_key = tq.product{source = tq.value(tq.String, 'number'), native_id = tq.Integer}
 local text_key = tq.product{source = tq.value(tq.String, 'text'), native_id = tq.String}
-Entry:declare('id', numeric_key | text_key, {inverse = true})
+Entry:declare('id', numeric_key | text_key)
 Entry:declare('val', tq.Number | nil)
-Entry:declare('label', tq.String)
+Entry:declare('label', tq.String, {inverse = true})
 local is_numeric = Entry.id.source:eq('number')
 local Nums = Entry:filter(is_numeric)
 local a = tq.catalog{schema = Nums, rows = seed.NUMERIC_ENTRIES}

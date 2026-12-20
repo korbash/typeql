@@ -1699,12 +1699,15 @@ local Entry = s.Entry
 local Linear = tq.product{order_id=tq.String,item_id=tq.String}
 local NumKey = tq.product{source=tq.value(tq.String,'numeric'),native_id=tq.Integer}
 local LineKey = tq.product{source=tq.value(tq.String,'line'),native_id=Linear}
-Entry:with_namespace(s):declare('id', NumKey | LineKey, {inverse=true})
+Entry:with_namespace(s):declare('id', NumKey | LineKey)
+Entry:with_namespace(s):declare('row_id',tq.Integer,{inverse=true})
 local dwh = tq.namespace('dwh')
 local n = Entry:filter(NUM_FILTER):materialized_as{database='db',table='NUM',key={'NATIVE_ID'}}
+n.RID = n.row_id
 n.NATIVE_ID = n.id.native_id
 dwh.NUM = n
 local l = Entry:filter(LINE_FILTER):materialized_as{database='db',table='LINE',key={'ORDER_ID','ITEM_ID'}}
+l.RID = l.row_id
 l.ORDER_ID = l.id.native_id.order_id
 l.ITEM_ID = l.id.native_id.item_id
 dwh.LINE = l
@@ -1748,10 +1751,10 @@ return out
         assert_eq!(
             sql_execution::check(
                 &json!({"tables":[
-                    {"database":"db","name":"NUM","fields":[{"name":"NATIVE_ID","kind":"number"}],
-                     "rows":[{"NATIVE_ID":42}]},
-                    {"database":"db","name":"LINE","fields":[{"name":"ORDER_ID","kind":"string"},{"name":"ITEM_ID","kind":"string"}],
-                     "rows":[{"ORDER_ID":"order","ITEM_ID":"item"}]}],
+                    {"database":"db","name":"NUM","fields":[{"name":"RID","kind":"integer"},{"name":"NATIVE_ID","kind":"number"}],
+                     "rows":[{"RID":1,"NATIVE_ID":42}]},
+                    {"database":"db","name":"LINE","fields":[{"name":"RID","kind":"integer"},{"name":"ORDER_ID","kind":"string"},{"name":"ITEM_ID","kind":"string"}],
+                     "rows":[{"RID":2,"ORDER_ID":"order","ITEM_ID":"item"}]}],
                     "queries":[{"name":num,"sql":sql,"parameters":[],"expected":[
                         {"source":"numeric","order_id":null,"item_id":null},
                         {"source":"line","order_id":"order","item_id":"item"}]}]}),
@@ -1771,13 +1774,15 @@ n.Entry = tq.dimension()
 local Entry = n.Entry
 local numeric_key = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
 local text_key = tq.product{source=tq.value(tq.String,'text'),native_id=TEXT_TYPE}
-Entry:with_namespace(n):declare('id', numeric_key | text_key, {inverse=true})
+Entry:with_namespace(n):declare('id', numeric_key | text_key)
+Entry:with_namespace(n):declare('row_id',tq.Integer,{inverse=true})
 local is_numeric = NUMERIC_TEST
 n.Detail = tq.dimension()
 local Detail = n.Detail
 Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
 Detail:with_namespace(n):declare('label',tq.String)
 local numbers = Entry:filter(Entry.id.source:eq('number')):materialized_as{database='db',table='NUMBERS',key={'ID'}}
+numbers.RID = numbers.row_id
 numbers.ID = numbers.id.native_id
 n.NUMBERS = numbers
 TEXT_TABLE
@@ -1807,7 +1812,7 @@ fn guarded_lookup_model(composite: bool, membership: bool, result: &str) -> Stri
         "Entry.id.source:eq('number')"
     };
     let columns = format!(
-        "local strings = Entry:filter(Entry.id.source:eq('text')):materialized_as{{database='db',table='STRINGS',key={{'ID'}}}}\n{text_columns}\nn.STRINGS = strings"
+        "local strings = Entry:filter(Entry.id.source:eq('text')):materialized_as{{database='db',table='STRINGS',key={{'ID'}}}}\nstrings.RID = strings.row_id\n{text_columns}\nn.STRINGS = strings"
     );
     GUARDED_LOOKUP
         .replace("TEXT_TYPE", text_type)
@@ -1846,9 +1851,9 @@ fn tagged_case_lookup_executes_inside_its_physical_part() {
                 sql_execution::check(
                     &json!({
                 "tables":[
-                    {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":7},{"ID":9}]},
-                    {"database":"db","name":"STRINGS","fields":[{"name":"ID","kind":"string"},{"name":"SECOND","kind":"string"}],
-                     "rows":[{"ID":"not numeric","SECOND":"also not numeric"}]},
+                    {"database":"db","name":"NUMBERS","fields":[{"name":"RID","kind":"integer"},{"name":"ID","kind":"number"}],"rows":[{"RID":1,"ID":7},{"RID":2,"ID":9}]},
+                    {"database":"db","name":"STRINGS","fields":[{"name":"RID","kind":"integer"},{"name":"ID","kind":"string"},{"name":"SECOND","kind":"string"}],
+                     "rows":[{"RID":3,"ID":"not numeric","SECOND":"also not numeric"}]},
                     {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
                      "rows":[{"ID":7,"LABEL":"seven"}]}],
                 "queries":[{"name":"guarded tagged lookup","sql":sql,"parameters":[],
@@ -1941,8 +1946,8 @@ groups.label = groups.detail.label
         sql_execution::check(
             &json!({
         "tables":[
-            {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":7},{"ID":9}]},
-            {"database":"db","name":"STRINGS","fields":[{"name":"ID","kind":"string"}],"rows":[{"ID":"not numeric"}]},
+            {"database":"db","name":"NUMBERS","fields":[{"name":"RID","kind":"integer"},{"name":"ID","kind":"number"}],"rows":[{"RID":1,"ID":7},{"RID":2,"ID":9}]},
+            {"database":"db","name":"STRINGS","fields":[{"name":"RID","kind":"integer"},{"name":"ID","kind":"string"}],"rows":[{"RID":3,"ID":"not numeric"}]},
             {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
              "rows":[{"ID":7,"LABEL":"seven"}]}],
         "queries":[{"name":"group on guarded lookup","sql":sql,"parameters":[],
@@ -2029,7 +2034,8 @@ n.Entry = tq.dimension()
 local Entry = n.Entry
 local numeric = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
 local textual = tq.product{source=tq.value(tq.String,'text'),native_id=tq.String}
-Entry:with_namespace(n):declare('id',numeric|textual,{inverse=true})
+Entry:with_namespace(n):declare('id',numeric|textual)
+Entry:with_namespace(n):declare('row_id',tq.Integer,{inverse=true})
 Entry:with_namespace(n):declare('gate',tq.Integer|nil)
 n.Gate = tq.dimension()
 local Gate = n.Gate
@@ -2040,6 +2046,7 @@ local Detail = n.Detail
 Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
 Detail:with_namespace(n):declare('label',tq.String)
 local entries = Entry:materialized_as{database='db',table='ENTRIES',key={'ID'}}
+entries.RID = entries.row_id
 entries.ID = entries.id
 entries.GATE = entries.gate
 n.ENTRIES = entries
@@ -2070,9 +2077,9 @@ return out
         sql_execution::check(
             &json!({
         "tables":[
-            {"database":"db","name":"ENTRIES","fields":[{"name":"ID","kind":"any"},{"name":"GATE","kind":"integer"}],
-             "rows":[{"ID":[7,"number"]},{"ID":[9,"number"],"GATE":1},{"ID":["not numeric","text"],"GATE":1},
-                     {"ID":["still not numeric","text"],"GATE":2}]},
+            {"database":"db","name":"ENTRIES","fields":[{"name":"RID","kind":"integer"},{"name":"ID","kind":"any"},{"name":"GATE","kind":"integer"}],
+             "rows":[{"RID":1,"ID":[7,"number"]},{"RID":2,"ID":[9,"number"],"GATE":1},{"RID":3,"ID":["not numeric","text"],"GATE":1},
+                     {"RID":4,"ID":["still not numeric","text"],"GATE":2}]},
             {"database":"db","name":"GATES","fields":[{"name":"ID","kind":"integer"},{"name":"SKIP","kind":"boolean"}],
              "rows":[{"ID":1,"SKIP":false},{"ID":2,"SKIP":true}]},
             {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
@@ -2128,7 +2135,7 @@ local dwh = tq.namespace('dwh')
 n.Entry = tq.dimension(); n.Event = tq.dimension()
 local Entry, Event = n.Entry, n.Event
 local numeric_key = tq.product{source = tq.value(tq.String, 'number'), native_id = tq.Integer}
-local text_key = tq.product{source = tq.value(tq.String, 'text'), native_id = tq.String}
+local text_key = tq.product{source = tq.value(tq.String, 'text'), native_id = tq.Integer}
 Entry:declare('id', numeric_key | text_key, {inverse = true})
 Entry:declare('label', tq.String)
 local Nums = Entry:filter(Entry.id.source:eq('number'))
@@ -2163,11 +2170,11 @@ return v
                     {"database":"fx","name":"NUMBERS","fields":[{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],
                      "rows":[{"ID":7,"LABEL":"number seven"},{"ID":9007199254740992_i64,"LABEL":"lower"},
                              {"ID":9007199254740993_i64,"LABEL":"higher"}]},
-                    {"database":"fx","name":"STRINGS","fields":[{"name":"ID","kind":"string"},{"name":"LABEL","kind":"string"}],
-                     "rows":[{"ID":"7","LABEL":"text seven"}]},
+                    {"database":"fx","name":"STRINGS","fields":[{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],
+                     "rows":[{"ID":7,"LABEL":"text seven"}]},
                     {"database":"fx","name":"EVENTS","fields":[{"name":"ID","kind":"integer"},{"name":"SRC","kind":"string"},{"name":"EID","kind":"any"}],
                      "rows":[{"ID":1,"SRC":"number","EID":[7,"number"]},
-                             {"ID":2,"SRC":"text","EID":["7","text"]},
+                             {"ID":2,"SRC":"text","EID":[7,"text"]},
                              {"ID":3,"SRC":"number","EID":[9007199254740992_i64,"number"]},
                              {"ID":4,"SRC":"number","EID":[9007199254740993_i64,"number"]}]}],
                 "queries":[{"name":"stored product reference","sql":sql,"parameters":[],
