@@ -414,7 +414,7 @@ fn d2_default_and_file_namespace_do_not_import_and_use_covers_the_file() {
     assert!(has_error(&report, "no metric hidden"));
 }
 #[test]
-fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
+fn d8_rejected_narrow_publication_leaves_the_wide_declaration_unchanged() {
     let source = format!("{SETUP}Item:declare('email',tq.String);return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let first = model.rebuild();
@@ -425,7 +425,10 @@ fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
         "ns.Bot=tq.dimension(Item);ns.Bot.email='bot';return true",
     );
     let next = model.save("demo/model.lua", &extended);
-    assert_eq!(next["errors"], json!([]));
+    assert!(has_error(
+        &next,
+        "incompatible metric domains core.email: nested domains are not proved disjoint"
+    ));
     let emails = next["names"]
         .as_array()
         .unwrap()

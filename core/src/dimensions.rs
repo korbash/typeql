@@ -8,61 +8,145 @@ pub(crate) struct Declaration {
     pub(crate) id: usize,
     pub(crate) name: String,
     pub(crate) namespace: crate::storage::NameNamespace,
+    #[serde(skip)]
+    pub(crate) original: Option<String>,
     pub(crate) semantic_id: String,
     #[serde(skip)]
     pub(crate) canonical: bool,
 }
+#[derive(Clone)]
 pub(crate) struct Candidate {
     pub(crate) id: usize,
+    pub(crate) parts: Vec<usize>,
     pub(crate) path: Vec<String>,
+}
+impl Candidate {
+    fn single(id: usize) -> Self {
+        Self {
+            id,
+            parts: Vec::new(),
+            path: Vec::new(),
+        }
+    }
+
+    pub(crate) fn ids(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.id).chain(self.parts.iter().copied())
+    }
 }
 fn selected_candidates(
     mut ordered: Vec<&Declaration>,
     receiver: &Domain,
     domains: &HashMap<usize, &Domain>,
 ) -> Result<RankedEntry, crate::CoreError> {
+    // The usual case needs no grouping, alias table or domain copy.
+    if let [only] = ordered.as_slice() {
+        let domain = domains[&only.id];
+        return Ok(if domain.disjoint(receiver)? {
+            RankedEntry::default()
+        } else {
+            RankedEntry {
+                best: vec![Candidate::single(only.id)],
+                full: domain.covers(receiver)?,
+            }
+        });
+    }
     // Only identical aliases prefer the original object; independent declarations
     // receive no namespace or origin priority.
     ordered.sort_by_key(|declaration| !declaration.canonical);
-    let may_have_aliases = ordered.len() > 1;
     let mut seen = HashSet::new();
-    let mut applicable = Vec::new();
+    let mut families = BTreeMap::new();
+    let mut groups = Vec::<Vec<usize>>::new();
     for declaration in ordered {
-        if may_have_aliases
-            && !declaration.semantic_id.is_empty()
-            && !seen.insert(declaration.semantic_id.as_str())
-        {
+        if !declaration.semantic_id.is_empty() && !seen.insert(declaration.semantic_id.as_str()) {
             continue;
         }
-        let domain = &domains[&declaration.id];
-        if !domain.disjoint(receiver)? {
-            applicable.push((declaration, domain.covers(receiver)?));
+        if domains[&declaration.id].disjoint(receiver)? {
+            continue;
+        }
+        // A rename changes visibility, never the identity of the function.
+        // A prepared local field has no namespace family.
+        let index = declaration
+            .original
+            .as_ref()
+            .map_or(groups.len(), |original| {
+                *families
+                    .entry((&declaration.namespace, original))
+                    .or_insert(groups.len())
+            });
+        if index == groups.len() {
+            groups.push(Vec::new());
+        }
+        groups[index].push(declaration.id);
+    }
+    let mut applicable = Vec::new();
+    for group in groups {
+        let parts = group.iter().map(|id| domains[id]).collect::<Vec<_>>();
+        // An automatically projected history role may also be visible on
+        // the branch that provided it. Keep ordinary single-domain selection
+        // there. Never combine competing definitions on a rejected family.
+        if group.len() > 1 && pairwise_disjoint(&parts)? {
+            let domain = Domain::union(&parts)?;
+            let candidate = Candidate {
+                id: group[0],
+                parts: group[1..].to_vec(),
+                path: vec![],
+            };
+            applicable.push((candidate, domain.covers(receiver)?, domain));
+        } else {
+            for id in group {
+                let domain = domains[&id];
+                applicable.push((
+                    Candidate::single(id),
+                    domain.covers(receiver)?,
+                    domain.clone(),
+                ));
+            }
         }
     }
-    let full = applicable.iter().any(|(_, full)| *full);
+    let full = applicable.iter().any(|(_, full, _)| *full);
     if full {
-        applicable.retain(|(_, full)| *full);
+        applicable.retain(|(_, full, _)| *full);
     }
-    let candidate = |d: &Declaration| Candidate {
-        id: d.id,
-        path: Vec::new(),
-    };
     let mut best = Vec::new();
-    for (declaration, _) in &applicable {
+    for (candidate, _, domain) in &applicable {
         let mut most_specific = true;
-        for (other, _) in &applicable {
-            most_specific &= domains[&other.id].covers(domains[&declaration.id])?;
+        for (_, _, other) in &applicable {
+            most_specific &= other.covers(domain)?;
         }
         if most_specific {
-            best.push(candidate(declaration));
+            best.push(candidate.clone());
         }
     }
     // No common minimum is an ambiguity, never an empty/missing name.
     if best.is_empty() {
-        best = applicable.iter().map(|(d, _)| candidate(d)).collect();
+        best = applicable
+            .into_iter()
+            .map(|(candidate, _, _)| candidate)
+            .collect();
     }
     Ok(RankedEntry { best, full })
 }
+
+fn pairwise_disjoint(parts: &[&Domain]) -> Result<bool, crate::CoreError> {
+    // Independent roots are by far the most common large family.
+    let mut roots = HashSet::new();
+    if parts.iter().all(|domain| {
+        domain
+            .declared_root()
+            .is_some_and(|root| roots.insert(root))
+    }) {
+        return Ok(true);
+    }
+    for (i, a) in parts.iter().enumerate() {
+        for b in &parts[..i] {
+            if !a.disjoint(b)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RankMode {
     Resolve,
@@ -142,6 +226,7 @@ fn interface_groups_keep_canonical_aliases_and_independent_ties_per_name() {
     .map(|(id, (name, semantic_id, canonical))| Declaration {
         id,
         name: name.into(),
+        original: Some(name.into()),
         namespace: "fixture".into(),
         semantic_id: semantic_id.into(),
         canonical,

@@ -122,16 +122,36 @@ pub(super) fn metric_view(
     let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
     for member in selection.members(store, path, crate::AmbiguityContext::Expression) {
         let member = member?;
-        let selected = fetch.cell(member.cell)?;
-        // An invalid declaration has no type to offer for completion.
-        // Reading it directly still reports its original cause.
-        if !matches!(selected.result.r#type, StaticType::Metric(_)) {
-            continue;
-        }
-        let analysis =
-            evaluator.member_analysis(receiver, completed, member.cell, &selected.result, fetch)?;
-        let result = types.with_definitions(&analysis.returns)?;
-        let binding = selection_binding(store, member.key, member.cell, member.name, path)?;
+        let (returns, binding) = if member.parts.is_empty() {
+            let selected = fetch.cell(member.cell)?;
+            // An invalid declaration has no type to offer for completion.
+            // Reading it directly still reports its original cause.
+            if !matches!(selected.result.r#type, StaticType::Metric(_)) {
+                continue;
+            }
+            let analysis = evaluator.member_analysis(
+                receiver,
+                completed,
+                member.cell,
+                &selected.result,
+                fetch,
+            )?;
+            (
+                analysis.returns,
+                selection_binding(store, member.key, member.cell, member.name, path)?,
+            )
+        } else {
+            let formula = member.application(*receiver);
+            let result = evaluator.evaluate(&formula, &mut *fetch)?;
+            let StaticType::Metric(metric) = result.r#type else {
+                continue;
+            };
+            (
+                metric.result,
+                selection_binding(store, None, &formula.id()?, member.name, path)?,
+            )
+        };
+        let result = types.with_definitions(&returns)?;
         metrics.push(MetricMember {
             name: member.name.into(),
             type_label: result.name,
@@ -167,7 +187,23 @@ pub(crate) struct SelectedMember<'a> {
     pub name: &'a str,
     pub key: Option<&'a Key>,
     pub cell: &'a crate::storage::CellId,
+    pub parts: Vec<crate::storage::CellId>,
     pub applicability: Applicability,
+}
+
+impl SelectedMember<'_> {
+    pub(crate) fn application(
+        &self,
+        receiver: crate::storage::CellId,
+    ) -> crate::storage::CellFormula {
+        use crate::storage::CellFormula;
+        if self.parts.is_empty() {
+            CellFormula::application(receiver, *self.cell)
+        } else {
+            let metrics = std::iter::once(*self.cell).chain(self.parts.iter().copied());
+            CellFormula::piecewise_application(receiver, metrics)
+        }
+    }
 }
 
 impl Selection {
@@ -200,6 +236,11 @@ impl Selection {
                     name,
                     key: key.as_ref(),
                     cell,
+                    parts: candidate
+                        .parts
+                        .iter()
+                        .map(|id| self.candidates[id - 1].1)
+                        .collect(),
                     applicability: if entry.full {
                         Applicability::Full
                     } else {
@@ -256,8 +297,9 @@ fn metric_ambiguity(
 ) -> Result<CoreError, CoreError> {
     let candidates = best
         .iter()
-        .map(|candidate| {
-            let (key, cell) = &candidates[candidate.id - 1];
+        .flat_map(|candidate| candidate.ids())
+        .map(|id| {
+            let (key, cell) = &candidates[id - 1];
             let mut binding = selection_binding(store, key.as_ref(), cell, name, path)?;
             {
                 let same_name = candidates

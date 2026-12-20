@@ -374,9 +374,10 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
     let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension()\nlocal User = core.User\nUser:declare('email', tq.String)\nUser:declare('phone', tq.String|nil)\nreturn User\n";
     let core_total = core.replace("tq.String|nil", "tq.String");
     let m = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal User = core.User\ncore.E = User.email:defined()\ncore.P = User.phone:defined()\ncore.E.m = 1\ncore.P.m = 2\nreturn true\n";
-    let main =
-        "\nlocal User = tq.namespace('core').User\nreturn User\n";
+    let main = "\nlocal User = tq.namespace('core').User\nreturn User\n";
     let dup: &[&str] = &["m.lua:9 duplicate export core.m"];
+    let nested: &[&str] =
+        &["m.lua:9 incompatible metric domains core.m: nested domains are not proved disjoint"];
     // When the change makes the two domains equal, the second publication of
     // the module waits at its parked address in both builds and follows its
     // own domain, so it returns when the domains differ again.
@@ -389,10 +390,10 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
                     ("core.lua", Some(core)),
                     ("m.lua", Some(m)),
                 ],
-                &[],
+                nested,
             ),
             (&[("core.lua", Some(&core_total))], dup),
-            (&[("core.lua", Some(core))], &[]),
+            (&[("core.lua", Some(core))], nested),
             (&[("core.lua", Some(&core_total))], dup),
         ],
     );
@@ -419,12 +420,20 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
 #[test]
 fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
     let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension()\nshop.Purchase = tq.dimension()\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
+    let other = main.replace(
+        "Purchase.m2 =",
+        "Purchase:with_namespace(tq.use('other')).m2 =",
+    );
     assert_steps(
         "main",
-        &[(
-            &[("main.lua", Some(main))],
-            &["main.lua:10 ambiguous metric m2"],
-        )],
+        &[
+            (&[("main.lua", Some(main))], &[]),
+            (
+                &[("main.lua", Some(&other))],
+                &["main.lua:10 ambiguous metric m2"],
+            ),
+            (&[("main.lua", Some(main))], &[]),
+        ],
     );
 }
 

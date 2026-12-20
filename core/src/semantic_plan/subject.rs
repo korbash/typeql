@@ -296,19 +296,26 @@ pub(crate) fn member_receiver(formula: &CellFormula) -> Option<&CellId> {
     })
 }
 
-/// `(receiver, selected metric)` of a member: its cell inputs without the
-/// lookup scope, as the evaluator reads them.
+/// Receiver, then all selected declarations, without the lookup scope.
+pub(crate) fn member_cells(
+    formula: &CellFormula,
+    fetch: &mut Fetch,
+) -> Result<Vec<CellId>> {
+    let mut inputs = Vec::new();
+    for cell in cells(formula) {
+        if !matches!(fetch.cell(&cell)?.formula.operation, Operation::Scope(_)) {
+            inputs.push(cell);
+        }
+    }
+    Ok(inputs)
+}
+
+/// Only a single-declaration application has one selected metric.
 pub(crate) fn member_inputs(
     formula: &CellFormula,
     fetch: &mut Fetch,
 ) -> Result<Option<(CellId, CellId)>> {
-    let mut inputs = Vec::new();
-    for cell in cells(formula) {
-        if !matches!(fetch.read(&cell)?.0.operation, Operation::Scope(_)) {
-            inputs.push(cell);
-        }
-    }
-    Ok(match inputs.as_slice() {
+    Ok(match member_cells(formula, fetch)?.as_slice() {
         [receiver, selected] => Some((*receiver, *selected)),
         _ => None,
     })

@@ -192,12 +192,13 @@ impl Resolver<'_> {
     }
 
     fn read(&self, cell: CellId, explicit: bool) -> Result<Option<DisplayFormula>> {
-        let StaticType::Metric(metric) = self.store.require_result(&cell)?.r#type else {
+        let selected = self.fetch().cell(&cell)?;
+        let StaticType::Metric(metric) = &selected.result.r#type else {
             return Ok(None);
         };
         Ok(Some(DisplayFormula {
             cell,
-            result: metric.result,
+            result: metric.result.clone(),
             explicit,
         }))
     }
@@ -229,7 +230,23 @@ impl Resolver<'_> {
         match selected.response {
             Ranking::Lookup(entry) if selected.formula.operation.condition().is_none() => {
                 Ok(match entry.best.as_slice() {
-                    [candidate] => Some(selected.candidates[candidate.id - 1].1),
+                    [candidate] if candidate.parts.is_empty() => {
+                        Some(selected.candidates[candidate.id - 1].1)
+                    }
+                    [candidate] => {
+                        let metrics = candidate.ids().map(|id| selected.candidates[id - 1].1);
+                        let formula = CellFormula::piecewise_application(cell, metrics);
+                        Some(
+                            self.plans
+                                .projection_cell(
+                                    self.store,
+                                    &mut self.evaluator,
+                                    self.local,
+                                    formula,
+                                )?
+                                .0,
+                        )
+                    }
                     _ => None,
                 })
             }

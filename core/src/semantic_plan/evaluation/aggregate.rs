@@ -134,7 +134,9 @@ impl Evaluator {
             nullable: key.nullable,
             source_key: key.source_key,
             name: match &input.formula.operation {
-                Operation::Member(member) => member.name.clone(),
+                Operation::Member(member) | Operation::PiecewiseMember(member) => {
+                    member.name.clone()
+                }
                 Operation::Interface(interface) => interface.name.clone(),
                 _ => None,
             },
@@ -156,9 +158,10 @@ impl Evaluator {
         };
         Ok(
             match (&input.formula.operation, input.formula.inputs.first()) {
-                (Operation::Member(_), Some(CellInput::Cell(receiver)))
-                    if matches!(input.value.value, Value::Metric(_)) =>
-                {
+                (
+                    Operation::Member(_) | Operation::PiecewiseMember(_),
+                    Some(CellInput::Cell(receiver)),
+                ) if matches!(input.value.value, Value::Metric(_)) => {
                     object(&fetch.read(receiver)?.0)
                 }
                 _ => object(&input.formula),

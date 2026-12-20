@@ -252,6 +252,7 @@ impl Evaluator {
             } => Self::import_options(consumer, import, unknown),
             Scope(_)
             | Member(_)
+            | PiecewiseMember(_)
             | Interface(_)
             | NamedValue { .. }
             | Set(_)

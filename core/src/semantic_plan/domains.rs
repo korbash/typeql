@@ -26,6 +26,7 @@ pub(crate) struct Domain {
 pub(crate) enum Compatibility {
     Equal,
     Compatible,
+    Nested,
     Overlap,
     Unknown,
 }
@@ -112,6 +113,20 @@ impl Domain {
             source: ResolvedSource::nominal(upper.clone()),
             upper,
         }
+    }
+
+    /// Restrict one function to the applicable parts of its domain. Keep
+    /// actual populations for filters and images, even at equal upper bounds.
+    pub(crate) fn union(parts: &[&Self]) -> Result<Self> {
+        let upper = Type::join_parts(parts.iter().map(|d| d.upper.clone()).collect())?;
+        if parts
+            .iter()
+            .all(|d| matches!(d.source.kind(), Kind::Nominal(_)))
+        {
+            return Ok(Self::typed(upper));
+        }
+        let source = ResolvedSource::union_of(parts.iter().map(|d| &d.source))?;
+        Ok(Self { upper, source })
     }
 
     pub(crate) fn nonnull(self, upper: Type) -> Self {
@@ -250,8 +265,13 @@ impl Domain {
         if ab.and(ba) == Decision::Proved {
             return Ok(Compatibility::Equal);
         }
-        if ab == Decision::Proved || ba == Decision::Proved || self.disjoint(other)? {
+        // Equal empty populations repeat the same declaration key. A single
+        // empty population may coexist with any different domain.
+        if self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
+        }
+        if ab == Decision::Proved || ba == Decision::Proved {
+            return Ok(Compatibility::Nested);
         }
         // Only incomparable candidates need a search for witnesses.
         if self.refute_inclusion(other)? == Decision::Disproved
@@ -571,6 +591,7 @@ impl PopulationKeys<'_> {
                     path: member.path,
                     ..Default::default()
                 }),
+                Operation::PiecewiseMember(_) => Operation::PiecewiseMember(Member::default()),
                 Operation::Interface(mut interface) => {
                     interface.name = None;
                     interface.scope = crate::storage::cell_operation::AccessScope {

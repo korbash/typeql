@@ -49,6 +49,9 @@ pub(crate) enum Operation {
         duration: bool,
     },
     Member(Member),
+    /// One name selected on several disjoint domains. After the receiver,
+    /// each cell before the optional scope is a branch of the same function.
+    PiecewiseMember(Member),
     Interface(Interface),
     NamedValue {
         key: NameKey,
@@ -221,13 +224,16 @@ impl Operation {
     pub(crate) fn is_lookup(&self) -> bool {
         matches!(
             self,
-            Self::Member(_) | Self::Interface(_) | Self::NamedValue { .. }
+            Self::Member(_)
+                | Self::PiecewiseMember(_)
+                | Self::Interface(_)
+                | Self::NamedValue { .. }
         )
     }
 
     pub(crate) fn condition(&self) -> Option<&SelectionCondition> {
         match self {
-            Self::Member(member) => member.condition.as_ref(),
+            Self::Member(member) | Self::PiecewiseMember(member) => member.condition.as_ref(),
             Self::Interface(interface) => interface.condition.as_ref(),
             Self::NamedValue { condition, .. } => condition.as_ref(),
             _ => None,
@@ -236,7 +242,7 @@ impl Operation {
 
     pub(crate) fn set_condition(&mut self, value: Option<SelectionCondition>) {
         match self {
-            Self::Member(member) => member.condition = value,
+            Self::Member(member) | Self::PiecewiseMember(member) => member.condition = value,
             Self::Interface(interface) => interface.condition = value,
             Self::NamedValue { condition, .. } => *condition = value,
             _ => unreachable!("selection condition on non-selection operation"),

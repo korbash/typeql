@@ -102,6 +102,16 @@ impl FilterBound {
         {
             return Ok(true);
         }
+        // Strict comparisons never select NULL. Compare their true sets
+        // only for the same term and population. Use the same literal order
+        // as case refinements (in particular, no database text collation).
+        if let (Some((a, left)), Some((b, right))) =
+            (self.comparison_interval(), other.comparison_interval())
+        {
+            if a == b && left.intersect(&right).is_empty() {
+                return same_grain();
+            }
+        }
         match self.shared_subject(other) {
             // Range intersection can require DNF of accumulated exclusions.
             // Reject different population recipes before doing that work;
@@ -109,6 +119,32 @@ impl FilterBound {
             Some((left, right)) if same_grain()? => left.disjoint(right),
             _ => Ok(false),
         }
+    }
+
+    fn comparison_interval(&self) -> Option<(&Term, Interval)> {
+        use super::premises::End;
+        if let Some((subject, literal, below, inclusive)) = self.literal_comparison() {
+            let end = Some(End { literal: literal.clone(), inclusive });
+            let interval = if below {
+                Interval { lower: None, upper: end }
+            } else {
+                Interval { lower: end, upper: None }
+            };
+            return Some((subject, interval));
+        }
+        let (
+            Proposition::Comparison(
+                Operator::Equal,
+                Compared::Expression(subject),
+                Compared::Literal(literal),
+            ),
+            truth,
+        ) = &self.proposition else { return None };
+        if !truth.single_literal()?.1.as_bool()? {
+            return None;
+        }
+        let end = Some(End { literal: literal.clone(), inclusive: true });
+        Some((subject, Interval { lower: end.clone(), upper: end }))
     }
 
     /// `subject < literal` and its relatives: the subject, the literal and
@@ -635,6 +671,7 @@ pub(crate) fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool 
         Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral => !first,
         // The selected function is evaluated on the receiver's value.
         Operation::Member(member) if !member.projection => first,
+        Operation::PiecewiseMember(_) => first,
         Operation::Member(_)
         | Operation::Binary { .. }
         | Operation::Unary(_)

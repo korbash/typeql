@@ -175,6 +175,19 @@ impl Formula {
         }
     }
 
+    pub(crate) fn piecewise_application(
+        receiver: CellId,
+        metrics: impl Iterator<Item = CellId>,
+    ) -> Self {
+        Self {
+            operation: operation::Operation::PiecewiseMember(Default::default()),
+            inputs: std::iter::once(receiver)
+                .chain(metrics)
+                .map(Input::Cell)
+                .collect(),
+        }
+    }
+
     pub(crate) fn id(&self) -> Result<CellId> {
         Ok(CellId::digest(&crate::canonical::key(&(
             &self.operation,

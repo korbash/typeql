@@ -121,9 +121,16 @@ fn resolve_target(
                 ..Default::default()
             }]);
             let selected = select(store, &root, &scope)?;
-            let mut members = selected.members(store, Some(path), crate::AmbiguityContext::DimensionDisplay);
-            let member = members.next().transpose()?.ok_or("Метрика недоступна на области объявления")?;
-            if member.cell != &candidate.cell || members.next().is_some() {
+            let mut members =
+                selected.members(store, Some(path), crate::AmbiguityContext::DimensionDisplay);
+            let member = members
+                .next()
+                .transpose()?
+                .ok_or("Метрика недоступна на области объявления")?;
+            if !member.parts.is_empty()
+                || member.cell != &candidate.cell
+                || members.next().is_some()
+            {
                 return Err("Не удалось однозначно выбрать объявленную метрику".into());
             }
             Ok((root, scope, None))
@@ -281,8 +288,8 @@ pub(crate) fn check_returned(
             .flatten()
             .map(|(_, entry)| entry)
         {
-            for best in &entry.best {
-                let (_, metric) = &selection.candidates[best.id - 1];
+            for id in entry.best.iter().flat_map(|best| best.ids()) {
+                let (_, metric) = &selection.candidates[id - 1];
                 if matches!(store.require_result(metric)?.value, OwnedValue::Error(_)) {
                     if has_origin(metric)? {
                         reported_failure = true;
@@ -304,9 +311,12 @@ pub(crate) fn check_returned(
             // messages at different declarations are independent causes.
             let selection = select(store, &root, &scope)?;
             let mut location = place;
-            for (name, entry) in selection.response.entries().into_iter().flatten() {
-                if let [best] = entry.best.as_slice() {
-                    let (key, cell) = &selection.candidates[best.id - 1];
+            'members: for (name, entry) in selection.response.entries().into_iter().flatten() {
+                let [best] = entry.best.as_slice() else {
+                    continue;
+                };
+                for id in best.ids() {
+                    let (key, cell) = &selection.candidates[id - 1];
                     if matches!(store.require_result(cell)?.value, OwnedValue::Error(ref error) if error == &cause)
                     {
                         if let Some(place) = crate::read_model::selection_binding(
@@ -320,7 +330,7 @@ pub(crate) fn check_returned(
                         {
                             location = place;
                         }
-                        break;
+                        break 'members;
                     }
                 }
             }
@@ -484,7 +494,7 @@ pub(crate) fn project(
         crate::AmbiguityContext::DimensionDisplay,
     ) {
         let member = member?;
-        let application = CellFormula::application(*cell, *member.cell);
+        let application = member.application(*cell);
         let (id, application) =
             plans.projection_cell(store, &mut evaluator, &mut local, application)?;
         let selected = &application.result;
@@ -497,16 +507,23 @@ pub(crate) fn project(
             return Err("display column has no metric plan".into());
         };
         let result = presentation.with_definitions(&metric_type.result)?;
+        // A combined read has no single declaration address to navigate to.
+        // Use its application identity, never an arbitrary branch as owner.
+        let (key, selected) = if member.parts.is_empty() {
+            (member.key, member.cell)
+        } else {
+            (None, &id)
+        };
         columns.push(ProjectedColumn {
             name: member.name.into(),
-            cell: *member.cell,
+            cell: *selected,
             r#type: result,
             nullable: metric_plan.properties.nullable,
             applicability: member.applicability,
             binding: crate::read_model::selection_binding(
                 store,
-                member.key,
-                member.cell,
+                key,
+                selected,
                 member.name,
                 scope.path.as_deref(),
             )?,

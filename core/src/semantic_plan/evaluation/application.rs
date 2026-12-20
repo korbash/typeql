@@ -2,8 +2,13 @@
 use super::*;
 use crate::formula::ExpressionKind;
 use crate::{
-    formula::Metadata,
-    semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
+    formula::{Branch, Metadata},
+    semantic_plan::{
+        application as kernel,
+        domains::Domain,
+        membership::{self as checks, Population},
+        Lookup,
+    },
 };
 use cell_operation::{Argument as Syntax, Datum};
 /// A decision about fixed inputs. Branch assumptions never enter a saved
@@ -14,6 +19,25 @@ struct Applied<'a> {
     metric_domain: Type,
     dynamic: bool,
     analysis: kernel::Analysis,
+}
+
+fn population(selected: CellId, target: Type, dynamic: bool, whole: bool) -> Result<Population> {
+    let source = Source::Input(selected);
+    Ok(Population {
+        kind: target.storage_kind()?,
+        target,
+        candidate: Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Field {
+                plan: source.clone(),
+                name: crate::model::FACT_IDENTITY.into(),
+            },
+        })),
+        source,
+        dynamic,
+        parameter: false,
+        whole,
+    })
 }
 
 impl Evaluator {
@@ -252,22 +276,7 @@ impl Evaluator {
             constraints,
             fetch,
         )?;
-        let source = Source::Input(*selected_id);
-        let population = Population {
-            target: metric_domain.clone(),
-            kind: metric_domain.storage_kind()?,
-            candidate: Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Field {
-                    plan: source.clone(),
-                    name: crate::model::FACT_IDENTITY.into(),
-                },
-            })),
-            source,
-            dynamic,
-            parameter: false,
-            whole: false,
-        };
+        let population = population(*selected_id, metric_domain, dynamic, false)?;
         let expression = kernel::expression(*selected_id, *receiver_id, population, &analysis)?;
         let mut properties = plan.properties.clone();
         properties.nullable = analysis.nullable();
@@ -294,6 +303,102 @@ impl Evaluator {
             StaticType::Metric(MetricType {
                 domain,
                 result: analysis.returns,
+            }),
+        )
+    }
+
+    /// One statically selected function over disjoint populations. Lower it
+    /// to the ordinary CASE and Apply expressions, testing membership rather
+    /// than the result of a branch (which may itself legitimately be NULL).
+    pub(super) fn piecewise_application(
+        &mut self,
+        (receiver_id, receiver): &(CellId, Completed),
+        selected: &[(CellId, Completed)],
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Completed> {
+        let (input, domain) = match &receiver.r#type {
+            StaticType::Metric(dtype) => (&dtype.result, &dtype.domain),
+            StaticType::Set(dtype) => (dtype, dtype),
+            _ => return Err("member receiver is not a dimension or metric".into()),
+        };
+        let null = self.builtins.require("Null")?.clone();
+        let nonnull = input.without_null(&null)?;
+        let receiver_domain = match Domain::dimension_cell(receiver_id, fetch)? {
+            Some(domain) => domain.nonnull(nonnull),
+            None => Domain::typed(nonnull),
+        };
+        let mut branches = Vec::new();
+        let mut returns = Vec::new();
+        let mut domains = Vec::new();
+        for (function, value) in selected {
+            let applied = self.analyze_application(
+                receiver_id,
+                receiver,
+                function,
+                value,
+                None,
+                false,
+                None,
+                fetch,
+            )?;
+            let exact = Domain::metric_cell(function, fetch)?.ok_or("missing branch domain")?;
+            let check = crate::membership::Check::Lookup(applied.metric_domain.clone());
+            let target = population(
+                *function,
+                applied.metric_domain,
+                applied.dynamic,
+                exact.declared_root().is_some(),
+            )?;
+            let when = checks::build(&check, &Expr::Input(*receiver_id), &[target])?;
+            branches.push(Branch {
+                when,
+                then_value: Expr::Apply {
+                    function: *function,
+                    receiver: *receiver_id,
+                },
+            });
+            // Membership excludes this branch's outer application guards.
+            // Preserve a nullable property even when the whole function covers.
+            returns.push(
+                if applied.analysis.presence == kernel::Presence::MayBeNull {
+                    applied.analysis.returns
+                } else {
+                    applied.analysis.returns.without_null(&null)?
+                },
+            );
+            domains.push(exact);
+        }
+        let combined = Domain::union(&domains.iter().collect::<Vec<_>>())?;
+        if !combined.covers(&receiver_domain)? || !input.disjoint(&null)? {
+            returns.push(null.clone());
+        }
+        let result = Type::join_parts(returns)?;
+        let nullable = !result.disjoint(&null)?;
+        let expression = Expr::Node(Box::new(Expression {
+            meta: Metadata {
+                ordered_case: true,
+                ..Default::default()
+            },
+            kind: ExpressionKind::Case {
+                branches,
+                default: Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Null {},
+                })),
+            },
+        }));
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Input(*receiver_id),
+                expression,
+                properties: crate::metric_properties::Properties { nullable },
+                // Individual inverses do not prove disjoint images.
+                unique: false,
+            }),
+            StaticType::Metric(MetricType {
+                domain: domain.clone(),
+                result,
             }),
         )
     }

@@ -324,6 +324,9 @@ impl Printer<'_> {
         if member.projection {
             return Ok(Expression::atom(format!("{receiver}{}", projection(name))));
         }
+        if matches!(f.operation, Operation::PiecewiseMember(_)) {
+            return Ok(Expression::atom(format!("{receiver}.{name}")));
+        }
         let Some((_, selected)) = subject::member_inputs(f, &mut self.store.fetch())? else {
             return Ok(self.elide());
         };
@@ -453,7 +456,7 @@ impl Printer<'_> {
                 }
             }
             Unit => "tq.unit".into(),
-            Member(member) => return self.member(f, member, depth),
+            Member(member) | PiecewiseMember(member) => return self.member(f, member, depth),
             SourceField { key, .. } => {
                 // A local holding the result of :declare points directly to
                 // the source cell. Its own key identifies the chosen field.

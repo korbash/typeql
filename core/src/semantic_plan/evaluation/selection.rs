@@ -384,16 +384,17 @@ impl Evaluator {
                     },
                     None => None,
                 },
-                Operation::Member(_) | Operation::Interface(_) | Operation::NamedValue { .. } => {
-                    match inputs.first() {
-                        Some(cell) => match fetch.read(cell)?.1.r#type {
-                            StaticType::Set(dtype) => Some(dtype),
-                            StaticType::Metric(dtype) => Some(dtype.domain),
-                            _ => walk(cell, fetch, cache)?.map(|dtype| dtype.domain),
-                        },
-                        None => None,
-                    }
-                }
+                Operation::Member(_)
+                | Operation::PiecewiseMember(_)
+                | Operation::Interface(_)
+                | Operation::NamedValue { .. } => match inputs.first() {
+                    Some(cell) => match fetch.read(cell)?.1.r#type {
+                        StaticType::Set(dtype) => Some(dtype),
+                        StaticType::Metric(dtype) => Some(dtype.domain),
+                        _ => walk(cell, fetch, cache)?.map(|dtype| dtype.domain),
+                    },
+                    None => None,
+                },
                 Operation::Binary { .. } | Operation::Unary(_) | Operation::Call { .. } => {
                     let mut domain = None;
                     for cell in inputs {
@@ -500,6 +501,19 @@ impl Evaluator {
         name: &mut dyn ReadNames,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
+        // A save can add or withdraw a branch. Re-run the ordinary lookup,
+        // including its name subscriptions, regardless of the previous arity.
+        let mut lookup;
+        let formula = if let Operation::PiecewiseMember(member) = &formula.operation {
+            if member.scope.is_none() {
+                return Ok(Selection::empty(formula.clone()));
+            }
+            lookup = formula.clone();
+            lookup.operation = Operation::Member(member.clone());
+            &lookup
+        } else {
+            formula
+        };
         if let Operation::NamedValue { key, .. } = &formula.operation {
             let unique = name.bindings(key)?
                 .into_iter()
@@ -708,6 +722,9 @@ impl Evaluator {
                     id,
                     name: name_visible.clone(),
                     namespace: key.member().expect("metric member").0.clone(),
+                    original: key
+                        .domain()
+                        .and_then(|_| key.member().map(|(_, n)| n.into())),
                     canonical: semantic_id == cell,
                     semantic_id: semantic_id.to_string(),
                 });
@@ -736,6 +753,7 @@ impl Evaluator {
                         id,
                         name: name.into(),
                         namespace: crate::storage::NameNamespace::from(String::new()),
+                        original: None,
                         canonical: true,
                         semantic_id: self.metric_identity(&cell, &mut fetch)?.to_string(),
                     });
@@ -815,7 +833,8 @@ impl Evaluator {
                     name: wanted.unwrap_or("").into(),
                     bindings: selected
                         .iter()
-                        .filter_map(|candidate| keys.get(candidate.id - 1).cloned().flatten())
+                        .flat_map(|candidate| candidate.ids())
+                        .filter_map(|id| keys.get(id - 1).cloned().flatten())
                         .collect(),
                 }],
             })
@@ -847,10 +866,9 @@ impl Evaluator {
             .chain(
                 selected
                     .iter()
-                    .map(|candidate| {
-                        candidate
-                            .id
-                            .checked_sub(1)
+                    .flat_map(|candidate| candidate.ids())
+                    .map(|id| {
+                        id.checked_sub(1)
                             .and_then(|id| cells.get(id))
                             .cloned()
                             .map(CellInput::Cell)
@@ -867,12 +885,16 @@ impl Evaluator {
             Operation::Interface(interface) => {
                 interface.members = selections
                     .iter()
-                    .map(|(name, _)| (*name).to_owned())
+                    .flat_map(|(name, candidate)| candidate.ids().map(move |_| (*name).to_owned()))
                     .collect();
                 interface.paths = selected
                     .iter()
-                    .map(|candidate| candidate.path.clone())
+                    .flat_map(|candidate| candidate.ids().map(move |_| candidate.path.clone()))
                     .collect();
+            }
+            Operation::Member(member) if matches!(selected.as_slice(), [candidate] if !candidate.parts.is_empty()) =>
+            {
+                result.operation = Operation::PiecewiseMember(member.clone());
             }
             Operation::Member(member) => {
                 member.path = if let [candidate] = selected.as_slice() {
@@ -908,8 +930,9 @@ impl Evaluator {
         result.operation.set_condition(condition);
         let bindings = selected
             .iter()
-            .filter_map(|candidate| {
-                let index = candidate.id - 1;
+            .flat_map(|candidate| candidate.ids())
+            .filter_map(|id| {
+                let index = id - 1;
                 Some((keys[index].clone()?, cells[index].clone()))
             })
             .collect();

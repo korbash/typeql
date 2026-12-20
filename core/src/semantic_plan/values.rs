@@ -602,7 +602,11 @@ impl ValueProperty for ConditionalRead {
             return Ok(Self(true));
         }
         if let Value::Metric(plan) = &cell.result.value {
-            let member = matches!(cell.formula.operation, crate::storage::cell_operation::Operation::Member(_));
+            use crate::storage::cell_operation::Operation;
+            let member = matches!(
+                cell.formula.operation,
+                Operation::Member(_) | Operation::PiecewiseMember(_)
+            );
             plan.expression.visit_inputs(&mut |input| {
                 if member || super::evaluation::current_fact_input(&cell.formula, input) {
                     pending.push(*input);

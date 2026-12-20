@@ -1,10 +1,60 @@
 //! Registration is an immutable cell subscribed to a Name family or a view.
 use super::*;
 use crate::{
+    history,
     scope::{FileScope, Import},
     semantic_plan::domains::{Compatibility, Domain},
     storage::CellNameKey,
 };
+
+// Publishing a history also exposes its existing branch fields. These are
+// projections of the same declarations, not additional user definitions.
+// Check the direct inputs: a user formula wrapping a projection is new.
+fn same_history_role(
+    left: CellId,
+    right: CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<bool> {
+    let a = fetch.cell(&left)?;
+    let b = fetch.cell(&right)?;
+    let (projection, other, other_id) =
+        if matches!(a.formula.operation, Operation::HistoryProjection(_)) {
+            (&a.formula, &b.formula, right)
+        } else {
+            (&b.formula, &a.formula, left)
+        };
+    let (Operation::HistoryProjection(role), Some(CellInput::Cell(owner))) =
+        (&projection.operation, projection.inputs.first())
+    else {
+        return Ok(false);
+    };
+    let Some(domain) = history::domain(*owner, fetch)? else {
+        return Ok(false);
+    };
+    use history::Kind;
+    if matches!(other.operation, Operation::SourceField { .. }) {
+        return Ok(domain.kind == Kind::History
+            && domain
+                .branches
+                .values()
+                .any(|fields| fields.get(role) == Some(&other_id)));
+    }
+    let (Operation::HistoryProjection(name), Some(CellInput::Cell(input))) =
+        (&other.operation, other.inputs.first())
+    else {
+        return Ok(false);
+    };
+    if name != role || !history::structural_role(role) {
+        return Ok(false);
+    }
+    let Some(origin) = history::domain(*input, fetch)? else {
+        return Ok(false);
+    };
+    let state = |kind| matches!(kind, Kind::History | Kind::Branch(_) | Kind::Filtered);
+    Ok(domain.family == origin.family
+        && (state(domain.kind) && state(origin.kind)
+            || role == "id" && !state(domain.kind) && !state(origin.kind)))
+}
 
 impl Evaluator {
     pub(super) fn select_metric_family(
@@ -131,7 +181,7 @@ impl Evaluator {
                     Value::Error(cause) => cause.clone(),
                     _ => incompatible("compatibility is not proved"),
                 })?;
-            domains.push(domain);
+            domains.push((*cell, domain));
         }
         if domains.len() < 2 {
             return Ok(());
@@ -140,14 +190,14 @@ impl Evaluator {
         // unindexed domains in declaration order so the first error is stable.
         let mut by_root = BTreeMap::<_, Vec<_>>::new();
         let mut unknown = Vec::new();
-        for (index, domain) in domains.iter().enumerate() {
+        for (index, (_, domain)) in domains.iter().enumerate() {
             if let Some(root) = domain.declared_root() {
                 by_root.entry(root).or_default().push(index);
             } else {
                 unknown.push(index);
             }
         }
-        for (index, a) in domains.iter().enumerate() {
+        for (index, (left, a)) in domains.iter().enumerate() {
             let mut compatible = Vec::new();
             let indices = if let Some(root) = a.declared_root() {
                 let same = &by_root[root];
@@ -167,7 +217,7 @@ impl Evaluator {
                 (index + 1..domains.len()).collect()
             };
             for other in indices {
-                let b = &domains[other];
+                let (right, b) = &domains[other];
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {
@@ -177,6 +227,8 @@ impl Evaluator {
                         )
                         .into())
                     }
+                    Compatibility::Nested if same_history_role(*left, *right, fetch)? => continue,
+                    Compatibility::Nested => "nested domains are not proved disjoint",
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",
                 };

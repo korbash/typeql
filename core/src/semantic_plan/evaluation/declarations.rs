@@ -394,6 +394,7 @@ impl Evaluator {
                 let (selected_id, selected) = input(1)?;
                 self.application(receiver_id, receiver, selected_id, selected, fetch)
             }
+            PiecewiseMember(_) => self.piecewise_application(input(0)?, &inputs[1..], fetch),
             NamedValue { key, .. } => {
                 if inputs.len() != 1 {
                     return Err(format!("no namespace export {key}").into());
