@@ -376,6 +376,18 @@ impl Planner<'_> {
                 let Some(identity) = current.identity.clone() else {
                     return defect("fact without an identity");
                 };
+                // The record's join key is a physical choice. If this
+                // base has a local key, read that property on the fact,
+                // joining its supplier if the current read lacks it.
+                if let Some(crate::semantic_plan::identity::BaseIdentity::Declared(root)) =
+                    &current.domain
+                {
+                    if let Some(metric) = self.store.cell_base_key(root)? {
+                        return Ok(self.cell(&metric, rows)?
+                            .as_fact(current.domain.clone(), Some(rows))
+                            .from_part(current.part.as_deref()));
+                    }
+                }
                 let decoded = key(self, &identity)?;
                 let identity = self.decode(&decoded, rows)?;
                 // Facts of several bases (a recovered union) are their

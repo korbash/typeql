@@ -128,6 +128,8 @@ pub enum ProjectName {
     },
     /// Range subscription to declarations on one exact branch domain.
     BranchFields(CellId),
+    /// The one local key declaration, shared by every alias and namespace.
+    BaseKey(CellId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -187,6 +189,12 @@ pub enum NameKey {
 }
 
 impl NameKey {
+    pub(crate) fn base_key(root: &crate::semantic_plan::identity::NominalDeclKey) -> Result<Self> {
+        use crate::semantic_plan::{domains::Domain, identity::BaseIdentity, Type};
+        let domain = Domain::typed(Type::Base(BaseIdentity::Declared(root.clone())));
+        Ok(Self::Project(ProjectName::BaseKey(domain.key()?)))
+    }
+
     pub(crate) fn object(namespace: impl Into<NameNamespace>, name: impl Into<String>) -> Self {
         Self::Object {
             namespace: namespace.into(),
@@ -234,6 +242,12 @@ impl NameKey {
     pub(crate) fn public_export(&self) -> bool {
         matches!(self, Self::Object { namespace: NameNamespace::Public(namespace), .. }
             | Self::Metric { namespace: NameNamespace::Public(namespace), .. } if namespace != SDK_NAMESPACE)
+    }
+
+    /// Private key declarations share the duplicate and memo rules of a
+    /// public declaration, without becoming namespace or navigation entries.
+    pub(crate) fn single_publication(&self) -> bool {
+        self.public_export() || matches!(self, Self::Project(ProjectName::BaseKey(_)))
     }
 
     pub(crate) fn builtin(&self) -> bool {
@@ -462,6 +476,7 @@ impl std::fmt::Display for NameKey {
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
                 ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
+                ProjectName::BaseKey(_) => write!(f, "local key (key = true) for the same root"),
                 ProjectName::Parked { module, key } => {
                     write!(f, "{key} published by module {module}")
                 }

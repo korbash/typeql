@@ -104,6 +104,7 @@ impl Graph {
         }
         for root in &roots {
             dependencies.insert(subscription(&Some(root.clone()))?);
+            dependencies.insert(CellNameKey::base_key(root)?);
         }
         Ok(roots)
     }

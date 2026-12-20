@@ -3,10 +3,17 @@ use super::declaration_syntax;
 use super::*;
 use crate::lua_boundary::{FieldPublication, FormulaPublication, LuaDatum, MetricPublication};
 use crate::semantic_plan::identity::MetricDeclKey;
-use crate::storage::{CellInput, CellNameKey};
+use crate::storage::{CellInput, CellNameKey, ProjectName};
 
 #[cfg(test)]
 mod field_when;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PublicationKind {
+    Formula,
+    Property,
+    BaseKey,
+}
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
@@ -24,23 +31,18 @@ impl Graph {
             let mut result = self.syntax_cell(
                 returns.ok_or("source metric requires a declared result dimension")?,
             )?;
-            let mut key_name = None;
-            let store = &crate::context::current().store;
-            if let Some((key, wrapper)) = Self::field_reference(result, None, &mut store.fetch())? {
-                if let Some(keys) =
-                    Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
-                {
-                    result = Self::wrap_field_type(keys, wrapper)?;
-                    key_name = Some(key);
-                }
-            }
-            let mut inverse = false;
+            let mut inverse = None;
+            let mut local_key = false;
             let mut doc = None;
             let mut when = None;
             if let Some(options) = options.as_ref().filter(|options| !options.is_null()) {
                 let options =
                     declaration_syntax::options(options, "declare options must be a table")?;
-                declaration_syntax::option_names(options, &["inverse", "doc", "when"], "declare")?;
+                declaration_syntax::option_names(
+                    options,
+                    &["inverse", "key", "doc", "when"],
+                    "declare",
+                )?;
                 if let Some(option) = declaration_syntax::option(options, "when") {
                     if option.scalar().is_none() && option.reference().is_none() {
                         return Err("declare option when expects a Bool expression".into());
@@ -49,8 +51,14 @@ impl Graph {
                 }
                 if let Some(option) = declaration_syntax::option(options, "inverse") {
                     inverse = match option.scalar().map(|value| &value.value) {
-                        Some(LuaDatum::Boolean(value)) => *value,
+                        Some(LuaDatum::Boolean(value)) => Some(*value),
                         _ => return Err("declare option inverse must be a boolean".into()),
+                    };
+                }
+                if let Some(option) = declaration_syntax::option(options, "key") {
+                    local_key = match option.scalar().map(|value| &value.value) {
+                        Some(LuaDatum::Boolean(value)) => *value,
+                        _ => return Err("declare option key must be a boolean".into()),
                     };
                 }
                 if let Some(option) = declaration_syntax::option(options, "doc") {
@@ -62,9 +70,36 @@ impl Graph {
                     );
                 }
             }
-            Ok((result, inverse, doc, when, key_name))
+            let mut key_name = None;
+            let kind = if local_key {
+                if inverse == Some(false) || when.is_some() {
+                    return Err("key = true cannot be combined with inverse = false or when".into());
+                }
+                PublicationKind::BaseKey
+            } else {
+                let store = &crate::context::current().store;
+                if let Some((key, wrapper)) =
+                    Self::field_reference(result, None, &mut store.fetch())?
+                {
+                    if let Some(keys) =
+                        Self::history_identity_type(&key, &mut store.names(), &mut store.fetch())?
+                    {
+                        result = Self::wrap_field_type(keys, wrapper)?;
+                        key_name = Some(key);
+                    }
+                }
+                PublicationKind::Property
+            };
+            Ok((
+                result,
+                inverse.unwrap_or(local_key),
+                doc,
+                when,
+                key_name,
+                kind,
+            ))
         })();
-        let (result, inverse, doc, when, key_name) = match options {
+        let (result, inverse, doc, when, key_name, kind) = match options {
             Ok(valid) => valid,
             Err(error) if !error.invalidates_command() => {
                 return self.constructor_error(&site, &declaration.name, error.to_string());
@@ -73,7 +108,15 @@ impl Graph {
         };
         // Keep both the declared type and the predicate as ordinary cell
         // inputs. A change to either retypes the field in the name wave.
-        self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
+        self.publish_metric(declaration, kind, domain_location, doc, |_, key, domain| {
+            let result = if kind == PublicationKind::BaseKey {
+                complete(CellFormula {
+                    operation: Operation::BaseKeyType,
+                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(result)],
+                })?
+            } else {
+                result
+            };
             let mut inputs = vec![CellInput::Cell(domain), CellInput::Cell(result)];
             inputs.extend(when.map(CellInput::Cell));
             inputs.extend(key_name.map(CellInput::Name));
@@ -128,7 +171,7 @@ impl Graph {
         } else {
             self.publish_metric(
                 formula.declaration,
-                false,
+                PublicationKind::Formula,
                 None,
                 None,
                 |graph, _, domain| {
@@ -210,7 +253,7 @@ impl Graph {
     fn publish_metric(
         &mut self,
         declaration: MetricPublication,
-        field: bool,
+        kind: PublicationKind,
         domain_location: Option<DeclarationLocation>,
         explicit_doc: Option<String>,
         build: impl FnOnce(&Self, &MetricDeclKey, CellId) -> Result<CellFormula>,
@@ -239,7 +282,7 @@ impl Graph {
             let mut domain = self.syntax_cell(domain)?;
             // Strip a *local* branch descriptor, never a named import. The
             // latter is the dependency that follows a later alias rebind.
-            if field
+            if kind != PublicationKind::Formula
                 && matches!(
                     crate::context::with(|c| c.store.formula(&domain))?.map(|f| f.operation),
                     Some(Operation::PreparedFields(_))
@@ -260,7 +303,9 @@ impl Graph {
                 Some(owner) => owner.key()?,
                 // The failed domain cell is the exact key of this declaration.
                 None if failed_domain => domain,
-                None if field => return Err("metric domain must be a dimension".into()),
+                None if kind != PublicationKind::Formula => {
+                    return Err("metric domain must be a dimension".into())
+                }
                 None => return Err("metric receiver must be a dimension".into()),
             };
             let namespace = match namespace {
@@ -274,27 +319,37 @@ impl Graph {
                 name: name.clone(),
                 domain: domain_key,
             };
-            let mut waiting = None;
-            if let Err(error) =
-                crate::context::with(|c| c.store.cell_check_metric_declaration(&key))
-            {
-                let previous = crate::context::with(|c| c.store.cell_get_name(&key.name_key()))?;
+            let mut check = |address: &CellNameKey| -> Result<Option<CellName>> {
+                let store = &crate::context::current().store;
+                let Err(error) = store.cell_check_export(address, None) else {
+                    return Ok(None);
+                };
                 // Another receiver of this module whose domain is proved equal
                 // to the holder's: the publication waits at its parked address
                 // and follows its own domain, as when a warm rebuild makes two
                 // domains equal (architecture §3.4).
-                match previous {
+                match store.cell_get_name(address)? {
                     Some(holder) if self.parks_behind(&holder, &location, domain)? => {
-                        waiting = Some(holder);
+                        Ok(Some(holder))
                     }
                     Some(previous) => {
                         related.extend(previous.metadata.related(None));
                         related.push(location.clone().into());
-                        return Err(error);
+                        Err(error)
                     }
-                    None => return Err(error),
+                    None => Err(error),
                 }
-            }
+            };
+            // Check both addresses before publishing either. They point at
+            // one field, retire in the same draft and rekey together.
+            let waiting = check(&key.name_key())?;
+            let base_key = if kind == PublicationKind::BaseKey {
+                let address = CellNameKey::Project(ProjectName::BaseKey(domain_key));
+                let holder = check(&address)?;
+                Some((address, holder))
+            } else {
+                None
+            };
             let cell = complete_at_subject(
                 build(self, &key, domain)?,
                 &location,
@@ -313,11 +368,9 @@ impl Graph {
                             definition: location.clone(),
                             doc: match explicit_doc {
                                 Some(text) => PublicationDoc::Explicit(text),
-                                None => {
-                                    PublicationDoc::source(
-                                        c.store.source_documentation(&location, anchor)?,
-                                    )
-                                }
+                                None => PublicationDoc::source(
+                                    c.store.source_documentation(&location, anchor)?,
+                                ),
                             },
                         },
                     },
@@ -327,10 +380,28 @@ impl Graph {
                     cell: cell.clone(),
                     metadata,
                 };
-                match &waiting {
-                    Some(holder) => c.store.cell_park_duplicate(&key.name_key(), &value, holder),
-                    None => c.store.cell_put_name(&key.name_key(), &value),
+                let put = |address: &CellNameKey, value: &CellName, holder: &Option<CellName>| {
+                    match holder {
+                        Some(holder) => c.store.cell_park_duplicate(address, value, holder),
+                        None => c.store.cell_put_name(address, value),
+                    }
+                };
+                put(&key.name_key(), &value, &waiting)?;
+                if let Some((address, holder)) = &base_key {
+                    put(
+                        address,
+                        &CellName {
+                            source: None,
+                            cell,
+                            metadata: NameMetadata::new(
+                                value.metadata.owner_origin(),
+                                NameProvenance::BaseKey(location.clone()),
+                            ),
+                        },
+                        holder,
+                    )?;
                 }
+                Ok::<_, crate::CoreError>(())
             })?;
             self.validate_family_at(&location, &key.namespace, Some(&name))?;
             Ok(AddressValue::Published {

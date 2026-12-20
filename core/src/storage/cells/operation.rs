@@ -148,6 +148,9 @@ pub(crate) enum Operation {
     /// Validate an unpublished root (no inputs) or subset (one parent).
     /// This check has no nominal declaration key.
     CheckDimensionParent,
+    /// Validate the domain and codomain of a distinguished local key.
+    /// Its result remains the declared property type.
+    BaseKeyType,
     /// An unnamed scalar image may acquire an implicit ID once its input
     /// resolves. A publication without a field destination must then fail.
     CheckFieldDestination {

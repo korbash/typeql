@@ -1136,6 +1136,7 @@ impl Graph {
         let RecoveryProperties {
             promised,
             identifying,
+            local_key,
             ..
         } = recovery_properties(store, &other, &visible.cell, &tables)?;
         let candidates = match identifying {
@@ -1157,7 +1158,7 @@ impl Graph {
                 crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
                 _ => *cell,
             };
-            if cell != metric {
+            if cell != metric && Some(cell) != local_key {
                 hidden.insert(candidate.clone());
             }
             fields.push((candidate.clone(), cell));
@@ -1356,6 +1357,15 @@ impl Graph {
         };
         let target = recovery.target.cell(store)?;
         self.require_binding_dimension(&target, "require_storage target must be a dimension")?;
+        // Even a fixed bundle and a failed proof must follow a new,
+        // moved or withdrawn key from a namespace outside the view.
+        if let Some(domain) = store.cell_dimension_domain(&target)? {
+            for root in domain.nominal_roots().unwrap_or_default() {
+                self.catalog_dependencies
+                    .borrow_mut()
+                    .insert(CellNameKey::base_key(&root)?);
+            }
+        }
         let tables = match recovery.role {
             RecoveryRole::Required {
                 explicit: false, ..
@@ -1873,6 +1883,7 @@ pub(super) struct RecoveryProperties {
     pub promised: Vec<(String, CellId)>,
     pub identifying: Identifying,
     pub fact_value: Vec<FactProjection>,
+    pub local_key: Option<CellId>,
 }
 
 pub(super) fn recovery_properties(
@@ -1887,6 +1898,12 @@ pub(super) fn recovery_properties(
         .cell_dimension_domain(target)?
         .ok_or("expected a dimension")?;
     let mut promised = promised_fields(store, target, &target_domain, &fields, bindings)?;
+    // A view limits ordinary properties, never the canonical key. Keep it
+    // as a property even when two tables have to join by another injection.
+    let local_key = match target_domain.nominal_roots().as_deref() {
+        Some([root]) => store.cell_base_key(root)?,
+        _ => None,
+    };
     // A view limits the properties to check. The identity can still use
     // an injective key or a complete set of projections outside it.
     // Include a scalar image’s empty role path as well as tuple components.
@@ -1898,6 +1915,14 @@ pub(super) fn recovery_properties(
     for (_, cell) in &promised {
         if store.invertibility(cell)?.is_some() {
             known.push(crate::semantic_plan::subject::term(cell, &mut fetch)?);
+        }
+    }
+    if let Some(key) = local_key {
+        let term = crate::semantic_plan::subject::term(&key, &mut fetch)?;
+        if !known.contains(&term) {
+            let name = super::derivation::metric_name(store, &key)?;
+            promised.push((format!("(key: {name})"), key));
+            known.push(term);
         }
     }
     // A state is addressed by the logical tuple (id, revision). Its ID
@@ -1950,7 +1975,7 @@ pub(super) fn recovery_properties(
     if known.is_empty() && union_of_bases(store, target)? {
         promised.push((FACT.into(), *target));
     }
-    let (identity, projections) = recovery_identity(store, target, &promised)?;
+    let (identity, projections) = recovery_identity(store, target, &promised, local_key)?;
     let identity = match identity {
         // Keep only hidden fields used by the proven identity. In particular,
         // overlapping projections and unrelated keys are not extra promises.
@@ -1968,11 +1993,12 @@ pub(super) fn recovery_properties(
         promised,
         identifying: identity,
         fact_value: projections,
+        local_key,
     })
 }
 
 /// The identity of the recovered fact (semantics §5.4, §5.4.2): the
-/// promised total injective metrics, ranked by cell; the derivation keeps
+/// local key followed by other injections ranked by cell. Derivation keeps
 /// the first one every table of the record stores. The fact of an image or
 /// a by-key result is the value of its key: the tuple of the target
 /// projections identifies it.
@@ -1980,6 +2006,7 @@ fn recovery_identity(
     store: &crate::storage::Store,
     target: &CellId,
     fields: &[(String, CellId)],
+    local_key: Option<CellId>,
 ) -> Result<(Identifying, Vec<crate::storage::bindings::FactProjection>)> {
     if let crate::semantic_plan::values::StaticType::Set(dtype) =
         store.require_result(target)?.r#type
@@ -2015,7 +2042,7 @@ fn recovery_identity(
     if let Some((name, _)) = fields.iter().find(|(_, cell)| cell == target) {
         return Ok((Identifying::All(vec![name.clone()]), vec![]));
     }
-    // Any of them determines the same fact. The rank depends only on cells
+    // Prefer the local key. For other injections rank by cells only
     // (architecture §3.10): the least cell of the property under the field
     // (a declared property, or the formula of a derived metric), never the
     // order or the place of declarations.
@@ -2029,11 +2056,11 @@ fn recovery_identity(
             crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
             _ => *cell,
         };
-        ranked.push((rank, name.clone()));
+        ranked.push((Some(rank) != local_key, rank, name.clone()));
     }
     if !ranked.is_empty() {
         ranked.sort();
-        let candidates = ranked.into_iter().map(|(_, name)| name).collect();
+        let candidates = ranked.into_iter().map(|(_, _, name)| name).collect();
         return Ok((Identifying::OneOf(candidates), vec![]));
     }
     let target = match store.require_result(target)?.r#type {
@@ -2354,6 +2381,7 @@ fn save_recovery_dependencies<'a>(
         .formula(&root.cell)?
         .ok_or("missing recovery dependency formula")?;
     formula.inputs.retain(|input| match input {
+        CellInput::Name(CellNameKey::Project(ProjectName::BaseKey(_))) => false,
         CellInput::Name(CellNameKey::Project(ProjectName::RecoverySource(key))) => {
             !key.starts_with("catalog:")
         }

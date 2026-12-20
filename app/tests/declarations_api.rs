@@ -1,4 +1,6 @@
 //! Active file-scope/namespace acceptance against the matching executable.
+#[path = "support/base_key.rs"]
+mod base_key;
 #[path = "support/catalog_when.rs"]
 mod catalog_when;
 #[path = "support/dimension_case.rs"]

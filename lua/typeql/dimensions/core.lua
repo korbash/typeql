@@ -125,6 +125,7 @@ end,'publishing a metric')
 ---@class TypeQLDeclareOptions
 ---@field when? table|boolean Symbolic Bool or Bool | nil predicate on this fact. The property is null unless true.
 ---@field inverse? boolean Promise a total injective property. Cannot be true with when.
+---@field key? boolean Choose this total injective property as the local key of an independent root.
 ---@field doc? string Documentation for this property.
 
 ---@param name string

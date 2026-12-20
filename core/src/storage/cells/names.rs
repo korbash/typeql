@@ -347,7 +347,7 @@ impl Store {
         }
         // Another module's publication of the same key is ordered by the
         // names table (`cell_put_name`), independently of execution order.
-        if (key.public_export() || binding_member(key))
+        if (key.single_publication() || binding_member(key))
             && self
                 .saved_name_context()
                 .is_some_and(|(module, _)| owner(&candidate) != module)
@@ -375,6 +375,31 @@ impl Store {
         cell: &CellId,
     ) -> Result<Option<crate::semantic_plan::domains::Domain>> {
         crate::semantic_plan::domains::Domain::dimension_cell(cell, &mut self.fetch())
+    }
+
+    pub(crate) fn cell_base_key(&self, root: &NominalDeclKey) -> Result<Option<CellId>> {
+        let Some(name) = self.cell_get_name(&NameKey::base_key(root)?)? else {
+            return Ok(None);
+        };
+        let field = self.require_cell(&name.cell)?;
+        let Operation::SourceField {
+            key, unique: true, ..
+        } = &field.formula.operation
+        else {
+            return Err(crate::CoreError::Internal(
+                "invalid local key declaration".into(),
+            ));
+        };
+        // A failed declaration still owns its diagnostic. A parked public
+        // metric cannot contribute an identity until its exact key is free.
+        if !matches!(field.result.r#type, StaticType::Metric(_))
+            || !self
+                .cell_get_name(&self.cell_current_domain_key(&key.name_key(), &name.cell)?)?
+                .is_some_and(|metric| metric.cell == name.cell && owner(&metric) == owner(&name))
+        {
+            return Ok(None);
+        }
+        Ok(Some(name.cell))
     }
 
     pub(crate) fn has_display_values(&self) -> bool {
@@ -1003,7 +1028,7 @@ impl Store {
         if let Some(previous) =
             previous.filter(|previous| !self.cell_declaration_retiring(owner(previous), key))
         {
-            if key.public_export() {
+            if key.single_publication() {
                 if owner(&previous) != owner(&value)
                     && !self.cell_declaration_retiring(owner(&previous), key)
                 {
@@ -1370,7 +1395,7 @@ impl Store {
             NameKey::Metric {
                 namespace: NameNamespace::Public(_),
                 ..
-            } | NameKey::Project(ProjectName::DisplayValue(_))
+            } | NameKey::Project(ProjectName::DisplayValue(_) | ProjectName::BaseKey(_))
         ) {
             return Ok(key.clone());
         }
@@ -1385,8 +1410,11 @@ impl Store {
             (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
                 Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
             }
+            (NameKey::Project(ProjectName::BaseKey(_)), Some(domain)) => {
+                Ok(NameKey::Project(ProjectName::BaseKey(domain.key()?)))
+            }
             (NameKey::Metric { .. }, None)
-            | (NameKey::Project(ProjectName::DisplayValue(_)), None) => {
+            | (NameKey::Project(ProjectName::DisplayValue(_) | ProjectName::BaseKey(_)), None) => {
                 let formula = self.formula(cell)?.ok_or("missing publication formula")?;
                 let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
                     return Ok(key.clone());
@@ -1395,6 +1423,9 @@ impl Store {
                     NameKey::Metric {
                         namespace, name, ..
                     } => Ok(NameKey::metric(namespace.clone(), name, *domain)),
+                    NameKey::Project(ProjectName::BaseKey(_)) => {
+                        Ok(NameKey::Project(ProjectName::BaseKey(*domain)))
+                    }
                     _ => Ok(NameKey::Project(ProjectName::DisplayValue(*domain))),
                 }
             }

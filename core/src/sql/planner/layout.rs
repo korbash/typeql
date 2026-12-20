@@ -1510,8 +1510,18 @@ pub(super) fn reference_key_metric(
     dtype: &Type,
 ) -> std::result::Result<Option<(crate::storage::CellId, Type)>, crate::CoreError> {
     let store = attempt.store();
-    if super::stored::nominal_domain(dtype)?.is_none() {
-        return Ok(None);
+    match super::stored::nominal_domain(dtype)? {
+        Some(BaseIdentity::Declared(root)) => {
+            // A physical record can join its tables through another
+            // injection. Every reference to the base still has one layout.
+            if let Some(key) = store.cell_base_key(&root)? {
+                let StaticType::Metric(metric) = store.require_result(&key)?.r#type else {
+                    return Err(crate::CoreError::Internal("invalid local key type".into()));
+                };
+                return Ok(Some((key, metric.result)));
+            }
+        }
+        _ => return Ok(None),
     }
     let mut dtype = dtype;
     loop {

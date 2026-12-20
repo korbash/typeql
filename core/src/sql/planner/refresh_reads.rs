@@ -185,6 +185,10 @@ pub(super) fn stable_order(
     use crate::semantic_plan::subject::{term, Term};
     use crate::storage::{bindings::RecoveryGoal, cell_operation::Operation, CellInput};
     let store = attempt.store();
+    let local_key = match domain.nominal_root() {
+        Some(root) => store.cell_base_key(root)?,
+        None => None,
+    };
     let mut metric = None;
     let mut seen = false;
     loop {
@@ -200,7 +204,9 @@ pub(super) fn stable_order(
             let Term::Leaf(key) = term(&id, &mut store.fetch())? else {
                 return Ok(false);
             };
-            if metric.replace(key).is_some_and(|prior| prior != key) {
+            if local_key.is_some_and(|expected| key != expected)
+                || metric.replace(key).is_some_and(|prior| prior != key)
+            {
                 return Ok(false);
             }
             // Ordering is optional. Do not decode a reference, open a

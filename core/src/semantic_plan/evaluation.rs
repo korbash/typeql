@@ -258,6 +258,7 @@ impl Evaluator {
             | SetExpression { .. }
             | Dimension { .. }
             | CheckDimensionParent
+            | BaseKeyType
             | CheckFieldDestination { .. }
             | SourceField { .. }
             | Unit

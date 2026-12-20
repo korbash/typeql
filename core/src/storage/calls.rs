@@ -51,7 +51,7 @@ impl Store {
         // public export may instead have both a holder and a different
         // parked candidate in this very call.
         let key = match key {
-            CellNameKey::Project(ProjectName::Parked { key, .. }) if !key.public_export() => {
+            CellNameKey::Project(ProjectName::Parked { key, .. }) if !key.single_publication() => {
                 key.as_ref()
             }
             _ => key,
@@ -167,7 +167,7 @@ impl Store {
                 match db.call_name_candidate(cache, &caller)? {
                     Some(value) => {
                         let public = db.cell_current_domain_key(public, &value.cell)?;
-                        if public.public_export() {
+                        if public.single_publication() {
                             // Candidates can converge on one domain. No
                             // binding has been installed yet. Run the normal
                             // publication path to park and diagnose them.
