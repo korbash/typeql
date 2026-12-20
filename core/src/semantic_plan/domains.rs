@@ -153,6 +153,35 @@ impl Domain {
         Ok(domain)
     }
 
+    /// A declared field's result population, before its optional null.
+    /// Preserve the source of a dynamic set even when it has a scalar carrier.
+    pub(crate) fn field_target(
+        id: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Self>> {
+        let field = super::values::stored_key(*id, fetch)?;
+        let cell = fetch.cell(&field)?;
+        let (Operation::SourceField { .. }, Some(CellInput::Cell(set))) =
+            (&cell.formula.operation, cell.formula.inputs.get(1))
+        else {
+            return Ok(None);
+        };
+        let Some(mut target) = Self::dimension_cell(set, fetch)? else {
+            return Ok(None);
+        };
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
+        let upper = target.upper.without_null(&null)?;
+        if upper != target.upper {
+            if let Kind::Union(parts) = target.source.kind() {
+                target.source = ResolvedSource::union_of(parts.iter().filter(|part| {
+                    part.nominal_domain() != Some(&null)
+                }))?;
+            }
+            target = target.nonnull(upper);
+        }
+        Ok(Some(target))
+    }
+
     pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
         match (&formula.operation, formula.inputs.first()) {
             (

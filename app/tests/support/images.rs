@@ -473,7 +473,7 @@ return Days
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["buyer", "day", "orders"], "{completion}");
+    assert_eq!(labels, ["buyer", "day", "id", "orders"], "{completion}");
     let hover = editor("textDocument/hover", "local used = Days.ord");
     assert!(
         hover["contents"]["value"]
@@ -561,7 +561,14 @@ return shop.Days
 
     let export = "shop:with_fields_in(reports).Days";
     let receiver = image_editor_request(&model, file, &source, "textDocument/hover", export, 2);
-    assert_eq!(receiver["contents"]["value"], "**namespace:** `shop`");
+    let first = source[..source.find("shop.Order =").unwrap()].lines().count() + 1;
+    let uri = typeql_lsp::platform::file_uri(&model.0.join(file));
+    assert_eq!(
+        receiver["contents"]["value"],
+        format!(
+            "**namespace:** `shop`\n\n**Объявления в файлах**\n\n- [`{file}:{first}`]({uri}#L{first})"
+        )
+    );
     let target_offset = export.len() - 2;
     let target = image_editor_request(
         &model,

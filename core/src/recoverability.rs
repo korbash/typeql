@@ -1409,11 +1409,38 @@ impl Deriver<'_, '_> {
         Ok(DeterminedValues(out))
     }
 
+    // A reference can carry a dynamic domain (an image, or a union
+    // containing one). Its scalar carrier alone cannot prove membership.
+    fn referenced_domain(&mut self, receiver: &Term) -> Result<Option<Domain>> {
+        let Term::Leaf(field) = receiver else { return Ok(None) };
+        Domain::field_target(field, self.fetch)
+    }
+
     /// The values one invertible step recovers from a known value.
     #[allow(clippy::type_complexity)]
     fn steps(&mut self, item: &Unfolded) -> Result<Vec<(Term, Recipe, Option<String>)>> {
         let value = item.recipe.clone();
         Ok(match &item.term {
+            // On the declared scalar image the projection is the key itself.
+            // Reuse the slot locally. Reading an image metric still needs
+            // its usual population guard on a non-contributing input.
+            Term::Apply { selected, receiver, .. } => {
+                let Some((_, image, path)) =
+                    crate::semantic_plan::subject::image_projection(*selected, self.fetch)?
+                else {
+                    return Ok(vec![]);
+                };
+                if !path.is_empty() {
+                    return Ok(vec![]);
+                }
+                let Some(domain) = self.referenced_domain(receiver)? else {
+                    return Ok(vec![]);
+                };
+                if !image.equivalent(&domain)? {
+                    return Ok(vec![]);
+                }
+                vec![(receiver.as_ref().clone(), value.as_ref().clone(), None)]
+            }
             // Rule 5.
             Term::Other {
                 cell,
@@ -1974,8 +2001,12 @@ impl Deriver<'_, '_> {
         values: &[Unfolded],
         depth: usize,
     ) -> Result<Option<Derivations>> {
-        let Some(bases) = bases(dtype)? else {
-            return Ok(None);
+        let nominal = bases(dtype)?;
+        let exact_domain = if nominal.is_none() {
+            let Some(domain) = self.referenced_domain(target)? else { return Ok(None) };
+            Some(domain)
+        } else {
+            None
         };
         // A stored K(ref) for this very reference, or a `case` storing a
         // branch key K_i(ref) under each `ref:is(B_i)`.
@@ -2158,18 +2189,27 @@ impl Deriver<'_, '_> {
         let mut solutions = Vec::new();
         let mut rejected = None;
         for (value, key) in candidates {
-            match self.decode_reference(subject, target, values, &bases, &overlap, value, key)? {
+            if let Some(domain) = &exact_domain {
+                // Rule 4 also applies to an injective key of the whole
+                // mixed population. Per-base decoding requires nominal bases.
+                let ReferenceKey::Single(id) = &key else { continue };
+                let Some(key_domain) = Domain::metric_cell(id, self.fetch)? else { continue };
+                if !key_domain.equivalent(domain)? {
+                    continue;
+                }
+            }
+            let bases = nominal.as_deref().unwrap_or_default();
+            match self.decode_reference(subject, target, values, bases, &overlap, value, key)? {
                 Ok(solution) => solutions.push(solution),
                 Err(reason) => {
                     rejected.get_or_insert(reason);
                 }
             }
         }
-        Ok(Some(if solutions.is_empty() {
-            Err(rejected.expect("at least one failed key"))
-        } else {
-            Ok(solutions)
-        }))
+        if solutions.is_empty() {
+            return Ok(rejected.map(Err));
+        }
+        Ok(Some(Ok(solutions)))
     }
 
     fn decode_reference(

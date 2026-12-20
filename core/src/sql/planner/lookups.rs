@@ -129,6 +129,9 @@ impl Planner<'_> {
                 continue;
             }
             let stored = self.cell(function, target)?;
+            if stored.excludes_tuple_key(&probe) {
+                continue;
+            }
             let (target, stored) = self.keyed(target, &stored)?;
             let probe = match probe.tagged() {
                 true => probe.clone().with_sql(self.tag(&probe)),
@@ -676,6 +679,23 @@ impl Planner<'_> {
                 return Ok(Sql::case(
                     [(super::layout::missing(probe, false), Sql::null())],
                     Sql::bool(true),
+                ));
+            }
+            // An unfiltered scalar image already has one row per non-null
+            // key. Read presence on the same lookup as the group's measures.
+            // A missing group must still mask defaults such as COALESCE(0).
+            let image = self.rows(scope.rows);
+            if own && image.whole.as_deref() == Some(&population)
+                && self.scalar_image_stage(probe, scope).is_some()
+            {
+                let relation = image.relation.clone();
+                let fact = self.fact_of(&population, scope.rows)?;
+                let key = self.lookup_key(probe, &fact)?;
+                let lookup = Lookup::equal(relation, key, "value", false, "member_");
+                let present = Sql::found(&lookup, "value", fact.sql.physical()).is_null(true);
+                return Ok(Sql::case(
+                    [(super::layout::missing(probe, false), Sql::null())],
+                    present,
                 ));
             }
         }

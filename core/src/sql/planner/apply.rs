@@ -316,7 +316,13 @@ impl Planner<'_> {
                         if holds == Sql::bool(false) {
                             return Ok(Value::null());
                         }
-                        let held = self.bind_fact(at.unwrap_or(rows), population, fact.clone());
+                        // The presence guard below limits evaluation to this
+                        // very lookup hit. Its partition identifies which
+                        // physical recipe supplies the key, even for LEFT JOIN.
+                        let held = match *at {
+                            Some(found) => self.bind_symbolic(found, population, fact.clone()),
+                            None => self.bind_fact(rows, population, fact.clone()),
+                        };
                         let result = self.cell(function, held)?;
                         let result = super::guard::guarded(result, &holds);
                         return Ok(self.choice(vec![(holds, result)], Value::null()));
@@ -573,6 +579,10 @@ impl Planner<'_> {
             };
             self.derive(rows, super::RowChange::Domain(domain))
         };
+        self.bind_symbolic(rows, key, fact)
+    }
+
+    fn bind_symbolic(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
         let rows = self.bind(rows, key, Binding::Product { fact });
         if self.rows(rows).symbolic_population.as_deref() == Some(key) {
             return rows;

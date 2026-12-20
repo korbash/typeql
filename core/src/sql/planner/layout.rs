@@ -353,6 +353,33 @@ impl Value {
         }).collect()))
     }
 
+    /// Compare fixed roles before projecting computed keys into columns.
+    /// A guarded literal is either that literal or null. It cannot match
+    /// a different non-null literal, even with null-safe tuple equality.
+    pub(super) fn excludes_tuple_key(&self, probe: &Self) -> bool {
+        fn different(mut stored: &Sql, probe: &Sql) -> bool {
+            let Some(literal) = probe.constant() else { return false };
+            if stored.physical() != probe.physical() || literal.physical() != probe.physical() {
+                return false;
+            }
+            while let Expression::Value(ValueOp::Case, arms) = stored.0.as_ref() {
+                let [_, value, other] = arms.as_slice() else { break };
+                if !other.is_literal_null() { break; }
+                stored = value;
+            }
+            stored.constant().is_some_and(|key| literal.sql_equal(key) == Some(false))
+        }
+
+        let (Some(left), Some(right)) = (self.product_view(), probe.product_view()) else {
+            return false;
+        };
+        left.layout == right.layout && !self.sql.may_raise() && !probe.sql.may_raise()
+            && left.fields.iter().zip(right.fields.iter()).any(|(a, b)| {
+                !a.access.tagged() && !b.access.tagged()
+                    && (different(&a.expression, &b.expression) || different(&b.expression, &a.expression))
+            })
+    }
+
     pub(super) fn guard_lookups(self, condition: &Sql) -> Self {
         use super::guard::guard_sql;
         if !self.sql.has_fallible_lookup() { return self; }

@@ -3,6 +3,9 @@ use super::*;
 #[path = "guarantee/identity.rs"]
 mod identity;
 
+#[path = "guarantee/mixed_sources.rs"]
+mod mixed_sources;
+
 #[path = "guarantee/set_union.rs"]
 mod set_union;
 

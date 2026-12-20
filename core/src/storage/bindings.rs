@@ -921,6 +921,16 @@ impl Store {
                 method: Method::Inverse,
                 ..
             } => added(),
+            // A full binding can have a non-null physical expression
+            // even if its logical projection has a membership guard.
+            // Only its actual stored value can prove that null is absent.
+            Operation::ImplementationSlot(_) if added()? => {
+                let [_, _, value] = inputs.as_slice() else { return Ok(false) };
+                let StaticType::Metric(slot) = self.require_result(value)?.r#type else {
+                    return Ok(false);
+                };
+                slot.result.disjoint(null)
+            }
             Operation::ImplementationChoice => {
                 for alternative in self.recipe_alternatives(cell)? {
                     if !self.trusted_recovered(&alternative, target, null, depth + 1)? {
@@ -1096,7 +1106,16 @@ pub(crate) fn key_columns(
     for (label, expression) in slots {
         let Operation::RowColumn(column) = formula_of(expression)?.operation else { continue };
         let Some((_, formula)) = members.iter().find(|(name, _)| name == label) else { continue };
-        if !columns.iter().any(|(name, _)| *name == column) {
+        // One physical slot can supply both a local key component and a
+        // foreign key. Keep every distinct equation for key inference.
+        // Prefer the short binding when an explicit key names this column.
+        if !columns.iter().any(|(name, id)| *name == column && id == formula) {
+            if label == &column {
+                if let Some(first) = columns.iter().position(|(name, _)| *name == column) {
+                    columns.insert(first, (column, *formula));
+                    continue;
+                }
+            }
             columns.push((column, *formula));
         }
     }

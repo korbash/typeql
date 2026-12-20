@@ -7,21 +7,11 @@ use super::{Planner, Result};
 use crate::sql::{scalar::PhysicalType, Sql};
 
 impl Planner<'_> {
-    /// Called only for a lookup of the image's own facts. At least one arm
-    /// must include this exact column on every row on which it is non-null.
-    pub(super) fn contributes_to_image(
-        &self,
-        probe: &Value,
-        rows: RowsId,
-        image: &Scope,
-    ) -> Result<bool> {
+    /// A plain image stage has exactly one row per non-null scalar
+    /// value. Filters and further joins can change that population.
+    pub(super) fn scalar_image_stage(&self, probe: &Value, image: &Scope) -> Option<usize> {
         let image_rows = self.rows(image.rows);
-        let Some(index) = image_rows.image_stage else {
-            return Ok(false);
-        };
-        if self.untrusted.is_some()
-            || self.attempt.recoveries.borrow().is_reference_request()
-            || image_rows.value_binding() != Some((probe.sql.physical(), false))
+        if image_rows.value_binding() != Some((probe.sql.physical(), false))
             || image_rows.lookup_filter
             || image_rows.pending_population_guard
             || !image.joins.is_empty()
@@ -31,8 +21,25 @@ impl Planner<'_> {
             || probe.tagged()
             || !probe.bases().is_empty()
         {
+            return None;
+        }
+        image_rows.image_stage
+    }
+
+    /// Called only for a lookup of the image's own facts. At least one arm
+    /// must include this exact column on every row on which it is non-null.
+    pub(super) fn contributes_to_image(
+        &self,
+        probe: &Value,
+        rows: RowsId,
+        image: &Scope,
+    ) -> Result<bool> {
+        if self.untrusted.is_some() || self.attempt.recoveries.borrow().is_reference_request() {
             return Ok(false);
         }
+        let Some(index) = self.scalar_image_stage(probe, image) else {
+            return Ok(false);
+        };
         let current = self.rows(rows);
         let Some(column) = probe.sql.as_column() else {
             return Ok(false);
