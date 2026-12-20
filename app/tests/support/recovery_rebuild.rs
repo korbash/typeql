@@ -16,6 +16,7 @@ order:declare('buyer',ns.User|nil)
 unrelated:declare('email',tq.String,{inverse=true})
 local tables=tq.namespace('recovery_tables')
 local foreign=ns.Unrelated:materialized_as{database='main',table='foreign_people'}
+foreign.id=unrelated.id.key[1]
 foreign.email=unrelated.email
 tables.FOREIGN=foreign
 local orders=ns.Order:materialized_as{database='main',table='orders'}
@@ -32,6 +33,7 @@ const RECOVERY: &str = r#"
 local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 local people=ns.User:materialized_as{database='main',table='people'}
+people.id=ns.User.id.key[1]
 people.email=ns.User:with_namespace(ns).email
 tables.PEOPLE=people
 ns.User:with_namespace(ns:only{'email'}):require_storage{from={tables.PEOPLE}}
@@ -99,8 +101,8 @@ fn query(model: &Model) -> Value {
         sql_execution::check(
             &json!({
                 "tables":[
-                    {"database":"main","name":"people","fields":[{"name":"email","kind":"string"}],
-                     "rows":[{"email":"p1"}]},
+                    {"database":"main","name":"people","fields":[{"name":"id","kind":"string"},{"name":"email","kind":"string"}],
+                     "rows":[{"id":"u7","email":"p1"}]},
                     {"database":"main","name":"orders","fields":[{"name":"id","kind":"number"},{"name":"fk","kind":"string"}],
                      "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
                 ],
@@ -175,6 +177,7 @@ fn another_requirement_checks_its_own_reference_in_either_module_order() {
         "ns.User:with_namespace(ns:only{'email'}):require_storage{from={tables.FOREIGN}}",
         r#"local user=ns.User:with_namespace(ns)
 local archive=ns.User:materialized_as{database='main',table='archive'}
+archive.id=user.id.key[1]
 archive.email=user.email
 archive.twin=user.twin:with_namespace(ns).email
 tables.ARCHIVE=archive
@@ -292,7 +295,10 @@ return true
     ]);
     let report = model.rebuild();
     assert_eq!(errors(&report), Vec::<&str>::new(), "{}", report["errors"]);
-    let broken = model.save("demo/firm_two.lua", &firm.replace("tables.FIRM", "tables.A"));
+    let broken = model.save(
+        "demo/firm_two.lua",
+        &firm.replace("tables.FIRM", "tables.A"),
+    );
     assert_eq!(
         errors(&broken),
         ["Firm: from перечисляет только таблицы Firm и его частей; mutual_tables.A хранит A"],

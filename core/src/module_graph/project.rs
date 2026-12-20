@@ -557,7 +557,7 @@ impl Graph {
                     .operation;
                 if matches!(
                     constructor,
-                    Operation::OneOf | Operation::History | Operation::Current | Operation::Image
+                    Operation::OneOf | Operation::History | Operation::KnownKeys | Operation::Current | Operation::Image
                 ) {
                     let mut explicit = Vec::new();
                     for (name, field) in &prepared {

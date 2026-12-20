@@ -147,7 +147,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 84; // Mandatory root key declarations and system ID projections.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 64; // Image identities, partition recovery and shared column keys.
+pub(crate) const SEMANTICS_VERSION: u32 = 65; // Primary history references can witness known keys.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

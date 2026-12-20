@@ -137,6 +137,8 @@ fn attempt(
     let (mut output, result_columns) = match columns {
         Projection::Display(columns) => plan.display(root, columns, &[], None, None)?,
         Projection::Contract(Assertion::Inverse(metric)) => (plan.inverse_contract(root, metric)?, vec![]),
+        Projection::Contract(Assertion::Reference { field, target }) =>
+            (plan.history_reference_contract(root, field, target)?, vec![]),
         Projection::Contract(Assertion::Partition(parts)) => (plan.partition_contract(root, parts)?, vec![]),
     };
     if let Some(pin) = pin {

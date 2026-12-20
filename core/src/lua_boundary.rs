@@ -335,6 +335,10 @@ pub(crate) enum SdkOperator {
         label: LuaArgument,
         argument_count: usize,
     },
+    Known {
+        receiver: DimensionInput,
+        argument_count: usize,
+    },
     Current {
         receiver: DimensionInput,
         argument_count: usize,
@@ -423,6 +427,7 @@ impl SdkOperator {
             Self::Duration { .. } => "duration",
             Self::HistoryFamily { .. } => "history",
             Self::HistoryBranch { .. } => "history branch",
+            Self::Known { .. } => "known",
             Self::Current { .. } => "current",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",

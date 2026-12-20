@@ -5,6 +5,64 @@
 Обозначения множеств и выражений ниже описывают результат. Конкретный
 синтаксис API и способ хранения свободны.
 
+## API
+
+`H:known()` применяется к полной первичной истории с объявленными ветвями
+и удалением. Например, у живых ветвей `n.Profiles` есть поля `error` и
+`title`. В пространстве `n` объявлены и видны их метрики.
+
+```lua
+n.Person = n.Profiles:known()
+local P = n.Person
+n.Expected = P:filter(P.latest:is())
+P.code = P:case{
+    {P.latest:is(), 0},
+    {P.latest.version:is(), -1},
+    {P.latest.error, -2},
+    default = P.latest.version,
+}
+P.title = P:case{{P.code:gt(0), P.latest.title}}
+
+local entry = tq.history{id=tq.Integer, revision=tq.Integer}
+local v1 = entry(1)
+v1:declare("author", P | nil)
+n.Entries = tq.one_of{v1, entry("deleted")}
+local H = n.Entries
+local t = H:materialized_as{database="D", table="ENTRIES"}
+t.id = H.key.id.key[1]
+t.revision = H.revision
+t.V = H.version
+t.AUTHOR = H.author.id.key[1]
+db.Entries = t
+n.Entry = H:current()
+```
+
+По ссылке доступны `n.Entry.author.id.key[1]`, `n.Entry.author.code` и
+`n.Entry.author.latest.revision`. На строке без автора ссылка и её метрики
+равны `null`. Локальные ключи составного типа привязывают по ролям.
+Для принимаемых поставок те же проекции используют в привязке
+[истории с партиями](fact-contracts.md). Применение `known()` не создаёт
+выходную таблицу.
+
+Если одна колонка уже служит ключом, укажите её вторую роль через
+`t:row`. В этом примере `H` описывает историю посещений с составным
+ключом и прямым полем `route` на живой ветви. Его тип задан через
+`n.Routes:known()`.
+
+```lua
+local raw = t:row{ROUTE = tq.Integer}
+t.ROUTE = H.key.id.key.route
+t.STOP = H.key.id.key.stop
+t[raw.ROUTE] = H.route.id.key[1]
+```
+
+Во входе `changes` такое чтение ключа не создаёт ещё одну колонку.
+При удалении ключ позиции по-прежнему присутствует, но поля живой
+ветви нет. Для общей колонки двух ссылок, отсутствующей в `Deleted`,
+укажите тип колонки с `| nil`. Каждая физическая колонка имеет одну
+основную прямую привязку. Вычисляемые выражения слева и дополнительные
+правила записи в `changes` не допускаются.
+
 ## 1. Ссылка раньше профиля
 
 В принятой истории сделки 17 указан покупатель с ключом 123. История

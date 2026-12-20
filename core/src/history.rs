@@ -39,6 +39,7 @@ pub(crate) enum Kind {
     History,
     Filtered,
     Identity,
+    Known,
     Current,
 }
 
@@ -101,6 +102,7 @@ fn family_of(root: &NominalDeclKey, prefix: &str) -> Option<NominalDeclKey> {
 pub(crate) fn reference_type(dtype: &Type) -> bool {
     use crate::sets::Node;
     match dtype {
+        Type::Base(BaseIdentity::Declared(root)) if key_family(root).is_some() => true,
         Type::OpaqueSubset {
             declaration,
             parent,
@@ -299,10 +301,11 @@ impl Domain {
                 STATE_FIELDS.into_iter().collect()
             }
             Kind::Identity => ["id"].into_iter().collect(),
+            Kind::Known => ["id", "latest"].into_iter().collect(),
             Kind::Current => ["id", "version"].into_iter().collect(),
             _ => return Ok(()),
         };
-        if kind != Kind::Identity {
+        if !matches!(kind, Kind::Identity | Kind::Known) {
             names.extend(
                 self.branches
                     .values()
@@ -459,13 +462,29 @@ pub(crate) fn history_key_metric<
             return context.key_tuple(parts, value).map(Some);
         }
     }
-    let target = match reference_domain(value, context)? {
-        Some(target) => target,
-        None => {
-            let Some(target) = reference(value, context)? else {
-                return Ok(None);
-            };
-            target
+    let target = if let Some(target) = reference_domain(value, context)? {
+        target
+    } else if let Some(target) = reference(value, context)? {
+        target
+    } else {
+        // An image of references or an inverse still carries the family's
+        // key. Reuse its declaration for layout only, never for membership.
+        let dtype = context.result_type(value)?;
+        let Some(root) = dtype.without_null(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
+            .nominal_root().and_then(key_family) else { return Ok(None) };
+        let mut pending = vec![value];
+        let mut seen = BTreeSet::new();
+        loop {
+            let Some(next) = pending.pop() else { return Ok(None) };
+            if !seen.insert(next) { continue; }
+            crate::interrupt::charge(1)?;
+            let cell = context.cell(&next)?;
+            if matches!(cell.formula.operation, Operation::KnownKeys) {
+                if let Some(d) = domain(next, context)?.filter(|d| d.family == root) {
+                    break d;
+                }
+            }
+            pending.extend(cells(&cell.formula));
         }
     };
     // Keep filters and optional references on the receiver. The structural
@@ -475,7 +494,7 @@ pub(crate) fn history_key_metric<
         let key = context.complete(field(owner, role))?;
         context.apply_id_key(value, key)
     };
-    if matches!(target.kind, Kind::Current | Kind::Identity) {
+    if matches!(target.kind, Kind::Current | Kind::Identity | Kind::Known) {
         return project("id").map(Some);
     }
     let revision = project("revision")?;
@@ -540,7 +559,7 @@ pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<
     let cell = unwrapped(cell, fetch)?;
     let node = fetch.cell(&cell)?;
     match node.formula.operation {
-        Operation::Current => domain(input(&node.formula)?, fetch),
+        Operation::Current | Operation::KnownKeys => domain(input(&node.formula)?, fetch),
         Operation::Image => image_history(input(&node.formula)?, fetch),
         Operation::Call {
             method: Method::Filter,
@@ -597,6 +616,13 @@ pub(crate) fn domain(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<D
             d.set_fields(cell, Kind::Identity)?;
             d
         }
+        Operation::KnownKeys => {
+            let Some(mut d) = domain(input(formula)?, fetch)? else {
+                return Ok(None);
+            };
+            d.set_fields(cell, Kind::Known)?;
+            d
+        }
         Operation::Current => {
             let Some(mut d) = domain(input(formula)?, fetch)? else {
                 return Ok(None);
@@ -636,7 +662,7 @@ pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Resul
         return Ok(None);
     };
     if candidate != cell {
-        if !matches!(target.kind, Kind::Identity | Kind::Current) {
+        if !matches!(target.kind, Kind::Identity | Kind::Current | Kind::Known) {
             return domain(cell, fetch);
         }
         target.cell = cell;
@@ -647,6 +673,11 @@ pub(crate) fn reference_domain(cell: CellId, fetch: &mut dyn ReadCells) -> Resul
 /// Target declared by a branch property or by the branches of a prepared
 /// projection. Nullable declarations retain the same nominal target.
 pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let Some(targets) = reference_targets(cell, fetch)? else { return Ok(None) };
+    Ok(if targets.len() == 1 { targets.into_values().next() } else { None })
+}
+
+pub(crate) fn reference_targets(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<BTreeMap<CellId, Domain>>> {
     let cell = unwrapped(cell, fetch)?;
     let node = fetch.cell(&cell)?;
     match &node.formula.operation {
@@ -656,7 +687,7 @@ pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Optio
             };
             let mut todo = vec![returns];
             let mut seen = BTreeSet::new();
-            let mut target: Option<Domain> = None;
+            let mut targets = BTreeMap::new();
             while let Some(item) = todo.pop() {
                 let item = unwrapped(item, fetch)?;
                 if !seen.insert(item) {
@@ -675,47 +706,85 @@ pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Optio
                 ) {
                     todo.extend(cells(&candidate.formula));
                 } else if let Some(found) = reference_domain(item, fetch)? {
-                    if target
-                        .as_ref()
-                        .is_some_and(|previous| previous.cell != found.cell)
-                    {
-                        return Ok(None);
-                    }
-                    target = Some(found);
+                    targets.insert(found.cell, found);
                 } else if !matches!(&candidate.result.r#type, StaticType::Set(t) if *t == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
                 {
                     return Ok(None);
                 }
             }
-            Ok(target)
+            Ok(Some(targets))
         }
         Operation::HistoryProjection(name) => {
             let Some(d) = domain(input(&node.formula)?, fetch)? else {
                 return Ok(None);
             };
-            let mut target: Option<Domain> = None;
+            if d.kind == Kind::Known && name == "latest" {
+                return Ok(source_history(d.cell, fetch)?.map(|h| BTreeMap::from([(h.cell, h)])));
+            }
+            let mut targets = BTreeMap::new();
             for field in d.branches.values().filter_map(|fields| fields.get(name)) {
-                let Some(next) = reference(*field, fetch)? else {
+                let Some(next) = reference_targets(*field, fetch)? else {
                     return Ok(None);
                 };
-                if target
-                    .as_ref()
-                    .is_some_and(|previous| previous.cell != next.cell)
-                {
-                    return Ok(None);
-                }
-                target = Some(next);
+                targets.extend(next);
             }
-            Ok(target)
+            Ok(Some(targets))
         }
         Operation::Member(member) if !member.projection => {
             let Some((_, field)) = member_inputs(&node.formula, fetch)? else {
                 return Ok(None);
             };
-            reference(field, fetch)
+            reference_targets(field, fetch)
         }
         _ => Ok(None),
     }
+}
+
+/// Decode only a declared history reference from its complete, exactly
+/// typed key. A scalar probe supplied to an inverse has no such proof.
+pub(crate) fn witness(field: CellId, key: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
+    if owner.kind != Kind::Known || path != ["id"] {
+        return Ok(false);
+    }
+    let Some((source, field_path)) = projection(field, fetch)? else { return Ok(false) };
+    if field_path.len() != 1 || !source.branches.values().any(|b| b.contains_key(&field_path[0])) {
+        return Ok(false);
+    }
+    Ok(reference(field, fetch)?.is_some_and(|target|
+        target.kind == Kind::Known && target.family == owner.family))
+}
+
+/// The key of a discriminated primary link is witnessed only on its
+/// selected arm. A membership test by itself never establishes identity.
+pub(crate) fn witnessed_arm(
+    field: CellId,
+    set: CellId,
+    key: CellId,
+    fetch: &mut dyn ReadCells,
+) -> Result<bool> {
+    let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
+    if path != ["id"] || owner.kind != Kind::Known {
+        return Ok(false);
+    }
+    let Some(domain) = domain(set, fetch)? else { return Ok(false) };
+    if domain.kind != Kind::Known || owner.family != domain.family {
+        return Ok(false);
+    }
+    let Some((source, path)) = projection(field, fetch)? else { return Ok(false) };
+    let [role] = path.as_slice() else { return Ok(false) };
+    if source.kind != Kind::History || structural_role(role) {
+        return Ok(false);
+    }
+    let Some(targets) = reference_targets(field, fetch)? else { return Ok(false) };
+    let mut found = false;
+    for target in targets.into_values() {
+        if target.kind != Kind::Known || target.cell != unfiltered(target.cell, fetch)? {
+            return Ok(false);
+        }
+        found |= target.family == owner.family;
+    }
+    Ok(found)
 }
 
 /// A projection shared by branches need not have one exact target set.

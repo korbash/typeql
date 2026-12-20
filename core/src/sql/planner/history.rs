@@ -17,7 +17,7 @@ use std::sync::Arc;
 mod graph;
 #[cfg(test)]
 mod tests;
-pub(super) use graph::{can_compute, current, derived, inputs};
+pub(super) use graph::{can_compute, current, derived, evidence, inputs, known};
 
 /// A projection has no new physical columns. Its values are evaluated on
 /// the selected state, so unused fields do not introduce reads or joins.
@@ -83,6 +83,9 @@ impl Planner<'_> {
         domain: &Type,
     ) -> Result<Vec<Scope>> {
         let base = super::stored::nominal_domain(domain)?;
+        if let Some(inputs) = evidence(formula, self.store, &mut self.fetch)? {
+            return self.known_rows(formula, population, base, inputs);
+        }
         if let Some(current) = current(formula) {
             let fields = graph::fields(current.input, self.fetch())?;
             let projection = Arc::new(Projection {
@@ -124,6 +127,88 @@ impl Planner<'_> {
             return defect("history without declared variants");
         }
         Ok(scopes)
+    }
+
+    fn known_rows(
+        &mut self,
+        formula: &CellFormula,
+        population: &str,
+        base: Option<BaseIdentity>,
+        inputs: BTreeMap<CellId, Vec<CellId>>,
+    ) -> Result<Vec<Scope>> {
+        use super::scope::Rows;
+        use crate::sql::relation::{Query, Select};
+        let base = base.ok_or("missing key carrier")?;
+        let own = crate::history::source_history(formula.id()?, self.fetch())?
+            .ok_or("missing primary history")?;
+        let mut queries = Vec::new();
+        let mut template = None;
+        let single = inputs.len() == 1 && inputs[&own.cell].len() == 1;
+        for (input, fields) in inputs {
+            for scope in self.populations(&input)? {
+                for field in &fields {
+                    let mut read = scope.clone();
+                    let value = self.cell(field, read.rows)?;
+                    let key = self.carried_key(&value, &base, &own.id)?;
+                    read.conditions.push(key.sql.clone().is_null(true));
+                    let mut select = Select::new(vec![key.sql.clone().aliased("value")]);
+                    select.distinct = single;
+                    queries.push(self.select_from(select, read, Vec::new())?);
+                    template = Some(key.as_fact(Some(base.clone()), None));
+                }
+            }
+        }
+        let Some(group) = template else { return defect("known without a source"); };
+        let relation = self.cte(&Query::union(queries, false), "known")?;
+        let alias = self.alias("known");
+        let mut rows = Rows::new(relation, &alias, vec![(
+            population.to_owned(),
+            Binding::Value { physical: group.sql.physical(), group: Some(Arc::new(group)) },
+        )]);
+        rows.domain = Some(base);
+        rows.whole = Some(population.to_owned());
+        Ok(vec![Scope::new(self.add_rows(rows))])
+    }
+
+    /// A physical key can also supply a reference. The column remains
+    /// present in tombstones; only the declared payload is a witness.
+    pub(super) fn applicable_reference(
+        &mut self, field: CellId, rows: RowsId, value: Value,
+    ) -> Result<Value> {
+        use crate::history::Kind;
+        use crate::semantic_plan::source;
+        if !matches!(self.fetch().cell(&field)?.formula.operation,
+            crate::storage::cell_operation::Operation::HistoryProjection(_)) {
+            return Ok(value);
+        }
+        let Some((domain, path)) = crate::history::projection(field, self.fetch())? else {
+            return Ok(value);
+        };
+        let [role] = path.as_slice() else { return Ok(value) };
+        if domain.kind != Kind::History || crate::history::structural_role(role)
+            || !crate::history::reference_targets(field, self.fetch())?
+                .is_some_and(|targets| targets.values().any(|d| d.kind == Kind::Known))
+        {
+            return Ok(value);
+        }
+        let version = self.cell(&domain.fields["version"], rows)?.sql;
+        let mut alternatives = Vec::new();
+        for (tag, fields) in &domain.branches {
+            let Some(declaration) = fields.get(role) else { continue };
+            let mut active = Sql::compare(crate::sql::relation::Binary::NullSafe,
+                version.clone(), Sql::int(*tag), true);
+            if let Some(predicate) = self.fetch().cell(declaration)?.formula.source_when() {
+                let key = source::for_cell(&domain.variants[&Some(*tag)], self.fetch())?;
+                let branch = self.bind(rows, key.address(), Binding::Projection(Arc::new(Projection {
+                    fact: domain.cell, fields: domain.fields.clone(), branch: Some(Some(*tag)),
+                })));
+                let condition = self.cell(&predicate, branch)?;
+                active = Sql::predicates(true, true, [active, condition.sql]);
+            }
+            alternatives.push(active);
+        }
+        let enabled = Sql::predicates(false, true, alternatives);
+        Ok(self.choice(vec![(enabled, value)], Value::null()))
     }
 
     /// Keep a state exactly when its full typed key and its revision
@@ -217,6 +302,21 @@ impl Planner<'_> {
             _ => {}
         }
         match name {
+            "latest" if matches!(self.fetch().source_cell(&owner)?.formula.operation, crate::storage::cell_operation::Operation::KnownKeys) => {
+                let input = crate::history::source_history(owner, self.fetch())?
+                    .ok_or("missing history behind known keys")?;
+                let fact = self.fact_of(population, rows)?;
+                let grouping = crate::history::current(input.cell, self.fetch())?;
+                let (last, group) = self.last_revisions(&grouping, input.cell, input.fields["key"], input.fields["revision"])?;
+                let lookup = Lookup::equal(last, self.lookup_key(&fact, &group)?, "value", false, "last_");
+                let revision = Sql::found(&lookup, "__value_1", PhysicalType::logical(&input.revision)?);
+                let present = revision.clone().is_null(true);
+                let id = self.carried_key(&fact, &BaseIdentity::Declared(crate::history::role(&input.family,"key")), &input.id)?;
+                let layout = self.shape(crate::formula::ValueShape::Roles(vec!["id".into(), "revision".into()]));
+                let state = self.construct_product(layout, vec![id, Value::plain(revision)])
+                    .as_fact(Some(BaseIdentity::Declared(input.family)), None);
+                Ok(Some(self.choice(vec![(present, state)], Value::null())))
+            }
             // A zero-width key is defined on a bound row only. Leave
             // enumeration to the history, including on an empty input.
             "id" if matches!(binding, Some(Binding::Recovered(_)))

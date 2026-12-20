@@ -395,7 +395,11 @@ pub(super) fn representation(
             }
             .into());
         }
-        if !fill.unmanaged() && !result.subtype(&computed)? {
+        // A second reading of the same input slot is not a second
+        // writer. The primary projection still checks both directions.
+        let secondary = matches!(fill, crate::refresh::Fill::Changes(_))
+            && matches!(&expression_formula.operation, Operation::RowColumn(name) if name != label);
+        if !fill.unmanaged() && !secondary && !result.subtype(&computed)? {
             return Err(format!(
                 "cannot write {label}: formula type {} does not fit physical column type {}",
                 result.presentation()?,
@@ -416,14 +420,14 @@ pub(super) fn representation(
             fetch,
         )?;
     }
+    let history_key =
+        crate::storage::bindings::history::validate(domain_cell, members, &slots, fill, fetch)?;
     // The row key is inferred from the slots that are one column; an
     // explicit key may name any column of `t:row` (semantics §5.4).
     let members =
         &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
             Ok(fetch.read(cell)?.0)
         })?;
-    let history_key =
-        crate::storage::bindings::history::validate(domain_cell, members, fill, fetch)?;
     // Every table representation has a row key (semantics §5.4).
     let row_key = crate::storage::bindings::infer_row_key(
         table.as_deref(),

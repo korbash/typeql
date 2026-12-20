@@ -108,6 +108,7 @@ fn align(ctes: &mut Ctes, rows: &mut Rows, other: &Rows) -> Result<()> {
 
 pub(crate) enum Assertion {
     Inverse(CellId),
+    Reference { field: CellId, target: CellId },
     /// Input positions with another possibly intersecting branch.
     Partition(Vec<usize>),
 }

@@ -183,7 +183,7 @@ impl Graph {
         if !matches!(
             fetch.cell(&cell)?.result.r#type,
             crate::semantic_plan::values::StaticType::Set(_)
-        ) || !logical::domain(cell, fetch)?.is_some_and(|d| d.kind == logical::Kind::Identity)
+        ) || !logical::domain(cell, fetch)?.is_some_and(|d| matches!(d.kind, logical::Kind::Identity | logical::Kind::Known))
         {
             return Ok(None);
         }
@@ -196,6 +196,9 @@ impl Graph {
             Operation::History,
             std::iter::once(input.declaration).chain(input.variants.values().copied()),
         ))?;
+        if logical::domain(cell, fetch)?.is_some_and(|d| d.kind == logical::Kind::Known) {
+            return Ok(Some(complete(recipe(Operation::KnownKeys, [history]))?));
+        }
         for role in ["id", "revision"] {
             complete(logical::field(history, role))?;
         }
@@ -328,6 +331,19 @@ impl Graph {
         Ok(true)
     }
 
+    pub(super) fn known_keys(
+        &mut self,
+        site: &ExpressionSite,
+        receiver: DimensionInput,
+        argument_count: usize,
+    ) -> Result<()> {
+        if argument_count != 0 {
+            return Err("known expects no arguments".into());
+        }
+        let receiver = self.syntax_cell(receiver)?;
+        self.prepare_history(site, recipe(Operation::KnownKeys, [receiver]), "known")
+    }
+
     pub(super) fn history_current(
         &mut self,
         site: &ExpressionSite,
@@ -350,7 +366,7 @@ impl Graph {
     ) -> Result<()> {
         let cell = complete(formula.clone())?;
         if self.error_message(&cell)?.is_some() {
-            if matches!(formula.operation, Operation::Current | Operation::History) {
+            if matches!(formula.operation, Operation::KnownKeys | Operation::Current | Operation::History) {
                 self.complete_expression(site, name, descriptor(cell, vec![]))?;
                 return self.record_local_dimension(site, site.location.clone());
             }
@@ -421,7 +437,7 @@ impl Graph {
         let node = store.require_cell(&cell)?;
         if !matches!(
             node.formula.operation,
-            Operation::Image | Operation::Current | Operation::History | Operation::OneOf
+            Operation::Image | Operation::KnownKeys | Operation::Current | Operation::History | Operation::OneOf
         ) {
             return Ok(());
         }

@@ -801,6 +801,10 @@ impl Planner<'_> {
         key: CellId,
         revision: CellId,
     ) -> Result<(RelationRef, Value)> {
+        let identity = (input, key, revision);
+        if let Some(stage) = self.last_states.get(&identity) {
+            return Ok(stage.clone());
+        }
         let input = Source::Input(input);
         let by = Expr::Input(key);
         let stage = StageInput::group(&input, Some(&by), formula, self.fetch())?;
@@ -825,7 +829,9 @@ impl Planner<'_> {
         });
         let value = self.stage_operand(index, formula, &Expr::Input(revision))?;
         self.stage_add(index, Sql::call(Call::Max, [value.sql]).group_aggregate());
-        Ok((RelationRef::Cte(name), group))
+        let stage = (RelationRef::Cte(name), group);
+        self.last_states.insert(identity, stage.clone());
+        Ok(stage)
     }
 
     /// The value of the aggregate node on `rows` (the rows of a stage, or

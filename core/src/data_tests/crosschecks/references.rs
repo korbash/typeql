@@ -24,6 +24,13 @@ pub(super) fn append<'a>(
         let Some(reference) = slot.reference_key(store)? else {
             continue;
         };
+        if let crate::semantic_plan::subject::Term::Leaf(field) = reference.receiver {
+            if crate::history::witness(*field, reference.key, &mut store.fetch())? {
+                // There is no independent physical copy of Known. A subtype
+                // promise is checked by the logical assertion, not this slot.
+                continue;
+            }
+        }
         let mut targets = images(store, batch, actual, catalog, &reference, None)?;
         match reference.membership(store) {
             Ok(Some((domain, name))) if domain != reference.domain => {

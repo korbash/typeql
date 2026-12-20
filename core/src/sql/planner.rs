@@ -341,6 +341,7 @@ fn planner<'a>(
         role_ids: HashMap::new(),
         stages: Vec::new(),
         stage_indices: HashMap::new(),
+        last_states: HashMap::new(),
         served_stages: HashMap::new(),
         pending_images: HashMap::new(),
         group_key_reads: HashMap::new(),
@@ -540,6 +541,8 @@ pub(super) struct Planner<'a> {
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
     stage_indices: HashMap<StageKey, usize>,
+    // The full latest-state stage is independent of every outer key probe.
+    last_states: HashMap<(CellId, CellId, CellId), (super::relation::RelationRef, layout::Value)>,
     /// The stage read from the tables of a record, by the population key of
     /// the record's set (an image, or `Unit`): one per record.
     served_stages: HashMap<String, usize>,
@@ -1067,17 +1070,7 @@ impl Planner<'_> {
             .zip(&carriers)
             .map(|((name, _), &(physical, nullable))| ResultColumn {
                 name: name.clone(),
-                kind: match physical {
-                    PhysicalType::Bool => ResultColumnType::Bool,
-                    PhysicalType::Int => ResultColumnType::Integer,
-                    PhysicalType::Decimal => ResultColumnType::Number,
-                    PhysicalType::Double => ResultColumnType::Double,
-                    PhysicalType::Text => ResultColumnType::String,
-                    PhysicalType::Date => ResultColumnType::Day,
-                    PhysicalType::Timestamp => ResultColumnType::DateTime,
-                    PhysicalType::Time => ResultColumnType::Time,
-                    PhysicalType::Variant => ResultColumnType::Variant,
-                },
+                kind: physical.into(),
                 nullable,
             })
             .collect::<Vec<_>>();

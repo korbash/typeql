@@ -21,6 +21,9 @@ pub(in crate::sql) fn paths(
     let mut fetch = store.fetch();
     let mut paths = BTreeMap::new();
     for eq in &relation.equations {
+        if eq.column.as_ref().is_some_and(|name| name != &eq.label) {
+            continue;
+        }
         let (_, path) = crate::history::projection(eq.target, &mut fetch)?
             .ok_or_else(|| format!("{}: missing history projection", eq.label))?;
         paths.insert(eq.label.clone(), path);
@@ -186,6 +189,7 @@ struct Promise<'a> {
     required: bool,
     predicate: Option<CellId>,
     membership: Option<CellId>,
+    shared: bool,
 }
 
 pub(super) fn refinement(
@@ -390,10 +394,16 @@ pub(super) fn promises(
     let (mut rows, untrusted) = rows_with_carriers(&mut cells, relation, source)?;
     let null = Type::builtin(BuiltinKind::Null);
     let mut tests = Vec::new();
-    let columns = paths
-        .iter()
-        .map(|(name, path)| (path.clone(), name.clone()))
-        .collect();
+    // Resolve each logical role to the one actual column. This includes
+    // reference components supplied by another key in the same row.
+    let mut roles = paths.iter().map(|(name, path)| (name, path.clone(), false)).collect::<Vec<_>>();
+    for eq in &relation.equations {
+        let Some(column) = eq.column.as_ref().filter(|name| *name != &eq.label) else { continue };
+        let (_, path) = crate::history::projection(eq.target, &mut store.fetch())?
+            .ok_or("missing shared key projection")?;
+        roles.push((column, path, true));
+    }
+    let columns = roles.iter().map(|(name, path, _)| (path.clone(), (*name).clone())).collect();
     let mut bad = Vec::new();
     let mut products = Vec::new();
     let mut product_tests = Vec::new();
@@ -441,6 +451,7 @@ pub(super) fn promises(
                 required: false,
                 predicate: None,
                 membership: Some(valid),
+                shared: false,
             });
         }
     }
@@ -450,7 +461,7 @@ pub(super) fn promises(
         let mut operands = Vec::new();
         let mut observed = Vec::new();
         let mut tuples = BTreeMap::new();
-        for (name, path) in paths {
+        for &(name, ref path, shared) in &roles {
             let Some((head, tail)) = path.split_first() else {
                 continue;
             };
@@ -496,9 +507,9 @@ pub(super) fn promises(
                     .project_roles(tail, &null)?
                     .ok_or("missing history field role")?
             };
-            observed.push((name, declared, predicate, reference.is_some()));
+            observed.push((name, head, declared, predicate, reference.is_some(), shared));
         }
-        for (name, declared, predicate, reference) in observed {
+        for (name, head, declared, predicate, reference, shared) in observed {
             let predicate = predicate
                 .map(|condition| -> Result<CellId> {
                     let needed = when_fields(condition, &mut fetch)?;
@@ -510,7 +521,7 @@ pub(super) fn promises(
                         })
                 })
                 .transpose()?;
-            if let Some((head, ty)) = tuples.remove_entry(&paths[name][0]) {
+            if let Some((head, ty)) = tuples.remove_entry(head) {
                 product(&mut rows, head, &ty, branch, predicate)?;
             }
             // A reference uses its full physical key. Every role has the
@@ -540,13 +551,16 @@ pub(super) fn promises(
             } else {
                 None
             };
-            if predicate.is_some() || membership.is_some() {
+            // A shared column is still populated outside the reference's
+            // domain. Only the logical field is absent there.
+            if shared || predicate.is_some() || membership.is_some() {
                 tests.push(Promise {
                     name,
                     branch,
                     required: declared.disjoint(&null)?,
                     predicate,
                     membership,
+                    shared,
                 });
             }
         }
@@ -593,6 +607,16 @@ pub(super) fn promises(
             Some(tag) => Sql::predicates(true, true, [live(&version, tag), test]),
             None => test,
         };
+        if check.shared {
+            if check.required {
+                let mut missing = value.is_null(false);
+                if let Some(predicate) = check.predicate {
+                    missing = Sql::predicates(true, true, [sql[&predicate].clone(), missing]);
+                }
+                bad.push((scoped(missing), HistoryCheck::Required, format!("missing {label}")));
+            }
+            continue;
+        }
         if let Some(id) = check.predicate {
             bad.push((
                 scoped(invalid_when(

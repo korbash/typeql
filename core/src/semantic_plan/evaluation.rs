@@ -221,7 +221,7 @@ impl Evaluator {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),
             HistoryFamily(_) | HistoryBranch(_) | History | HistoryBatch | HistoryProjection(_)
-            | Current => self.history(formula, &mut fetch),
+            | Current | KnownKeys | KnownReference => self.history(formula, &mut fetch),
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),

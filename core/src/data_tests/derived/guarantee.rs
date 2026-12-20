@@ -16,6 +16,7 @@ pub(super) struct Guarantee {
 pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
     let mut contracts = Vec::new();
     let mut partitions = BTreeMap::new();
+    let mut histories = BTreeSet::new();
     for (key, name) in store.cell_names()? {
         if matches!(
             key,
@@ -25,6 +26,27 @@ pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
         {
             let root = crate::history::unwrapped(name.cell, &mut store.fetch())?;
             let cell = store.require_cell(&root)?;
+            if matches!(cell.formula.operation, Operation::History)
+                && matches!(key, CellNameKey::Object { .. })
+                && histories.insert(root)
+            {
+                let mut fetch = store.fetch();
+                let Some(history) = crate::history::domain(root, &mut fetch)? else { continue };
+                for (role, &field) in &history.fields {
+                    if crate::history::structural_role(role) { continue; }
+                    let Some(target) = crate::history::reference(field, &mut fetch)? else { continue };
+                    if target.kind == crate::history::Kind::Known
+                        && target.cell != crate::history::unfiltered(target.cell, &mut fetch)? {
+                        contracts.push(Guarantee {
+                            label: format!("{}.{role}",key.diagnostic()),
+                            id: fingerprint(&("primary_reference", root, field, target.cell))?,
+                            root,
+                            assertion: Assertion::Reference { field, target: target.cell },
+                            location: name.metadata.definition().cloned(),
+                        });
+                    }
+                }
+            }
             if matches!(cell.formula.operation, Operation::OneOf)
                 && matches!(cell.result.value, Value::Set { .. })
             {
@@ -150,7 +172,7 @@ pub(super) fn record(
     for guarantee in guarantees {
         let allowed = match guarantee.assertion {
             Assertion::Inverse(_) => &inverse,
-            Assertion::Partition(_) => independent,
+            Assertion::Partition(_) | Assertion::Reference { .. } => independent,
         };
         guarantee.record(
             store,
@@ -230,6 +252,10 @@ impl Guarantee {
                 "unique", CheckKind::Unique, Unit::Values,
                 format!("Метрика {label} определена и инъективна на всей области объявления. Нарушение — NULL или значение, которое несут несколько фактов."),
             ),
+            Assertion::Reference { .. } => (
+                "reference", CheckKind::Reference, Unit::Rows,
+                format!("Значение {label} принадлежит объявленному подмножеству известных ключей. Нарушение содержит ключ источника, ревизию и ключ ссылки."),
+            ),
             Assertion::Partition(_) => (
                 "partition", CheckKind::Partition, Unit::Facts,
                 format!("Ветви one_of ({label}) попарно не пересекаются. Нарушение — факт в нескольких ветвях."),
@@ -268,6 +294,14 @@ impl Guarantee {
         };
         let result_columns = match (&sql, assertion) {
             (None, _) => vec![],
+            (_, Assertion::Reference { target, .. }) => {
+                let mut fetch = store.fetch();
+                let source = crate::history::domain(root, &mut fetch)?.ok_or("missing history")?;
+                let linked = crate::history::reference_domain(target, &mut fetch)?.ok_or("missing target")?;
+                [("source_key", source.id), ("revision", source.revision), ("target_key", linked.id)]
+                    .into_iter().map(|(name, dtype)| Ok(column(name, crate::model::PhysicalType::logical(&dtype)?.into())))
+                    .collect::<Result<Vec<_>>>()?
+            }
             (_, Assertion::Partition(_)) => vec![column("branches", ResultColumnType::Integer)],
             (_, Assertion::Inverse(_)) => vec![
                 column("missing", ResultColumnType::Bool),

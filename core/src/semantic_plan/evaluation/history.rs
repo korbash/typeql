@@ -138,6 +138,34 @@ impl Evaluator {
                         .collect::<Result<_>>()?,
                 )?)
             }
+            KnownReference => {
+                let (Value::Metric(raw), StaticType::Metric(slot), Some((_, key))) =
+                    (&value.value, &value.r#type, inputs.get(1)) else {
+                    return Err("missing primary reference key".into());
+                };
+                let StaticType::Metric(key) = &key.r#type else {
+                    return Err("invalid primary reference projection".into());
+                };
+                let mut result = key.domain.clone();
+                if raw.properties.nullable {
+                    result = result.union(null)?;
+                }
+                Completed::new(
+                    Value::Metric(MetricPlan {
+                        source: Source::Input(source),
+                        expression: Expr::Input(source),
+                        unique: false,
+                        ..raw.clone()
+                    }),
+                    StaticType::Metric(MetricType { domain: slot.domain.clone(), result }),
+                )
+            }
+            KnownKeys => {
+                let d = history::domain(source, fetch)?
+                    .filter(|d| d.kind == HistoryKind::History)
+                    .ok_or("known requires a complete history")?;
+                nominal(Type::Base(BaseIdentity::Declared(history::role(&d.family, "key"))))
+            }
             Current => {
                 let d = history::domain(source, fetch)?
                     .filter(|d| matches!(d.kind, HistoryKind::History | HistoryKind::Filtered))
@@ -163,9 +191,14 @@ impl Evaluator {
                         if !d.fields.contains_key(name) {
                             return Err(format!("unknown history property {name}").into());
                         }
-                        let key = matches!(d.kind, HistoryKind::Identity | HistoryKind::Current);
+                        let key = matches!(d.kind, HistoryKind::Identity | HistoryKind::Known | HistoryKind::Current);
                         let result = match name.as_str() {
                             "id" => d.id.clone(),
+                            "latest" if d.kind == HistoryKind::Known => {
+                                let states = history::source_history(source, fetch)?
+                                    .ok_or("known keys without a history")?;
+                                Type::join_parts(vec![set_type(&fetch.cell(&states.cell)?.result)?, null.clone()])?
+                            }
                             "key" => d.key_type(),
                             "revision" => d.revision.clone(),
                             "batch" => d.batch_type(),

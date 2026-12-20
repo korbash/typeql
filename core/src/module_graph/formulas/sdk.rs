@@ -42,6 +42,7 @@ impl Graph {
                 label,
                 argument_count,
             } => self.history_branch(site, family, label, argument_count),
+            Known { receiver, argument_count } => self.known_keys(site, receiver, argument_count),
             Current {
                 receiver,
                 argument_count,

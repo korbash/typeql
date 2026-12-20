@@ -311,6 +311,23 @@ pub enum ResultColumnType {
     Variant,
 }
 
+impl From<crate::model::PhysicalType> for ResultColumnType {
+    fn from(physical: crate::model::PhysicalType) -> Self {
+        use crate::model::PhysicalType;
+        match physical {
+            PhysicalType::Bool => ResultColumnType::Bool,
+            PhysicalType::Int => ResultColumnType::Integer,
+            PhysicalType::Decimal => ResultColumnType::Number,
+            PhysicalType::Double => ResultColumnType::Double,
+            PhysicalType::Text => ResultColumnType::String,
+            PhysicalType::Date => ResultColumnType::Day,
+            PhysicalType::Timestamp => ResultColumnType::DateTime,
+            PhysicalType::Time => ResultColumnType::Time,
+            PhysicalType::Variant => ResultColumnType::Variant,
+        }
+    }
+}
+
 /// `read_<12 hex>` of a stable hash of the physical table name.
 fn table_alias(table: &str) -> String {
     use sha2::Digest;

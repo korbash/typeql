@@ -381,6 +381,34 @@ impl Planner<'_> {
         Ok(bad.query())
     }
 
+    /// Check the promised subset independently. Its predicate is evaluated
+    /// on the enumeration of Known, never on a receiver typed as the subset.
+    pub(super) fn history_reference_contract(&mut self, root: &CellId, field: &CellId, target: &CellId) -> Result<Query> {
+        use crate::semantic_plan::identity::BaseIdentity;
+        let source = crate::history::domain(*root, self.fetch())?.ok_or("missing source")?;
+        let linked = crate::history::reference_domain(*target, self.fetch())?.ok_or("missing target")?;
+        let base = BaseIdentity::Declared(crate::history::role(&linked.family,"key"));
+        let mut keys = Vec::new();
+        for scope in self.populations(target)? {
+            let key = self.cell(&linked.fields["id"], scope.rows)?;
+            keys.push(self.select(vec![key.sql.aliased("key"), Sql::int(1).aliased("present")], scope)?);
+        }
+        let reference = self.cte(&Query::union(keys, true), "allowed_keys")?;
+        let mut violations = Vec::new();
+        for mut scope in self.populations(root)? {
+            let fact = self.cell(field, scope.rows)?;
+            let probe = self.carried_key(&fact, &base, &linked.id)?;
+            let matched = super::super::relation::Lookup::equal(reference.clone(), probe.sql.clone(), "key", false, "member");
+            scope.conditions.push(probe.sql.clone().is_null(true));
+            scope.conditions.push(Sql::found(&matched, "present", PhysicalType::Int).is_null(false));
+            let id = self.cell(&source.fields["id"], scope.rows)?;
+            let revision = self.cell(&source.fields["revision"], scope.rows)?;
+            violations.push(self.select(vec![id.sql.aliased("source_key"), revision.sql.aliased("revision"),
+                probe.sql.aliased("target_key")],scope)?);
+        }
+        Ok(Query::union(violations, true))
+    }
+
     pub(super) fn inverse_contract(&mut self, root: &CellId, metric: &CellId) -> Result<Query> {
         use crate::sql::relation::{Call, Clause, From, Select};
         let scopes = self.populations(root)?;

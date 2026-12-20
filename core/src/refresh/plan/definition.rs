@@ -791,6 +791,14 @@ impl Table {
         let mut equations = bindings::columns(store, &rep.selection.cell(store)?)?
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        if mode == Mode::Ingest {
+            // Read-only key aliases were validated with the history.
+            for equation in rep.equations(store)? {
+                if equation.column.as_ref().is_some_and(|name| name != &equation.label) {
+                    equations.remove(&equation.label);
+                }
+            }
+        }
         let mut columns = Vec::new();
         let mut expressions = Vec::new();
         let mut slots = Vec::new();

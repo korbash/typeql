@@ -122,6 +122,7 @@ enum Operand {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Rows {
     Population(String),
+    KnownFact(String),
     /// The rows of a context under the filters of a chain.
     Under(usize, usize),
 }
@@ -507,7 +508,18 @@ impl Walk<'_> {
     fn history_population(&mut self, formula: &CellFormula) -> Result<()> {
         // A report predicate is evaluated on live keys. Only the
         // history's own filters may restrict the latest revision.
-        if let Some(current) = super::super::history::current(formula) {
+        if let Some(inputs) = super::super::history::evidence(formula, self.store, fetch!(self))? {
+            for (history, fields) in inputs {
+                let (declaration, value) = fetch!(self).read(&history)?;
+                let Plan::Set { source: Some(source), .. } = value.value else {
+                    return Err("missing primary history source".into());
+                };
+                let input = self.population(&declaration, &source, &Above::default())?;
+                for field in fields {
+                    self.visit(&field, Some(input))?;
+                }
+            }
+        } else if let Some(current) = super::super::history::current(formula) {
             let input =
                 self.population(formula, &Source::Input(current.input), &Above::default())?;
             for field in [current.id, current.revision, current.version] {
@@ -913,6 +925,17 @@ impl Walk<'_> {
                         }
                         _ => {
                             self.demand_on_subset(receiver, function)?;
+                            let resolved = crate::semantic_plan::source::for_cell(function, fetch!(self))?;
+                            if resolved.nominal_domain().is_some_and(super::super::history::known) {
+                                // A typed receiver binds the key. Its domain input
+                                // can be a payload-free signature for a cyclic field.
+                                let key = resolved.address().to_owned();
+                                let held = self.context(Rows::KnownFact(key.clone()), Context {
+                                    keys: std::iter::once(key).collect(), image: None,
+                                    source: None, chain: 0, facts: None,
+                                });
+                                return self.visit(function, Some(held));
+                            }
                             self.visit(function, None)
                         }
                     },
@@ -975,6 +998,22 @@ impl Walk<'_> {
             _ => {
                 if let ExpressionKind::Field { plan, .. } = &node.kind {
                     self.demand_field(formula, plan, context)?;
+                    // The ID of a known object is intrinsic to the typed
+                    // receiver, including an image of primary references.
+                    // Its key signature is not another enumeration.
+                    if matches!(&formula.operation, crate::storage::cell_operation::Operation::HistoryProjection(role) if role == "id")
+                        && crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?
+                            .nominal_domain().is_some_and(super::super::history::known)
+                    {
+                        return Ok(());
+                    }
+                    if let Some(id) = context {
+                        let key = self.key(plan, formula)?;
+                        if self.contexts[id].keys.contains(&key)
+                            && matches!(formula.operation, crate::storage::cell_operation::Operation::HistoryProjection(_)) {
+                            return Ok(());
+                        }
+                    }
                 }
                 let mut expressions = Vec::new();
                 let mut sources = Vec::new();

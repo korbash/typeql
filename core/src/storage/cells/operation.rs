@@ -173,6 +173,9 @@ pub(crate) enum Operation {
     HistoryProjection(String),
     /// Exact state population, key, revision, version and raw ID.
     Current,
+    /// Known stable keys of a family. Only enumeration reads incoming evidence.
+    KnownKeys,
+    KnownReference,
     #[cfg(test)]
     Fixture(crate::storage::test_support::FixtureOperation),
 }

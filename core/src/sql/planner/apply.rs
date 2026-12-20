@@ -412,6 +412,16 @@ impl Planner<'_> {
         // bases) has no rows to find the fact in: the function reads the fact
         // itself, and its parts find their own rows.
         if self.attempt.recovery(population)?.is_none() {
+            if source.nominal_domain().is_some_and(super::history::known) {
+                // A typed fact already belongs to Known. Only enumeration
+                // (including an arbitrary inverse) needs incoming histories.
+                let held = self.bind_fact(rows, population, fact.clone());
+                let value = self.cell(function, held)?;
+                if fact.sql.nullable() {
+                    return Ok(self.choice(vec![(super::layout::missing(fact, true), value)], Value::null()));
+                }
+                return Ok(value);
+            }
             if source.nominal_domain().is_some() && self.derived_history(&plan.source)? {
                 return self.derived_metric(
                     function,
@@ -800,7 +810,8 @@ impl Planner<'_> {
                 ValueRead::Read { index, implementation } => {
                     let Some(held) = held else { return defect("stored read without a row") };
                     let on = self.field_rows(held, &record, index, rows)?;
-                    return Ok(Some(on.decode(self, &implementation)?));
+                    let value = on.decode(self, &implementation)?;
+                    return self.applicable_reference(own, rows, value).map(Some);
                 }
             }
         }
@@ -862,7 +873,8 @@ impl Planner<'_> {
             };
             if let Some((decoded, on)) = self.recorded_field(bound, name, rows)? {
                 let declaration = self.fetch().cell(&behind)?;
-                return Ok(Some(self.promised_field(&declaration.formula, &decoded, on)?));
+                let value = self.promised_field(&declaration.formula, &decoded, on)?;
+                return self.applicable_reference(behind, rows, value).map(Some);
             }
         }
         Ok(None)
@@ -1152,7 +1164,8 @@ impl Planner<'_> {
                 let field = formula.id()?;
                 if let Some(column) = bound.record.index.declared(&field) {
                     if let Some((decoded, on)) = self.recorded_field(&bound, column, rows)? {
-                        return self.promised_field(formula, &decoded, on);
+                        let value = self.promised_field(formula, &decoded, on)?;
+                        return self.applicable_reference(field, rows, value);
                     }
                 }
                 Err(super::Failure::NoStorage {
@@ -1176,7 +1189,8 @@ impl Planner<'_> {
                     };
                     if let Some((decoded, on)) = self.recorded_field(bound, column, rows)? {
                         let value = on.decode(self, &decoded)?;
-                        return self.within_promised(formula, value);
+                        let value = self.within_promised(formula, value)?;
+                        return self.applicable_reference(field, rows, value);
                     }
                 }
                 unsupported(format!("property {name}, which is not stored for this set"))

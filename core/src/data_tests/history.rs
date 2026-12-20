@@ -372,7 +372,11 @@ fn projections(store: &Store, rows: &TestRelation<'_>) -> Result<BTreeMap<String
             continue;
         };
         if let Some((_, path)) = history::projection(slot.target, &mut store.fetch())? {
-            paths.insert(column.clone(), path);
+            if column == &slot.label {
+                paths.insert(column.clone(), path);
+            } else {
+                paths.entry(column.clone()).or_insert(path);
+            }
         }
     }
     Ok(paths)
@@ -598,6 +602,11 @@ fn reference(
         let Some(target) = history::reference(*metric, &mut store.fetch())? else {
             continue;
         };
+        if target.kind == Kind::Known {
+            // A direct field is evidence. A narrower target is verified by
+            // the logical reference assertion over its exact population.
+            continue;
+        }
         let input = match target.kind {
             Kind::Current | Kind::Identity => {
                 history::source_history(target.cell, &mut store.fetch())?

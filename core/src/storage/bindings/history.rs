@@ -102,8 +102,8 @@ pub(super) fn same_carrier(left: &Domain, right: &Domain) -> bool {
         && matches!(
             (&left.kind, &right.kind),
             (
-                Kind::Identity | Kind::Current,
-                Kind::Identity | Kind::Current
+                Kind::Identity | Kind::Current | Kind::Known,
+                Kind::Identity | Kind::Current | Kind::Known
             ) | (
                 Kind::History | Kind::Filtered | Kind::Branch(_),
                 Kind::History | Kind::Filtered | Kind::Branch(_)
@@ -199,15 +199,58 @@ fn reference_target(target: &Domain) -> Result<String> {
         Kind::History => "state".into(),
         // Known and current facts share the same family ID encoding.
         // Each branch formula still fingerprints its exact declaration.
-        Kind::Identity | Kind::Current => "identity".into(),
+        Kind::Identity | Kind::Current | Kind::Known => "identity".into(),
         Kind::Branch(tag) => digest(&("state branch", tag))?,
         Kind::Filtered => digest(&("state slice", target.cell))?,
     })
 }
 
+// A read alias adds a declaration to an existing physical key. It
+// never supplies a structural role or another input/writer column.
+fn input_aliases(
+    domain: &Domain,
+    members: &Members,
+    expressions: &Members,
+    fetch: &mut dyn ReadCells,
+) -> Result<BTreeMap<String, String>> {
+    let mut aliases = BTreeMap::new();
+    for (label, expr) in expressions {
+        let Operation::RowColumn(column) = fetch.read(expr)?.0.operation else {
+            return Err("changes does not support computed row expressions".into());
+        };
+        if &column == label {
+            continue;
+        }
+        let projection = |slot: &str, fetch: &mut dyn ReadCells| -> Result<Path> {
+            let (_, metric) = members.iter().find(|(k, _)| k == slot)
+                .ok_or_else(|| format!("changes requires a direct binding of {column}"))?;
+            let (_, path) = history::projection(*metric, fetch)?
+                .filter(|(owner, _)| owner.cell == domain.cell)
+                .ok_or("changes requires a direct history projection")?;
+            Ok(path)
+        };
+        let known = |path: &[String], fetch: &mut dyn ReadCells| -> Result<bool> {
+            let [role, id, ..] = path else { return Ok(false) };
+            let Some(field) = domain.fields.get(role) else { return Ok(false) };
+            Ok(id == "id" && history::reference(*field, fetch)?.is_some_and(|d| d.kind == Kind::Known))
+        };
+        let source = projection(&column, fetch)?;
+        let target = projection(label, fetch)?;
+        if !expressions.iter().any(|(name, id)| name == &column && id == expr)
+            || source == target || !known(&target, fetch)?
+            || !(id_paths(domain)?.contains(&source) || known(&source, fetch)?)
+        {
+            return Err(format!("changes: {column} can only share an existing key with a direct known reference").into());
+        }
+        aliases.insert(label.clone(), column);
+    }
+    Ok(aliases)
+}
+
 fn check(
     domain: &Domain,
     members: &Members,
+    expressions: &Members,
     explicit: Option<&[String]>,
     fetch: &mut dyn ReadCells,
 ) -> Result<Checked> {
@@ -217,6 +260,7 @@ fn check(
         );
     }
     let slots = projections(domain, members, true, fetch)?;
+    let aliases = input_aliases(domain, members, expressions, fetch)?;
     let copies = |path: &[String]| -> Result<&Vec<usize>> {
         slots.get(path).ok_or_else(|| {
             format!("changes requires a direct binding of {}", path.join(".")).into()
@@ -321,6 +365,11 @@ fn check(
                     {
                         return Err(format!("changes column {column} refers to incompatible fields across history branches").into());
                     }
+                    if aliases.contains_key(column) {
+                        // The declaration participates in validation, but
+                        // only the primary slot is written or cleared.
+                        continue;
+                    }
                     formulas.insert(column.clone(), formula.clone());
                     branch.insert(column.clone(), nullable);
                 }
@@ -367,6 +416,7 @@ fn published(store: &Store, rep: &Representation) -> Result<Option<Checked>> {
     check(
         &domain,
         &columns(store, &rep.selection.cell(store)?)?,
+        &super::row_slots(store, rep)?,
         match &rep.storage {
             Storage::Table(table) => table.key.as_deref(),
             Storage::Finite { .. } => None,
@@ -393,6 +443,7 @@ pub(crate) fn fingerprints(
 pub(crate) fn validate(
     cell: CellId,
     members: &Members,
+    expressions: &Members,
     fill: &Fill,
     fetch: &mut dyn ReadCells,
 ) -> Result<Option<Vec<Path>>> {
@@ -406,7 +457,7 @@ pub(crate) fn validate(
         return Ok(None);
     };
     if let Fill::Changes(_) = fill {
-        check(&domain, members, None, fetch)?;
+        check(&domain, members, expressions, None, fetch)?;
     }
     key_paths(&domain).map(Some)
 }

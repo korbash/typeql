@@ -123,6 +123,15 @@ impl Planner<'_> {
         if matches!(value.value, Plan::Set { .. }) {
             return self.fact(cell, rows);
         }
+        if matches!(formula.operation, crate::storage::cell_operation::Operation::KnownReference) {
+            let Some(crate::storage::CellInput::Cell(raw)) = formula.inputs.first() else {
+                return defect("missing primary reference key");
+            };
+            let Some(target) = self.declared_value_type(id)? else {
+                return defect("missing primary reference type");
+            };
+            return Ok(self.cell(raw, rows)?.as_fact(super::stored::nominal_domain(&target)?, None));
+        }
         // The value of a slot is its expression over the read, carried in the
         // physical type of its formula: the logical type never depends on
         // the physical one (semantics §5.3).

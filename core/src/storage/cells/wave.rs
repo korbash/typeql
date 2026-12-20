@@ -792,6 +792,7 @@ impl Store {
                             | operation::Operation::OneOf
                             | operation::Operation::CheckFieldDestination { explicit: Some(_) }
                             | operation::Operation::Current
+                            | operation::Operation::KnownKeys
                             | operation::Operation::Image
                     ) {
                         self.history_exports(

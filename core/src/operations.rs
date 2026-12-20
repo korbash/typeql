@@ -202,7 +202,7 @@ impl Methods<'_> {
         // A slice can select its latest states, but only the complete
         // history can bind the incoming stream of all versions and deletions.
         let history: &[Method] = match self.history {
-            Some(HistoryKind::History) => &[Changes, Current],
+            Some(HistoryKind::History) => &[Changes, Current, Known],
             Some(HistoryKind::Filtered) => &[Current],
             _ => &[],
         };
@@ -620,6 +620,7 @@ builtins! {
         Diff => "diff", Basic(Special), None;
         InSeconds => "in_seconds", Basic(Special), None;
         InMonths => "in_months", Basic(Special), None;
+        Known => "known", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
         Current => "current", Evaluation::Construction, Some(("dimension", 1, 1)), Construction::adapter(ResultKind::Dimension);
         Guarantee => "guarantee", Evaluation::Construction, Some(("metric", 2, 2));
         Id => "id", Evaluation::Identity, None;

@@ -523,17 +523,7 @@ pub(crate) fn key_columns(
     names.push(contract.revision.clone());
     let mut columns = vec![];
     for (name, ty) in fields(table, &names)? {
-        let kind = match ty {
-            PhysicalType::Bool => ResultColumnType::Bool,
-            PhysicalType::Int => ResultColumnType::Integer,
-            PhysicalType::Decimal => ResultColumnType::Number,
-            PhysicalType::Double => ResultColumnType::Double,
-            PhysicalType::Text => ResultColumnType::String,
-            PhysicalType::Date => ResultColumnType::Day,
-            PhysicalType::Timestamp => ResultColumnType::DateTime,
-            PhysicalType::Time => ResultColumnType::Time,
-            PhysicalType::Variant => ResultColumnType::Variant,
-        };
+        let kind = ty.into();
         columns.push(ResultColumn {
             name,
             kind,

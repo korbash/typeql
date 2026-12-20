@@ -71,6 +71,11 @@ end
 function methods.current(receiver,site,_,...)
   return require('typeql.runtime.declarations').current(receiver,site,select('#',...))
 end
+---Return the keys known from this complete history and direct history references.
+---@return table
+function methods.known(receiver,site,_,...)
+  return require('typeql.runtime.declarations').known(receiver,site,select('#',...))
+end
 function methods.require_storage(receiver,site,_,...)
   return require('typeql.runtime.declarations').require_storage(receiver,site,...)
 end

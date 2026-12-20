@@ -239,3 +239,84 @@ fn unit_history_has_one_stream_and_no_physical_id_column() {
         "{error}"
     );
 }
+
+#[test]
+fn shared_history_key_witnesses_a_known_object_before_its_first_delivery() {
+    let c = Case::empty(
+        r#"
+local n=tq.namespace("yard")
+local db=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+local function stored(h,name)
+    local t=h:materialized_as{database="dwh",table=name.."_HISTORY",
+        changes={input={database="raw",table=name}}}
+    t.revision=h.revision
+    t.V=h.version
+    t.G=h.batch.generation
+    t.B=h.batch.batch_id
+    return t
+end
+local route=tq.history{id=tq.Integer,revision=tq.Integer}
+n.Routes=tq.one_of{route(1),route("deleted")}
+local a=stored(n.Routes,"ROUTES")
+a.id=n.Routes.key.id.key[1]
+db.ROUTES_HISTORY=a
+n.Route=n.Routes:known()
+
+local visit=tq.history{id=tq.product{route=tq.Integer,stop=tq.Integer},revision=tq.Integer}
+local live=visit(1)
+live:declare("route",n.Route)
+n.Visits=tq.one_of{live,visit("deleted")}
+local h=n.Visits
+local t=stored(h,"VISITS")
+local raw=t:row{R=tq.Integer}
+t[raw.R]=h.route.id.key[1]
+t.R=h.key.id.key.route
+t.S=h.key.id.key.stop
+db.VISITS_HISTORY=t
+
+local p=n.Route
+p.code=p:case{{p.latest:is(),0},{p.latest.version:is(),-1},default=p.latest.version}
+local catalog=p:materialized_as{database="dwh",table="CATALOG",refresh={mode="full"}}
+catalog.K=p.id.key[1]
+catalog.CODE=p.code
+db.CATALOG=catalog
+"#,
+    );
+    producer::registry(&c.raw);
+    for suffix in ["", "_DELETED"] {
+        c.raw.execute_batch(&format!(
+            "CREATE TABLE ROUTES{suffix}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;
+             CREATE TABLE VISITS{suffix}(_batch_id INTEGER NOT NULL, R INTEGER NOT NULL, S INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;"
+        )).unwrap();
+    }
+    c.raw
+        .execute_batch(
+            "INSERT INTO VISITS VALUES(1,7,10,1),(1,7,20,1);
+         INSERT INTO VISITS_DELETED VALUES(1,8,90,3);",
+        )
+        .unwrap();
+    c.publish("ROUTES", 1, false);
+    c.publish("VISITS", 1, false);
+    let verify = |code| {
+        c.run("CATALOG", &[]);
+        c.assert_rows("CATALOG", "K,CODE", 1, &[vec![Integer(7), Integer(code)]]);
+    };
+    verify(0);
+    c.raw
+        .execute_batch("INSERT INTO VISITS_DELETED VALUES(2,7,10,2),(2,7,20,2);")
+        .unwrap();
+    c.publish("VISITS", 2, false);
+    verify(0);
+    c.raw
+        .execute_batch("INSERT INTO ROUTES VALUES(2,7,9);")
+        .unwrap();
+    c.publish("ROUTES", 2, false);
+    verify(1);
+    c.raw
+        .execute_batch("INSERT INTO ROUTES_DELETED VALUES(3,7,10);")
+        .unwrap();
+    c.publish("ROUTES", 3, false);
+    verify(-1);
+}

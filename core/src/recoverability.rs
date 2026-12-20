@@ -383,6 +383,8 @@ pub(crate) enum Recipe {
     },
     /// Rule 2: a role of a derived tuple.
     Project { parent: Arc<Recipe>, role: String },
+    /// An actual primary reference is itself evidence of the nominal key.
+    Witness { value: Arc<Recipe>, key: CellId },
     /// Rule 4: `key⁻¹(value)`.
     Reference {
         value: Arc<Recipe>,
@@ -421,6 +423,9 @@ pub(crate) struct Branch {
     /// A boolean recipe of `ref:is(Base)`; `None` for the remaining branch.
     pub discriminator: Option<Recipe>,
     pub key: CellId,
+    /// The discriminator plus the primary key itself prove this arm.
+    #[serde(default)]
+    pub witnessed: bool,
 }
 
 /// How a nullable tuple distinguishes an absent tuple.
@@ -437,7 +442,7 @@ impl Recipe {
         match self {
             Recipe::Column { .. } => "direct read",
             Recipe::Tuple { .. } | Recipe::Project { .. } => "tuple",
-            Recipe::Reference { .. } | Recipe::Branches { .. } => "reference",
+            Recipe::Witness { .. } | Recipe::Reference { .. } | Recipe::Branches { .. } => "reference",
             Recipe::Arithmetic { .. } => "arithmetic",
             Recipe::Inverse { .. } => "with_inverse",
             Recipe::Branch { .. } => "branch",
@@ -460,7 +465,8 @@ impl Recipe {
                     option.columns(out);
                 }
             }
-            Recipe::Reference { value, .. }
+            Recipe::Witness { value, .. }
+            | Recipe::Reference { value, .. }
             | Recipe::Arithmetic { value, .. }
             | Recipe::Inverse { value, .. }
             | Recipe::Branch { value, .. } => value.columns(out),
@@ -495,6 +501,7 @@ impl Recipe {
                     option.keys(out);
                 }
             }
+            Recipe::Witness { value, .. } => value.keys(out),
             Recipe::Reference { value, key, .. } => {
                 value.keys(out);
                 out.push(*key);
@@ -505,7 +512,9 @@ impl Recipe {
                     if let Some(discriminator) = &branch.discriminator {
                         discriminator.keys(out);
                     }
-                    out.push(branch.key);
+                    if !branch.witnessed {
+                        out.push(branch.key);
+                    }
                 }
             }
             Recipe::Arithmetic { value, .. }
@@ -838,6 +847,13 @@ pub(crate) fn implementation(
                 inputs: vec![CellInput::Cell(read), CellInput::Cell(value)],
             })?
         }
+        Recipe::Witness { value, key } => {
+            let raw = implementation(value, build, fetch)?;
+            build.complete(CellFormula {
+                operation: Operation::KnownReference,
+                inputs: vec![CellInput::Cell(raw), CellInput::Cell(*key)],
+            })?
+        }
         Recipe::Reference {
             value,
             key,
@@ -974,7 +990,13 @@ pub(crate) fn implementation(
             let mut inputs = vec![CellInput::Cell(build.read())];
             let mut remaining = None;
             let mut fallback = None;
-            let selected_inverse = |build: &mut dyn Build, key, guard| {
+            let selected_inverse = |build: &mut dyn Build, key, guard, witnessed| {
+                if witnessed {
+                    return build.complete(CellFormula {
+                        operation: Operation::KnownReference,
+                        inputs: vec![CellInput::Cell(value), CellInput::Cell(key)],
+                    });
+                }
                 build.complete(CellFormula {
                     operation: Operation::DiscriminatedInverse,
                     inputs: [key, value, guard]
@@ -994,7 +1016,7 @@ pub(crate) fn implementation(
             };
             for branch in branches {
                 let Some(discriminator) = &branch.discriminator else {
-                    fallback = Some(branch.key);
+                    fallback = Some((branch.key, branch.witnessed));
                     continue;
                 };
                 let flag = implementation(discriminator, build, fetch)?;
@@ -1005,14 +1027,14 @@ pub(crate) fn implementation(
                     vec![flag],
                 )?;
                 let guard = and(build, remaining, condition)?;
-                let found = selected_inverse(build, branch.key, guard)?;
+                let found = selected_inverse(build, branch.key, guard, branch.witnessed)?;
                 inputs.extend([CellInput::Cell(condition), CellInput::Cell(found)]);
                 let skipped = call(build, Method::Not, vec![], vec![condition])?;
                 remaining = Some(and(build, remaining, skipped)?);
             }
             let default = match (fallback, remaining) {
-                (Some(key), Some(guard)) => selected_inverse(build, key, guard)?,
-                (Some(key), None) => inverse(build, key, value)?,
+                (Some((key, witnessed)), Some(guard)) => selected_inverse(build, key, guard, witnessed)?,
+                (Some((key, _)), None) => inverse(build, key, value)?,
                 (None, _) => build.literal(&Datum::Null)?,
             };
             inputs.push(CellInput::Cell(default));
@@ -2224,6 +2246,14 @@ impl Deriver<'_, '_> {
     ) -> Result<Derivation> {
         let cases = match key {
             ReferenceKey::Single(key) => {
+                if let Term::Leaf(field) = target {
+                    if crate::history::witness(*field, key, self.fetch)? {
+                        return Ok(Ok((
+                            Recipe::Witness { value: value.recipe, key },
+                            value.premises,
+                        )));
+                    }
+                }
                 if let Some(proof) = self.proof(&key)? {
                     let mut premises = value.premises.clone();
                     premises.extend(self.premises(&proof)?);
@@ -2296,7 +2326,12 @@ impl Deriver<'_, '_> {
                 Some(found) => discriminators.push(found.clone()),
                 None => undiscriminated += 1,
             }
+            let witnessed = match target {
+                Term::Leaf(field) => crate::history::witnessed_arm(*field, set, branch_key, self.fetch)?,
+                _ => false,
+            };
             branches.push(Branch {
+                witnessed,
                 discriminator: discriminator.map(|found| found.recipe.as_ref().clone()),
                 key: branch_key,
             });

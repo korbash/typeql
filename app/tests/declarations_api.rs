@@ -5,6 +5,8 @@ mod base_key;
 mod catalog_when;
 #[path = "support/dimension_case.rs"]
 mod dimension_case;
+#[path = "support/expected_objects.rs"]
+mod expected_objects;
 #[path = "support/from_sets.rs"]
 mod from_sets;
 #[path = "support/guarantee.rs"]

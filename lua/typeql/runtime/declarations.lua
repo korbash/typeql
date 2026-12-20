@@ -993,6 +993,10 @@ function M.current(value,site,count)
   return node('sdk',{name='current',receiver=record_reference(value),
     argument_count=count,location=site.location},'Result')
 end
+function M.known(value,site,count)
+  return node('sdk',{name='known',receiver=record_reference(value),
+    argument_count=count,location=site.location},'Result')
+end
 local function defer(receiver,record,invoke)
   record.ref=token()
   record.location=record.location or location()

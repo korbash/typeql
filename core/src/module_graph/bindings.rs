@@ -237,7 +237,14 @@ impl Graph {
                 return Err("changes and refresh do not support t:with_inverse".into());
             }
             for column in &table.columns {
-                let name = column.name.as_deref().ok_or("changes and refresh do not support full bindings t[expression]")?;
+                let Some(name) = column.name.as_deref() else {
+                    // Intake may also read an existing input key as a direct
+                    // reference. The resolved equation is checked at publication.
+                    if matches!(fill, Fill::Changes(_)) {
+                        continue;
+                    }
+                    return Err("changes and refresh do not support full bindings t[expression]".into());
+                };
                 if column.unused {
                     return Err(format!("managed column {name} cannot be tq.unused").into());
                 }
