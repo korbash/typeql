@@ -544,7 +544,7 @@ fn route_queries() -> (String, String) {
     display.columns.remove(&buyer);
     display.columns.insert(
         Slot {
-            carrier: id("buyer._value"),
+            carrier: id("buyer.label"),
             ..buyer
         },
         "buyer_label",
@@ -641,7 +641,7 @@ fn composite_query() -> String {
         s
     };
     let display = KeyPart {
-        carrier: id("segment._value"),
+        carrier: id("segment.label"),
         ..segment
     };
     let catalog = [

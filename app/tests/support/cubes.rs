@@ -28,6 +28,10 @@ tq.namespace('trading_fixture').schema=function() return schema end
 return schema
 "#;
 
+fn user_id(key: &str) -> String {
+    format!(r#"{{"type":{{"@base":["trading","User"]}},"key":[{key}]}}"#)
+}
+
 fn cube_tables() -> Value {
     json!([
         {"database":"main","name":"users","fields":[{"name":"id","kind":"number"},{"name":"label","kind":"string"}],
@@ -181,8 +185,6 @@ fn saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_rol
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 
 local schema=tq.namespace('trading')
-local User=schema.User:with_namespace(schema)
-schema.User._value=User.id.key[1]:to_string()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local factory=tq.use('probe_cube').build
@@ -247,7 +249,7 @@ end
             .into_iter()
             .filter_map(|(role, value)| value.map(|_| role))
             .collect::<Vec<_>>();
-        let key = |value: Option<&str>| json!(value.unwrap_or("all"));
+        let key = |value: Option<&str>| value.map(user_id).unwrap_or_else(|| "all".into());
         json!({
             "buyer":key(buyer),"seller":key(seller),
             "buyer_label":buyer.map(|v| if v=="1" {"Ivan"}else{"Peter"}),
@@ -320,8 +322,6 @@ fn partial_cube_keeps_fixed_axis_and_rename_keeps_grouping_identity() {
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 
 local schema=tq.use('trading_fixture').schema()
-local User=schema.User:with_namespace(schema)
-schema.User._value=User.id.key[1]:to_string()
 local Deal=schema.Deal:with_namespace(schema)
 local factory=tq.use('probe_cube').build
 local output=tq.file_namespace('partial')
@@ -362,7 +362,7 @@ return Rows:with_namespace(output)
     ]
     .map(|(buyer, seller, turnover)| {
         json!({
-            "customer":buyer,"seller":seller.unwrap_or("all"),
+            "customer":user_id(buyer),"seller":seller.map(user_id).unwrap_or_else(|| "all".into()),
             "level":if seller.is_some() {"buyer,seller"} else {"buyer"},
             "turnover":turnover
         })
@@ -525,10 +525,12 @@ fn reference_display_uses_a_label_without_changing_nominal_group_keys() {
 local schema = tq.use('trading_fixture').schema()
 local User = schema.User
 local Deal = schema.Deal:with_namespace(schema)
-User._value = 'same'
-local People = Deal.buyer:image{'person'}
+local People = Deal.buyer:image{'actor'}
 People.orders = Deal:count{by=Deal.buyer}
-return People
+People.person = People.actor:literal('same')
+local result=tq.file_namespace('groups')
+result:with_fields_in(result).Rows=People
+return result.Rows:with_namespace(result:only{'orders','person'})
 "#;
     let model = Model::new(&[
         ("demo/model.lua", source),
@@ -541,7 +543,7 @@ return People
         ["orders", "person"]
     );
     let query = aggregate_sql(&model, "demo/model.lua");
-    let aggregated = source.replace("'same'", "Deal:count{by=Deal.buyer}");
+    let aggregated = source.replace("People.actor:literal('same')", "People.orders");
     assert_eq!(
         model.save("demo/model.lua", &aggregated)["errors"],
         json!([])
@@ -560,7 +562,7 @@ return People
 }
 
 #[test]
-fn reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result() {
+fn explicit_report_inherits_a_bound_parent_label_and_rejects_old_settings() {
     let schema = CUBE_SOURCE
         .replace(
             "Deal:declare('seller',schema.User|nil)",
@@ -575,9 +577,8 @@ fn reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result(
 local schema=tq.use('trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
-schema.User._value=User.label
 local out=Deal:with_namespace(tq.namespace('out'))
-out.seller=Deal.seller
+out.seller=Deal.seller:with_namespace(schema).label
 out.row=Deal.id.key[1]
 return out
 "#;
@@ -595,20 +596,20 @@ return out
     assert_eq!(sql_execution::check(&fixture, false), 1);
     for label in ["User.id.key[1]:inverse(User.id.key[1])", "tq.tuple(User.label, User.id.key[1])"] {
         let invalid = source.replace(
-            "schema.User._value=User.label",
-            &format!("schema.User._value={label}"),
+            "local out=",
+            &format!("schema.User._value={label}\nlocal out="),
         );
         let report = model.save("demo/model.lua", &invalid);
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(
             errors[0]["message"],
-            "_value requires a formula with one SQL scalar type"
+            "_value has been removed. Select id or an explicit metric in the report"
         );
     }
     let mixed = source.replace(
-        "schema.User._value=User.label",
-        "schema.User._value=User:case{{User.id.key[1]:eq(1), User.label}, default=User.id.key[1]}",
+        "out.seller=Deal.seller:with_namespace(schema).label",
+        "local seller=Deal.seller:with_namespace(schema)\nout.seller=Deal:case{{seller.id.key[1]:eq(1), seller.label}, default=seller.id.key[1]}",
     );
     assert_eq!(model.save("demo/model.lua", &mixed)["errors"], json!([]));
     let query = aggregate_sql(&model, "demo/model.lua");
@@ -640,26 +641,25 @@ local schema=tq.use('trading_fixture').schema()
 local User=schema.User:with_namespace(schema)
 local Bot=schema.Bot:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
-schema.User._value=User.label
-schema.Bot._value=Bot.label
 local ref=Deal:case{{Deal.id.key[1]:lt(12),Deal.buyer},default=Deal.seller}
-local People=ref:image{'person'}
+local People=ref:image{'actor'}
 People.orders=Deal:count{by=ref}
-return People
+local actor=People.actor:with_namespace(schema)
+People.person=actor.label
+local result=tq.file_namespace('groups')
+result:with_fields_in(result).Rows=People
+return result.Rows:with_namespace(result:only{'orders','person'})
 "#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/trading.lua", &schema)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let query = aggregate_sql(&model, "demo/model.lua");
-    let different_types = source.replace("schema.Bot._value=Bot.label", "schema.Bot._value=Bot.id.key[1]");
+    let different_types = source.replace("People.person=actor.label", "People.person=People:case{{actor:is(schema.User),actor.label},default=actor.id.key[1]}");
     assert_eq!(
         model.save("demo/model.lua", &different_types)["errors"],
         json!([])
     );
     let mixed = aggregate_sql(&model, "demo/model.lua");
-    let corrected = different_types.replace(
-        "local ref=",
-        "local Actor=schema.User | schema.Bot\nActor._value='same'\nlocal ref=",
-    );
+    let corrected = source.replace("People.person=actor.label", "People.person=actor:literal('same')");
     assert_eq!(
         model.save("demo/model.lua", &corrected)["errors"],
         json!([])
@@ -684,7 +684,7 @@ return People
 }
 
 #[test]
-fn reference_display_uses_exact_union_setting_or_the_common_parent_label() {
+fn report_selects_a_common_parent_label_or_an_explicit_union_label() {
     let schema = CUBE_SOURCE
         .replace(
             "Deal:declare('buyer',schema.User|nil)",
@@ -703,13 +703,10 @@ fn reference_display_uses_exact_union_setting_or_the_common_parent_label() {
 local schema=tq.use('trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
-local Either=schema.Guest | schema.Member
-schema.User._value=User.label
-schema.Guest._value='guest'
-schema.Member._value='member'
 local out=Deal:with_namespace(tq.namespace('out'))
-out.person=Deal:case{{Deal.id.key[1]:lt(12),Deal.buyer},default=Deal.seller}
-out.seller=Deal.seller
+local person=Deal:case{{Deal.id.key[1]:lt(12),Deal.buyer},default=Deal.seller}
+out.person=person:with_namespace(schema).label
+out.seller=Deal:case{{Deal.seller:is_not(),'member'}}
 out.row=Deal.id.key[1]
 return out
 "#;
@@ -717,12 +714,12 @@ return out
     assert_eq!(model.rebuild()["errors"], json!([]));
     let previous = display(&model, "demo/model.lua");
     let inherited = aggregate_sql(&model, "demo/model.lua");
-    let configured = source.replace("return out", "Either._value='shared'\nreturn out");
+    let configured = source.replace("person:with_namespace(schema).label", "Deal:case{{person:is_not(),'shared'}}");
     assert_eq!(
         model.save("demo/model.lua", &configured)["errors"],
         json!([])
     );
-    assert_eq!(display(&model, "demo/model.lua"), previous);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), column_names(&previous));
     let exact = aggregate_sql(&model, "demo/model.lua");
     let expected = [
         (10, Some("Ivan"), Some("member")),

@@ -1,6 +1,6 @@
 //! Formula inputs of a refresh. Recovery and scalar translation are shared
 //! with ordinary queries. A snapshot only constrains the physical reads.
-use super::{layout, Attempt, DisplayFormulas, Failure, Planner};
+use super::{layout, Attempt, Failure, Planner};
 use crate::{
     semantic_plan::{
         source,
@@ -695,18 +695,16 @@ fn compile(
         .iter()
         .map(|(name, id, _)| (name.clone(), Some(*id)))
         .collect();
-    let formulas = DisplayFormulas::default();
     Type::with_proof_memo(|| loop {
         let result = super::with_decisions(
             &attempt,
             root,
             &demand,
-            &formulas,
             temporary,
             attempt.request.mode,
             |local, conditions, decisions| {
                 let mut planner =
-                    super::planner(&attempt, local, &formulas, conditions, decisions, None)?;
+                    super::planner(&attempt, local, conditions, decisions, None)?;
                 let mut output = planner.raw_projection(root, columns, &reads.documents)?;
                 let mut catalogs = BTreeSet::new();
                 let ctes = planner.finish_with_catalogs(&mut output, Some(&mut catalogs))?;
@@ -764,7 +762,7 @@ fn compile(
 
 impl Planner<'_> {
     // Encode only at the target boundary. Use typed role projections,
-    // never a display formula or a lookup on a second population.
+    // without formatting IDs or looking up a second population.
     fn stored_product(
         &mut self,
         value: layout::Value,
@@ -804,8 +802,8 @@ impl Planner<'_> {
         })
     }
 
-    /// Read precisely the requested formulas. No display formulas, string
-    /// conversions, implicit row labels or user-visible metric expansion.
+    /// Read precisely the requested formulas. Keep the typed values without
+    /// applying the presentation rules of a report.
     fn raw_projection(
         &mut self,
         root: &CellId,

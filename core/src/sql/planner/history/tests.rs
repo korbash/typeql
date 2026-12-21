@@ -68,11 +68,10 @@ fn current_joins_the_maximum_on_every_role_before_rejecting_deletes(
                     .map(CellInput::Cell)
                     .into(),
             };
-            let displays = Default::default();
             let conditions = Default::default();
             let decisions = Default::default();
             let mut planner =
-                planner::planner(&attempt, &local, &displays, &conditions, &decisions, None)?;
+                planner::planner(&attempt, &local, &conditions, &decisions, None)?;
             let mut scopes = planner.current_states(&formula, current)?;
             let scope = scopes.pop().expect("one source");
             let rev = planner.cell(&current.revision, scope.rows)?;

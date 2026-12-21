@@ -57,10 +57,9 @@ fn json_role_keys_round_trip_without_affecting_typed_paths() -> Result<()> {
     let sql = relation::with_interning(|| -> super::super::Result<_> {
         let attempt = Attempt::direct(&store);
         let local = Default::default();
-        let displays = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
-        let mut p = planner::planner(&attempt, &local, &displays, &conditions, &decisions, None)?;
+        let mut p = planner::planner(&attempt, &local, &conditions, &decisions, None)?;
         let raw = Sql::column("s", "document", PhysicalType::Text, false);
         let selector = document::selector(
             raw.clone(),

@@ -668,7 +668,7 @@ pub(crate) fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool 
     let receiver = application_inputs(formula).is_some_and(|(receiver, _)| receiver == input);
     match &formula.operation {
         // The first input is the declaration domain, not a value on the fact.
-        Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral => !first,
+        Operation::Formula { .. } | Operation::LiftLiteral => !first,
         // The selected function is evaluated on the receiver's value.
         Operation::Member(member) if !member.projection => first,
         Operation::PiecewiseMember(_) => first,

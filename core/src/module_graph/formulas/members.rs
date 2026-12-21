@@ -9,8 +9,7 @@ impl Graph {
                 return Err("system ID is opaque; use .id.type or .id.key".into());
             }
             if record.name == "_value" {
-                // §7.8: the display setting is not an operand.
-                return Err("x._value is not available as an operand; publish the display computation as an ordinary metric".into());
+                return Err(crate::module_graph::REMOVED_VALUE.into());
             }
             let receiver = self.syntax_cell(record.receiver)?;
             if record.name != "id" {

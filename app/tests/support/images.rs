@@ -177,7 +177,7 @@ return Days:with_namespace(reports)
         ],
         "{report}"
     );
-    assert!(column_names(&display(&model, "demo/model.lua")).is_empty());
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
 }
 
 #[test]
@@ -762,7 +762,7 @@ return Rows
 }
 
 #[test]
-fn scalar_image_without_fields_displays_the_scalar_once() {
+fn scalar_image_without_fields_displays_each_system_id_once() {
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -771,34 +771,36 @@ fn scalar_image_without_fields_displays_the_scalar_once() {
         ("demo/deals.lua", DEALS),
     ]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let fixture = json!({
         "tables":[deal_table(json!([
             {"id":1,"buyer":"A"}, {"id":2,"buyer":"A"}, {"id":3,"buyer":""}, {"id":4}
         ]))],
         "queries":[{"name":"unlabelled scalar image","sql":query["sql"],"parameters":query["parameters"],
-            "expected":[{"_value":"A"},{"_value":""}]}]
+            "expected":[{"id":r#"{"type":"String","key":["A"]}"#},{"id":r#"{"type":"String","key":[""]}"#}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
-fn scalar_image_display_setting_is_terminal_and_keeps_null_labels() {
+fn scalar_image_explicit_report_preserves_empty_and_null_labels() {
     let source = r#"
 local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local Buyers = Deal.buyer:image{'address'}
-Buyers._value = Buyers:case{{Buyers.address:eq('A'), ''}}
 
 local shop = tq.namespace('display_shop')
 local printed = tq.namespace('printed')
 shop:with_fields_in(printed).Buyers = Buyers
-return shop.Buyers:with_namespace(tq.namespace('without_fields'))
+local view=shop.Buyers:with_namespace(printed)
+local out=shop.Buyers:with_namespace(tq.file_namespace('labels'))
+out.caption=view:case{{view.address:eq('A'),''}}
+return out
 "#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["caption"]);
     assert!(!report["names"]
         .as_array()
         .unwrap()
@@ -810,13 +812,13 @@ return shop.Buyers:with_namespace(tq.namespace('without_fields'))
                                    {"id":3,"buyer":"B"},{"id":4}]))],
         "queries":[{"name":"nullable display label","sql":query["sql"],
                     "parameters":query["parameters"],
-                    "expected":[{"_value":""},{"_value":null}]}]
+                    "expected":[{"caption":""},{"caption":null}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]
-fn display_setting_is_reserved_and_unique_on_equivalent_dimensions() {
+fn removed_display_setting_is_rejected_on_every_receiver() {
     let source = r#"
 
 local ns = tq.use('shop')
@@ -834,13 +836,12 @@ return true
     let report = model.rebuild();
     assert_eq!(
         messages(&report),
-        [
-            "_value is reserved for fact display",
-            "cannot set _value through a qualified receiver",
-            "duplicate _value display setting for dimension",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
-        ]
+        ["_value has been removed. Select id or an explicit metric in the report"]
     );
+    let mut lines: Vec<_> = report["errors"].as_array().unwrap().iter()
+        .map(|error| error["line"].as_u64().unwrap()).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [6, 8, 9, 10, 11], "{report}");
 }
 
 #[test]
@@ -874,8 +875,8 @@ return out
         1
     );
     let configured = source.replace(
-        "return out",
-        "BuyerCountry._value = BuyerCountry.buyer .. ':' .. BuyerCountry.country\nreturn out",
+        "out.pair = tq.tuple{buyer=Deal.buyer,country=Deal.country}",
+        "out.pair = Deal.buyer .. ':' .. Deal.country",
     );
     assert_eq!(
         model.save("demo/model.lua", &configured)["errors"],

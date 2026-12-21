@@ -412,7 +412,10 @@ impl Graph {
             let [name] = names.as_slice() else {
                 return Err("image expects one projection name for a history key".into());
             };
-            if name == "id" || name == "_value" {
+            if name == "_value" {
+                return Err(crate::module_graph::REMOVED_VALUE.into());
+            }
+            if name == "id" {
                 return Err(format!("reserved history image field {name}").into());
             }
             fields.push((

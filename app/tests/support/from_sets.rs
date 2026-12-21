@@ -2841,7 +2841,7 @@ return out
     );
 }
 
-/// Facts of two bases with equal identities are two groups: grouping by a
+/// Facts of two bases with equal local keys are two groups: grouping by a
 /// reference to `User 42 | Bot 42` keeps them apart.
 #[test]
 fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
@@ -2854,7 +2854,9 @@ fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
     assert_eq!(
         sql_execution::check(
             &json!({"tables": [], "queries": [{"name":"two groups", "sql": sql,
-                "parameters": [], "expected": [{"actor": 42, "deals": 1}, {"actor": 42, "deals": 1}]}]}),
+                "parameters": [], "expected": [
+                    {"actor": r#"{"type":{"@base":["actors","User"]},"key":[42]}"#, "deals": 1},
+                    {"actor": r#"{"type":{"@base":["actors","Bot"]},"key":[42]}"#, "deals": 1}]}]}),
             false
         ),
         1
@@ -2876,7 +2878,9 @@ fn groups_by_a_reference_to_identities_of_different_kinds_are_not_merged() {
     assert_eq!(
         sql_execution::check(
             &json!({"tables": [], "queries": [{"name":"two groups of two kinds", "sql": sql,
-                "parameters": [], "expected": [{"actor": "42", "deals": 1}, {"actor": "42", "deals": 1}]}]}),
+                "parameters": [], "expected": [
+                    {"actor": r#"{"type":{"@base":["actors","User"]},"key":[42]}"#, "deals": 1},
+                    {"actor": r#"{"type":{"@base":["actors","Bot"]},"key":["42"]}"#, "deals": 1}]}]}),
             false
         ),
         1
@@ -2959,7 +2963,7 @@ return buyers
     assert_eq!(
         sql_execution::check(
             &json!({"tables": [], "queries": [{"name":"dangling reference", "sql": sql,
-                "parameters": [], "expected": [{"buyer": 1, "deals": 2, "identifier": 1, "name": "ann"}]}]}),
+                "parameters": [], "expected": [{"buyer": r#"{"type":{"@base":["dangling","User"]},"key":[1]}"#, "deals": 2, "identifier": 1, "name": "ann"}]}]}),
             false
         ),
         1

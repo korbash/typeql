@@ -1616,11 +1616,10 @@ fn shared_group_projections() -> std::result::Result<(), crate::CoreError> {
     assert_eq!(counts(), [0, 0, 2, 0]);
     let run = |db: &Store, (publication, aggregate): (CellId, CellId)| -> std::result::Result<[u64; 4], crate::CoreError> {
         let tmp = Default::default();
-        let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
         let context = super::Attempt::direct(db);
-        let mut planner = super::planner(&context, &tmp, &formulas, &conditions, &decisions, None)
+        let mut planner = super::planner(&context, &tmp, &conditions, &decisions, None)
             .map_err(super::Failure::into_error)?;
         let before = counts();
         for _ in 0..3 {

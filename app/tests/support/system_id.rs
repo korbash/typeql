@@ -8,7 +8,6 @@ tq.set_default_namespace(n)
 n.Item=tq.dimension{key=tq.Integer}
 local D=n.Item
 D:declare("value",tq.String|nil)
-D._value=D.id.key[1]:literal("same label")
 local c=tq.catalog{schema=D,rows={{K=1,V="1"},{K=2},{K=3}}}
 c.K=D.id.key[1]
 c.V=D.value
@@ -147,14 +146,72 @@ return ids
 }
 
 #[test]
+fn a_report_without_visible_metrics_returns_the_full_id() {
+    rows(
+        "return out",
+        json!([
+            {"id":r#"{"type":{"@base":["items","Item"]},"key":[1]}"#},
+            {"id":r#"{"type":{"@base":["items","Item"]},"key":[2]}"#},
+            {"id":r#"{"type":{"@base":["items","Item"]},"key":[3]}"#}
+        ]),
+    );
+}
+
+#[test]
+fn report_examples_select_names_numbers_and_references_independently() {
+    let guide = include_str!("../../../docs/dimensions-and-images.md");
+    let example = |heading: &str| {
+        let (_, section) = guide.split_once(heading).unwrap();
+        let (_, code) = section.split_once("```lua\n").unwrap();
+        code.split_once("\n```").unwrap().0
+    };
+    let definitions = r#"
+local shop=tq.namespace("shop")
+shop.User=tq.dimension{key=tq.Integer}
+local user=shop.User:with_namespace(shop)
+user:declare("name",tq.String)
+user:declare("email",tq.String|nil)
+local t=tq.catalog{schema=shop.User,rows={{K=42,N="same",E="A@Example.org"},{K=7,N="same"}}}
+t.K=user.id.key[1]
+t.N=user.name
+t.E=user.email
+shop.Users=t
+shop.Order=tq.dimension{key=tq.Integer}
+local order=shop.Order:with_namespace(shop)
+order:declare("buyer",shop.User|nil)
+local o=tq.catalog{schema=shop.Order,rows={{K=1,U=42},{K=2,U=7},{K=3}}}
+o.K=order.id.key[1]
+o.U=order.buyer.id.key[1]
+shop.Orders=o
+"#;
+    let first = r#"{"type":{"@base":["shop","User"]},"key":[42]}"#;
+    let second = r#"{"type":{"@base":["shop","User"]},"key":[7]}"#;
+    rows(
+        &format!("{definitions}{}", example("## ID и подпись в отчёте")),
+        json!([
+            {"identity":first,"name":"same","number":42},
+            {"identity":second,"name":"same","number":7}
+        ]),
+    );
+    rows(
+        &format!("{definitions}{}", example("### Ссылка на покупателя")),
+        json!([
+            {"buyer":first,"email":"a@example.org","number":42},
+            {"buyer":second,"email":null,"number":7},
+            {"buyer":null,"email":null,"number":null}
+        ]),
+    );
+}
+
+#[test]
 fn the_unaliased_id_image_displays_the_whole_value() {
     rows(
         r#"
 return D.value.id:image()
 "#,
         json!([
-        {"_value":r#"{"type":"String","key":["1"]}"#},
-        {"_value":r#"{"type":"Null","key":[]}"#}
+        {"id":r#"{"type":"String","key":["1"]}"#},
+        {"id":r#"{"type":"Null","key":[]}"#}
         ]),
     );
 }
@@ -183,13 +240,14 @@ fn a_missing_reference_has_a_present_id_and_no_inverse_match() {
     rows(
         r#"
 local r=D.id.key[1]:inverse(D.id.key[1]+1)
+out.link=r
 out.ptr=r.id
 out.back=D.id:inverse(r.id).id.key[1]
 out.missing=r:is()
 out.absent=r.id:is()
 return out
 "#,
-        json!([{"ptr":r#"{"type":{"@base":["items","Item"]},"key":[2]}"#,"back":2,"missing":false,"absent":false},{"ptr":r#"{"type":{"@base":["items","Item"]},"key":[3]}"#,"back":3,"missing":false,"absent":false},{"ptr":r#"{"type":"Null","key":[]}"#,"back":null,"missing":true,"absent":false}]),
+        json!([{"link":r#"{"type":{"@base":["items","Item"]},"key":[2]}"#,"ptr":r#"{"type":{"@base":["items","Item"]},"key":[2]}"#,"back":2,"missing":false,"absent":false},{"link":r#"{"type":{"@base":["items","Item"]},"key":[3]}"#,"ptr":r#"{"type":{"@base":["items","Item"]},"key":[3]}"#,"back":3,"missing":false,"absent":false},{"link":null,"ptr":r#"{"type":"Null","key":[]}"#,"back":null,"missing":true,"absent":false}]),
     );
 }
 
@@ -199,7 +257,7 @@ fn id_union_image_has_a_whole_value_projection() {
         r#"
 return D.id.key[1]:eq(1):choose(D.id.key[1].id,D.value.id):image()
 "#,
-        json!([{"_value":r#"{"type":"Number","key":[1]}"#},{"_value":r#"{"type":"Null","key":[]}"#}]),
+        json!([{"id":r#"{"type":"Number","key":[1]}"#},{"id":r#"{"type":"Null","key":[]}"#}]),
     );
 }
 

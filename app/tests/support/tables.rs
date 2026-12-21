@@ -754,7 +754,7 @@ fn rule_four_reads_the_key_through_the_storage_of_its_set() {
     assert_eq!(
         people_result(
             &compile(&model),
-            json!([{"identifier":10,"buyer":1},{"identifier":11,"buyer":2},{"identifier":12,"buyer":null}])
+            json!([{"identifier":10,"buyer":r#"{"type":{"@base":["shop","Person"]},"key":[1]}"#},{"identifier":11,"buyer":r#"{"type":{"@base":["shop","Person"]},"key":[2]}"#},{"identifier":12,"buyer":null}])
         ),
         1
     );
@@ -773,7 +773,7 @@ fn a_subset_and_a_non_null_reference_are_recovered_through_the_key() {
     assert_eq!(
         people_result(
             &compile(&member),
-            json!([{"identifier":10,"buyer":null},{"identifier":11,"buyer":2},{"identifier":12,"buyer":null}])
+            json!([{"identifier":10,"buyer":null},{"identifier":11,"buyer":r#"{"type":{"@base":["shop","Person"]},"key":[2]}"#},{"identifier":12,"buyer":null}])
         ),
         1
     );

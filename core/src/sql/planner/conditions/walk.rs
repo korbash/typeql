@@ -1,6 +1,6 @@
 //! The pass that finds the restriction of every stage before the SQL plan
 //! (docs/sql-generation.md §7 p. 0). It walks the formulas of the query
-//! result, the root population and its display formulas, carrying the
+//! result and the root population, carrying the
 //! premises of the rows a formula is read on; where a formula reads a stage
 //! (aggregate, image, window) by a key, the transfer rule of the parent
 //! module gives the reader's restriction. Inside a stage the walk continues
@@ -13,14 +13,13 @@
 //! The same walk collects the demand on each recovery record (§7 p. 0): the
 //! properties read on the facts of its set, wherever they are read (own
 //! rows, facts found by a reference or an inverse lookup, stage inputs,
-//! filter predicates, display formulas, product roles). The record of a read
+//! filter predicates, product roles). The record of a read
 //! is the one the planner finds: the record of the field's population, or,
 //! on rows of a stored subset, the record of those rows. A read the walk
 //! cannot attribute is not demanded; the planner serves it and counts it.
 use crate::sql::planner::materializations::{Demand, FormulaPath, Want};
 use crate::sql::planner::Attempt;
 use super::{Conjunction, Result};
-use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -212,7 +211,6 @@ pub(in crate::sql::planner) fn collect(
     evaluator: &mut Evaluator,
     root: &CellId,
     columns: &[(String, Option<CellId>)],
-    display: &DisplayFormulas,
     whole: &HashSet<StageInput>,
     late: &std::collections::BTreeSet<CellId>,
 ) -> super::Result<(HashMap<StageInput, super::Restricted>, BTreeMap<String, Demand>)> {
@@ -245,7 +243,7 @@ pub(in crate::sql::planner) fn collect(
             promised: HashSet::new(),
             servers: HashMap::new(),
         };
-        walk.result(root, columns, display)?;
+        walk.result(root, columns)?;
         for cell in late {
             walk.late_measure(cell)?;
         }
@@ -302,14 +300,11 @@ impl super::super::recoveries::PathRecords for Walk<'_> {
 }
 
 impl Walk<'_> {
-    /// The root rows with the displayed columns and the display formulas:
-    /// the row formula on the root rows, those of types on facts found
-    /// elsewhere.
+    /// The root rows and the requested output expressions.
     fn result(
         &mut self,
         root: &CellId,
         columns: &[(String, Option<CellId>)],
-        display: &DisplayFormulas,
     ) -> Result<()> {
         let (formula, value) = fetch!(self).read(root)?;
         let Some(source) = crate::semantic_plan::values::population_of(value.value) else {
@@ -324,12 +319,6 @@ impl Walk<'_> {
                 Plan::Literal { expression } => self.expression(formula, expression, Some(context))?,
                 _ => {}
             }
-        }
-        if let Some(row) = &display.row {
-            self.visit(&row.cell, Some(context))?;
-        }
-        for formula in display.by_type() {
-            self.visit(&formula.cell, None)?;
         }
         Ok(())
     }
@@ -1410,7 +1399,6 @@ fn cancellation_stops_demand_before_reading_any_cells() {
             &mut evaluator,
             &CellId::fixture("unread root"),
             &[],
-            &DisplayFormulas::default(),
             &HashSet::new(),
             &std::collections::BTreeSet::from([CellId::fixture("unread late measure")]),
         )

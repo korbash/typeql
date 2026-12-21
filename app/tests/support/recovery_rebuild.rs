@@ -9,7 +9,6 @@ local user=ns.User:with_namespace(ns)
 local order=ns.Order:with_namespace(ns)
 local unrelated=ns.Unrelated:with_namespace(ns)
 user:declare('email',tq.String,{inverse=true})
-ns.User._value=user.email
 user:declare('twin',ns.Unrelated|nil)
 order.identifier=order.id.key[1]
 order:declare('buyer',ns.User|nil)
@@ -107,7 +106,7 @@ fn query(model: &Model) -> Value {
                      "rows":[{"id":1,"fk":"p1"},{"id":2,"fk":"missing"}]}
                 ],
                 "queries":[{"name":"lookup recovery","sql":query["sql"],"parameters":query["parameters"],
-                            "expected":[{"identifier":1,"buyer":"p1"},{"identifier":2,"buyer":null}]}]
+                            "expected":[{"identifier":1,"buyer":r#"{"type":{"@base":["recovery_schema","User"]},"key":["u7"]}"#},{"identifier":2,"buyer":null}]}]
             }),
             false,
         ),

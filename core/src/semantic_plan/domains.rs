@@ -199,7 +199,6 @@ impl Domain {
         match (&formula.operation, formula.inputs.first()) {
             (
                 Operation::Formula { .. }
-                | Operation::DisplayFormula
                 | Operation::LiftLiteral
                 | Operation::HistoryProjection(_)
                 | Operation::SourceField { .. },

@@ -10,7 +10,6 @@ use crate::storage::{
 #[derive(serde::Deserialize)]
 pub(super) struct Relation {
     identity: Option<String>,
-    display: Option<String>,
     #[serde(flatten)]
     plan: Plan,
     #[serde(default)]
@@ -266,27 +265,6 @@ pub(super) fn bind(
             target_fields.insert(field.name.clone(), cell);
         }
     }
-    if let Some(name) = &binding.display {
-        let body = target_fields[name];
-        let formula = CellFormula {
-            operation: Operation::DisplayFormula,
-            inputs: vec![CellInput::Cell(target), CellInput::Cell(body)],
-        };
-        let label = Evaluator::new(&store.sdk_types())?.evaluate(&formula, store.fetch())?;
-        let cell = save(store, &formula, &label)?;
-        let key = store
-            .cell_dimension_domain(&target)?
-            .expect("fixture display dimension")
-            .key()?;
-        store.cell_put_name(
-            &crate::storage::CellNameKey::Project(crate::storage::ProjectName::DisplayValue(key)),
-            &CellName {
-                cell,
-                source: None,
-                metadata: NameMetadata::new(owner.clone(), NameProvenance::Composition),
-            },
-        )?;
-    }
     let mut decoded = BTreeMap::new();
     let mut represented = BTreeMap::new();
     for (name, cell) in &target_fields {
@@ -483,10 +461,10 @@ pub(super) fn dimension(
 }
 
 #[test]
-fn live_projection_shares_the_carried_key_across_scopes_and_tracks_explicit_display() -> Result<()> {
+fn live_projection_shares_the_system_id_across_scopes_and_unrelated_edits() -> Result<()> {
     use crate::interrupt::{WorkCounters, WorkKind};
     use crate::read_model::{DisplayRequest, DisplayTarget, SavedDisplayScope};
-    use crate::storage::{CellNameKey, ProjectName};
+    use crate::storage::CellNameKey;
 
     let (types, item) = setup();
     let mut cells = Cells::new();
@@ -575,7 +553,7 @@ fn live_projection_shares_the_carried_key_across_scopes_and_tracks_explicit_disp
             };
             let output = crate::dimension_display::compile(&store, &plans, request, None)?;
             assert_eq!(output.inspection.columns.len(), 1);
-            assert_eq!(output.inspection.columns[0].name, "_value");
+            assert_eq!(output.inspection.columns[0].name, "id");
             Ok(output.query)
         })
     };
@@ -586,33 +564,21 @@ fn live_projection_shares_the_carried_key_across_scopes_and_tracks_explicit_disp
     let _guard = counters.enter();
     assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
     assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
-    assert_eq!(counters.count(WorkKind::TemporaryRetainedHits), 0);
+    assert_eq!(counters.count(WorkKind::TemporaryRetainedHits), 1);
     assert_eq!(counters.count(WorkKind::SqlPlanHits), 1);
     assert_eq!(query(&first, "hidden.lua")?.sql, initial.sql);
     assert_eq!(counters.count(WorkKind::SqlPlanHits), 2);
 
     db.begin()?;
-    let formula = CellFormula {
-        operation: Operation::DisplayFormula,
-        inputs: vec![CellInput::Cell(root), CellInput::Cell(label)],
-    };
-    let display = db.save_cell(
-        formula.clone(),
-        Evaluator::new(&types)?.evaluate(&formula, db.fetch())?,
-    )?;
-    let key = db.cell_dimension_domain(&root)?.unwrap().key()?;
-    publish(
-        CellNameKey::Project(ProjectName::DisplayValue(key)),
-        display,
-    )?;
+    publish(CellNameKey::metric("unrelated", "caption", root), label)?;
     db.commit()?;
     let next = db.published()?;
     let changed = query(&next, "hidden.lua")?;
-    assert_ne!(initial.sql, changed.sql);
-    assert!(changed.sql.contains("label"));
+    assert_eq!(initial.sql, changed.sql);
+    assert!(!changed.sql.contains("label"));
     assert_eq!(query(&next, "hidden.lua")?.sql, changed.sql);
     assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
     assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
-    assert_eq!(counters.count(WorkKind::SqlPlanHits), 4);
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 5);
     Ok(())
 }

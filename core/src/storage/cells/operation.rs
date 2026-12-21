@@ -39,7 +39,6 @@ pub(crate) enum Operation {
     /// table storing the input set, of the declared type (input 1). Only an
     /// implementation input: derivation replaces it by the read column.
     RowColumn(String),
-    DisplayFormula,
     LiftLiteral,
     Unit,
     Literal(Datum),

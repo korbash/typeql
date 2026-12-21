@@ -163,21 +163,6 @@ impl Serialize for Type {
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-#[derive(PartialEq, Eq)]
-enum DisplayScalar {
-    Uniform(crate::model::StorageKind),
-    Mixed(BTreeSet<crate::model::StorageKind>),
-}
-
-impl DisplayScalar {
-    fn kinds(self) -> BTreeSet<crate::model::StorageKind> {
-        match self {
-            Self::Uniform(kind) => BTreeSet::from([kind]),
-            Self::Mixed(kinds) => kinds,
-        }
-    }
-}
-
 impl Type {
     pub(crate) fn identity(&self) -> TypeId {
         static ABSENT: OnceLock<TypeId> = OnceLock::new();
@@ -486,33 +471,6 @@ impl Type {
         &self,
         day: Option<&Self>,
     ) -> Result<Option<crate::model::StorageKind>> {
-        Ok(match self.display_scalar(day)? {
-            Some(DisplayScalar::Uniform(kind)) => Some(kind),
-            _ => None,
-        })
-    }
-
-    pub(crate) fn display_formula_kind(
-        &self,
-        day: Option<&Self>,
-    ) -> Result<Option<crate::model::StorageKind>> {
-        use crate::model::StorageKind;
-        // Unit is shown as the text "all", so a formula with a Unit
-        // alternative is a text column (§7.8).
-        let unit = Self::builtin(BuiltinKind::Unit);
-        let rest = self.without_null(&unit)?;
-        if &rest != self {
-            let rest = rest.without_null(&Self::builtin(BuiltinKind::Null))?;
-            return Ok((rest.is_empty()? || rest.display_scalar(day)?.is_some())
-                .then_some(StorageKind::String));
-        }
-        Ok(self.display_scalar(day)?.map(|scalar| match scalar {
-            DisplayScalar::Uniform(kind) => kind,
-            DisplayScalar::Mixed(_) => StorageKind::String,
-        }))
-    }
-
-    fn display_scalar(&self, day: Option<&Self>) -> Result<Option<DisplayScalar>> {
         use crate::model::StorageKind as Kind;
         let dtype = self.without_null(&Self::builtin(BuiltinKind::Null))?;
         if dtype.is_empty()? {
@@ -520,23 +478,18 @@ impl Type {
         }
         if let Some(day) = day {
             if dtype.subtype(day)? {
-                return Ok(Some(DisplayScalar::Uniform(Kind::Date)));
+                return Ok(Some(Kind::Date));
             }
         }
         if let Some(Node::Union { parts }) = dtype.plain_node() {
-            let mut result: Option<DisplayScalar> = None;
+            let mut result = None;
             for part in parts {
-                let Some(scalar) = part.display_scalar(day)? else {
+                let Some(scalar) = part.display_scalar_kind(day)? else {
                     return Ok(None);
                 };
-                result = Some(match result {
-                    Some(current) if current != scalar => {
-                        let mut kinds = current.kinds();
-                        kinds.extend(scalar.kinds());
-                        DisplayScalar::Mixed(kinds)
-                    }
-                    _ => scalar,
-                });
+                if result.replace(scalar).is_some_and(|previous| previous != scalar) {
+                    return Ok(None);
+                }
             }
             return Ok(result);
         }
@@ -545,7 +498,7 @@ impl Type {
             kind,
             Kind::String | Kind::Number | Kind::Boolean | Kind::Date | Kind::DateTime | Kind::Time
         )
-        .then_some(DisplayScalar::Uniform(kind)))
+        .then_some(kind))
     }
 
     pub(crate) fn has_product_type(&self) -> bool {

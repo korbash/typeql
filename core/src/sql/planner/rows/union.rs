@@ -795,7 +795,6 @@ mod tests {
             )?);
         }
         let temporary = Default::default();
-        let formulas = Default::default();
         let conditions = HashMap::from([(
             StageInput::Group("unrelated aggregate".into()),
             Restricted {
@@ -808,7 +807,6 @@ mod tests {
         let mut planner = crate::sql::planner::planner(
             &context,
             &temporary,
-            &formulas,
             &conditions,
             &decisions,
             None,

@@ -16,8 +16,6 @@ use crate::{
     CoreError,
 };
 use serde::{Deserialize, Serialize};
-mod formulas;
-pub(crate) use formulas::{DisplayFormula, DisplayFormulas};
 type Result<T> = std::result::Result<T, CoreError>;
 
 #[derive(Deserialize, Serialize)]
@@ -435,12 +433,6 @@ fn compile_projection(
             definition: place.clone(),
             location: returned_location.unwrap_or(place),
         });
-    let formulas = DisplayFormulas::prepare(
-        store,
-        &display.dimension.cell,
-        &columns,
-        &display.local,
-    );
     let query = crate::sql::planner::compile(
         store,
         plans,
@@ -453,7 +445,6 @@ fn compile_projection(
             population_place: population_place.as_ref(),
             diagnostic_path: display.scope.path.as_deref(),
         },
-        formulas,
         std::mem::take(&mut display.local),
     )?;
     Ok(CompiledProjection {
@@ -535,42 +526,52 @@ pub(crate) fn project(
         });
     }
     if columns.is_empty() {
-        let domain = store
-            .cell_dimension_domain(cell)?
-            .ok_or("missing display domain")?;
-        let scalar_image = domain.is_image() && (!dtype.has_product_type()
-            || dtype.product_layout(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
-                .is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields)));
-        if scalar_image
-            || dtype.nominal_roots().is_some()
-            || store.cell_display_value(&domain)?.is_some()
-            || store.cell_display_value_for_type(dtype)?.is_some()
-        {
-            columns.push(ProjectedColumn {
-                name: "_value".into(),
-                cell: *cell,
-                r#type: presentation.with_definitions(dtype)?,
-                nullable: false,
-                applicability: Applicability::Full,
-                binding: BindingView {
-                    cell: cell.to_string(),
-                    namespace: String::new(),
-                    domain: None,
-                    exported_name: "_value".into(),
-                    effective_name: "_value".into(),
-                    imported_in: None,
-                    definition: None,
-                    description: None,
+        // Use the ordinary identity operation, including its type and plan
+        // cache entry. An image of IDs already carries the requested value.
+        let ready = dtype
+            .product_layout(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?
+            .is_some_and(|fields| crate::semantic_plan::identity::is_system_id(&fields));
+        let (application, result, expression) = if ready {
+            (None, dtype.clone(), Expr::Input(*cell))
+        } else {
+            let formula = CellFormula {
+                operation: Operation::Call {
+                    method: crate::operations::Method::Id,
+                    arguments: vec![],
                 },
-                expression: Expr::Input(*cell),
-                application: None,
-                value: if reference_type(dtype) {
-                    ColumnType::Reference(dtype.clone())
-                } else {
-                    ColumnType::Scalar(dtype.clone())
-                },
-            });
-        }
+                inputs: vec![CellInput::Cell(*cell)],
+            };
+            let (id, value) = plans.projection_cell(store, &mut evaluator, &mut local, formula)?;
+            if let OwnedValue::Error(cause) = &value.result.value {
+                return Err(CoreError::Semantic(cause.clone()));
+            }
+            let (OwnedValue::Metric(plan), StaticType::Metric(metric)) =
+                (&value.result.value, &value.result.r#type)
+            else {
+                return Err("system ID has no metric plan".into());
+            };
+            (Some(id), metric.result.clone(), plan.expression.clone())
+        };
+        columns.push(ProjectedColumn {
+            name: "id".into(),
+            cell: *cell,
+            r#type: presentation.with_definitions(&result)?,
+            nullable: false,
+            applicability: Applicability::Full,
+            binding: BindingView {
+                cell: cell.to_string(),
+                namespace: String::new(),
+                domain: None,
+                exported_name: "id".into(),
+                effective_name: "id".into(),
+                imported_in: None,
+                definition: None,
+                description: None,
+            },
+            expression,
+            application,
+            value: ColumnType::Reference(result),
+        });
     }
     Ok(Projection {
         version: 1,

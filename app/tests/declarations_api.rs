@@ -736,7 +736,7 @@ fn d9_qualified_return_and_saved_expression_choose_the_explicit_namespace_view()
     );
     assert_eq!(none["errors"], json!([]), "{none}");
     // Without imports only the nominal fact's own display value remains.
-    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ return Item"#;
         shape.occurrences("alias:email") == 0 && shape.occurrences("column:email") == 0,
         "related properties must not expand: {sql}"
     );
-    let fixture = json!({"tables":[{"database":"storage","name":"users","fields":[{"name":"id","kind":"number"}],"rows":[{"id":7}]},{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"identifier":1,"owner":7},{"identifier":2,"owner":null},{"identifier":3,"owner":7}]}]});
+    let fixture = json!({"tables":[{"database":"storage","name":"users","fields":[{"name":"id","kind":"number"}],"rows":[{"id":7}]},{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"identifier":1,"owner":r#"{"type":{"@base":["core","User"]},"key":[7]}"#},{"identifier":2,"owner":null},{"identifier":3,"owner":r#"{"type":{"@base":["core","User"]},"key":[7]}"#}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
@@ -2058,7 +2058,7 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
         );
         queries.push(
             json!({"name": name,"sql":sql,"parameters":query["parameters"],
-                            "expected":[{"identifier":1,"buyer":"p1"},{"identifier":2,"buyer":null}]}),
+                            "expected":[{"identifier":1,"buyer":r#"{"type":{"@base":["schema","Person"]},"key":["p1"]}"#},{"identifier":2,"buyer":null}]}),
         );
     }
     assert_eq!(returns[0], returns[1]);
@@ -2164,7 +2164,11 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
                 "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
                            "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
                 "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
-                            "expected":[{"identifier":1,"uid":"p1","manager":1},{"identifier":2,"uid":"P1","manager":1},{"identifier":3,"uid":"P3","manager":null}]}]
+                            "expected":[
+                                {"identifier":1,"uid":"p1","manager":r#"{"type":{"@base":["schema","Person"]},"key":[1]}"#},
+                                {"identifier":2,"uid":"P1","manager":r#"{"type":{"@base":["schema","Person"]},"key":[1]}"#},
+                                {"identifier":3,"uid":"P3","manager":null}
+                            ]}]
             }),
             false
         ),
@@ -3343,11 +3347,11 @@ fn invalid_lua_declaration_keeps_the_rest_of_the_module() {
         ),
         (
             "Item:with_namespace(ns)._value = 1",
-            "cannot set _value through a qualified receiver",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         ("local bad=Item.sum", "no metric sum"),
         ("local bad=Item:amount()", "no method amount for receiver"),
-        ("Item.x = Item._value + 1", "x._value is not available as an operand; publish the display computation as an ordinary metric"),
+        ("Item.x = Item._value + 1", "_value has been removed. Select id or an explicit metric in the report"),
         (
             "local bad=ns:only{'amount'}.Item",
             "cannot read objects through a namespace view",

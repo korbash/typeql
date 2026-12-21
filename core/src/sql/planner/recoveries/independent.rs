@@ -129,13 +129,12 @@ fn attempt(
     // Do not push reader restrictions through an independently checked
     // window. Read its entire population and keep its order and frame.
     // These are scalar projections with no display bindings.
-    let formulas = crate::dimension_display::DisplayFormulas::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut plan = planner::planner(context, temporary, &formulas, &conditions, &decisions, None)?;
+    let mut plan = planner::planner(context, temporary, &conditions, &decisions, None)?;
     plan.untrusted = pin;
     let (mut output, result_columns) = match columns {
-        Projection::Display(columns) => plan.display(root, columns, &[], None, None)?,
+        Projection::Display(columns) => plan.display(root, columns, &[], None)?,
         Projection::Contract(Assertion::Inverse(metric)) => (plan.inverse_contract(root, metric)?, vec![]),
         Projection::Contract(Assertion::Reference { field, target }) =>
             (plan.history_reference_contract(root, field, target)?, vec![]),

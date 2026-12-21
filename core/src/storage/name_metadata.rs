@@ -253,7 +253,6 @@ pub(crate) enum NameProvenance {
     MetricValidation(DeclarationLocation),
     ModuleReturn(DeclarationLocation),
     Composition,
-    DisplayValue(DeclarationLocation),
     BaseKey(DeclarationLocation),
     PhysicalBinding {
         kind: super::bindings::BindingKind,
@@ -567,7 +566,6 @@ impl NameProvenance {
             | Self::Namespace(definition)
             | Self::DefaultNamespace(definition)
             | Self::Include(definition)
-            | Self::DisplayValue(definition)
             | Self::BaseKey(definition)
             | Self::MetricValidation(definition)
             | Self::LocalValidation(definition)

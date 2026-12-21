@@ -1595,10 +1595,9 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
     let mut attempt = |context: &super::Attempt<'_>, _| {
         attempts += 1;
         let temporary = Default::default();
-        let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
-        let mut planner = super::planner(context, &temporary, &formulas, &conditions, &decisions, None)?;
+        let mut planner = super::planner(context, &temporary, &conditions, &decisions, None)?;
         let result = planner.component_layout(&root);
         assert!(planner.type_slots.values().all(Option::is_some));
         let layout = result?;

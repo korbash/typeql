@@ -30,6 +30,8 @@ pub(crate) struct Graph {
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
     saved_name_changes: BTreeSet<crate::storage::CellNameKey>,
 }
+const REMOVED_VALUE: &str = "_value has been removed. Select id or an explicit metric in the report";
+
 impl Graph {
     pub(crate) fn transport_reference_count(&self) -> usize {
         self.values.len()

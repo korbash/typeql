@@ -132,14 +132,13 @@ ns.Item=tq.dimension{key=tq.Number}
 local Item=ns.Item:with_namespace(ns)
 Item.identifier=Item.id.key[1]
 Item:declare('account',tq.Number,{inverse=true})
-ns.Item._value=Item.id.key[1]
 local stored=tq.catalog{schema=ns.Item,rows={{id=1}}}
 stored.id=Item.id.key[1]
 local tables=tq.namespace('inverse_tables')
 tables.ITEMS=stored
 Item:with_namespace(ns:only{'identifier'}):require_storage{from={tables.ITEMS}}
 local key=Item.id.key[1]:inverse(Item.id.key[1])
-return key:image{'key'}
+return key.id.key[1]:image{'key'}
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let read_key = |expected| {
@@ -154,11 +153,11 @@ return key:image{'key'}
     let initial = model.rebuild();
     assert_eq!(initial["errors"], json!([]), "{initial}");
     let original_sql = read_key(1);
-    // Store the account and explicitly use it as the label of the found fact.
+    // An alternate inverse is independent of the stored system key.
     let account_source = source
-        .replace("rows={{id=1}}", "rows={{account=99}}")
-        .replace("stored.id=Item.id.key[1]", "stored.account=Item.account")
-        .replace("ns.Item._value=Item.id.key[1]", "ns.Item._value=Item.account")
+        .replace("rows={{id=1}}", "rows={{id=1,account=99}}")
+        .replace("stored.id=Item.id.key[1]", "stored.id=Item.id.key[1]\nstored.account=Item.account")
+        .replace("return key.id.key[1]", "return key:with_namespace(ns).account")
         .replace("ns:only{'identifier'}", "ns:only{'account'}")
         .replace(
             "Item.id.key[1]:inverse(Item.id.key[1])",
@@ -174,14 +173,15 @@ return key:image{'key'}
     }
     let changed_sql = read_key(99);
     assert_ne!(changed_sql, original_sql);
+    let missing_key = account_source.replace("id=1,", "").replace("stored.id=Item.id.key[1]\n", "");
+    assert_errors(&model.save("demo/model.lua", &missing_key), &[
+        "Item.id.key: ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой"
+    ]);
     let broken =
         account_source.replace("'account',tq.Number,{inverse=true}", "'account',tq.Number");
     assert_errors(
         &model.save("demo/model.lua", &broken),
-        &[
-            "Item: require_storage не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true",
-            "metric is not invertible",
-        ],
+        &["metric is not invertible"],
     );
     let restored = model.save("demo/model.lua", &account_source);
     assert_eq!(restored["errors"], json!([]), "{restored}");

@@ -1038,6 +1038,9 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
         }
         Expression::Native(NativeOp::Call(call), args) => match call {
             Call::JsonQuote if matches!(args.as_slice(), [value] if value.physical() == P::Text) => Ok(()),
+            // ID serialization strips the first comma from the flat list of key leaves.
+            Call::Substr if matches!(args.as_slice(), [text, start]
+                if text.physical() == P::Text && start.physical() == P::Int) => Ok(()),
             Call::IsInteger if matches!(args.as_slice(), [value] if matches!(value.physical(), P::Int | P::Decimal | P::Double)) => {
                 Ok(())
             }

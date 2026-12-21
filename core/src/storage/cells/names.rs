@@ -164,16 +164,6 @@ impl Store {
                     _ => None,
                 }
             }
-            NameKey::Project(ProjectName::DisplayValue(_)) => {
-                let cell = self.cell(&name.cell)?;
-                let Some(Input::Cell(receiver)) = cell.formula.inputs.first() else {
-                    return None;
-                };
-                match &self.cell(receiver)?.result.r#type {
-                    StaticType::Set(dtype) => dtype.nominal_root().cloned(),
-                    _ => None,
-                }
-            }
             _ => None,
         }
     }
@@ -394,64 +384,6 @@ impl Store {
             return Ok(None);
         }
         Ok(Some(name.cell))
-    }
-
-    pub(crate) fn has_display_values(&self) -> bool {
-        !self.raw_names(NameKey::DISPLAY_PREFIX, None, None).is_empty()
-    }
-
-    pub(crate) fn cell_display_value(
-        &self,
-        domain: &crate::semantic_plan::domains::Domain,
-    ) -> Result<Option<Name>> {
-        let mut selected = None;
-        for (_, value) in self.raw_names(
-            NameKey::DISPLAY_PREFIX,
-            domain.declared_root().map(std::slice::from_ref),
-            None,
-        ) {
-            if !matches!(
-                self.require_result(&value.cell)?.r#type,
-                StaticType::Metric(_)
-            ) {
-                continue;
-            }
-            let expected = self
-                .formula(&value.cell)?
-                .ok_or("missing display formula")?;
-            let Some(CellInput::Cell(receiver)) = expected.inputs.first() else {
-                return Err("display formula has no receiver".into());
-            };
-            if let Some(previous) = self.cell_dimension_domain(receiver)? {
-                if domain.equivalent(&previous)? {
-                    if selected.is_some() {
-                        return Err("duplicate _value display setting for dimension".into());
-                    }
-                    selected = Some(value);
-                }
-            }
-        }
-        Ok(selected)
-    }
-
-    pub(crate) fn cell_display_value_for_type(
-        &self,
-        dtype: &crate::semantic_plan::Type,
-    ) -> Result<Option<CellId>> {
-        use crate::{semantic_plan::domains::Domain, sets::Node};
-        let mut dtype = dtype;
-        loop {
-            if let Some(setting) = self.cell_display_value(&Domain::typed(dtype.clone()))? {
-                return Ok(Some(setting.cell));
-            }
-            dtype = match dtype.refinement_parent() {
-                Some(parent) => parent,
-                None => match dtype.logical_node() {
-                    Some(Node::Literal { primitive, .. }) => primitive,
-                    _ => return Ok(None),
-                },
-            };
-        }
     }
 
     pub(crate) fn cell_check_dimension_declaration(
@@ -1384,43 +1316,22 @@ impl Store {
                 reference: format!("{site}:{cell}"),
             }));
         }
-        if !matches!(
-            key,
-            NameKey::Metric {
-                namespace: NameNamespace::Public(_),
-                ..
-            } | NameKey::Project(ProjectName::DisplayValue(_))
-        ) {
-            // BaseKey is always addressed by its independent nominal root.
-            // Keep the address even while a changed key type is invalid.
+        let NameKey::Metric { namespace: namespace @ NameNamespace::Public(_), name, .. } = key else {
+            // Base keys stay at their independent nominal root.
             return Ok(key.clone());
-        }
+        };
         let domain = crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())?;
-        match (key, domain) {
-            (
-                NameKey::Metric {
-                    namespace, name, ..
-                },
-                Some(domain),
-            ) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
-            (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
-                Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
-            }
-            (NameKey::Metric { .. }, None)
-            | (NameKey::Project(ProjectName::DisplayValue(_)), None) => {
+        let address = match domain {
+            Some(domain) => domain.key()?,
+            None => {
                 let formula = self.formula(cell)?.ok_or("missing publication formula")?;
                 let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
                     return Ok(key.clone());
                 };
-                match key {
-                    NameKey::Metric {
-                        namespace, name, ..
-                    } => Ok(NameKey::metric(namespace.clone(), name, *domain)),
-                    _ => Ok(NameKey::Project(ProjectName::DisplayValue(*domain))),
-                }
+                *domain
             }
-            _ => Ok(key.clone()),
-        }
+        };
+        Ok(NameKey::metric(namespace.clone(), name, address))
     }
 
     pub(crate) fn cell_retarget_candidate(
@@ -2175,8 +2086,7 @@ impl Store {
         };
         match formula.operation {
             operation::Operation::Formula { .. }
-            | operation::Operation::SourceField { .. }
-            | operation::Operation::DisplayFormula => match formula.inputs.first() {
+            | operation::Operation::SourceField { .. } => match formula.inputs.first() {
                 Some(Input::Cell(domain)) => failed(domain),
                 _ => Ok(false),
             },

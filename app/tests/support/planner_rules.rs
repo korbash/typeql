@@ -133,6 +133,10 @@ local A=s.Actor
 local O=tq.file_namespace('output')
 "#;
 
+fn actor_id(kind: &str, key: i64) -> String {
+    format!(r#"{{"type":{{"@base":["s","{kind}"]}},"key":[{key}]}}"#)
+}
+
 fn sql_of(body: &str) -> String {
     let source = format!("{MODEL}{body}");
     let model = Model::new(&[("demo/model.lua", source.as_str())]);
@@ -986,8 +990,8 @@ out.identifier=deal.id.key[1];out.fact=deal.isu:defined()
 return out
 "#,
         json!([
-            {"identifier":1,"fact":1},{"identifier":2,"fact":2},{"identifier":3,"fact":3},
-            {"identifier":4,"fact":4},{"identifier":5,"fact":5},{"identifier":6,"fact":6},{"identifier":7,"fact":null}
+            {"identifier":1,"fact":actor_id("Deal",1)},{"identifier":2,"fact":actor_id("Deal",2)},{"identifier":3,"fact":actor_id("Deal",3)},
+            {"identifier":4,"fact":actor_id("Deal",4)},{"identifier":5,"fact":actor_id("Deal",5)},{"identifier":6,"fact":actor_id("Deal",6)},{"identifier":7,"fact":null}
         ]),
     );
 }
@@ -1005,11 +1009,11 @@ I.bb=I.b.name
 return I
 "#,
         json!([
-            {"a":42,"b":42,"bb":"b","n":1},
-            {"a":42,"b":42,"bb":"b","n":2},
-            {"a":7,"b":null,"bb":null,"n":1},
+            {"a":actor_id("User",42),"b":actor_id("Bot",42),"bb":"b","n":1},
+            {"a":actor_id("Bot",42),"b":actor_id("Bot",42),"bb":"b","n":2},
+            {"a":actor_id("User",7),"b":null,"bb":null,"n":1},
             {"a":null,"b":null,"bb":null,"n":2},
-            {"a":null,"b":8,"bb":"c","n":1}
+            {"a":null,"b":actor_id("Bot",8),"bb":"c","n":1}
         ]),
     );
 }
@@ -1045,8 +1049,8 @@ I.ak=I.a.k
 return I
 "#,
         json!([
-            {"a":42,"t":true,"ak":42},{"a":42,"t":false,"ak":42000},
-            {"a":7,"t":true,"ak":7},{"a":null,"t":true,"ak":null},
+            {"a":actor_id("User",42),"t":true,"ak":42},{"a":actor_id("Bot",42),"t":false,"ak":42000},
+            {"a":actor_id("User",7),"t":true,"ak":7},{"a":null,"t":true,"ak":null},
             {"a":null,"t":false,"ak":null},{"a":null,"t":null,"ak":null}
         ]),
     );
@@ -1156,14 +1160,13 @@ for i,route in ipairs{'p1','p2'} do
 end
 e:require_storage{from=sources}
 s.Event.key=e.identifier
-s.Event._value=e.day
 local found=s.Event.identifier:inverse(tq.tuple{a=tq.value(tq.String|nil,nil),b=deal.id.key[1]})
 local I=tq.tuple{event=found,serial=deal.id.key[1]}:image()
 I.day=I.event.day
 return I
 "#,
         json!([
-            {"event":10,"serial":1,"day":10},{"event":20,"serial":2,"day":20},
+            {"event":actor_id("Event",1),"serial":1,"day":10},{"event":actor_id("Event",2),"serial":2,"day":20},
             {"event":null,"serial":3,"day":null},{"event":null,"serial":4,"day":null},
             {"event":null,"serial":5,"day":null},{"event":null,"serial":6,"day":null},
             {"event":null,"serial":7,"day":null}
@@ -1198,7 +1201,7 @@ I.bb=I.b.name
 I.n=Deal:count{by=key}
 return I
 "#,
-        json!([{"a":true,"b":42,"bb":"u","n":1},{"a":false,"b":42,"bb":"u","n":2}]),
+        json!([{"a":true,"b":actor_id("User",42),"bb":"u","n":1},{"a":false,"b":actor_id("User",42),"bb":"u","n":2}]),
     );
 }
 
@@ -1353,9 +1356,9 @@ out.present=x:is_not()
 return out
 "#,
         json!([
-            {"identifier":1,"actor":"42","kind":null,"again":null,"present":true},
-            {"identifier":2,"actor":"42","kind":"bot","again":"bot","present":true},
-            {"identifier":3,"actor":"42","kind":"bot","again":"bot","present":true},
+            {"identifier":1,"actor":r#"{"type":{"@base":["s","L"]},"key":["42"]}"#,"kind":null,"again":null,"present":true},
+            {"identifier":2,"actor":r#"{"type":{"@base":["s","R"]},"key":["42"]}"#,"kind":"bot","again":"bot","present":true},
+            {"identifier":3,"actor":r#"{"type":{"@base":["s","R"]},"key":["42"]}"#,"kind":"bot","again":"bot","present":true},
             {"identifier":4,"actor":null,"kind":null,"again":null,"present":false},
             {"identifier":5,"actor":null,"kind":null,"again":null,"present":false},
             {"identifier":6,"actor":null,"kind":null,"again":null,"present":false},
@@ -1380,8 +1383,8 @@ I.label=I.person.name
 return I
 "#,
         json!([
-            {"label":"one","person":1,"serial":1},
-            {"label":"two","person":2,"serial":2},
+            {"label":"one","person":actor_id("Person",1),"serial":1},
+            {"label":"two","person":actor_id("Person",2),"serial":2},
             {"label":null,"person":null,"serial":3},
             {"label":null,"person":null,"serial":4},
             {"label":null,"person":null,"serial":5},
@@ -1942,7 +1945,7 @@ return out
 }
 
 #[test]
-fn a_tuple_identity_uses_its_scalar_display_setting_in_a_union() {
+fn a_tuple_identity_allows_an_explicit_scalar_projection_in_a_union() {
     rows(
         r#"
 s.K=tq.dimension{key=tq.product{a=tq.Integer,b=tq.String}}
@@ -1952,9 +1955,9 @@ local k=K:with_namespace(s)
 local t=tq.catalog{schema=K,rows={{A=42,B='x'}}}
 t.A=k.id.key.a; t.B=k.id.key.b
 dwh.K=t; k:require_storage{from={dwh.K}}
-K._value=k.id.key.a*2
 local out=Deal:with_namespace(O)
-out.m=deal.isu:choose(k.id.key:inverse(tq.tuple{a=deal.aid,b=deal.id.key[1]:literal('x',tq.String)}),deal.amt)
+local found=k.id.key:inverse(tq.tuple{a=deal.aid,b=deal.id.key[1]:literal('x',tq.String)})
+out.m=deal.isu:choose(found.id.key.a*2,deal.amt)
 return out
 "#,
         json!([{"m":84},{"m":20},{"m":30},{"m":null},{"m":null},{"m":60},{"m":null}]),
@@ -2024,7 +2027,7 @@ return out
 }
 
 #[test]
-fn mixed_nominal_and_scalar_display_uses_each_alternatives_scalar() {
+fn mixed_nominal_and_scalar_display_distinguishes_id_and_primitive() {
     rows(
         r#"
 local out=Deal:with_namespace(O)
@@ -2032,8 +2035,8 @@ out.m=deal.isu:choose(user.id.key[1]:inverse(deal.aid),deal.amt)
 out.n=deal.isu:choose(user.id.key[1]:inverse(deal.aid),deal.amt/2)
 return out
 "#,
-        json!([{"m":42,"n":42},{"m":20,"n":10},{"m":30,"n":15},
-            {"m":7,"n":7},{"m":null,"n":null},{"m":60,"n":30},{"m":null,"n":null}]),
+        json!([{"m":actor_id("User",42),"n":actor_id("User",42)},{"m":"20","n":"10"},{"m":"30","n":"15"},
+            {"m":actor_id("User",7),"n":actor_id("User",7)},{"m":null,"n":null},{"m":"60","n":"30"},{"m":null,"n":null}]),
     );
 }
 
@@ -2047,22 +2050,21 @@ local I=key:image()
 I.n=Deal:count{by=key}
 return I
 "#,
-        json!([{"v":42,"flag":true,"n":1},{"v":42,"flag":true,"n":2},
-            {"v":7,"flag":true,"n":1},{"v":null,"flag":true,"n":3}]),
+        json!([{"v":actor_id("User",42),"flag":true,"n":1},{"v":"42","flag":true,"n":2},
+            {"v":actor_id("User",7),"flag":true,"n":1},{"v":null,"flag":true,"n":3}]),
     );
 }
 
 #[test]
-fn mixed_partial_published_display_reads_the_fact_setting_and_scalar() {
+fn mixed_partial_published_display_reads_the_id_and_scalar() {
     rows(
         r#"
-User._value=user.id.key[1]*2
 Bot.mix=bot.id.key[1]:eq(42):choose(user.id.key[1]:inverse(bot.id.key[1]),bot.id.key[1])
 local out=A:with_namespace(O)
 out.m=A.mix
 return out
 "#,
-        json!([{"m":null},{"m":null},{"m":84},{"m":8}]),
+        json!([{"m":null},{"m":null},{"m":actor_id("User",42)},{"m":"8"}]),
     );
 }
 
@@ -2075,19 +2077,19 @@ local out=A:with_namespace(O)
 out.m=A.mirror
 return out
 "#,
-        json!([{"m":null},{"m":null},{"m":42},{"m":8}]),
+        json!([{"m":null},{"m":null},{"m":actor_id("User",42)},{"m":actor_id("Bot",8)}]),
     );
 }
 
 #[test]
-fn total_nominal_union_display_keeps_integer_identities() {
+fn total_nominal_union_display_keeps_distinct_system_ids() {
     rows(
         r#"
 local out=Deal:with_namespace(O)
 out.m=ref
 return out
 "#,
-        json!([{"m":42},{"m":42},{"m":42},{"m":7},{"m":null},{"m":null},{"m":null}]),
+        json!([{"m":actor_id("User",42)},{"m":actor_id("Bot",42)},{"m":actor_id("Bot",42)},{"m":actor_id("User",7)},{"m":null},{"m":null},{"m":null}]),
     );
 }
 
@@ -2176,11 +2178,10 @@ return out
 }
 
 #[test]
-fn tuple_display_preserves_reference_settings_and_typed_group_keys() {
+fn tuple_display_preserves_reference_ids_and_typed_group_keys() {
     rows(
         r#"
 local key=tq.tuple{actor=ref,amount=deal.amt}
-User._value=user.name
 local I=key:image()
 I.total=deal.amt:sum{by=key}
 I.json=tq.tuple{actor=I.actor,amount=I.amount}
@@ -2188,10 +2189,10 @@ O:with_fields_in(O).Groups=I
 return O.Groups:with_namespace(O)
 "#,
         json!([
-        {"actor":"u","amount":10,"json":"{\"actor\":\"u\",\"amount\":10}","total":10},
-        {"actor":"42","amount":20,"json":"{\"actor\":42,\"amount\":20}","total":20},
-        {"actor":"42","amount":30,"json":"{\"actor\":42,\"amount\":30}","total":30},
-        {"actor":"v","amount":40,"json":"{\"actor\":\"v\",\"amount\":40}","total":40},
+        {"actor":actor_id("User",42),"amount":10,"json":format!(r#"{{"actor":{},"amount":10}}"#,actor_id("User",42)),"total":10},
+        {"actor":actor_id("Bot",42),"amount":20,"json":format!(r#"{{"actor":{},"amount":20}}"#,actor_id("Bot",42)),"total":20},
+        {"actor":actor_id("Bot",42),"amount":30,"json":format!(r#"{{"actor":{},"amount":30}}"#,actor_id("Bot",42)),"total":30},
+        {"actor":actor_id("User",7),"amount":40,"json":format!(r#"{{"actor":{},"amount":40}}"#,actor_id("User",7)),"total":40},
         {"actor":null,"amount":50,"json":"{\"actor\":null,\"amount\":50}","total":50},
         {"actor":null,"amount":60,"json":"{\"actor\":null,\"amount\":60}","total":60},
         {"actor":null,"amount":70,"json":"{\"actor\":null,\"amount\":70}","total":70}
@@ -2227,24 +2228,22 @@ fn returned_view_check_recomputes_after_another_modules_storage_changes() {
 
 #[test]
 fn tuple_identities_recursively_display_reference_components() {
-    for (setting, actor) in [("", "42"), ("User._value=user.name", "\"u\"")] {
+    {
+        let actor = actor_id("User", 42);
         rows(
-            &format!(
-                r#"
-{setting}
-s.K=tq.dimension{{key=tq.Integer}}
+            r#"
+s.K=tq.dimension{key=tq.Integer}
 local K=s.K
 local k=K:with_namespace(s)
-k:declare('identifier',tq.product{{actor=User,n=tq.Integer}},{{inverse=true}})
-local t=tq.catalog{{schema=K,rows={{{{RID=1,A=42,N=1}}}}}}
+k:declare('identifier',tq.product{actor=User,n=tq.Integer},{inverse=true})
+local t=tq.catalog{schema=K,rows={{RID=1,A=42,N=1}}}
 t.RID=k.id.key[1];t.A=k.identifier.actor.id.key[1];t.N=k.identifier.n
-dwh.K=t;k:require_storage{{from={{dwh.K}}}}
+dwh.K=t;k:require_storage{from={dwh.K}}
 local out=K:with_namespace(O)
 out.identity=k.identifier
-out.nested=tq.tuple{{ok=true,ref=k.identifier:inverse(k.identifier):with_namespace(s).identifier}}
+out.nested=tq.tuple{ok=true,ref=k.identifier:inverse(k.identifier):with_namespace(s).identifier}
 return out
-"#
-            ),
+"#,
             json!([{"identity":format!("{{\"actor\":{actor},\"n\":1}}"),
                 "nested":format!("{{\"ok\":true,\"ref\":{{\"actor\":{actor},\"n\":1}}}}") }]),
         );
@@ -2262,26 +2261,24 @@ out.layouts=deal.id.key[1]:eq(1):choose(tq.tuple{actor=ref,n=1},tq.tuple{n=1,oth
 return out
 "#,
         json!([
-          {"identifier":1,"mixed":"{\"actor\":42,\"n\":1}","layouts":"{\"actor\":42,\"n\":1}"},
-          {"identifier":2,"mixed":"2","layouts":"{\"n\":1,\"other\":42}"},
-          {"identifier":3,"mixed":"3","layouts":"{\"n\":1,\"other\":42}"},
-          {"identifier":4,"mixed":"4","layouts":"{\"n\":1,\"other\":7}"},
+          {"identifier":1,"mixed":format!(r#"{{"actor":{},"n":1}}"#,actor_id("User",42)),"layouts":format!(r#"{{"actor":{},"n":1}}"#,actor_id("User",42))},
+          {"identifier":2,"mixed":"2","layouts":format!(r#"{{"n":1,"other":{}}}"#,actor_id("Bot",42))},
+          {"identifier":3,"mixed":"3","layouts":format!(r#"{{"n":1,"other":{}}}"#,actor_id("Bot",42))},
+          {"identifier":4,"mixed":"4","layouts":format!(r#"{{"n":1,"other":{}}}"#,actor_id("User",7))},
           {"identifier":5,"mixed":"5","layouts":"{\"n\":1,\"other\":null}"},
           {"identifier":6,"mixed":"6","layouts":"{\"n\":1,\"other\":null}"},
           {"identifier":7,"mixed":"7","layouts":"{\"n\":1,\"other\":null}"}
         ]),
     );
-    for (setting, actor) in [("", "42"), ("User._value=user.name", "\"u\"")] {
+    {
+        let actor = actor_id("User", 42);
         rows(
-            &format!(
-                r#"
-{setting}
+            r#"
 local out=Deal:with_namespace(O)
 out.identifier=deal.id.key[1]
-out.mixed=deal.id.key[1]:eq(1):choose(tq.tuple{{actor=user.id.key[1]:inverse(deal.aid),n=1}},deal.id.key[1])
+out.mixed=deal.id.key[1]:eq(1):choose(tq.tuple{actor=user.id.key[1]:inverse(deal.aid),n=1},deal.id.key[1])
 return out
-"#
-            ),
+"#,
             json!([
               {"identifier":1,"mixed":format!("{{\"actor\":{actor},\"n\":1}}")},
               {"identifier":2,"mixed":"2"},{"identifier":3,"mixed":"3"},{"identifier":4,"mixed":"4"},
@@ -2587,7 +2584,6 @@ for i,route in ipairs{'p1','p2'} do
  dwh['E'..i]=t;sources[#sources+1]=dwh['E'..i]
 end
 e:require_storage{from=sources}
-s.Event._value=e.day
 local F=s.Event:filter(e.day:gt(15))
 local f=F:with_namespace(s)
 local found=f.identifier:inverse(tq.tuple{a=tq.value(tq.String|nil,nil),b=deal.id.key[1]})
@@ -2597,7 +2593,7 @@ out.found=found
 return out
 "#,
         json!([
-        {"identifier":1,"found":null},{"identifier":2,"found":20},{"identifier":3,"found":null},
+        {"identifier":1,"found":null},{"identifier":2,"found":actor_id("Event",2)},{"identifier":3,"found":null},
         {"identifier":4,"found":null},{"identifier":5,"found":null},{"identifier":6,"found":null},{"identifier":7,"found":null}
         ]),
     );
@@ -2781,10 +2777,10 @@ return out
 "#,
         json!([
         {"identifier":1,"ref":null,"eq":null,"json":"[null,1]"},
-        {"identifier":2,"ref":42,"eq":true,"json":"[42,2]"},
-        {"identifier":3,"ref":42,"eq":false,"json":"[42,3]"},
-        {"identifier":4,"ref":42,"eq":false,"json":"[42,4]"},
-        {"identifier":5,"ref":7,"eq":false,"json":"[7,5]"},
+        {"identifier":2,"ref":actor_id("User",42),"eq":true,"json":format!("[{},2]",actor_id("User",42))},
+        {"identifier":3,"ref":actor_id("Bot",42),"eq":false,"json":format!("[{},3]",actor_id("Bot",42))},
+        {"identifier":4,"ref":actor_id("Bot",42),"eq":false,"json":format!("[{},4]",actor_id("Bot",42))},
+        {"identifier":5,"ref":actor_id("User",7),"eq":false,"json":format!("[{},5]",actor_id("User",7))},
         {"identifier":6,"ref":null,"eq":null,"json":"[null,6]"},
         {"identifier":7,"ref":null,"eq":null,"json":"[null,7]"}
         ]),
@@ -2795,17 +2791,15 @@ return out
 fn tuple_union_reference_preserves_each_alternatives_json_type() {
     rows(
         r#"
-User._value=user.id.key[1]:gt(10)
-Bot._value=bot.id.key[1]
 local out=Deal:with_namespace(O)
 out.identifier=deal.id.key[1];out.ref=ref;out.json=tq.tuple(ref,deal.id.key[1])
 return out
 "#,
         json!([
-        {"identifier":1,"ref":"true","json":"[true,1]"},
-        {"identifier":2,"ref":"42","json":"[42,2]"},
-        {"identifier":3,"ref":"42","json":"[42,3]"},
-        {"identifier":4,"ref":"false","json":"[false,4]"},
+        {"identifier":1,"ref":actor_id("User",42),"json":format!("[{},1]",actor_id("User",42))},
+        {"identifier":2,"ref":actor_id("Bot",42),"json":format!("[{},2]",actor_id("Bot",42))},
+        {"identifier":3,"ref":actor_id("Bot",42),"json":format!("[{},3]",actor_id("Bot",42))},
+        {"identifier":4,"ref":actor_id("User",7),"json":format!("[{},4]",actor_id("User",7))},
         {"identifier":5,"ref":null,"json":"[null,5]"},
         {"identifier":6,"ref":null,"json":"[null,6]"},
         {"identifier":7,"ref":null,"json":"[null,7]"}

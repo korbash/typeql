@@ -66,22 +66,41 @@ impl Planner<'_> {
 
     pub(super) fn displayed_id(&mut self, value: &Value, dtype: &Type) -> Result<Sql> {
         let fact = self.role_value(value, ID_ROLE, PhysicalType::Variant);
-        let Parts { shape, leaves } = self.id_parts(fact, dtype, true)?;
-        let key = Sql::call(Call::Substr, [leaves, Sql::int(2)]);
-        let result = concat([
-            Sql::text("{\"type\":"),
-            shape,
-            Sql::text(",\"key\":["),
-            key,
-            Sql::text("]}"),
-        ]);
+        let result = self.identity_json(fact, dtype)?;
         // A missing ID (e.g. outside the domain of a published formula)
         // remains different from the present ID of the null fact.
-        Ok(if value.is_present_product() {
+        Ok(if !value.sql.nullable() {
             result
         } else {
             Sql::case([(value.sql.clone().is_null(false), Sql::null())], result)
         })
+    }
+
+    /// A missing reference is SQL NULL. Only an explicit .id on a nullable
+    /// value produces the ID of the null fact.
+    pub(super) fn reference_json(&mut self, value: Value, dtype: &Type) -> Result<Sql> {
+        if value.always_null() {
+            return Ok(scalar::typed_null(PhysicalType::Text));
+        }
+        let present = !value.sql.nullable();
+        let raw = value.sql.clone();
+        let result = self.identity_json(value, dtype)?;
+        Ok(if present {
+            result
+        } else {
+            Sql::case([(raw.is_null(false), Sql::null())], result)
+        })
+    }
+
+    fn identity_json(&mut self, fact: Value, dtype: &Type) -> Result<Sql> {
+        let Parts { shape, leaves } = self.id_parts(fact, dtype, true)?;
+        Ok(concat([
+            Sql::text("{\"type\":"),
+            shape,
+            Sql::text(",\"key\":["),
+            Sql::call(Call::Substr, [leaves, Sql::int(2)]),
+            Sql::text("]}"),
+        ]))
     }
 
     fn id_parts(&mut self, value: Value, dtype: &Type, embedded: bool) -> Result<Parts> {
@@ -273,11 +292,10 @@ fn history_ids_concatenate_the_declared_key_and_only_the_state_revision(
         let sql = relation::with_interning(|| -> Result<_> {
             let attempt = Attempt::direct(&store);
             let local = Default::default();
-            let displays = Default::default();
             let conditions = Default::default();
             let decisions = Default::default();
             let mut planner =
-                planner::planner(&attempt, &local, &displays, &conditions, &decisions, None)?;
+                planner::planner(&attempt, &local, &conditions, &decisions, None)?;
             let key = if dtype.is_unit_carrier() {
                 Value::unit()
             } else {
@@ -303,9 +321,9 @@ fn history_ids_concatenate_the_declared_key_and_only_the_state_revision(
             let base = BaseIdentity::Declared(history::role(&family, "key"));
             let key_type = Type::Base(base.clone());
             let reference = key.clone().as_fact(Some(base), None);
-            let shown = planner.displayed(reference.clone(), &key_type, 0)?;
-            let nested = planner.json_value(reference, &key_type, 0)?;
-            let missing = planner.displayed(Value::null(), &key_type, 0)?;
+            let shown = planner.displayed(reference.clone(), &key_type)?;
+            let nested = planner.json_value(reference, &key_type)?;
+            let missing = planner.displayed(Value::null(), &key_type)?;
             let object = present(&mut planner, key, history::role(&family, "key"))?;
             let state = present(&mut planner, state, family)?;
             let output = Select::new(vec![
@@ -330,9 +348,14 @@ fn history_ids_concatenate_the_declared_key_and_only_the_state_revision(
             .unwrap_or_else(|error| panic!("{error}\n{sql}"));
         assert_eq!(key, expected, "{sql}");
         assert_eq!(state, format!("{expected},23"), "{sql}");
-        let composite = r#"{"shop":7,"sku":11}"#;
-        assert_eq!(shown, if dtype.is_unit_carrier() { "all" } else { composite }, "{sql}");
-        assert_eq!(nested, if dtype.is_unit_carrier() { r#""all""# } else { composite }, "{sql}");
+        let id: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        let root = history::role(&NominalDeclKey {
+            namespace: "inventory".into(),
+            name: name.into(),
+        }, "key");
+        assert_eq!(id["type"], serde_json::json!({"@base":[root.namespace, root.name]}));
+        assert_eq!(id["key"].to_string(), format!("[{}]", expected.trim_start_matches(',')));
+        assert_eq!(nested, shown, "{sql}");
         assert_eq!(missing, None, "{sql}");
     }
     Ok(())

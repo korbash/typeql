@@ -119,9 +119,6 @@ local function store(state, name, table_name)
     local fields = tq.namespace(state)
     local selected = Deal:filter(Deal.state:eq(state)):with_namespace(n)
     local image = tq.tuple{day=selected.day,country=selected.country}:image()
-    if state == 'paid' then
-        image._value = image:case{{image.country:is_not(), 'shown'}}
-    end
     n:with_fields_in(fields)[name] = image
     local view = n[name]:with_namespace(fields)
     local t = n[name]:materialized_as{database='fixture',table=table_name}
@@ -143,7 +140,7 @@ store('failed','Failed','FAILED_DAYS')
         ),
         (
             "demo/labels.lua",
-            "return tq.namespace('shop').Paid:with_namespace(tq.namespace('no_fields'))",
+            "local d=tq.namespace('shop').Paid;local view=d:with_namespace(tq.namespace('paid'));local out=d:with_namespace(tq.file_namespace('labels'));out.caption=d:case{{view.country:is_not(),'shown'}};return out",
         ),
     ]);
     assert_errors(&model.rebuild(), &[]);
@@ -188,8 +185,8 @@ store('failed','Failed','FAILED_DAYS')
         (
             "demo/labels.lua",
             "PAID_DAYS",
-            json!([{"name":"_value","type":"String","nullable":true}]),
-            json!([{"_value":"shown"},{"_value":null},{"_value":"shown"}]),
+            json!([{"name":"caption","type":"String","nullable":true}]),
+            json!([{"caption":"shown"},{"caption":null},{"caption":"shown"}]),
         ),
     ] {
         let query = aggregate_sql(&model, path);

@@ -155,7 +155,7 @@ impl Graph {
             .map(|(name, path)| {
                 if name == "id" { return Err("id is reserved for system identity".into()); }
                 if name == "_value" {
-                    return Err("_value is reserved for fact display".into());
+                    return Err(crate::module_graph::REMOVED_VALUE.into());
                 }
                 let cell = complete(CellFormula {
                     operation: Operation::PreparedProjection(path),

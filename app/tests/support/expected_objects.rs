@@ -705,19 +705,24 @@ local row=n.Receipts:with_namespace(n)
 local out=n.Receipts:with_namespace(tq.file_namespace("result"))
 local who=row.looked_up:with_namespace(n)
 out.no=row.key.id.key[1]
-out.code=who
+out.person=who
+out.code=who.id.key[1]
 return out"#;
     run(
         &sql(&source, display),
         &tables,
-        json!([{"no":2,"code":null}]),
+        json!([{"no":2,"person":null,"code":null}]),
     );
     let typed = format!("{MODEL}\nR.looked_up=P.id.key[1]:inverse(R.who.id.key[1])");
     run(&sql(&typed, WAITING), &tables, json!([{"who":"42"}]));
     run(
         &sql(&typed, display),
         &tables,
-        json!([{"no":2,"code":"42"}]),
+        json!([{
+            "no":2,
+            "person":r#"{"type":{"@base":["@sdk","history:key:6:ledgerActors"]},"key":["42"]}"#,
+            "code":"42"
+        }]),
     );
 }
 

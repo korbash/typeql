@@ -130,15 +130,7 @@ impl Graph {
             return Ok(());
         }
         if declaration.name == "_value" {
-            if declaration.qualified {
-                self.constructor_error(
-                    &site,
-                    "_value",
-                    "cannot set _value through a qualified receiver".into(),
-                )?;
-            } else {
-                self.publish_display_value(formula)?;
-            }
+            self.constructor_error(&site, "_value", super::REMOVED_VALUE.into())?;
         } else {
             self.publish_metric(
                 formula.declaration,
@@ -155,69 +147,6 @@ impl Graph {
             )?;
         }
         self.values.insert(next, preserve);
-        Ok(())
-    }
-
-    fn publish_display_value(&mut self, publication: FormulaPublication) -> Result<()> {
-        let declaration = publication.declaration;
-        let location = declaration.location;
-        let publish = || -> Result<CellId> {
-            if let Some(namespace) = &declaration.namespace {
-                crate::storage::NameNamespace::check_publication(namespace)?;
-            }
-            let domain = self.syntax_cell(declaration.domain)?;
-            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
-            {
-                Some(domain) => domain.key()?,
-                None if self.error_message(&domain)?.is_some() => domain,
-                None => return Err("display setting requires a dimension".into()),
-            };
-            let body = self.syntax_cell(publication.formula.reference)?;
-            let cell = complete_at(
-                CellFormula {
-                    operation: Operation::DisplayFormula,
-                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
-                },
-                &location,
-                Vec::new(),
-                "_value",
-            )?;
-            crate::context::with(|c| {
-                let owner = c.store.name_owner(Some(&location))?;
-                let key =
-                    CellNameKey::Project(crate::storage::ProjectName::DisplayValue(domain_key));
-                if c.store.cell_get_name(&key)?.is_some() {
-                    return Err("duplicate _value display setting for dimension".into());
-                }
-                c.store.cell_put_name(
-                    &key,
-                    &CellName {
-                        source: None,
-                        cell,
-                        metadata: NameMetadata::new(
-                            owner,
-                            NameProvenance::DisplayValue(location.clone()),
-                        ),
-                    },
-                )?;
-                Ok(cell)
-            })
-        };
-        let cell = match publish() {
-            Ok(cell) => cell,
-            Err(error) if !error.invalidates_command() => complete_at(
-                CellFormula {
-                    operation: Operation::Error(error.to_string()),
-                    inputs: vec![],
-                },
-                &location,
-                Vec::new(),
-                "_value",
-            )?,
-            Err(error) => return Err(error),
-        };
-        self.values
-            .insert(declaration.reference, AddressValue::Cell(cell));
         Ok(())
     }
 
@@ -245,7 +174,7 @@ impl Graph {
                 return Err("id is reserved for the system identity".into());
             }
             if name == "_value" {
-                return Err("_value is reserved for fact display".into());
+                return Err(super::REMOVED_VALUE.into());
             }
             if !super::formulas::identifier(&name) {
                 return Err("invalid metric name".into());

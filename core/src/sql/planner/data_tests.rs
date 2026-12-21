@@ -172,7 +172,6 @@ pub(crate) fn compile_test(
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     super::super::relation::with_interning(|| {
         crate::semantic_plan::Type::with_proof_memo(|| {
-            let formulas = DisplayFormulas::default();
             let conditions = HashMap::new();
             // The root is a pinned ImplementationRead. No choice pass,
             // query cache or assumptions from the displayed model.
@@ -181,7 +180,6 @@ pub(crate) fn compile_test(
             let mut planner = planner(
                 &context,
                 temporary,
-                &formulas,
                 &conditions,
                 &decisions,
                 None,
@@ -189,7 +187,7 @@ pub(crate) fn compile_test(
             .map_err(Failure::into_error)?;
             planner.untrusted = Some(untrusted);
             let (mut query, shown) = planner
-                .display(root, columns, &[], None, None)
+                .display(root, columns, &[], None)
                 .map_err(Failure::into_error)?;
             let ctes = planner.finish(&mut query).map_err(Failure::into_error)?;
             let mut wrapped = Wrap {
@@ -269,13 +267,11 @@ pub(in crate::sql) fn row_scalars(
     column: impl Fn(&str) -> super::super::Result<Sql>,
 ) -> super::super::Result<BTreeMap<CellId, Sql>> {
     let context = Attempt::direct(store);
-    let formulas = DisplayFormulas::default();
     let conditions = HashMap::new();
     let decisions = materializations::Decisions::default();
     let mut planner = planner(
         &context,
         temporary,
-        &formulas,
         &conditions,
         &decisions,
         None,

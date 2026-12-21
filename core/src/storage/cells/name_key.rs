@@ -108,7 +108,6 @@ pub enum ProjectName {
         reference: String,
     },
     Composition(CellId),
-    DisplayValue(CellId),
     /// A publication of a public key that another module holds. It waits on
     /// that key through `names.users` and takes it once the key is free.
     Parked {
@@ -344,7 +343,6 @@ impl NameKey {
     }
 
     pub(super) const BINDING_PREFIX: &'static [u8] = &[8];
-    pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
 
     pub(super) fn writer_prefix(address: &str) -> Vec<u8> {
         let mut key = vec![9];
@@ -388,7 +386,6 @@ impl NameKey {
             Self::Project(ProjectName::LocalDimension { path, .. }) => {
                 Self::local_dimension_prefix(path)
             }
-            Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
             Self::Project(ProjectName::WriterCandidate { address, .. }) => Self::writer_prefix(address),
@@ -472,7 +469,6 @@ impl std::fmt::Display for NameKey {
                 ProjectName::LocalDimension { path, .. } => write!(f, "local dimension in {path}"),
                 ProjectName::MemberRead { path, .. } => write!(f, "member read in {path}"),
                 ProjectName::Composition(cell) => write!(f, "composition {cell}"),
-                ProjectName::DisplayValue(_) => write!(f, "_value display setting"),
                 ProjectName::BranchFields(_) => write!(f, "history branch properties"),
                 ProjectName::BaseKey(_) => write!(f, "local key for the same root"),
                 ProjectName::Parked { module, key } => {

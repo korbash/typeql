@@ -110,7 +110,7 @@ fn filter_predicate_must_be_applicable_to_the_receiver() {
 fn unit_filter_reads_the_unkeyed_aggregate_on_its_single_fact() {
     let model = rows("return tq.Unit:filter(Row.amount:sum():is(2))");
     assert_errors(&model.rebuild(), &[]);
-    execute(&model, json!([{"__row":1}]));
+    execute(&model, json!([{"id":r#"{"type":"Unit","key":[]}"#}]));
     let model = rows("return tq.Unit:filter(Row.amount:sum():is(3))");
     assert_errors(&model.rebuild(), &[]);
     execute(&model, json!([]));
@@ -150,13 +150,12 @@ return v
 }
 
 #[test]
-fn display_formula_may_return_unit_and_shows_all() {
+fn explicit_report_metric_may_return_unit_and_shows_all() {
     let model = rows(
         r#"
-ns.Row._value = Row:case{{Row.flag, Row.day}, default=tq.unit}
 local v = Row:with_namespace(out)
 v.identifier = Row.id.key[1]
-v.fact = Row.id.key[1]:inverse(Row.id.key[1])
+v.fact = Row:case{{Row.flag, Row.day}, default=tq.unit}
 return v
 "#,
     );
@@ -332,7 +331,6 @@ fn case_branch_narrows_only_the_inverse_argument() {
     // current fact; the inverted identity keeps its own domain.
     let model = rows(
         r#"
-ns.Row._value = Row.id.key[1]
 local key = Row:case{{Row.flag, Row.amount}}
 local v = Row:with_namespace(out)
 v.identifier = Row.id.key[1]
@@ -353,7 +351,7 @@ return v
     execute(
         &model,
         json!([
-            {"identifier":1,"missing":null,"found":1,"plain":1},
+            {"identifier":1,"missing":null,"found":r#"{"type":{"@base":["t","Row"]},"key":[1]}"#,"plain":r#"{"type":{"@base":["t","Row"]},"key":[1]}"#},
             {"identifier":2,"missing":null,"found":null,"plain":null}
         ]),
     );
@@ -558,11 +556,11 @@ fn comparisons_and_order_operations_are_model_type_errors() {
         ),
         (
             "v.a = Deal._value",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         (
             "v.a = Deal.buyer._value",
-            "x._value is not available as an operand; publish the display computation as an ordinary metric",
+            "_value has been removed. Select id or an explicit metric in the report",
         ),
         (
             "v.a = Row:filter(Deal.flag):count()",

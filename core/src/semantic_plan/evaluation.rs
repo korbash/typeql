@@ -279,7 +279,7 @@ impl Evaluator {
             | Literal(_)
             | TypedLiteral { .. }
             | Formula { .. }
-            | DisplayFormula
+
             | LiftLiteral
             | Namespace(_)
             | CodeExport(_)

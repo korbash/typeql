@@ -43,7 +43,6 @@ mod values;
 
 use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
-use crate::dimension_display::DisplayFormulas;
 use crate::interrupt::Phase;
 use crate::lua_boundary::DeclarationLocation;
 use crate::semantic_plan::values::Completed;
@@ -161,14 +160,11 @@ pub(crate) fn compile(
     max_lag: Option<u64>,
     options: Option<Planning<'_>>,
     view: View<'_>,
-    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: LocalCells,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     let _planning = Phase::Planning.enter();
-    // A display error follows ordinary M1–M3 diagnostic ordering. The
-    // experimental search deadline must not mask that diagnosis.
     let statistics = match options {
-        Some(Planning::Cost(options)) if formulas.is_ok() => Some(crate::statistics::QueryStatistics::new(options)),
+        Some(Planning::Cost(options)) => Some(crate::statistics::QueryStatistics::new(options)),
         _ => None,
     };
     let mut query = QueryContext::projection(store, max_lag, statistics.as_ref());
@@ -176,31 +172,24 @@ pub(crate) fn compile(
         query.dialect = pin.profile;
         query.release = Some(pin);
     }
-    reuse::compile(query, plans, &view, formulas, temporary).map_err(Failure::into_error)
+    reuse::compile(query, plans, &view, temporary).map_err(Failure::into_error)
 }
 
 fn compile_view(
     request: QueryContext<'_>,
     view: &View<'_>,
-    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: &mut LocalCells,
 ) -> Result<reuse::Plan> {
-    let (formulas, display_error) = match formulas {
-        Ok(formulas) => (formulas, None),
-        Err(error) => (DisplayFormulas::default(), Some(error)),
-    };
     let mode = request.mode;
     if request.statistics.is_some() && mode.forced.is_none() && !mode.every {
         return search::plan(request, |attempt| {
-            compile_attempt(attempt, view, &formulas, None, temporary, mode)
+            compile_attempt(attempt, view, temporary, mode)
         });
     }
     QueryRecoveries::plan(request, |attempt, mode| {
         compile_attempt(
             attempt,
             view,
-            &formulas,
-            display_error.clone(),
             temporary,
             mode,
         )
@@ -210,8 +199,6 @@ fn compile_view(
 fn compile_attempt(
     attempt: &Attempt<'_>,
     view: &View<'_>,
-    formulas: &DisplayFormulas,
-    display_error: Option<crate::CoreError>,
     projection: &LocalCells,
     mode: materializations::Mode,
 ) -> Result<reuse::Plan> {
@@ -219,18 +206,15 @@ fn compile_attempt(
         attempt,
         view.root,
         view.columns,
-        formulas,
         projection,
         mode,
         |temporary, reader_conditions, decisions| {
             plan(
                 attempt,
                 temporary,
-                formulas,
                 reader_conditions,
                 decisions,
                 view,
-                display_error.clone(),
             )
         },
     )
@@ -242,7 +226,6 @@ fn with_decisions<T>(
     attempt: &Attempt<'_>,
     root: &CellId,
     columns: &[(String, Option<CellId>)],
-    formulas: &DisplayFormulas,
     projection: &LocalCells,
     mode: materializations::Mode,
     mut build: impl FnMut(
@@ -270,7 +253,6 @@ fn with_decisions<T>(
             &mut evaluator,
             root,
             columns,
-            formulas,
             whole,
             late,
         ) {
@@ -306,7 +288,6 @@ pub(crate) struct View<'a> {
 fn planner<'a>(
     attempt: &'a Attempt<'a>,
     temporary: &'a BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-    formulas: &'a DisplayFormulas,
     reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
     decisions: &'a materializations::Decisions,
     diagnostic_path: Option<&str>,
@@ -315,7 +296,6 @@ fn planner<'a>(
     Ok(Planner {
         attempt,
         store,
-        display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
         untrusted: None,
         fetch: CellOverlay {
@@ -388,11 +368,9 @@ fn planner<'a>(
 fn plan(
     attempt: &Attempt<'_>,
     temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-    formulas: &DisplayFormulas,
     reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
     decisions: &materializations::Decisions,
     view: &View<'_>,
-    display_error: Option<crate::CoreError>,
 ) -> Result<reuse::Plan> {
     let _phase = Phase::Translation.enter();
     let View {
@@ -405,13 +383,12 @@ fn plan(
     let mut planner = planner(
         attempt,
         temporary,
-        formulas,
         reader_conditions,
         decisions,
         diagnostic_path,
     )?;
     let translated = planner
-        .display(root, columns, places, population_place, display_error)
+        .display(root, columns, places, population_place)
         .and_then(|(mut query, columns)| Ok((planner.finish(&mut query)?, query, columns)));
     // A missing demand can hide a viable branch even if translation fails.
     attempt.misses(planner.materialization_misses);
@@ -503,7 +480,6 @@ fn compile_metrics_for(
             columns.push((name, Some(id)));
         }
         let places = vec![None; columns.len()];
-        let formulas = DisplayFormulas::prepare(store, root, &columns, &temporary);
         let view = View {
             root,
             columns: &columns,
@@ -511,14 +487,13 @@ fn compile_metrics_for(
             population_place: None,
             diagnostic_path: None,
         };
-        compile(store, plans, max_lag, options.map(Planning::Cost), view, formulas, temporary)
+        compile(store, plans, max_lag, options.map(Planning::Cost), view, temporary)
     })
 }
 
 pub(super) struct Planner<'a> {
     attempt: &'a Attempt<'a>,
     store: &'a Store,
-    display_formulas: &'a DisplayFormulas,
     diagnostic_path: String,
     untrusted: Option<&'a data_tests::Untrusted>,
     fetch: CellOverlay<'a>,
@@ -606,7 +581,7 @@ pub(super) struct Planner<'a> {
     joined_reads: HashMap<RowsId, std::collections::BTreeSet<String>>,
     /// The rows of a lookup population keep a relation per part. Each
     /// relation supplies all the metrics read by that lookup path.
-    metric_populations: HashMap<(String, Option<CellId>), Vec<usize>>,
+    metric_populations: HashMap<String, Vec<usize>>,
     metric_parts: Vec<apply::MetricPart>,
     /// The translation of each cell on each rows.
     values: HashMap<TranslationKey, Value>,
@@ -905,7 +880,6 @@ impl Planner<'_> {
         columns: &[(String, Option<CellId>)],
         places: &[Option<DeclarationLocation>],
         population_place: Option<&DisplayedPopulation>,
-        display_error: Option<crate::CoreError>,
     ) -> Result<(Query, Vec<ResultColumn>)> {
         // Population failures describe the displayed set before any column
         // is read. A column's location would misattribute their cause.
@@ -941,9 +915,6 @@ impl Planner<'_> {
                     }
                     (failure, _) => failure,
                 })?;
-        if let Some(error) = display_error {
-            return Err(error.into());
-        }
         // The request lists the parameters of the columns before those of
         // the population.
         let population_parameters = std::mem::take(&mut self.parameters);
@@ -1194,7 +1165,7 @@ impl Planner<'_> {
                     }
                 }
                 let shown = self.metric_as(formula, value, rows, &dtype)?;
-                self.displayed(shown, declared, rows)
+                self.displayed(shown, declared)
             }
         }?;
         // A projection may be moved below WHERE by later relational work.
