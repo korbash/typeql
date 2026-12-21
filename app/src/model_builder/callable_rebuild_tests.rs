@@ -908,6 +908,63 @@ fn discovery_order_keeps_identical_cells_names_and_diagnostics() {
 }
 
 #[test]
+fn image_role_distinguishes_the_projection_it_reads_from_its_own_name() {
+    let modules = [
+        "local D = n.Devices\nn.Groups = tq.tuple{number = D.number, y = D.number}:image()",
+        "local R = n.Visible\nlocal result = R.device:image{'number'}\nn.Devices = result",
+        "n.Visible = tq.dimension{key = tq.String}\nn.Visible:declare('device', tq.String)",
+    ]
+    .map(|body| {
+        format!("local n = tq.namespace('sensor')\ntq.use(n)\ntq.set_default_namespace(n)\n{body}")
+    });
+    // Both images publish number. The tuple projection under construction
+    // cannot supply its own scalar input, even while both domains are unknown.
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut project = Project::new();
+        for (i, index) in order.into_iter().enumerate() {
+            project.write(&format!("f{i}.lua"), Some(&modules[index]));
+        }
+        let report = project.model().rebuild(|| false).unwrap();
+        assert_eq!(report["errors"], json!([]), "{order:?}");
+        let projections = report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| {
+                row[0] == "sensor"
+                    && row[1]
+                        .as_str()
+                        .is_some_and(|key| key.split('\0').next() == Some("number"))
+            })
+            .count();
+        assert_eq!(projections, 2, "{order:?}");
+        if order == [0, 1, 2] {
+            let mut late = Project::new();
+            late.write("f0.lua", Some(&modules[0]));
+            late.write("f1.lua", Some(&modules[1]));
+            let missing = late.model().rebuild(|| false).unwrap();
+            let errors = missing["errors"].as_array().unwrap();
+            assert!(!errors.is_empty());
+            assert!(errors
+                .iter()
+                .all(|error| error["message"] == "no namespace export sensor.Visible"));
+            late.write("f2.lua", Some(&modules[2]));
+            let repaired = late.model().rebuild(|| false).unwrap();
+            assert_eq!(repaired["attempt"]["modules_executed"], 1);
+            assert_eq!(repaired["errors"], json!([]));
+            assert_eq!(repaired["cells"], report["cells"]);
+        }
+    }
+}
+
+#[test]
 fn late_inputs_repair_prepared_projections_guarded_casts_and_catalogs() {
     let provider = r#"
 local ns = tq.namespace('late_inputs')

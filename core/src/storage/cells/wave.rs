@@ -583,15 +583,18 @@ impl Store {
         Ok(())
     }
 
-    fn cell_stalled_name_cycle(
+    fn cell_stalled_lookup(
         &self,
         work: &Work,
         wave: &Wave,
         select: &mut impl FnMut(&Formula, Option<&Wave>) -> Result<Formula>,
     ) -> Result<(CellId, Formula)> {
-        // A selected candidate can depend on a lookup whose receiver or scope
-        // was repaired earlier in this wave. Retry against those settled cells
-        // before treating the wait as a cycle in immutable inputs.
+        // A lookup with a failed receiver did not yet subscribe to a metric
+        // family. After receiver repair it can wait on several untyped fields,
+        // including one derived from the lookup itself. A repaired field can
+        // now win alone without waking that reader through names.users.
+        // Retry ordinary selection (including cycle detection) and only
+        // finish a lookup whose newly selected inputs have all settled.
         for cell in &work.pending {
             let mut formula = self.formula(cell)?.ok_or("missing affected cell")?;
             if !formula.operation.is_lookup() {
@@ -599,11 +602,7 @@ impl Store {
             }
             wave.substitute_inputs(&mut formula);
             let selected = select(&formula, Some(wave))?;
-            if matches!(
-                selected.operation.condition(),
-                Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameCycle { .. })
-            ) && work.dependencies(&selected).is_empty()
-            {
+            if work.dependencies(&selected).is_empty() {
                 return Ok((*cell, selected));
             }
         }
@@ -682,7 +681,7 @@ impl Store {
         let mut validations = BTreeSet::new();
         let mut validating = false;
         loop {
-            let (old, cycle) = if let Some(old) = work.ready.pop_first() {
+            let (old, retry) = if let Some(old) = work.ready.pop_first() {
                 (old, None)
             } else if dirty_names.is_empty() && changed_rejections.is_empty() {
                 if !proofs.is_empty() {
@@ -699,10 +698,10 @@ impl Store {
                 if work.pending.is_empty() {
                     break;
                 }
-                let (old, cycle) = self.cell_stalled_name_cycle(&work, &wave, &mut select)?;
+                let (old, selected) = self.cell_stalled_lookup(&work, &wave, &mut select)?;
                 work.wake_for_selection(old);
                 work.ready.remove(&old);
-                (old, Some(cycle))
+                (old, Some(selected))
             } else {
                 // Follow actual name changes after the current Cell frontier.
                 // Several publications can change the same family. A reader
@@ -758,8 +757,8 @@ impl Store {
                 matches!(input, Input::Name(key)
                     if name_revisions.get(key).copied().unwrap_or_default() > checked_at)
             });
-            let selected = if cycle.is_some() {
-                cycle
+            let selected = if retry.is_some() {
+                retry
             } else if substituted || name_changed {
                 Some(select(&formula, None)?)
             } else {
