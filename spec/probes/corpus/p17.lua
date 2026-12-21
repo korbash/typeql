@@ -10,7 +10,7 @@ s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
 
 ns:declare("name", tq.String)
-s.NoStore._value = ns.name
+-- No implementation supplies the image population.
 local k = ns.id.key[1]:inverse(deal.aid)
 local I = k:image()
 return I

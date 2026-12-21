@@ -6,7 +6,6 @@ local ac = tq.catalog{schema = ns.A, rows = {{KEY = 1}, {KEY = 2}}}
 ac.KEY = a.id.key[1]
 ns.As = ac
 ns.A:require_storage{from = {ns.As}}
-ns.A._value = a.key + 100
 
 ns.Visit = tq.dimension{key = tq.Integer}
 local v = ns.Visit:with_namespace(ns)

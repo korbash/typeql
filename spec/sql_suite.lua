@@ -72,7 +72,8 @@ local service = {identifier='service',kind=null}
 local bot = {identifier='bot',kind='worker'}
 local robot = {identifier='robot',kind='worker'}
 local historical = {identifier='historical',kind='worker'}
-local user_key, bot_key = 'user', 'bot'
+local user_key = '{"type":{"@base":["sql.nominal_identity.schema","User"]},"key":["shared"]}'
+local bot_key = '{"type":{"@base":["sql.nominal_identity.schema","Bot"]},"key":["shared"]}'
 local function actor_cube_row(buyer, seller, level, total)
   return {
     buyer=buyer and 'shared' or 'all', seller=seller and 'shared' or 'all',
@@ -421,17 +422,17 @@ return {
         }},
         {selector='sql.nominal_identity.projected',expected={{identifier='shared',kind='interactive'}}},
         {selector='sql.nominal_identity.references',expected={
-          {identifier=6,actor='shared',kind=null,comment=null,is_bot=false,has_actor=true},
-          {identifier=7,actor='shared',kind='interactive',comment='Requests',is_bot=true,has_actor=true},
+          {identifier=6,actor=user_key,kind=null,comment=null,is_bot=false,has_actor=true},
+          {identifier=7,actor=bot_key,kind='interactive',comment='Requests',is_bot=true,has_actor=true},
           {identifier=8,actor=null,kind=null,comment=null,is_bot=false,has_actor=false},
         }},
         {selector='sql.nominal_identity.grouped',expected={
-          {identifier='shared',total=1,kind=null}, {identifier='shared',total=1,kind='interactive'},
+          {identifier=user_key,total=1,kind=null}, {identifier=bot_key,total=1,kind='interactive'},
         }},
         {selector='sql.nominal_identity.group_lookup',expected={
           {identifier=6,total=1},{identifier=7,total=1},{identifier=8,total=null},
         }},
-        {selector='sql.nominal_identity.alias_group',expected={{identifier='shared',total=2}}},
+        {selector='sql.nominal_identity.alias_group',expected={{identifier=user_key,total=2}}},
         {selector='sql.nominal_identity.actor_cube',expected={
           actor_cube_row(user_key,user_key,'buyer,seller',1),
           actor_cube_row(bot_key,bot_key,'buyer,seller',1),
@@ -444,7 +445,7 @@ return {
           structure={['function:ARRAY_CONSTRUCT']=0,['function:TO_VARIANT']=0},
         }},
         {selector='sql.nominal_identity.ranked_actors',expected={
-          {identifier=6,actor=null,kind=null},{identifier=7,actor='shared',kind='interactive'},{identifier=8,actor=null,kind=null},
+          {identifier=6,actor=null,kind=null},{identifier=7,actor=bot_key,kind='interactive'},{identifier=8,actor=null,kind=null},
         }},
         -- Deal 8 has no actor: a null partition key gives a null position.
         {selector='sql.nominal_identity.actor_positions',expected={
@@ -459,14 +460,14 @@ return {
         }},
         {selector='sql.nominal_identity.lag_references',expected={
           {identifier=1,previous=null,previous_is_bot=false},
-          {identifier=2,previous='shared',previous_is_bot=false},
-          {identifier=3,previous='shared',previous_is_bot=true},
-          {identifier=4,previous='shared',previous_is_bot=false},
+          {identifier=2,previous=user_key,previous_is_bot=false},
+          {identifier=3,previous=bot_key,previous_is_bot=true},
+          {identifier=4,previous=user_key,previous_is_bot=false},
           {identifier=5,previous=null,previous_is_bot=false},
         }},
         {selector='sql.nominal_identity.uniq_references',expected={{value=2}}},
         {selector='sql.nominal_identity.visitor_counts',expected={
-          {identifier='shared',kind=null,visits=2},{identifier='shared',kind='interactive',visits=1},
+          {identifier=user_key,kind=null,visits=2},{identifier=bot_key,kind='interactive',visits=1},
         }},
       },
     },

@@ -3831,6 +3831,8 @@
   "display_id/union": ["display_id.lua"],
   "display_id/ambiguous": ["display_id.lua"],
   "display_id/imported_name": ["display_id.lua"],
+  "display_id/scalar_image": ["display_id.lua"],
+  "display_id/identity_image": ["display_id.lua"],
   "display_id/image_value": ["display_id.lua"],
   "display_id/subsets": ["display_id.lua"],
   "union_tuple_lookup/triple_roles": ["support.lua"],

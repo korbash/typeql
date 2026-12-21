@@ -17,8 +17,7 @@ local Q, q = base("Q", tq.Integer, {v = tq.String | nil, n = tq.Integer | nil, x
 local base2 = tq.use("probe_support").build(s, dwh)
 local L, l = base2("L", tq.String, {title = tq.String | nil}, {
   {ID = 'q"uote', TITLE = 'T"1'}, {ID = "uni é 😀", TITLE = "t\\2"}, {ID = "", TITLE = "empty"}, {ID = "a\\\"b'c", TITLE = "t4"}})
-L._value = l.title
-local r = l.id.key[1]:inverse(Q:case{{q.ok, q.v}})
+local r = l.id.key[1]:inverse(Q:case{{q.ok, q.v}}):with_namespace(s).title
 local out = Q:with_namespace(O)
 out.identifier = q.id.key[1]
 out.r = r

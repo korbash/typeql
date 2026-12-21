@@ -24,4 +24,5 @@ t.RAW_FLAG = tq.unused
 dwh.DEALS = t
 deals.Deal:require_storage{from = {dwh.DEALS}}
 deals.User:require_storage{from = {dwh.USERS}}
+deal.identifier = deal.id.key[1]
 return deals.Deal

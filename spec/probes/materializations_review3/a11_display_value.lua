@@ -39,8 +39,7 @@ d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
 Deal:require_storage{from = {w.DEALS}}
-n.User._value = User.manager.country
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
-o.buyer = Deal.buyer
+o.buyer = Deal.buyer.manager.country
 return o

@@ -17,7 +17,11 @@ local expected = {
   groups={{key=false,total=10}},
   cube_count={{value=2}},
   product_count={{value=3}},
-  empty_projection={{1},{1},{1}},
+  empty_projection={
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[1]}'},
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[2]}'},
+    {id='{"type":{"@base":["sql.union.first","Fact"]},"key":[3]}'},
+  },
   finite_overlap={{letter='a'},{letter='b'},{letter='c'}},
   finite_count={{value=3}},
 }

@@ -10,7 +10,7 @@ s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
 
 ns:declare("v", tq.Integer)
-User._value = ns.id.key[1]:inverse(user.id.key[1]):with_namespace(s).v
+User:with_namespace(tq.namespace('unrequested')).detail = ns.id.key[1]:inverse(user.id.key[1]):with_namespace(s).v
 local k = user.id.key[1]:inverse(deal.aid)
 local I = k:image()
 return I

@@ -16,8 +16,14 @@ local o = tq.catalog{schema = Org, rows = seed.ORGANIZATIONS}; o.ID = o.id.key[1
 local u = tq.catalog{schema = User, rows = seed.USERS_BY_ORGANIZATION}; u.ID = u.id.key[1]; u.ORG_ID = u.org.id.key[1]; u.COUNTRY = u.country; u.NAME = u.name; dwh.USERS = u
 local t = tq.catalog{schema = Order, rows = seed.ORDERS}; t.ID = t.id.key[1]; t.BUYER_ID = t.buyer.id.key[1]; t.AMOUNT = t.amount; t.QTY = t.qty; t.AT = t.at; t.STATUS = t.status; dwh.ORDERS = t
 Region:require_storage{from = {dwh.REGIONS}}; Org:require_storage{from = {dwh.ORGS}}; User:require_storage{from = {dwh.USERS}}; Order:require_storage{from = {dwh.ORDERS}}
-User._value = User.name:upper()
 local k = Order.buyer
-local img = k:image{"b"}
-img.n = Order:count{by = k}
-return img
+s:with_fields_in(s).Buyers = k:image{"buyer"}
+local buyer = s.Buyers:with_namespace(s).buyer
+local out = s.Buyers:with_namespace(tq.file_namespace("o"))
+out.b = buyer.name:upper()
+out.n = Order:count{by = k}
+out.name = buyer.name
+out.identifier = buyer.id.key[1]
+out.org = buyer.org.id.key[1]
+out.country = buyer.country
+return out

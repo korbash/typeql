@@ -10,7 +10,6 @@ function probes.references(ns, storage)
     storage[name] = table
     d:require_storage{from = {table}}
     d.identifier = d.key + offset
-    ns[name]._value = d.identifier
     return d
   end
   local a = base("A", 100)

@@ -10,8 +10,8 @@ s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
 
 ns:declare("v", tq.Integer)
-User._value = ns.id.key[1]:inverse(user.id.key[1]):with_namespace(s).v
+user.detail = ns.id.key[1]:inverse(user.id.key[1]):with_namespace(s).v
 local out = Deal:with_namespace(O)
 out.identifier = deal.id.key[1]
-out.u = tq.tuple(user.id.key[1]:inverse(deal.aid), 0)
+out.u = tq.tuple(user.id.key[1]:inverse(deal.aid):with_namespace(s).detail, 0)
 return out

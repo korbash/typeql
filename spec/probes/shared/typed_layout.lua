@@ -45,7 +45,6 @@ tq.namespace("typed_layout_probes").binding = function(key)
     person:require_storage{from = {storage.People}}
   else
     codes:require_storage{from = {storage.People}}
-    fields.Person._value = codes.code
   end
 
   fields.Sale = tq.dimension{key = tq.Integer}
@@ -64,6 +63,10 @@ tq.namespace("typed_layout_probes").binding = function(key)
 
   local result = fields.Sale:with_namespace(tq.file_namespace("output"))
   result.identifier = sale.id.key[1]
-  result.buyer = sale.buyer
+  if key == "ID" then
+    result.buyer = sale.buyer.id.key[1]
+  else
+    result.buyer = sale.buyer:with_namespace(identities).code
+  end
   return result
 end

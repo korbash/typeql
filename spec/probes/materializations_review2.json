@@ -12516,7 +12516,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review2",
-  "reason": "_value = name, stored only in U_B.",
+  "reason": "The buyer name is stored only in U_B.",
   "columns": [
    {
     "name": "buyer",

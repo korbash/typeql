@@ -55,8 +55,7 @@ local referrer = u.id.key[1]:inverse(u.referrer_id):with_namespace(s)
 local ucountry = c.id.key[1]:inverse(u.country_id):with_namespace(s)
 local out = s.D:with_namespace(O)
 out.identifier = d.did
-s.U._value = u.name
-out.buyer = buyer
-out.seller = seller
+out.buyer = buyer.name
+out.seller = seller.name
 out.name = d.dname
 return out

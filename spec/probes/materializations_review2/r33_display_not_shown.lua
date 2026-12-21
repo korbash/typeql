@@ -28,8 +28,7 @@ d0.BUYER_ID = Deal.buyer.id.key[1]
 d0.AMOUNT = Deal.amount
 w.DEALS = d0
 Deal:require_storage{from = {w.DEALS}}
--- The buyer is not shown: its display formula (name) is not demanded; U_B is not read.
-n.User._value = User.name
+-- Only the buyer's country is selected. U_B supplies the name and stays unused.
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
 o.country = Deal.buyer.country

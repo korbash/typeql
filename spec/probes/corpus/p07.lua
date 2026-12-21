@@ -10,8 +10,8 @@ s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
 
 ns:declare("name", tq.String)
-s.NoStore._value = ns.name
+-- Request a property of the missing implementation.
 local out = Deal:with_namespace(O)
 out.identifier = deal.id.key[1]
-out.r = ns.id.key[1]:inverse(deal.aid)
+out.r = ns.id.key[1]:inverse(deal.aid):with_namespace(s).name
 return out

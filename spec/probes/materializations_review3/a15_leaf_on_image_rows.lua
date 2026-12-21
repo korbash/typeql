@@ -39,7 +39,6 @@ d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
 Deal:require_storage{from = {w.DEALS}}
-n.User._value = User.id.key[1]
 local K = Deal.buyer:image{"buyer"}
 K.cnt = n.Deal:count{by = Deal.buyer}
 K.life = K.buyer.lifetime

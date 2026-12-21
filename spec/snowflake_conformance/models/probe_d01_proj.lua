@@ -22,4 +22,5 @@ t.KIND = Deal:case{{t.buyer:is(User), 'u'}, {t.buyer:is(Bot), 'b'}}
 t.AMOUNT = t.amount; t.AT = t.at
 dwh.DEALS = t
 Deal:require_storage{from = {dwh.DEALS}}
+Deal.identifier = Deal.id.key[1]
 return Deal

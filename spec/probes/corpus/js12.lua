@@ -16,10 +16,9 @@ kk:declare("w", tq.Integer)
 local kt = tq.catalog{schema = s.KK, rows = {{A = 1, B = 'x"y', W = 1}, {A = -2, B = "", W = 2}}}
 kt.A = kk.id.key.a; kt.B = kk.id.key.b; kt.W = kk.w
 dwh.KK = kt; kk:require_storage{from = {dwh.KK}}
-s.KK._value = kk.id.key.b
 local out = Deal:with_namespace(O)
 out.identifier = deal.id.key[1]
 local r = kk.id.key:inverse(tq.tuple{a = deal.id.key[1], b = 'x"y'})
-out.r = r
-out.t = tq.tuple(r, deal.id.key[1])
+out.r = r.id.key.b
+out.t = tq.tuple(r.id.key.b, deal.id.key[1])
 return out

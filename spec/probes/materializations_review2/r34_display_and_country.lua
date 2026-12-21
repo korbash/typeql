@@ -28,9 +28,8 @@ d0.BUYER_ID = Deal.buyer.id.key[1]
 d0.AMOUNT = Deal.amount
 w.DEALS = d0
 Deal:require_storage{from = {w.DEALS}}
-n.User._value = User.name
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
-o.buyer = Deal.buyer
+o.buyer = Deal.buyer.name
 o.country = Deal.buyer.country
 return o

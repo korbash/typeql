@@ -10,7 +10,6 @@ local B = input.B:with_namespace(input)
 local Currency = input.Currency
 local currency = Currency:with_namespace(input)
 currency.identifier = currency.id.key[1]
-Currency._value = currency.id.key[1]
 local tables = 'sql.money.tables'
 local currencies = fixture.rows(Currency, currency, tables, 'Currencies', {{id='rub'},{id='usd'}}, {{'id'}})
 currency:require_storage{from = {currencies}}
@@ -38,18 +37,18 @@ B:require_storage{from = {fixture.table(input.B, B, tables, 'MoneyB', {}, {
   {'id'}, {'amount', B.price.amount}, {'currency', currency_id(B.price.currency)}, {'only_b'},
 })}}
 
-query('scalar', A, {amount=A.price.amount,currency=A.price.currency})
-query('nested', A, {amount=A.nested.price.amount,currency=A.nested.price.currency,flag=A.nested.enabled})
+query('scalar', A, {amount=A.price.amount,currency=currency_id(A.price.currency)})
+query('nested', A, {amount=A.nested.price.amount,currency=currency_id(A.nested.price.currency),flag=A.nested.enabled})
 local computed = A:with_namespace(tq.file_namespace('computed'))
 computed.price = tq.tuple{amount=A.price.amount*2,currency=A.price.currency}
-query('doubled', A, {amount=computed.price.amount,currency=computed.price.currency})
+query('doubled', A, {amount=computed.price.amount,currency=currency_id(computed.price.currency)})
 local all = tq.one_of{input.A,input.B}
 local fields = tq.file_namespace('union_output')
 all.price = all:case{{all:is(input.A),A.price},{all:is(input.B),B.price}}
 input:with_fields_in(fields).All = all
 all = input.All
 local output = all:with_namespace(fields)
-query('money_union', all, {amount=output.price.amount,currency=output.price.currency,only_b=B.only_b})
+query('money_union', all, {amount=output.price.amount,currency=currency_id(output.price.currency),only_b=B.only_b})
 local logical = all:with_namespace(tq.namespace('sql.money.logical_identifiers'))
 logical.identifier = all:case{{all:is(input.A),A.id.key[1]},{all:is(input.B),B.id.key[1]}}
 query('identifiers', all, {identifier=all:case{{all:is(input.A),A.id.key[1]:to_string()},{all:is(input.B),B.id.key[1]}}})

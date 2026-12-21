@@ -14,7 +14,6 @@ local Kind, kind = catalog('Kind', tq.String, {name=tq.String, comment=tq.String
   {id='interactive',name='Interactive',comment='Handles requests'},
   {id='worker',name='Worker',comment='Runs background jobs'},
 })
-Kind._value = kind.id.key[1]
 local Flags, flags = catalog('Flags', tq.Bool, {
   label=tq.String, enabled=tq.Bool, amount=tq.Integer, note=tq.String | nil,
 }, {
@@ -49,10 +48,10 @@ query('kinds', Kind, {kind=kind.id.key[1]})
 query('kind_details', Kind, {kind=kind.id.key[1],name=kind.name,comment=kind.comment})
 query('flags', Flags, {value=flags.id.key[1],label=flags.label,enabled=flags.enabled,amount=flags.amount,note=flags.note})
 query('partial_names', InputKind, {kind=input_kind.id.key[1],name=kind.id.key[1]:inverse(input_kind.id.key[1]).name})
-query('actors', Actor, {identifier=actor_id,kind=actor.bot_type})
-query('nested', AnyActor, {identifier=AnyActor:case{{AnyActor:is(User),user.id.key[1]},{AnyActor:is(Bot),bot.id.key[1]},{AnyActor:is(Service),service.id.key[1]}},kind=AnyActor:with_namespace(derived).bot_type})
+query('actors', Actor, {identifier=actor_id,kind=actor.bot_type.id.key[1]})
+query('nested', AnyActor, {identifier=AnyActor:case{{AnyActor:is(User),user.id.key[1]},{AnyActor:is(Bot),bot.id.key[1]},{AnyActor:is(Service),service.id.key[1]}},kind=AnyActor:with_namespace(derived).bot_type.id.key[1]})
 local filtered = actor.bot_type:defined()
-query('filtered', filtered, {identifier=bot.id.key[1],kind=actor.bot_type})
-query('references', Deal, {identifier=deal.id.key[1],kind=reference.bot_type})
+query('filtered', filtered, {identifier=bot.id.key[1],kind=actor.bot_type.id.key[1]})
+query('references', Deal, {identifier=deal.id.key[1],kind=reference.bot_type.id.key[1]})
 query('reference_details', Deal, {identifier=deal.id.key[1],name=reference.bot_type.name,comment=reference.bot_type.comment})
 query('actor_names', Actor, {identifier=actor_id,name=actor.bot_type.name})

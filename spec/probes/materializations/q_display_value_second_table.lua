@@ -20,10 +20,8 @@ local m = n.User:materialized_as{database = "fixture", table = "MZ_USER_NAMES"}
 m.ID = User.id.key[1]
 m.NAME = User.name
 w.USER_NAMES = m
--- The buyer is shown by its _value, the name, stored only in USER_NAMES:
--- the display formula is demand on User, so USER_NAMES alone is read.
+-- Only USER_NAMES supplies the requested buyer name.
 User:require_storage{from = {w.USERS, w.USER_NAMES}}
-n.User._value = User.name
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id.key[1]
 d.BUYER_ID = Deal.buyer.id.key[1]
@@ -32,5 +30,5 @@ w.DEALS = d
 Deal:require_storage{from = {w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
-o.buyer = Deal.buyer
+o.buyer = Deal.buyer.name
 return o

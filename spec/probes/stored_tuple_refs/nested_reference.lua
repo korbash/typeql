@@ -4,5 +4,5 @@ local w = probes.references(ns, tq.file_namespace("storage"))
 local out = ns.Write:with_namespace(tq.file_namespace("output"))
 out.wid = w.wid
 out.nested = w.nested
-out.aid = w.nested.payload.ref.id.key[1]
+out.aid = w.nested.payload.ref.identifier
 return out

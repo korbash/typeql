@@ -10,7 +10,7 @@ s.NoStore = tq.dimension{key = tq.Integer}
 local ns = s.NoStore:with_namespace(s)
 
 ns:declare("v", tq.Integer)
-s.NoStore._value = ns.v
+ns.detail = ns.v
 local out = User:with_namespace(O)
 out.identifier = user.id.key[1]
 return out

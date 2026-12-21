@@ -1594,7 +1594,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "The buyer is shown by User._value = name, stored only in USER_NAMES: the display formula is demand on User, USERS is not read; deal 3 has no buyer, buyer 3 of deal 5 has no name.",
+  "reason": "The report requests buyer.name from USER_NAMES only. Deal 3 has no buyer and buyer 3 of deal 5 has no name.",
   "columns": [
    {
     "name": "buyer",
@@ -2438,7 +2438,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "User._value is the manager's country, stored in USERS: the buyer is shown with one read of users and no second one for the manager. Buyers 1 and 2 have manager 3 (us), buyer 3 none, deal 3 no buyer.",
+  "reason": "The report reads buyer.manager.country from USERS in a single scan. Buyers 1 and 2 have manager 3 (us), buyer 3 none, deal 3 no buyer.",
   "columns": [
    {
     "name": "buyer",
@@ -6544,7 +6544,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_m3",
-  "reason": "A buyer is shown by _value, the sum of their deals, read from BUYERS by the buyer: no grouping. Buyer 1: 100, buyer 2: 70, buyer 3 null (no amount); deals 5 and 8 have no buyer. Users are read to find the buyer by its key (rule 4), as in s_g5.",
+  "reason": "The report requests the sum of deals stored in BUYERS, without grouping. The sums are 100, 70 and null for buyers 1, 2 and 3. Deals 5 and 8 have no buyer. Users are read to find the buyer by its key (rule 4), as in s_g5.",
   "columns": [
    {
     "name": "buyer",

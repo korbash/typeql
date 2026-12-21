@@ -4,7 +4,6 @@ tq.use(fields)
 local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "distinct")
-fields.User._value = user.identifier
 fields.Active = tq.dimension(fields.User)
 local active = fields.Active:with_namespace(fields:only{"uid"})
 local stored = fields.Active:materialized_as{

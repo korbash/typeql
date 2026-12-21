@@ -14,8 +14,8 @@ local gh = s.Ghost:with_namespace(s)
 
 gh:declare("label", tq.String)
 
-s.Ghost._value = gh.label
+-- A tuple field still requires the referenced label.
 local out = Deal:with_namespace(O)
 out.identifier = deal.id.key[1]
-out.t = tq.tuple(gh.id.key[1]:inverse(deal.aid), deal.id.key[1])
+out.t = tq.tuple(gh.id.key[1]:inverse(deal.aid):with_namespace(s).label, deal.id.key[1])
 return out

@@ -21,7 +21,6 @@ u.MANAGER_ID = User.manager.id.key[1]
 u.MGR_COUNTRY = User.manager.country
 w.USERS = u
 User:require_storage{from = {w.USERS}}
-n.User._value = User.manager.country
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id.key[1]
 d.BUYER_ID = Deal.buyer.id.key[1]
@@ -30,9 +29,8 @@ d.QTY = Deal.qty
 d.PAID = Deal.paid
 w.DEALS = d
 Deal:require_storage{from = {w.DEALS}}
--- The buyer is shown by its manager's country, stored in USERS: one read
--- of users for the display, no second one for the manager.
+-- The buyer's manager country comes from a single read of USERS.
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
-o.buyer = Deal.buyer
+o.buyer = Deal.buyer.manager.country
 return o

@@ -561,7 +561,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review3",
-  "reason": "_value of User is the stored leaf manager.country (MGR_COUNTRY): buyers 1,2 -> us, 4 -> ru, 3 -> null. No self-join of users.",
+  "reason": "The report reads the stored manager.country (MGR_COUNTRY). Buyers 1 and 2 yield us, 4 yields ru and 3 yields null. No self-join of users.",
   "columns": [
    {
     "name": "buyer",
@@ -811,7 +811,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review3",
-  "reason": "(Reviewer fix: the image of users displays the applicable User metrics; manager is displayed through a self-join.) Image of buyers (1..4; deal 3 none, deal 8 outside): the stored lifetime read on the image's user facts, one grouping only (the image).",
+  "reason": "The image contains buyers 1 to 4. Deal 3 has no buyer and deal 8 falls outside the set. The query reads the stored lifetime total and the manager by self-join, with one grouping for the image.",
   "columns": [
    {
     "name": "bot",
@@ -821,7 +821,7 @@
    {
     "name": "buyer",
     "nullable": false,
-    "type": "Integer"
+    "type": "String"
    },
    {
     "name": "cnt",
@@ -851,32 +851,32 @@
    {
     "name": "manager",
     "nullable": true,
-    "type": "Integer"
+    "type": "String"
    }
   ],
   "rows": [
    {
-    "buyer": 1,
+    "buyer": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[1]}",
     "cnt": 3,
     "life": 110,
     "bot": false,
     "country": "ru",
     "identifier": 1,
     "lifetime": 110,
-    "manager": 3
+    "manager": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[3]}"
    },
    {
-    "buyer": 2,
+    "buyer": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[2]}",
     "cnt": 1,
     "life": 20,
     "bot": true,
     "country": null,
     "identifier": 2,
     "lifetime": 20,
-    "manager": 3
+    "manager": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[3]}"
    },
    {
-    "buyer": 3,
+    "buyer": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[3]}",
     "cnt": 1,
     "life": 50,
     "bot": false,
@@ -886,14 +886,14 @@
     "manager": null
    },
    {
-    "buyer": 4,
+    "buyer": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[4]}",
     "cnt": 1,
     "life": 70,
     "bot": true,
     "country": "de",
     "identifier": 4,
     "lifetime": 70,
-    "manager": 1
+    "manager": "{\"type\":{\"@base\":[\"n\",\"User\"]},\"key\":[1]}"
    }
   ],
   "metrics": {

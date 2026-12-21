@@ -109,7 +109,7 @@
     "diagnostics": [
       {
         "path": "project.lua",
-        "line": 7
+        "line": 6
       },
       {
         "path": "u16.lua",
@@ -128,11 +128,11 @@
     "diagnostics": [
       {
         "path": "project.lua",
-        "line": 7
+        "line": 6
       },
       {
         "path": "project.lua",
-        "line": 8
+        "line": 7
       },
       {
         "path": "u16.lua",

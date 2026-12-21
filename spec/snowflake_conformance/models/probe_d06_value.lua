@@ -22,9 +22,7 @@ t.KIND = Deal:case{{t.buyer:is(User), 'u'}, {t.buyer:is(Bot), 'b'}}
 t.AMOUNT = t.amount; t.AT = t.at
 dwh.DEALS = t
 Deal:require_storage{from = {dwh.DEALS}}
-User._value = User.name
-Bot._value = Bot.name
 local v = Deal:with_namespace(tq.file_namespace('o'))
-v.buyer = Deal.buyer
+v.buyer = Deal.buyer.name
 v.amount = Deal.amount
 return v

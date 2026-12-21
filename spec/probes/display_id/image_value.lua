@@ -4,7 +4,6 @@ tq.use(fields, {only = {"identifier"}})
 local storage = tq.file_namespace("storage")
 local output = tq.file_namespace("output")
 local user = probes.users(fields, storage, "uid", "distinct")
-fields.User._value = user.identifier
 local visit, out = probes.report(fields, storage, output, "uid")
 local report = visit.user:image()
 return report:with_namespace(output)

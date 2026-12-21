@@ -50,20 +50,20 @@ local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='deco
 Order:require_storage{from = {orders}}
 
 local Buyers = Order.buyer:image{'buyer'}
-query('buyers', Buyers, {label=Buyers.buyer}, true)
+query('buyers', Buyers, {label=Buyers.buyer:with_namespace(schema).key}, true)
 query('counts', registry.buyers, {orders=Order:count{by=Order.buyer}})
 query('unique', tq.Unit, {buyers=Order.buyer:uniq()})
 query('ordered', Order, {
   identifier=Order.id.key[1],
-  buyer=Order.buyer,
+  buyer=Order.buyer:with_namespace(schema).key,
   is_bot=Order.buyer:is(Bot),
   position=Order.id.key[1]:row_number{partition_by=Order.buyer, order_by=Order.id.key[1]},
 })
 query('nullable_day', Order, {day=Order.stamp:to_day()})
 local day_or_email = Order:case{{Order.id.key[1]:eq(1), Order.booked}, default=Order.email}
 query('mixed_day_union', Order, {label=day_or_email})
-schema.Order._value = Order:case{{Order.id.key[1]:eq(1), Order.booked}, default='n/a'}
-query('mixed_day_display', Order, {label=Order.id.key[1]:inverse(Order.id.key[1])})
+Order.caption = Order:case{{Order.id.key[1]:eq(1), Order.booked}, default='n/a'}
+query('mixed_day_display', Order, {label=Order.id.key[1]:inverse(Order.id.key[1]):with_namespace(schema).caption})
 query('fixed_decimal_text', Order, {
   plain=Order:case{{Order.id.key[1]:eq(0), tq.unit}, default=Order.fixed},
   mixed=Order:case{{Order.id.key[1]:eq(0), 'n/a'}, default=Order.fixed},
@@ -98,8 +98,8 @@ local rolled = Order:case{{Order.id.key[1]:eq(1), tq.unit}, default=Order.buyer}
 query('unit_equality', Order, {identifier=Order.id.key[1], rolled=rolled:eq(tq.unit)})
 
 local Badge, badge = actor('Badge', {{id=1},{id=2},{id=3}})
-Badge._value = badge:case{{badge.id.key[1]:eq(1), 'primary'}, {badge.id.key[1]:eq(2), 1.5}}
-local badge_ref = badge.id.key[1]:inverse(badge.id.key[1])
+badge.caption = badge:case{{badge.id.key[1]:eq(1), 'primary'}, {badge.id.key[1]:eq(2), 1.5}}
+local badge_ref = badge.id.key[1]:inverse(badge.id.key[1]):with_namespace(schema).caption
 query('mixed_display', Badge, {
   label=badge:case{{badge.id.key[1]:eq(3), 2.5}, default=badge_ref},
   plain=badge_ref,

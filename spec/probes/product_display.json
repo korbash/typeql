@@ -24,14 +24,14 @@
   "product_fact": {
     "status":"ok","oracle":"manual",
     "columns":[{"name":"explicit","type":"String"},{"name":"fact","type":"String"},{"name":"reference","type":"String"}],
-    "rows":[["bee","[101,\"bee\",303]","bee"]],
-    "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
+    "rows":[["bee","[{\"type\":{\"@base\":[\"product_display_model\",\"A\"]},\"key\":[11]},{\"type\":{\"@base\":[\"product_display_model\",\"B\"]},\"key\":[22]},{\"type\":{\"@base\":[\"product_display_model\",\"C\"]},\"key\":[33]}]","{\"type\":{\"@base\":[\"product_display_model\",\"B\"]},\"key\":[22]}"]],
+    "metrics":{"joins":2,"reads":{"inline:3871d3dc350c":1,"inline:457bb6c52c5e":1,"inline:57f7897b7bea":1},"grouping_sets":0}
   },
   "missing_id": {
     "status":"ok","oracle":"manual",
     "columns":[{"name":"bad_tuple","type":"String"},{"name":"third","type":"Integer"}],
-    "rows":[["[101,22,303]",303]],
-    "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
+    "rows":[["[{\"type\":{\"@base\":[\"product_display_model\",\"A\"]},\"key\":[11]},{\"type\":{\"@base\":[\"product_display_model\",\"B\"]},\"key\":[22]},{\"type\":{\"@base\":[\"product_display_model\",\"C\"]},\"key\":[33]}]",303]],
+    "metrics":{"joins":2,"reads":{"inline:3871d3dc350c":1,"inline:457bb6c52c5e":1,"inline:57f7897b7bea":1},"grouping_sets":0}
   },
   "missing_id_formula": {
     "status":"ok","oracle":"manual",
@@ -42,7 +42,7 @@
   "correlated": {
     "status":"ok","oracle":"manual",
     "columns":[{"name":"distributed","type":"Bool"},{"name":"fact","type":"String"},{"name":"forbidden","type":"Bool"},{"name":"third","type":"Integer"}],
-    "rows":[[true,"[101,202,505]",false,505],[true,"[303,404,505]",false,505]],
-    "metrics":{"joins":4,"reads":{"inline:64b6aa73048e":5},"grouping_sets":0}
+    "rows":[[true,"[{\"type\":{\"@base\":[\"product_display_model\",\"A\"]},\"key\":[1]},{\"type\":{\"@base\":[\"product_display_model\",\"B\"]},\"key\":[2]},{\"type\":{\"@base\":[\"product_display_model\",\"E\"]},\"key\":[5]}]",false,505],[true,"[{\"type\":{\"@base\":[\"product_display_model\",\"C\"]},\"key\":[3]},{\"type\":{\"@base\":[\"product_display_model\",\"D\"]},\"key\":[4]},{\"type\":{\"@base\":[\"product_display_model\",\"E\"]},\"key\":[5]}]",false,505]],
+    "metrics":{"joins":4,"reads":{"inline:2bf78a9aa18b":1,"inline:32af09c2bc3f":1,"inline:48a864a7a259":1,"inline:98d79fe3da24":1,"inline:dc51bdd5bd6a":1},"grouping_sets":0}
   }
 }

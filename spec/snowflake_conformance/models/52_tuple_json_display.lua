@@ -3,8 +3,7 @@ local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s)
 local base=tq.use('probe_support').build(s,dwh)
 local D,d=base('Rows',tq.Integer,{name=tq.String|nil},{{ID=1,NAME='a"\\b'},{ID=2}})
-local R,r=base('References',tq.Integer,{label=tq.String},{{ID=2,LABEL='r'}})
-R._value=r.label
+local _,r=base('References',tq.Integer,{label=tq.String},{{ID=2,LABEL='r'}})
 s.Keys=tq.dimension{key = tq.product{a=tq.Integer,b=tq.String}}
 local k=s.Keys:with_namespace(s)
 
@@ -18,7 +17,7 @@ out.positional=tq.tuple(d.id.key[1],d.name)
 out.nested=tq.tuple{key=tq.tuple(d.id.key[1],false),unit=tq.unit}
 out.date=tq.tuple(d.id.key[1]:literal('2026-01-01',tq.Day),true)
 out.mixed=d.id.key[1]:eq(1):choose(tq.tuple(d.id.key[1],false),d.id.key[1])
-out.references=tq.tuple(d.id.key[1]:inverse(d.id.key[1]),r.id.key[1]:inverse(d.id.key[1]))
+out.references=tq.tuple(d.id.key[1]:inverse(d.id.key[1]),r.id.key[1]:inverse(d.id.key[1]).label)
 out.role=tq.tuple{actor=d.id.key[1]:eq(1):choose(d.id.key[1]:inverse(d.id.key[1]),r.id.key[1]:inverse(d.id.key[1])),flag=true}
 out.fact=tq.tuple{k=k.id.key:inverse(tq.tuple{a=d.id.key[1],b='x'}),z=false}
 return out

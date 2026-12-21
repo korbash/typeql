@@ -8,6 +8,5 @@ local visit, out = probes.report(fields, storage, output, "uid")
 local other = tq.namespace("chosen_ids")
 tq.use(other, {rename = {public_code = "identifier"}})
 fields.User:with_namespace(other).public_code = user.uid + 1000
-fields.User._value = fields.User.identifier
-out.ref = visit.user
+out.ref = visit.user.identifier
 return out

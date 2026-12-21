@@ -5,7 +5,7 @@ function probes.base(fields, name, key, label)
     local raw = fields[name]
     local view = raw:with_namespace(fields)
     view.key = view.id.key[1]
-    if label ~= nil then view.identifier = label; raw._value = view.identifier end
+    if label ~= nil then view.identifier = label end
     local table = tq.catalog{schema = raw, rows = {{KEY = key}}}
     table.KEY = view.id.key[1]
     fields[name .. "s"] = table

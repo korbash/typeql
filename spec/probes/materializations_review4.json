@@ -2098,7 +2098,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "_value of the buyer from the lying buyers table.",
+  "reason": "The buyer’s total spend comes from the inconsistent buyers table.",
   "columns": [
    {
     "name": "buyer",

@@ -18,4 +18,5 @@ local t = tq.catalog{schema = Order, rows = seed.ORDERS}; t.ID = t.id.key[1]; t.
 Region:require_storage{from = {dwh.REGIONS}}; Org:require_storage{from = {dwh.ORGS}}; User:require_storage{from = {dwh.USERS}}; Order:require_storage{from = {dwh.ORDERS}}
 User.spent = Order.amount:sum{by = Order.buyer}
 User.cnt = Order:count{by = Order.buyer}
+User.identifier = User.id.key[1]
 return User

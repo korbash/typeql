@@ -63,8 +63,11 @@ end
 local cube = report(Deal, schema, roles, {'buyer','seller'},
   {{},{'buyer'},{'seller'},{'buyer','seller'}},
   {total=function(input,key) return input:count{by=key} end})
+local function label(role)
+  return role:eq(tq.unit):choose(tq.unit, role:with_namespace(schema).identifier)
+end
 query('actor_cube', cube, {
-  buyer=cube.buyer, seller=cube.seller, level=cube.level, total=cube.total,
+  buyer=label(cube.buyer), seller=label(cube.seller), level=cube.level, total=cube.total,
   buyer_kind=cube.buyer.bot_type, seller_kind=cube.seller.bot_type,
 }, true)
 local ranked = reference:top{by=deal.id.key[1],limit=1}

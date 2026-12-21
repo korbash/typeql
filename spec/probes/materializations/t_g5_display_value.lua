@@ -77,8 +77,8 @@ w.BUYERS = b
 -- The view promises only what BUYERS stores (not User.country).
 n.Buyers:with_namespace(n:only{"identifier", "spent"}):require_storage{from = {w.BUYERS}}
 -- A buyer is shown by the sum of their deals, read from BUYERS.
-n.User._value = Deal.amount:sum{by = Deal.buyer}
+User.total_spent = Deal.amount:sum{by = Deal.buyer}
 local o = n.Deal:with_namespace(O)
 o.identifier = Deal.id.key[1]
-o.buyer = Deal.buyer
+o.buyer = Deal.buyer.total_spent
 return o

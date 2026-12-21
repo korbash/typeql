@@ -19,4 +19,5 @@ Region:require_storage{from = {dwh.REGIONS}}; Org:require_storage{from = {dwh.OR
 User.spent = Order.amount:sum{by = Order.buyer}
 Org.total = User.spent:sum{by = User.org}
 Org.maxu = User.spent:max{by = User.org}
+Org.identifier = Org.id.key[1]
 return Org

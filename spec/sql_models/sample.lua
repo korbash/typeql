@@ -61,10 +61,10 @@ measured.total_value = Reading.value:sum{by=Reading.sensor}
 measured.mean_value = Reading.value:avg{by=Reading.sensor}
 local sensor = Reading.sensor
 local site = sensor.site
-query('join', Reading, {identifier=Reading.identifier, sensor=sensor, label=sensor.label, region=site.region, value=Reading.value})
+query('join', Reading, {identifier=Reading.identifier, sensor=sensor.id.key[1], label=sensor.label, region=site.region, value=Reading.value})
 query('same_table', Sensor, {identifier=Sensor.id.key[1], label=Sensor.label})
 query('reverse_parameter', Reading, {identifier=Reading.identifier, score=sensor.score})
-query('pullback', Reading, {identifier=Reading.identifier, sensor=sensor, total_value=sensor.total_value,
+query('pullback', Reading, {identifier=Reading.identifier, sensor=sensor.id.key[1], total_value=sensor.total_value,
   relative_value=Reading.value/sensor.mean_value})
 
 local shared = Reading:filter(Reading.value:gte(10))
