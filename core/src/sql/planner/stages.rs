@@ -305,7 +305,7 @@ impl Planner<'_> {
                     return Ok(Value::plain(current.at(&column, physical, true)));
                 }
                 let probe = self.lookup_key(&fact, &group)?;
-                Lookup::equal(relation, probe, "value", false, "metric_")
+                Lookup::group(relation, probe, "metric_")?
             }
             // A total read from a table of `Unit` is found by its constant
             // key: a table without its row reads null, rows stay.

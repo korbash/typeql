@@ -302,3 +302,50 @@ fn explicit_membership_in_a_contributing_image_preserves_the_null_test() {
         "{sql}"
     );
 }
+
+#[test]
+fn a_checked_scalar_image_reference_uses_the_row_already_found() {
+    let source = r#"
+local n=tq.namespace("signals")
+n.Sample=tq.dimension{key=tq.Integer}
+local s=n.Sample:with_namespace(n)
+s:declare("reported",tq.String|nil)
+s:declare("requested",tq.String|nil)
+local t=n.Sample:materialized_as{database="main",table="SAMPLES"}
+t.K=s.id.key[1]
+t.TAG=s.reported
+t.PROBE=s.requested
+n.Input=t
+local tags=s.reported:image{"name"}
+tags.label=tags.name:lower()
+tags.frequency=s.reported:count{by=s.reported}
+n:with_fields_in(n).Tags=tags
+s.selected=s:case{{s.requested:is(n.Tags),s.requested}}
+local selected=s.selected:with_namespace(n)
+local out=n.Sample:with_namespace(tq.file_namespace("result"))
+out.seq=s.id.key[1]
+out.selected=s.selected
+out.name=selected.name
+out.label=selected.label
+out.frequency=selected.frequency
+return out
+"#;
+    let sql = compile(source, "", "");
+    assert_eq!(sql.matches(" JOIN ").count(), 1, "{sql}");
+    let fixture = json!({
+        "tables":[{"database":"main","name":"SAMPLES","fields":[
+            {"name":"K","kind":"integer"},{"name":"TAG","kind":"string"},
+            {"name":"PROBE","kind":"string"}],
+            "rows":[{"K":1,"TAG":"A","PROBE":"A"},{"K":2,"TAG":"A","PROBE":null},
+                    {"K":3,"TAG":null,"PROBE":"a"},{"K":4,"TAG":"","PROBE":"A"},
+                    {"K":5,"TAG":null,"PROBE":""}]}],
+        "queries":[{"name":"checked_image","sql":sql,"parameters":[],"expected":[
+            {"seq":1,"selected":"A","name":"A","label":"a","frequency":2},
+            {"seq":2,"selected":null,"name":null,"label":null,"frequency":null},
+            {"seq":3,"selected":null,"name":null,"label":null,"frequency":null},
+            {"seq":4,"selected":"A","name":"A","label":"a","frequency":2},
+            {"seq":5,"selected":"","name":"","label":"","frequency":1}
+        ]}]
+    });
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}

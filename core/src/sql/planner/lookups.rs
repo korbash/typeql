@@ -715,7 +715,7 @@ impl Planner<'_> {
                 let relation = image.relation.clone();
                 let fact = self.fact_of(&population, scope.rows)?;
                 let key = self.lookup_key(probe, &fact)?;
-                let lookup = Lookup::equal(relation, key, "value", false, "member_");
+                let lookup = Lookup::group(relation, key, "member_")?;
                 let present = Sql::found(&lookup, "value", fact.sql.physical()).is_null(true);
                 return Ok(Sql::case(
                     [(super::layout::missing(probe, false), Sql::null())],

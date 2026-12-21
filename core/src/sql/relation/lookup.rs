@@ -57,6 +57,49 @@ pub(in crate::sql) enum LookupKind {
 }
 
 impl Lookup {
+    /// The key of a scalar group may already have been tested for membership.
+    /// A chain of CASE guards with NULL defaults returns either the very same
+    /// key or NULL. Reuse its original lookup only if no hit can be masked.
+    /// A miss remains a miss. Keep the guards on the projected value itself.
+    pub(in crate::sql) fn group(
+        relation: RelationRef,
+        probe: Sql,
+        hint: &'static str,
+    ) -> Result<Arc<Self>> {
+        let mut current = &probe;
+        let mut guarded = None;
+        while let Expression::Value(op, parts) = current.0.as_ref() {
+            match op {
+                ValueOp::Scalar { carrier, .. } if *carrier == parts[0].physical() => {
+                    current = &parts[0];
+                }
+                ValueOp::Case if parts.len() == 3 && parts[2].is_literal_null() => {
+                    current = &parts[1];
+                    guarded = Some(current);
+                }
+                _ => break,
+            }
+        }
+        if let Some(key) = guarded.filter(|_| !probe.may_raise() && probe.physical() != PhysicalType::Variant) {
+            let prior = Self::equal(relation.clone(), key.clone(), "value", false, hint);
+            let mut used = false;
+            probe.visit_lookups(&mut |lookup| used |= lookup == &prior);
+            if used {
+                // Equality cannot match a NULL probe or a NULL group key.
+                let found = Sql::found(&prior, "value", key.physical());
+                let mut coverage = Coverage::default();
+                let missing_key = coverage.null_rows(key)?;
+                let missing_row = coverage.null_rows(&found)?;
+                let absent = coverage.or(missing_key, missing_row)?;
+                let masked = coverage.null_rows(&probe)?;
+                if coverage.except(masked, absent)? == Region::EMPTY {
+                    return Ok(prior);
+                }
+            }
+        }
+        Ok(Self::equal(relation, probe, "value", false, hint))
+    }
+
     /// The row whose `column` equals `probe` (a left join; an inner join
     /// with `inner`, where every fact has a row).
     pub(in crate::sql) fn equal(
@@ -1618,6 +1661,33 @@ mod tests {
         assert!(std::panic::catch_unwind(|| {
             verify_staged_reads(&[value], &joined, &mut Coverage::default()).unwrap();
         }).is_err());
+    }
+
+    #[test]
+    fn only_a_guard_covering_every_hit_can_reuse_a_group() -> Result<()> {
+        let target = RelationRef::Cte("groups".into());
+        let probe = Sql::column("s", "key", PhysicalType::Text, true);
+        let other = Sql::column("s", "other", PhysicalType::Text, true);
+        let lookup = Lookup::group(target.clone(), probe.clone(), "member_")?;
+        let hit = Sql::found(&lookup, "value", PhysicalType::Text).is_null(true);
+        let guarded = |when: Sql, key: &Sql, fallback: Sql| {
+            Sql::case([(when, key.clone())], fallback)
+        };
+        let checked = guarded(hit.clone(), &probe, Sql::null());
+        assert_eq!(Lookup::group(target.clone(), checked.clone(), "metric_")?, lookup);
+
+        let enabled = Sql::column("s", "enabled", PhysicalType::Bool, true);
+        let narrower = Sql::predicates(true, true, [hit.clone(), enabled]);
+        for (relation, key) in [
+            (RelationRef::Cte("others".into()), checked),
+            (target.clone(), guarded(narrower, &probe, Sql::null())),
+            (target.clone(), guarded(hit.clone(), &other, Sql::null())),
+            (target, guarded(hit, &probe, other)),
+        ] {
+            let ordinary = Lookup::equal(relation.clone(), key.clone(), "value", false, "metric_");
+            assert_eq!(Lookup::group(relation, key, "metric_")?, ordinary);
+        }
+        Ok(())
     }
 
     #[test]
