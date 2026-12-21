@@ -142,6 +142,37 @@ impl<F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>> ReadNames for F {
 }
 
 impl Evaluator {
+    /// During construction a provider may not have supplied the receiver yet.
+    /// A declaration on that receiver is already published under its symbolic
+    /// address. Resolve the spelling through the same views as an ordinary
+    /// member, without ranking domains or accepting an inherited declaration.
+    pub(crate) fn pending_metric_declaration(
+        &self,
+        member: &CellFormula,
+        names: &mut dyn ReadNames,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<CellNameKey>> {
+        let Operation::Member(access) = &member.operation else {
+            return Ok(None);
+        };
+        let (Some(wanted), [CellInput::Cell(receiver), CellInput::Cell(scope), ..]) =
+            (access.name.as_deref(), member.inputs.as_slice())
+        else {
+            return Ok(None);
+        };
+        let Some(scope) = Self::scope_context(&fetch.read(scope)?.0) else {
+            return Ok(None);
+        };
+        let (visible, _, _) = self.visible_metrics(&scope, Some(wanted), None, names, fetch)?;
+        let mut exact = visible.into_iter().filter_map(|(key, name)| {
+            (name == wanted && key.domain() == Some(receiver)).then_some(key)
+        });
+        Ok(match (exact.next(), exact.next()) {
+            (one, None) => one,
+            _ => None,
+        })
+    }
+
     pub(super) fn visible_metrics(
         &self,
         scope: &crate::scope::FileScope,

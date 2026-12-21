@@ -9,6 +9,9 @@ mod mixed_sources;
 #[path = "guarantee/set_union.rs"]
 mod set_union;
 
+#[path = "guarantee/forward.rs"]
+mod forward;
+
 #[test]
 fn guarantee_belongs_to_one_declaration_and_requires_an_exact_true_option() {
     let source = r#"

@@ -168,6 +168,20 @@ pub(crate) fn state_key_type(cell: CellId, fetch: &mut dyn ReadCells) -> Result<
     }
 }
 
+/// The stable key belongs to a Known fact even before its first revision.
+/// Restrict this proof to the structural field of the complete Known set.
+pub(crate) fn is_known_key(metric: &CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let field = fetch.cell(metric)?;
+    if !matches!(&field.formula.operation, Operation::HistoryProjection(role) if role == "id") {
+        return Ok(false);
+    }
+    let owner = unwrapped(input(&field.formula)?, fetch)?;
+    Ok(matches!(
+        fetch.cell(&owner)?.formula.operation,
+        Operation::KnownKeys
+    ))
+}
+
 pub(crate) fn is_state_key(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result<bool> {
     let Some(CellInput::Cell(id)) = formula.inputs.first() else {
         return Ok(false);

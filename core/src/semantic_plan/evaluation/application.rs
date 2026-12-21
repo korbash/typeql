@@ -620,9 +620,9 @@ impl Evaluator {
                 dynamic = !domain.covers(&receiver)?;
             }
         }
-        // A reference value carries an identity, not proof that its target
-        // exists. An image or group of those values has the same limitation.
-        // Reading a member of its own population still has the usual proof.
+        // A lookup of a state or profile can miss. The structural key of
+        // Known is already carried by a present reference. The composition
+        // kernel still checks the receiver for null and domain coverage.
         if crate::history::reference_type(&metric_domain) {
             let lookup = match Domain::dimension_cell(receiver_id, fetch)? {
                 None => true,
@@ -636,7 +636,7 @@ impl Evaluator {
                         })
                 }
             };
-            if lookup {
+            if lookup && !crate::history::is_known_key(selected_id, fetch)? {
                 result = result.union(self.builtins.require("Null")?)?;
             }
         }

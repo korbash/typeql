@@ -28,35 +28,45 @@ impl Graph {
         if !matches!(&member.operation, Operation::Member(m) if !m.projection && m.name.is_some()) {
             return Err(expected.into());
         }
-        let selection = select_declaration(&member)?;
-        let [(key, selected)] = selection.names.as_slice() else {
-            return Err(expected.into());
-        };
         let Some(CellInput::Cell(receiver)) = member.inputs.first() else {
             return Err(expected.into());
         };
-        let domain = store
-            .cell_dimension_domain(receiver)?
-            .ok_or(expected)?
-            .key()?;
-        if key.domain() != Some(&domain) {
+        let (key, selected) = if let Some(domain) = store.cell_dimension_domain(receiver)? {
+            let selection = select_declaration(&member)?;
+            let [(key, selected)] = selection.names.as_slice() else {
+                return Err(expected.into());
+            };
+            if key.domain() != Some(&domain.key()?) {
+                return Err(expected.into());
+            }
+            (key.clone(), Some(*selected))
+        } else if self.error_message(receiver)?.is_some() {
+            // publish_metric uses the exact receiver cell until its declaration
+            // domain resolves. The name wave retargets the same publication,
+            // including the guarantee. The member read remains a normal read.
+            let key = cell_evaluator()?
+                .pending_metric_declaration(&member, &mut store.names(), &mut store.fetch())?
+                .ok_or(expected)?;
+            (key, None)
+        } else {
             return Err(expected.into());
-        }
+        };
         let location = call.site.location.as_ref().ok_or(expected)?;
-        let mut published = store.cell_get_name(key)?.ok_or(expected)?;
+        let mut published = store.cell_get_name(&key)?.ok_or(expected)?;
         let local = "guarantee must follow the metric declaration in the same module";
         let reference = published
             .metadata
             .declaration_ref()
             .ok_or(local)?
             .to_owned();
-        if published.cell != *selected
+        if selected.is_some_and(|id| id != published.cell)
             || published.metadata.owner_origin() != store.name_owner(Some(location))?
-            || !matches!(self.values.get(&reference),Some(AddressValue::Published{key:k,cell}) if k==key && cell==selected)
+            || !matches!(self.values.get(&reference), Some(AddressValue::Published { key: k, cell })
+                if k == &key && *cell == published.cell)
         {
             return Err(local.into());
         }
-        let mut declaration = store.formula(selected)?.ok_or(expected)?;
+        let mut declaration = store.formula(&published.cell)?.ok_or(expected)?;
         let unique = match &mut declaration.operation {
             Operation::SourceField { unique, .. } | Operation::Formula { unique } => unique,
             _ => return Err(expected.into()),
@@ -72,12 +82,12 @@ impl Graph {
             DiagnosticSubject::Name(key.clone()),
         )?;
         published.cell = cell;
-        store.cell_put_name(key, &published)?;
+        store.cell_put_name(&key, &published)?;
         self.values.insert(
             reference,
             AddressValue::Published {
                 cell,
-                key: key.clone(),
+                key,
             },
         );
         self.complete_expression(
