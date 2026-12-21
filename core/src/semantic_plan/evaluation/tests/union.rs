@@ -31,6 +31,51 @@ fn union(e: &mut Evaluator, cells: &mut Cells, parts: &[CellId]) -> CellId {
     insert(cells, f, value)
 }
 #[test]
+fn independent_history_domains_do_not_compare_every_pair_of_variants() {
+    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+    let (types, _) = setup();
+    let measured = |size| {
+        let mut cells = Cells::new();
+        let mut fields = Vec::new();
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        for i in 0..size {
+            let family = NominalDeclKey {
+                namespace: "sensor".into(),
+                name: format!("Stream{i}"),
+            };
+            let root = Type::Base(BaseIdentity::Declared(family.clone()));
+            let variants = ["branch:1", "branch:deleted"]
+                .map(|role| Type::subset(crate::history::role(&family, role), root.clone()));
+            let dtype = Type::join_parts(variants.into_iter().collect()).unwrap();
+            let source = dimension(&mut cells, &dtype);
+            fields.push(constant(&mut cells, &source, &dtype, &types["Integer"], i));
+        }
+        let mut check = |fields: &[CellId]| {
+            evaluator.check_metric_domains(
+                &"sensor".into(),
+                "reading",
+                fields.iter(),
+                &mut |id: &CellId| Ok(cells[id].clone()),
+            )
+        };
+        let (result, work) = crate::interrupt::measured_work(|| check(&fields));
+        result.unwrap();
+        fields.push(fields[0]);
+        assert!(check(&fields)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate export"));
+        work
+    };
+    let small = measured(12);
+    let large = measured(48);
+    assert!(
+        large <= 5 * small + 16,
+        "work for 12 and 48 histories: {small}, {large}"
+    );
+}
+
+#[test]
 fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base() {
     use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
     let (types, a) = setup();

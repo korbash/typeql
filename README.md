@@ -532,8 +532,10 @@ To locate a slow saved rebuild, set `TYPEQL_STORAGE_TRACE=1` before the
 workspace owner starts in a test project. In `.typeql/workspace-owner.log`,
 `typeql-saved-wave` marks the start of each finalization stage and its
 elapsed time since finalization began. During cell substitution,
-`typeql-cell-wave` counts reselection and evaluation calls. It reports at
-the start and end and on the next call after five seconds. Several calls
+`typeql-cell-wave` counts reselection and evaluation calls and reports the
+cumulative time in completed calls as `selection_ms` and `evaluation_ms`.
+The remaining elapsed time includes dependency traversal and name updates.
+Reports appear at the start, at the end and on the next call after five seconds. Several calls
 can concern the same cell. A long individual operation can delay the next
 report. Tracing leaves the rebuild deadline unchanged.
 

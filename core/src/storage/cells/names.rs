@@ -184,8 +184,9 @@ impl Store {
         crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())
             .ok()
             .flatten()?
-            .declared_root()
-            .cloned()
+            .comparison_root()
+            .ok()
+            .flatten()
     }
 
     fn visible_namespace_member(&self, key: &NameKey, name: &Name) -> bool {

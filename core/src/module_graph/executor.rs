@@ -2,6 +2,17 @@
 use super::*;
 use crate::storage::DiagnosticSubject;
 
+struct CallbackTimer<'a> {
+    start: std::time::Instant,
+    total: &'a std::cell::Cell<std::time::Duration>,
+}
+
+impl Drop for CallbackTimer<'_> {
+    fn drop(&mut self) {
+        self.total.set(self.total.get() + self.start.elapsed());
+    }
+}
+
 /// Rebind table keys, changes claims and declarations against the same
 /// name view as ordinary selection in this wave.
 fn reselect(
@@ -222,6 +233,8 @@ impl Graph {
             // reconsidered several times during a substitution.
             let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
             let counters = std::cell::Cell::new((0_u64, 0_u64, 0_u64));
+            let selection = std::cell::Cell::new(std::time::Duration::ZERO);
+            let evaluation = std::cell::Cell::new(std::time::Duration::ZERO);
             let progress = |selected: u64, evaluated: u64| {
                 let Some(start) = start else { return };
                 let (s, e, last) = counters.get();
@@ -229,7 +242,10 @@ impl Graph {
                 let elapsed = start.elapsed();
                 let report = elapsed.as_secs() >= last + 5 || selected + evaluated == 0;
                 if report {
-                    eprintln!("typeql-cell-wave: elapsed_ms={} reselected={s} evaluated={e}", elapsed.as_millis());
+                    eprintln!(
+                        "typeql-cell-wave: elapsed_ms={} reselected={s} evaluated={e} selection_ms={} evaluation_ms={}",
+                        elapsed.as_millis(), selection.get().as_millis(), evaluation.get().as_millis()
+                    );
                 }
                 counters.set((s, e, if report { elapsed.as_secs() } else { last }));
             };
@@ -240,6 +256,10 @@ impl Graph {
                     &changed,
                     |formula, wave| {
                         progress(1, 0);
+                        let _timer = start.map(|_| CallbackTimer {
+                            start: std::time::Instant::now(),
+                            total: &selection,
+                        });
                         let names = c.store.names();
                         if let Some(wave) = wave {
                             // Cached visits describe the stored graph. Selection
@@ -251,6 +271,10 @@ impl Graph {
                     },
                     |mut formula, previous| {
                         progress(0, 1);
+                        let _timer = start.map(|_| CallbackTimer {
+                            start: std::time::Instant::now(),
+                            total: &evaluation,
+                        });
                         // A producer can be saved after a module which reads
                         // its key. Normalize these reads exactly as on a cold build.
                         if let Some(key) = Self::reselect_key(&formula)? {return Ok(key);}

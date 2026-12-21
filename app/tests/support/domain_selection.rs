@@ -267,7 +267,7 @@ return Outside"
         declaration
     });
     assert_ne!(exact[0], exact[1]);
-    assert!(column_names(&inspect("core.C")).is_empty());
+    assert_eq!(column_names(&inspect("core.C")), ["_value"]);
 
     let outside = display(&model, "demo/model.lua");
     assert_eq!(column_names(&outside), ["value"]);

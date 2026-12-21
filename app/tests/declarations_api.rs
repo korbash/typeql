@@ -735,7 +735,8 @@ fn d9_qualified_return_and_saved_expression_choose_the_explicit_namespace_view()
         ),
     );
     assert_eq!(none["errors"], json!([]), "{none}");
-    assert!(column_names(&display(&model, "demo/model.lua")).is_empty());
+    // Without imports only the nominal fact's own display value remains.
+    assert_eq!(column_names(&display(&model, "demo/model.lua")), ["_value"]);
 }
 
 #[test]

@@ -299,7 +299,12 @@ impl Host {
         mut execute: impl FnMut(ModuleStep) -> Result<ModuleCompletion, crate::saved::RequestFailure>,
     ) -> Result<(), crate::saved::RequestFailure> {
         let wait = |receive: mpsc::Receiver<Result<(ModulePlan, ModuleStep), RequestFailure>>| loop {
-            check()?;
+            // Dropping the reply does not interrupt the actor. Abort is
+            // queued behind this step, which may be evaluating the entire
+            // saved graph. The builder clears the flag after rollback.
+            check().inspect_err(|_| {
+                self.interrupt.store(true, std::sync::atomic::Ordering::Release);
+            })?;
             match receive.recv_timeout(std::time::Duration::from_millis(2)) {
                 Ok(result) => break result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}

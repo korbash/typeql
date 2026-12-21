@@ -186,12 +186,15 @@ impl Evaluator {
         if domains.len() < 2 {
             return Ok(());
         }
-        // Independent declared roots are disjoint. Compare same-root and
-        // unindexed domains in declaration order so the first error is stable.
+        let roots = domains
+            .iter()
+            .map(|(_, domain)| domain.comparison_root())
+            .collect::<Result<Vec<_>>>()?;
+        // Keep declaration order so the first error is stable.
         let mut by_root = BTreeMap::<_, Vec<_>>::new();
         let mut unknown = Vec::new();
-        for (index, (_, domain)) in domains.iter().enumerate() {
-            if let Some(root) = domain.declared_root() {
+        for (index, root) in roots.iter().enumerate() {
+            if let Some(root) = root {
                 by_root.entry(root).or_default().push(index);
             } else {
                 unknown.push(index);
@@ -199,7 +202,7 @@ impl Evaluator {
         }
         for (index, (left, a)) in domains.iter().enumerate() {
             let mut compatible = Vec::new();
-            let indices = if let Some(root) = a.declared_root() {
+            let indices = if let Some(root) = &roots[index] {
                 let same = &by_root[root];
                 compatible.extend(
                     same[same.partition_point(|other| *other <= index)..]

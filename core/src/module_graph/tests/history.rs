@@ -373,6 +373,46 @@ fn history_identity_and_live_keys_share_one_family_without_sharing_populations()
 }
 
 #[test]
+fn history_member_lookup_only_visits_formats_of_the_selected_family() -> Result<()> {
+    let mut syntax = family("Alpha", "reading", json!("string"));
+    syntax.extend(family("Beta", "reading", json!("integer")));
+    let mut engine = declarations(syntax)?;
+    let verify = || -> Result<()> {
+        let c = crate::context::current();
+        let mut fetch = c.store.fetch();
+        let key = CellNameKey::MetricFamily {
+            namespace: "metrics".into(),
+            name: "reading".into(),
+        };
+        let all = c.store.cell_selector_bindings(&key)?;
+        for name in ["Alpha", "Beta"] {
+            let id = c.store.cell_name("past", name)?.unwrap().cell;
+            let roots = Domain::dimension_cell(&id, &mut fetch)?
+                .unwrap()
+                .nominal_roots()
+                .unwrap();
+            let (selected, _) = c.store.nominal_selection_bindings(&key, &roots)?;
+            assert!(!selected.is_empty() && selected.len() < all.len());
+            for binding in &all {
+                let domain = Domain::metric_cell(&binding.cell, &mut fetch)?.unwrap();
+                assert_eq!(
+                    selected.iter().any(|entry| entry.key == binding.key),
+                    domain.nominal_roots().as_ref() == Some(&roots)
+                );
+            }
+        }
+        Ok(())
+    };
+    engine.with(verify)?;
+    engine.saved_names_finish()?;
+    engine.command(Transaction::Commit)?;
+    engine.with(verify)?;
+    let errors = engine.declaration_diagnostics(None)?;
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(())
+}
+
+#[test]
 fn history_rejects_repeated_labels_missing_deleted_and_invalid_role_declarations() -> Result<()> {
     for case in ["repeated", "missing", "role"] {
         let mut syntax = family("Deal", "amount", json!("number"));

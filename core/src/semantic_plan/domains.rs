@@ -90,6 +90,19 @@ impl Domain {
         self.upper.nominal_roots()
     }
 
+    /// Partition candidate searches only. Branches of a history and their
+    /// union share a root, not necessarily a declaration domain. Proven empty
+    /// domains can coincide across roots, so keep them visible to every group.
+    pub(crate) fn comparison_root(&self) -> Result<Option<super::identity::NominalDeclKey>> {
+        let Some(mut roots) = self.nominal_roots() else {
+            return Ok(None);
+        };
+        if roots.len() != 1 || self.is_empty()? {
+            return Ok(None);
+        }
+        Ok(roots.pop())
+    }
+
     pub(crate) fn is_image(&self) -> bool {
         matches!(self.source.kind(), Kind::Image { .. })
     }
