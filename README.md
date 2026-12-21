@@ -191,6 +191,18 @@ the current fields without another declaration. Use
 a variant or on an ordinary base.
 
 Returning a dimension selects rows. Visible applicable metrics select columns.
+With no visible columns the result contains one `id` column. A nominal
+reference displays the full system ID, for example
+`{"type":{"@base":["finance","User"]},"key":[42]}`. A missing reference
+displays SQL NULL. Explicitly projecting its `id` gives
+`{"type":"Null","key":[]}`.
+
+Remove any `D._value` assignments when updating a project. Choose what to
+show in each report. For an order with a buyer in `finance.User`,
+`out.buyer = Order.buyer` shows the reference,
+`out.number = Order.buyer.id.key[1]` shows the integer, and
+`out.income = Order.buyer:with_namespace(finance).income` shows the
+computed income. See [output rules](docs/semantics.md#ссылки-и-системный-id).
 
 ### Storage and freshness
 

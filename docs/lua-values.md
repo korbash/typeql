@@ -67,4 +67,4 @@ To enumerate combinations of sets, use `tq.product`.
 Use `metric:literal(value[, dimension])` to anchor a constant to an
 expression or supply a semantic type. A bare string stays a string.
 See [built-in types and time](builtin_dimensions.md) for typed literals
-and [display rules](semantics.md#формула-показа-_value) for result columns.
+and [display rules](semantics.md#ссылки-и-системный-id) for result columns.

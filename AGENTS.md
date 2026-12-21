@@ -90,12 +90,17 @@ Key rules:
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
   fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
-  shadow each other; `_value` is the technical display setting. Reading a name that is only a
-  method, or calling a name that is only a metric, is an error.
+  shadow each other. Reading a method as a metric or calling a metric as a
+  method is an error.
 - Return a dimension for display: its facts are rows, visible applicable metric
   names are columns. There is no tq.result or separate select-column entity.
-  Show direct metrics; related facts are references, not recursively expanded fields.
-- `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
+  If no columns are visible, show one `id` column with the full system ID.
+  A fact that is already an ID is shown directly.
+- A present nominal reference displays its full `{"type":…,"key":[…]}` ID.
+  A missing reference displays SQL NULL. Explicit `x.id` also covers null.
+  Choose a name or number explicitly, e.g. `out.buyer_code = Order.buyer.id.key[1]`.
+  The former `D._value` setting is invalid. Serialize IDs only in the output
+  projection. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical storage never changes logical formulas, types, fact identity or metric
   resolution. SQL = plan + bindings. `D:materialized_as{database, table}` describes a local table with
   optional `key`, `optional` and `max_lag` settings. `ns.NAME = t` atomically
