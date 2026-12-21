@@ -131,7 +131,7 @@ impl Evaluator {
     }
 }
 
-fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {
+pub(super) fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {
     let Some(syntax) = options.option(option).filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };

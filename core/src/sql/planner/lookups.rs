@@ -469,9 +469,8 @@ impl Planner<'_> {
             hint: "asof_",
             present: None,
         });
-        Ok(Value::plain(
-            Sql::found(&lookup, "__value", physical).typed_nullable(physical, true),
-        ))
+        let value = Sql::found(&lookup, "__value", physical).typed_nullable(physical, true);
+        Ok(self.stage_value(index, value))
     }
 
     /// `x:is(parameter)` for a set parameter: one lookup of the distinct

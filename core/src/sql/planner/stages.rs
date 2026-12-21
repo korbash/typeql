@@ -18,6 +18,8 @@ use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
 
+mod first;
+
 /// The facts of a population grouped by a key (or kept, for a window), with
 /// the columns computed on them; its CTE is built when the query is
 /// finished.
@@ -41,6 +43,8 @@ pub(super) struct Stage {
     /// Whether the rows are grouped by the key; `false` for a stage read
     /// from a table of its image, whose rows are its groups already.
     grouped: bool,
+    /// Ordered selections retain their value's layout across the group lookup.
+    selection: Option<first::Selection>,
 }
 
 impl Stage {
@@ -319,9 +323,8 @@ impl Planner<'_> {
                 present: None,
             }),
         };
-        Ok(Value::plain(
-            Sql::found(&lookup, &column, physical).typed_nullable(physical, true),
-        ))
+        let value = Sql::found(&lookup, &column, physical).typed_nullable(physical, true);
+        Ok(self.stage_value(index, value))
     }
 
     /// The stage of a metric of groups and the position of its column.
@@ -337,6 +340,13 @@ impl Planner<'_> {
             return defect("metric of groups without a grouped source");
         };
         let input_key = StageInput::grouped_cell(function, self.fetch())?;
+        if let Expr::Node(node) = &plan.expression {
+            if matches!(node.kind, ExpressionKind::First { .. }) {
+                let position = self.first_stage(&formula, input, input_key, node)?;
+                self.measures.insert(*function, position);
+                return Ok(position);
+            }
+        }
         let population = input_key.population().to_owned();
         if let Some(position) = self.served_column(function, &input_key, group_key.is_some())? {
             self.measures.insert(*function, position);
@@ -367,6 +377,7 @@ impl Planner<'_> {
                     union,
                     input: input_key.clone(),
                     grouped: true,
+                    selection: None,
                 });
                 self.stages.len() - 1
             }
@@ -416,6 +427,7 @@ impl Planner<'_> {
                     union: None,
                     input: input.clone(),
                     grouped: false,
+                    selection: None,
                 });
                 let index = self.stages.len() - 1;
                 self.served_stages.insert(image, index);
@@ -826,6 +838,7 @@ impl Planner<'_> {
             union,
             input: stage,
             grouped: true,
+            selection: None,
         });
         let value = self.stage_operand(index, formula, &Expr::Input(revision))?;
         self.stage_add(index, Sql::call(Call::Max, [value.sql]).group_aggregate());
@@ -978,6 +991,7 @@ impl Planner<'_> {
             union,
             input: input_key,
             grouped: true,
+            selection: None,
         });
         let rows = self.add_rows(rows);
         Ok(Scope::new(rows))
@@ -1137,6 +1151,7 @@ impl Planner<'_> {
                     union,
                     input: input_key.clone(),
                     grouped: true,
+                    selection: None,
                 });
                 let index = self.stages.len() - 1;
                 self.stage_indices.insert(stage_key, index);
@@ -1459,6 +1474,10 @@ impl Planner<'_> {
                     .collect(),
             };
             let query = self.select_with(projection, scope, clauses)?;
+            let query = match stage.selection {
+                Some(selection) => self.selected_rows(query, selection),
+                None => query,
+            };
             self.record_cte(stage.name, query);
         }
         Ok(())

@@ -109,6 +109,34 @@ pub(crate) fn apply(
     })
 }
 
+/// Select the value on one observation. Count rows even when the value
+/// itself is null. A group can always have fewer than n observations.
+pub(crate) fn first(
+    receiver: Operand,
+    domain: Option<&str>,
+    key: Option<Key>,
+    order_by: Vec<Expr>,
+    n: u64,
+    types: &crate::temporal::Types,
+) -> Result<Output> {
+    let (domain, group) = group(receiver.source, &receiver.source_key, domain, key, types)?;
+    let returns = receiver.value_type.union(types.require("Null")?)?;
+    let expression = Expr::Node(Box::new(Expression {
+        meta: Metadata {
+            dimension_filter: group.filter.clone(),
+            ..Default::default()
+        },
+        kind: ExpressionKind::First {
+            metric: receiver.expression,
+            order_by,
+            n,
+            group_key: group.group_key.clone(),
+            metric_source: group.input.clone(),
+        },
+    }));
+    Ok(Output { expression, group, domain, returns, nullable: true })
+}
+
 fn group(
     input: Source,
     source_key: &super::values::ResolvedSourceKey,

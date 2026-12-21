@@ -962,6 +962,7 @@ fn scalar_expression(
         Expr::Lookup { .. } => Ok(false),
         Expr::Node(node) => match &node.kind {
             ExpressionKind::Window { .. }
+            | ExpressionKind::First { .. }
             | ExpressionKind::Aggregate { .. }
             | ExpressionKind::Top { .. }
             | ExpressionKind::InQuery { .. } => Ok(false),

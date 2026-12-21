@@ -444,6 +444,7 @@ impl<'a> Analysis<'a> {
         // particular a filter on the output must not restrict the input.
         let stage = match &node.kind {
             Kind::Aggregate { metric_source, .. } => metric_source.as_ref(),
+            Kind::First { metric_source, .. } => Some(metric_source),
             Kind::Window { .. } => node.meta.source_type.as_ref(),
             Kind::Top { input_source, .. } => input_source.as_ref(),
             Kind::Field { .. } => return Ok(Scalar::unknown("the field has no selected contract")),
@@ -474,7 +475,7 @@ impl<'a> Analysis<'a> {
             }
             None if !matches!(
                 node.kind,
-                Kind::Window { .. } | Kind::Aggregate { .. } | Kind::Top { .. }
+                Kind::Window { .. } | Kind::Aggregate { .. } | Kind::First { .. } | Kind::Top { .. }
             ) =>
             {
                 domain.clone()

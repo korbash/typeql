@@ -962,6 +962,16 @@ impl Walk<'_> {
                 }
                 Ok(())
             }
+            ExpressionKind::First { metric, group_key, order_by, .. } => {
+                self.expression(formula, metric, context)?;
+                if let Some(key) = group_key {
+                    self.expression(formula, key, context)?;
+                }
+                for order in order_by {
+                    self.expression(formula, order, context)?;
+                }
+                Ok(())
+            }
             ExpressionKind::Aggregate { metric, group_key, .. } => {
                 // Inside a measure: its operands are read on the input rows.
                 self.expression(formula, metric, context)?;

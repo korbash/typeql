@@ -195,12 +195,12 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     counters(
         &first,
         3,
-        132,
-        738,
+        135,
+        756,
         0,
         json!({
-            "cells.formulas": 92, "cells.refcount": 92, "cells.results": 92, "cells.users": 203,
-            "files": 24, "meta": 2, "modules": 3, "names": 95, "names.users": 56,
+            "cells.formulas": 95, "cells.refcount": 95, "cells.results": 95, "cells.users": 210,
+            "files": 24, "meta": 2, "modules": 3, "names": 97, "names.users": 56,
             "regions": 38, "regions.by_file": 38, "scopes": 3
         }),
     );
@@ -330,7 +330,7 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
             .iter()
             .map(|item| item["label"].as_str().unwrap())
             .collect();
-        assert_eq!(dot_labels, ["alias"]);
+        assert_eq!(dot_labels, ["alias", "id"]);
         let method_completion = editor_at(
             &model,
             "textDocument/completion",

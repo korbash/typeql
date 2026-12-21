@@ -1,6 +1,9 @@
 //! Primary evidence and the last actual state on the same saved graph.
 use super::*;
 
+#[path = "expected_objects/first.rs"]
+mod first;
+
 const MODEL: &str = r#"
 local n=tq.namespace("ledger")
 local db=tq.namespace("wh")

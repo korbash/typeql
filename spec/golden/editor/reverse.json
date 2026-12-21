@@ -1465,7 +1465,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -1953,7 +1953,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3095,7 +3095,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3554,7 +3554,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3598,7 +3598,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3722,7 +3722,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3744,7 +3744,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -3829,6 +3829,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -4173,7 +4179,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4258,6 +4264,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -4485,7 +4497,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -4928,7 +4940,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5013,6 +5025,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -5240,7 +5258,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Number`\n\nDeclared at [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Binding:** [`typeql.Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5693,7 +5711,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5778,6 +5796,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -6005,7 +6029,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `String`\n\nDeclared at [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Binding:** [`typeql.String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6464,7 +6488,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6549,6 +6573,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -6776,7 +6806,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7189,7 +7219,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7211,7 +7241,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**TypeQL**\n\n    Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**TypeQL**\n\n    Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7436,7 +7466,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7576,7 +7606,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7678,7 +7708,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7831,7 +7861,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -7853,7 +7883,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**TypeQL**\n\n    Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**TypeQL**\n\n    Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8141,7 +8171,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8281,7 +8311,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8383,7 +8413,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9163,7 +9193,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9233,6 +9263,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -9316,7 +9352,14 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          }
+        ]
       }
     ],
     [
@@ -9326,7 +9369,14 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          }
+        ]
       }
     ],
     [
@@ -9377,7 +9427,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9517,7 +9567,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9619,7 +9669,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -9909,6 +9959,12 @@
             "sortText": "3_eq"
           },
           {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          },
+          {
             "detail": "Common function · Ordered",
             "kind": 2,
             "label": "gt",
@@ -10112,6 +10168,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -10787,7 +10849,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -10889,7 +10951,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11331,7 +11393,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -11692,7 +11754,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12085,7 +12147,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12529,7 +12591,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12922,7 +12984,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -12992,6 +13054,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -13075,7 +13143,14 @@
       21,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          }
+        ]
       }
     ],
     [
@@ -13085,7 +13160,14 @@
       22,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          }
+        ]
       }
     ],
     [
@@ -13136,7 +13218,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13276,7 +13358,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13378,7 +13460,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13668,6 +13750,12 @@
             "sortText": "3_eq"
           },
           {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
+          },
+          {
             "detail": "Common function · Ordered",
             "kind": 2,
             "label": "gt",
@@ -13871,6 +13959,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -14556,7 +14650,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -14658,7 +14752,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -15090,7 +15184,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -15451,7 +15545,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -15844,7 +15938,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -16288,7 +16382,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -16727,7 +16821,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -16812,6 +16906,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -18015,7 +18115,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18037,7 +18137,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18122,6 +18222,12 @@
             "kind": 2,
             "label": "eq",
             "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "first",
+            "sortText": "3_first"
           },
           {
             "detail": "Common function · Symbol",
@@ -18466,7 +18572,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18488,7 +18594,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**Binding:** [`reverse_sources.output.identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**TypeQL**\n\n    reverse_sources.Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**Binding:** [`reverse_sources.output.identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**TypeQL**\n\n    reverse_sources.Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19024,7 +19130,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19164,7 +19270,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19266,7 +19372,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19419,7 +19525,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19441,7 +19547,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**Binding:** [`reverse_sources.output.identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**TypeQL**\n\n    reverse_sources.Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**Binding:** [`reverse_sources.output.identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42)\n\n**TypeQL**\n\n    reverse_sources.Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19893,7 +19999,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20033,7 +20139,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20135,7 +20241,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20339,7 +20445,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20361,7 +20467,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**Binding:** [`reverse_sources.output.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**Binding:** [`reverse_sources.output.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20606,7 +20712,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20628,7 +20734,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**TypeQL**\n\n    Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `\"current\" | \"old\"`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `\"current\" | \"old\"`\n\nDeclared at [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**TypeQL**\n\n    Event.id.key.source\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20853,7 +20959,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -20875,7 +20981,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**Binding:** [`reverse_sources.output.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**Binding:** [`reverse_sources.output.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21183,7 +21289,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21205,7 +21311,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**TypeQL**\n\n    Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**TypeQL**\n\n    Event.id.key.native_id\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21493,7 +21599,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21515,7 +21621,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**Binding:** [`reverse_sources.output.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).time\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**Binding:** [`reverse_sources.output.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).time\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21718,7 +21824,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21740,7 +21846,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21923,7 +22029,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -21945,7 +22051,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**Binding:** [`reverse_sources.output.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**Binding:** [`reverse_sources.output.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).amount\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22190,7 +22296,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22212,7 +22318,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22437,7 +22543,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22459,7 +22565,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**Binding:** [`reverse_sources.output.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).comment\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**Binding:** [`reverse_sources.output.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).comment\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22725,7 +22831,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22747,7 +22853,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22993,7 +23099,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -23015,7 +23121,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**Binding:** [`reverse_sources.output.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).enabled\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**Binding:** [`reverse_sources.output.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45)\n\n**TypeQL**\n\n    reverse_sources.Event:with_namespace(reverse_sources).enabled\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -23281,7 +23387,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -23303,7 +23409,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -23549,7 +23655,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\nDeclared at [`query`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Number` — full · reverse_sources.output.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Null | String` — full · reverse_sources.output.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L45): `Bool | Null` — full · reverse_sources.output.enabled\n- [`identity_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `String` — full · reverse_sources.output.identity_id\n- [`identity_source`](file://$SDK_ROOT/examples/reverse_sources.lua#L42): `\"current\" | \"old\"` — full · reverse_sources.output.identity_source\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `String` — full · reverse_sources.output.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L43): `\"current\" | \"old\"` — full · reverse_sources.output.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L44): `Time` — full · reverse_sources.output.time\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

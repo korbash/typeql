@@ -1953,7 +1953,8 @@ groups.label = groups.detail.label
             {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
              "rows":[{"ID":7,"LABEL":"seven"}]}],
         "queries":[{"name":"group on guarded lookup","sql":sql,"parameters":[],
-            "expected":[{"detail":7,"identifier":7,"label":"seven","total":1}]}]}),
+            "expected":[{"detail":r#"{"type":{"@base":["guarded_lookup","Detail"]},"key":[7]}"#,
+                "identifier":7,"label":"seven","total":1}]}]}),
             false
         ),
         1

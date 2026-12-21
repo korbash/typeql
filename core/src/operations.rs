@@ -127,7 +127,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
     (
         "typeql.aggregate_any",
         false,
-        &[Method::Count.name(), Method::Uniq.name()],
+        &[Method::Count.name(), Method::Uniq.name(), Method::First.name()],
     ),
     (
         "typeql.aggregate_number",
@@ -146,7 +146,7 @@ const GROUPS: &[(&str, bool, &[&str])] = &[
         false,
         &[Method::Lag.name(), Method::RowNumber.name()],
     ),
-    ("typeql.record", false, &[Method::Count.name()]),
+    ("typeql.record", false, &[Method::Count.name(), Method::First.name()]),
     ("typeql.row_transform", false, &[Method::Filter.name()]),
 ];
 pub(crate) struct Methods<'a> {
@@ -628,6 +628,7 @@ builtins! {
         KeyTuple => "@id.key", Evaluation::Identity, None;
         KeyPick => "@id.pick", Evaluation::Identity, None;
         KeyOrEmpty => "@id.optional", Evaluation::Identity, None;
+        First => "first", Evaluation::Aggregate, None;
     }
     scalar {
         Round => "round", "Number", 1, 2, ScalarOp::Function;

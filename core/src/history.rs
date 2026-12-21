@@ -451,6 +451,40 @@ pub(crate) fn structural_input(
     Ok(selected(field, fetch)?.map(|(owner, name)| (receiver, owner, name)))
 }
 
+/// Follow the value operand of an ordered selection through publication and
+/// application. Its grouping key and ordering metrics can refer to unrelated
+/// histories. This is a key layout, never a new primary witness.
+fn first_result_domain(mut value: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    if !matches!(&fetch.cell(&value)?.result.r#type, StaticType::Metric(m) if reference_type(&m.result)) {
+        return Ok(None);
+    }
+    loop {
+        crate::interrupt::charge(1)?;
+        let cell = fetch.cell(&value)?;
+        let Value::Metric(plan) = &cell.result.value else {
+            return Ok(None);
+        };
+        value = match &plan.expression {
+            Expr::Input(input) | Expr::Apply { function: input, .. } => *input,
+            Expr::Node(node) => {
+                let crate::formula::ExpressionKind::First {
+                    metric: Expr::Input(metric), ..
+                } = &node.kind else {
+                    return Ok(None);
+                };
+                if let Some(target) = reference_domain(*metric, fetch)? {
+                    return Ok(Some(target));
+                }
+                if let Some(target) = reference(*metric, fetch)? {
+                    return Ok(Some(target));
+                }
+                *metric
+            }
+            _ => return Ok(None),
+        };
+    }
+}
+
 /// Lower a history's flat key to its existing structural metrics. Never look
 /// up a current row just to recover the key already carried by a state.
 /// The caller wraps scalar or empty keys in their canonical tuple layout.
@@ -479,6 +513,8 @@ pub(crate) fn history_key_metric<
     let target = if let Some(target) = reference_domain(value, context)? {
         target
     } else if let Some(target) = reference(value, context)? {
+        target
+    } else if let Some(target) = first_result_domain(value, context)? {
         target
     } else {
         // An image of references or an inverse still carries the family's

@@ -39,7 +39,9 @@ fn stage(store: &Store, metric: CellId) -> Result<Option<CheckKind>> {
         };
         if let Expr::Node(node) = &plan.expression {
             match &node.kind {
-                ExpressionKind::Aggregate { .. } => return Ok(Some(CheckKind::Aggregate)),
+                ExpressionKind::Aggregate { .. } | ExpressionKind::First { .. } => {
+                    return Ok(Some(CheckKind::Aggregate));
+                }
                 ExpressionKind::Window { .. } => return Ok(Some(CheckKind::Window)),
                 _ => {}
             }

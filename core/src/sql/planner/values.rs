@@ -169,9 +169,10 @@ impl Planner<'_> {
                     input: super::scope::StageInput::grouped_cell(id, self.fetch())?,
                     level: self.aggregate_depth(id)?,
                 };
-                own_stage = self.rows(rows).stage.is_some_and(|stage| {
-                    self.stage_indices.get(&key) == Some(&stage)
-                });
+                own_stage = !matches!(&plan.expression, Expr::Node(node) if matches!(node.kind, ExpressionKind::First { .. }))
+                    && self.rows(rows).stage.is_some_and(|stage| {
+                        self.stage_indices.get(&key) == Some(&stage)
+                    });
                 if !own_stage {
                     if let Some(stored) = self.stored_read(id, rows)? {
                         return Ok(stored);
@@ -770,6 +771,7 @@ impl Planner<'_> {
             ExpressionKind::Aggregate { name, metric, .. } => {
                 Value::plain(self.aggregated(formula, node, *name, metric, rows)?)
             }
+            ExpressionKind::First { .. } => return defect("ordered selection outside its group"),
             ExpressionKind::Top { .. } => self.top(formula, node, rows)?,
             ExpressionKind::Window { .. } => self.windowed(formula, node, rows)?,
         })

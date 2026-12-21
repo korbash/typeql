@@ -17,7 +17,7 @@ impl Evaluator {
         if let (Value::Set { source: None, .. }, StaticType::Set(dtype)) =
             (&first.value.value, &first.value.r#type)
         {
-            if inputs.len() == 1 && dtype.is_empty()? {
+            if method != Method::First && inputs.len() == 1 && dtype.is_empty()? {
                 return Completed::new(
                     Value::Metric(MetricPlan {
                         shape: crate::model::MetricShape::Scalar,
@@ -46,7 +46,12 @@ impl Evaluator {
             return Err("aggregation expects an options table".into());
         }
         if let Some(options) = options {
-            options.validate_option_names(&["by"], method.name())?;
+            let names: &[&str] = if method == Method::First {
+                &["by", "order_by", "n"]
+            } else {
+                &["by"]
+            };
+            options.validate_option_names(names, method.name())?;
         }
         let aggregated = match &first.value.r#type {
             StaticType::Set(dtype) => Some(dtype.clone()),
@@ -61,7 +66,7 @@ impl Evaluator {
         )?;
         // Defined(f) restricts observations of its input population. A key
         // on that same input is also evaluated on each retained fact.
-        if method == Method::Count {
+        if matches!(method, Method::Count | Method::First) {
             if let (
                 Some(key),
                 Value::Set {
@@ -79,7 +84,35 @@ impl Evaluator {
             }
         }
         let domain = Self::aggregated_domain_name(first, fetch)?;
-        let output = kernel::apply(method, receiver, domain.as_deref(), key, &self.builtins)?;
+        let output = if method == Method::First {
+            let options = options.ok_or("first requires order_by")?;
+            let n = options.option("n").map_or(Ok(1), |value| {
+                value.value().and_then(cell_operation::Datum::positive_integer)
+                    .ok_or("first n must be a positive integer")
+            })?;
+            let orders = super::window::window_keys(options, "order_by")?;
+            if orders.is_empty() {
+                return Err("first requires order_by".into());
+            }
+            let population = source::for_cell(&first.cell, fetch)?;
+            let mut order_by = Vec::with_capacity(orders.len());
+            for index in orders {
+                let input = inputs.get(index).ok_or("first lost an ordering key")?;
+                let (plan, dtype) = metric(input)?;
+                crate::metrics::require_scalar(plan.shape, "first order_by")?;
+                crate::metrics::require_ordered(&dtype.result, "first order_by", &self.builtins)?;
+                let expr = Expr::Input(input.cell);
+                if source::for_cell(&input.cell, fetch)?.comparison_key() != receiver.source_key
+                    && !super::super::domains::is_group_key(&population, &expr, fetch)?
+                {
+                    return Err("first order_by must have the metric source".into());
+                }
+                order_by.push(expr);
+            }
+            kernel::first(receiver, domain.as_deref(), key, order_by, n, &self.builtins)?
+        } else {
+            kernel::apply(method, receiver, domain.as_deref(), key, &self.builtins)?
+        };
         let source = group_source(output.group);
         let scalar = crate::semantics::scalar(
             &output.returns,

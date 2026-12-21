@@ -674,7 +674,7 @@ impl ValueProperty for PointwiseField {
 
 fn introduces_stage(expression: &Expr) -> bool {
     matches!(expression, Expr::Node(node) if matches!(node.kind,
-        ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }))
+        ExpressionKind::Aggregate { .. } | ExpressionKind::First { .. } | ExpressionKind::Window { .. }))
 }
 
 /// Maximum number of aggregate/window operations on an input path.
