@@ -959,3 +959,161 @@ return out"#,
         json!([{"r":123,"s":456,"rev":7},{"r":123,"s":455,"rev":8}]),
     );
 }
+
+#[test]
+fn secondary_known_reference_decodes_the_declared_key_without_creating_evidence() {
+    let source = format!(
+        r#"{MODEL}
+n.Print=tq.dimension{{key=tq.Integer}}
+local F=n.Print
+F:declare("who",n.Person|nil)
+local f=F:materialized_as{{database="fixture",table="PRINTOUT"}}
+f.K=F.id.key[1]
+f.ACTOR=F.who.id.key[1]
+db.Print=f
+F:require_storage()
+
+n.Entry=tq.dimension{{key=tq.product{{station=tq.Integer,person=tq.String}}}}
+local E=n.Entry
+E:declare("who",n.Person)
+local e=E:materialized_as{{database="fixture",table="ENTRIES"}}
+e.K=E.id.key.station
+e.ACTOR=E.id.key.person
+local raw=e:row{{ACTOR=tq.String}}
+e[raw.ACTOR]=E.who.id.key[1]
+db.Entries=e
+E:require_storage()
+"#
+    );
+    let secondary = REFS.replace("n.Receipt", "n.Print");
+    let shared = REFS
+        .replace("n.Receipt", "n.Entry")
+        .replace("row.id.key[1]", "row.id.key.station");
+    let identity = ID
+        .replace("n.Receipt", "n.Entry")
+        .replace("row.id.key[1]", "row.id.key.station");
+    let [refs, entries, key, all] = plans(&source, [&secondary, &shared, &identity, KEYS]);
+    assert!(
+        !key.contains("ACTORS") && !key.contains("RECEIPTS"),
+        "{key}"
+    );
+    for query in [&refs, &entries] {
+        assert!(!query.contains("RECEIPTS"), "{query}");
+    }
+    assert!(
+        !all.contains("PRINTOUT") && !all.contains("ENTRIES"),
+        "{all}"
+    );
+    // A row of the reader is not itself a primary witness. The independent
+    // assertion catches a stray code that an ordinary query may trust.
+    let model = Model::new(&[("model.lua", &source)]);
+    let tests = model.command(&["data-tests"]);
+    assert!(
+        tests.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tests.stderr)
+    );
+    let catalog: Value = serde_json::from_slice(&tests.stdout).unwrap();
+    let checks = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|test| test["check"] == "reference")
+        .collect::<Vec<_>>();
+    let check = checks
+        .iter()
+        .find_map(|test| test["sql"].as_str().filter(|sql| sql.contains("PRINTOUT")))
+        .unwrap_or_else(|| panic!("no independent membership query: {checks:?}"));
+    let mut verified = fixture(json!([]), receipts());
+    verified.as_array_mut().unwrap().push(table(
+        "PRINTOUT",
+        &[("K", "integer"), ("ACTOR", "string")],
+        json!([{"K":1,"ACTOR":"42"},{"K":2,"ACTOR":null},{"K":3,"ACTOR":"stray"}]),
+    ));
+    run(check, &verified, json!([{"target_key":"stray"}]));
+    let slice = format!(
+        r#"{source}
+local C=n.Receipt
+local c=C:materialized_as{{database="fixture",table="PRINTOUT"}}
+c.K=C.id.key[1]
+c.ACTOR=C.who.id.key[1]
+db.Current=c
+"#
+    );
+    let reader = Model::new(&[("model.lua", &slice)]);
+    std::fs::write(
+        reader.0.join("scope.json"),
+        r#"{"connection":"fixture","role":"reader","policy":"isolated"}"#,
+    )
+    .unwrap();
+    let result = reader.command(&["data-tests", "--batch", "--scope", "scope.json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let batch: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let links = batch["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| {
+            check["kind"] == "reference"
+                && check["evidence"]["sql"]
+                    .as_str()
+                    .is_some_and(|sql| sql.contains("PRINTOUT"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(links.len(), 1, "{links:?}");
+    run(
+        links[0]["evidence"]["sql"].as_str().unwrap(),
+        &verified,
+        json!([{"target_key":"stray"}]),
+    );
+    let mut actors = vec![];
+    for (row, status, revision, title) in [
+        (Value::Null, 0, None, None),
+        (
+            json!({"id":"42","revision":1,"V":1,"TITLE":"live","BAD":false}),
+            1,
+            Some(1),
+            Some("live"),
+        ),
+        (json!({"id":"42","revision":2,"V":null}), -1, Some(2), None),
+        (
+            json!({"id":"42","revision":3,"V":2,"TITLE":"bad","BAD":true}),
+            -2,
+            Some(3),
+            None,
+        ),
+    ] {
+        if !row.is_null() {
+            actors.push(row);
+        }
+        let mut tables = fixture(json!(actors), receipts());
+        let schema = [("K", "integer"), ("ACTOR", "string")];
+        let mut rows = json!([{"K":1,"ACTOR":"42"},{"K":2,"ACTOR":"42"},{"K":3,"ACTOR":"0042"}]);
+        tables
+            .as_array_mut()
+            .unwrap()
+            .push(table("ENTRIES", &schema, rows.clone()));
+        rows.as_array_mut()
+            .unwrap()
+            .push(json!({"K":4,"ACTOR":null}));
+        tables
+            .as_array_mut()
+            .unwrap()
+            .push(table("PRINTOUT", &schema, rows));
+        let mut expected = json!([
+            {"no":1,"who":"42","status":status,"state":revision,"title":title},
+            {"no":2,"who":"42","status":status,"state":revision,"title":title},
+            {"no":3,"who":"0042","status":0,"state":null,"title":null}
+        ]);
+        run(&entries, &tables, expected.clone());
+        expected
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"no":4,"who":null,"status":null,"state":null,"title":null}));
+        run(&refs, &tables, expected);
+    }
+}

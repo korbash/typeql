@@ -292,6 +292,30 @@ impl Value {
         bases
     }
 
+    /// A metric on a union can be applied on one narrower, already held
+    /// fact. Compare the outer identity on that path, before stripping a
+    /// nominal tag or decomposing a tuple into lookup slots.
+    pub(super) fn may_share_fact(&self, other: &Self) -> bool {
+        fn overlap(a: &TypeLayout, b: &TypeLayout) -> bool {
+            use TypeLayout::*;
+            match (a, b) {
+                (Absent, _) | (_, Absent) => false,
+                (Encoded, _) | (_, Encoded) => true,
+                (Optional(inner), _) => overlap(inner, b),
+                (_, Optional(inner)) => overlap(a, inner),
+                (Union(items), _) => items.iter().any(|item| overlap(item, b)),
+                (_, Union(items)) => items.iter().any(|item| overlap(a, item)),
+                (Reference { base: left, .. }, Reference { base: right, .. }) => left == right,
+                (Product { shape: left, .. }, Product { shape: right, .. }) => left == right,
+                (Scalar { .. }, Scalar { .. }) => true,
+                (Scalar { carrier: PhysicalType::Variant, .. }, _)
+                | (_, Scalar { carrier: PhysicalType::Variant, .. }) => true,
+                _ => false,
+            }
+        }
+        overlap(&self.layout, &other.layout)
+    }
+
     fn collect_bases(&self, bases: &mut Vec<BaseIdentity>) {
         match &self.shape {
             Access::Fact {

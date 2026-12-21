@@ -422,11 +422,15 @@ pub(crate) fn with_search_deadline<T>(deadline: Instant, action: impl FnOnce() -
     scoped(&SEARCH_DEADLINE, Some(end), action)
 }
 
+pub(crate) fn storage_trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("TYPEQL_STORAGE_TRACE").is_some())
+}
+
 /// Count locally when requested. An unmeasured request only polls for
 /// interruption. SQL owns proof work during translation and printing.
 fn measure<T>(planning: bool, action: impl FnOnce() -> T) -> T {
-    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let trace = !planning && *TRACE.get_or_init(|| std::env::var_os("TYPEQL_STORAGE_TRACE").is_some());
+    let trace = !planning && storage_trace();
     let measure = trace || WORK_COUNTERS.with(|current| current.borrow().is_some());
     scoped(&PLANNING, planning, || scoped(&STEPS, measure.then_some(0), || {
         let result = action();

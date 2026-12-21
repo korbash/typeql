@@ -540,6 +540,21 @@ impl Planner<'_> {
             }
         }
         let found = self.expr(formula, probe, rows)?;
+        // Compare fact types before looking at storage. A nominal fact, its
+        // scalar key and a tuple containing that key are distinct values.
+        // The probe can narrow on this part, the candidate lives on its own
+        // population and must not inherit the probe's row assumptions.
+        if let (Some(probe_type), Some(candidate_type)) = (
+            self.operand_type(probe, Some(rows))?,
+            self.operand_type(candidate, None)?,
+        ) {
+            if !super::reads::inverse_keys_overlap(&candidate_type, &probe_type)? {
+                return Ok(Sql::case(
+                    [(super::layout::missing(&found, false), Sql::null())],
+                    Sql::bool(false),
+                ));
+            }
+        }
         // A set operand names its own current fact directly. An arbitrary
         // scalar projection on the same population does not.
         let set_fact = matches!((candidate, candidate_source),
@@ -686,7 +701,6 @@ impl Planner<'_> {
     ) -> Result<Sql> {
         let population = self.population_key(source, formula)?;
         let unique = self.fact_identity(formula, candidate)?;
-        let probe_bases = probe.bases();
         let mut matches = Vec::new();
         let scopes = self.rows_of(formula, source, &[])?;
         if let [scope] = scopes.as_slice() {
@@ -731,10 +745,7 @@ impl Planner<'_> {
             if let super::layout::Access::Fact { rows: Some(member_rows), .. } = &member.shape {
                 if !probe.can_name_part(self.rows(*member_rows).part.as_deref()) { continue; }
             }
-            let member_bases = member.bases();
-            if !probe_bases.is_empty() && !member_bases.is_empty()
-                && !member_bases.iter().any(|base| probe_bases.contains(base))
-            {
+            if !probe.may_share_fact(&member) {
                 continue;
             }
             let probe = self.lookup_key(probe, &member)?;

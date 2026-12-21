@@ -1694,34 +1694,58 @@ impl Reads {
     }
 
     /// Every required scan constraint must hold on the current rows when
-    /// the specified column is present. Both variants must belong to this
-    /// read, including the release pin and physical layout.
+    /// the specified column is present. Two bindings of the same pinned
+    /// table may have different row keys or unrelated physical columns.
+    /// Membership needs inclusion of values, not equality of row sets.
     pub(super) fn covers_column(
         &self,
-        binding: &str,
+        reader: &str,
         current: &RelationRef,
+        binding: &str,
         target: &RelationRef,
         column: &crate::sql::relation::ColumnRef,
     ) -> bool {
-        let Some(read) = self.get(binding) else { return false };
-        let ReadStorage::Table(table) = &read.storage else { return false };
-        let predicates = |relation: &RelationRef| -> Option<&[Sql]> {
-            let RelationRef::Cte(name) = relation else { return None };
-            if name == &read.name {
-                return Some(&[]);
-            }
-            read.variants.iter()
-                .find(|(variant, _)| name == variant)
-                .map(|(_, tests)| tests.as_slice())
-        };
-        let (Some(known), Some(required)) = (predicates(current), predicates(target)) else {
+        let (Some(from), Some(to)) = (self.get(reader), self.get(binding)) else {
             return false;
         };
-        if required.is_empty() || current == target {
-            return true;
+        let (ReadStorage::Table(source), ReadStorage::Table(table)) = (&from.storage, &to.storage)
+        else { return false };
+        if source != table { return false; }
+        let (Some(known), Some(required)) = (from.predicates(current), to.predicates(target)) else {
+            return false;
+        };
+        let shared = from.name == to.name;
+        let same_scalar = |name: &str| {
+            let (Some(a), Some(b)) = (from.members.get(name), to.members.get(name)) else {
+                return false;
+            };
+            a.physical_type == b.physical_type && a.kind == b.kind
+                && a.stored_key.is_none() && b.stored_key.is_none()
+                && a.document.is_none() && b.document.is_none()
+        };
+        if !shared {
+            if !same_scalar(&column.name) { return false; }
+            // Read::query also rejects a null scalar row key, even if
+            // the author supplied no explicit row predicate.
+            if to.scalar_key && to.key.first() != Some(&column.name)
+                && !(from.scalar_key && from.key == to.key) {
+                return false;
+            }
         }
-        let present = column.at(&crate::sql::table_alias(table), &column.name).is_null(true);
-        required.iter().all(|test| known.contains(test) || test.decided() == present)
+        let alias = crate::sql::table_alias(table);
+        let present = column.at(&alias, &column.name).is_null(true);
+        required.iter().all(|test| {
+            if test.decided() == present { return true; }
+            if !known.contains(test) { return false; }
+            // ColumnRef equality alone checks only the address.
+            let mut compatible = true;
+            if !shared {
+                test.visit_columns(&mut |c| {
+                    compatible &= c.relation == alias && same_scalar(&c.name);
+                });
+            }
+            compatible
+        })
     }
 
     pub(super) fn physical_names(&self) -> HashSet<String> {
@@ -1865,6 +1889,15 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
 }
 
 impl Read {
+    fn predicates(&self, relation: &RelationRef) -> Option<&[Sql]> {
+        let RelationRef::Cte(name) = relation else { return None };
+        if name == &self.name {
+            return Some(&[]);
+        }
+        self.variants.iter().find(|(variant, _)| name == variant)
+            .map(|(_, tests)| tests.as_slice())
+    }
+
     /// The projection of a column read from `raw`: a mixed column decoded
     /// by the kind of each value, any other column as stored.
     fn projected(

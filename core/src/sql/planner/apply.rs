@@ -642,14 +642,12 @@ impl Planner<'_> {
                 parts
             }
         };
-        let known_bases = fact.bases();
         let mut found = Vec::new();
         for part in parts {
             let target = &self.metric_parts[part];
             if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) { continue; }
             let identity = target.identity.clone();
-            let base = identity.bases().into_iter().next();
-            if base.as_ref().is_some_and(|base| !known_bases.is_empty() && !known_bases.contains(base)) {
+            if !fact.may_share_fact(&identity) {
                 continue;
             }
             let probe = self.lookup_key(fact, &identity)?;
@@ -1121,6 +1119,39 @@ impl Planner<'_> {
         Ok(rows)
     }
 
+    /// Partition-wide recipes cover every arm. A guarded expression can
+    /// demand a field on fewer arms. Use only a recipe for the exact table
+    /// already held by this arm, never a sibling or a fresh lookup.
+    fn part_field(
+        &mut self,
+        bound: &RecoveredBinding,
+        field: &CellId,
+        rows: RowsId,
+    ) -> Result<Option<CellId>> {
+        use crate::storage::bindings::{Contract, ReadKind};
+        let parts = &bound.record.recovery.parts;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let Some(binding) = self.rows(rows).bindings.iter().find_map(|(_, held)| match held {
+            Binding::Read { binding } if parts.iter().any(|part| part.binding == *binding) =>
+                Some(binding.clone()),
+            _ => None,
+        }) else { return Ok(None) };
+        let Some(physical) = self.store.checked_physical_binding(&binding)? else {
+            return Ok(None);
+        };
+        let Contract::Representation(source) = physical.contract else { return Ok(None) };
+        let domain = source.domain.cell(self.store)?;
+        let population = crate::semantic_plan::source::for_cell(&domain, self.fetch())?;
+        let Some(record) = self.record(population.address())? else { return Ok(None) };
+        let Some(column) = record.index.declared(field) else { return Ok(None) };
+        let Some(read) = record.recovery.reads.iter().position(|read|
+            read.kind == ReadKind::Whole && read.binding == binding
+        ) else { return Ok(None) };
+        self.fixed_field(&record, read, column)
+    }
+
     /// A field of a population bound to the rows.
     pub(super) fn field(
         &mut self,
@@ -1167,6 +1198,10 @@ impl Planner<'_> {
                         let value = self.promised_field(formula, &decoded, on)?;
                         return self.applicable_reference(field, rows, value);
                     }
+                }
+                if let Some(decoded) = self.part_field(&bound, &field, rows)? {
+                    let value = self.promised_field(formula, &decoded, FieldRows::direct(rows))?;
+                    return self.applicable_reference(field, rows, value);
                 }
                 Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(

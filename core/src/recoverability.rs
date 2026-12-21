@@ -383,7 +383,8 @@ pub(crate) enum Recipe {
     },
     /// Rule 2: a role of a derived tuple.
     Project { parent: Arc<Recipe>, role: String },
-    /// An actual primary reference is itself evidence of the nominal key.
+    /// Decode the declared Known identity. Enumeration of primary evidence
+    /// is separate from reconstructing a reference on an existing row.
     Witness { value: Arc<Recipe>, key: CellId },
     /// Rule 4: `key⁻¹(value)`.
     Reference {
@@ -433,8 +434,9 @@ pub(crate) struct Branch {
 pub(crate) enum Presence {
     /// A stored `tuple:is_not(nil)` column, or `tuple:is(nil)` if `absent`.
     Flag { column: String, absent: bool },
-    /// A role proven non-null in every tuple.
-    Component { role: String },
+    /// Every required projection is present on a non-null parent. Guard
+    /// them together so the reconstructed product retains all role types.
+    Components { required: Vec<bool> },
 }
 
 impl Recipe {
@@ -938,11 +940,11 @@ pub(crate) fn implementation(
             let named = roles.first().is_none_or(|(name, _)| name != "1");
             let mut inputs = Vec::new();
             let mut fields = Vec::new();
-            let mut witness = None;
+            let mut witnesses = Vec::new();
             for (index, (name, role)) in roles.iter().enumerate() {
                 let cell = implementation(role, build, fetch)?;
-                if matches!(presence, Some(Presence::Component { role }) if role == name) {
-                    witness = Some(cell);
+                if matches!(presence, Some(Presence::Components { required }) if required[index]) {
+                    witnesses.push(cell);
                 }
                 inputs.push(CellInput::Cell(cell));
                 fields.push(Component {
@@ -965,14 +967,26 @@ pub(crate) fn implementation(
                         vec![flag],
                     )?
                 }
-                Some(Presence::Component { .. }) => {
-                    let component = witness.ok_or("tuple presence role is not derived")?;
-                    call(
-                        build,
-                        Method::IsNot,
-                        vec![Argument::Scalar(Datum::Null)],
-                        vec![component],
-                    )?
+                Some(Presence::Components { .. }) => {
+                    let mut condition = None;
+                    for component in witnesses {
+                        let present = call(
+                            build,
+                            Method::IsNot,
+                            vec![Argument::Scalar(Datum::Null)],
+                            vec![component],
+                        )?;
+                        condition = Some(match condition {
+                            None => present,
+                            Some(previous) => call(
+                                build,
+                                Method::And,
+                                vec![Argument::Input(1)],
+                                vec![previous, present],
+                            )?,
+                        });
+                    }
+                    condition.ok_or("tuple presence role is not derived")?
                 }
             };
             let null = build.literal(&Datum::Null)?;
@@ -1966,8 +1980,26 @@ impl Deriver<'_, '_> {
             };
             roles.push((field.name.clone(), recipe));
         }
-        let presence = if dtype.disjoint(&null)? {
+        let nullable = !dtype.disjoint(&null)?;
+        let mut required = Vec::new();
+        let mut witnesses = Vec::new();
+        if nullable {
+            for field in &fields {
+                let present = field.dtype.disjoint(&null)?;
+                required.push(present);
+                if present {
+                    witnesses.push(field.name.as_str());
+                }
+            }
+        }
+        let presence = if !nullable {
             None
+        } else if !witnesses.is_empty() {
+            premises.push(format!(
+                "компоненты {} не пусты у каждого кортежа",
+                witnesses.join(", ")
+            ));
+            Some(Presence::Components { required })
         } else if let Some((column, absent)) =
             values
                 .iter()
@@ -1984,17 +2016,6 @@ impl Deriver<'_, '_> {
         {
             premises.push(format!("признак наличия кортежа: {column}"));
             Some(Presence::Flag { column, absent })
-        } else if let Some(field) = fields
-            .iter()
-            .find(|field| field.dtype.disjoint(&null).unwrap_or(false))
-        {
-            premises.push(format!(
-                "компонент {} не пуст у каждого кортежа",
-                field.name
-            ));
-            Some(Presence::Component {
-                role: field.name.clone(),
-            })
         } else {
             return Ok(Some(Err(format!(
                 "{subject}: кортеж может отсутствовать; нужен сохранённый признак наличия или компонент, доказанно непустой у каждого кортежа"
@@ -2247,7 +2268,9 @@ impl Deriver<'_, '_> {
         let cases = match key {
             ReferenceKey::Single(key) => {
                 if let Term::Leaf(field) = target {
-                    if crate::history::witness(*field, key, self.fetch)? {
+                    if crate::history::witness(*field, key, self.fetch)?
+                        || crate::history::declared_known_key(*field, key, self.fetch)?
+                    {
                         return Ok(Ok((
                             Recipe::Witness { value: value.recipe, key },
                             value.premises,

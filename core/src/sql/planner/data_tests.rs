@@ -385,12 +385,16 @@ impl Planner<'_> {
     /// on the enumeration of Known, never on a receiver typed as the subset.
     pub(super) fn history_reference_contract(&mut self, root: &CellId, field: &CellId, target: &CellId) -> Result<Query> {
         use crate::semantic_plan::identity::BaseIdentity;
-        let source = crate::history::domain(*root, self.fetch())?.ok_or("missing source")?;
+        let source = crate::history::domain(*root, self.fetch())?;
         let linked = crate::history::reference_domain(*target, self.fetch())?.ok_or("missing target")?;
         let base = BaseIdentity::Declared(crate::history::role(&linked.family,"key"));
         let mut keys = Vec::new();
+        let population = self.fetch().cell(target)?;
         for scope in self.populations(target)? {
-            let key = self.cell(&linked.fields["id"], scope.rows)?;
+            // A reader may never have projected the ID of the public
+            // population. Take the key from the enumerated fact directly.
+            let member = self.fact(&population, scope.rows)?;
+            let key = self.carried_key(&member, &base, &linked.id)?;
             keys.push(self.select(vec![key.sql.aliased("key"), Sql::int(1).aliased("present")], scope)?);
         }
         let reference = self.cte(&Query::union(keys, true), "allowed_keys")?;
@@ -401,10 +405,15 @@ impl Planner<'_> {
             let matched = super::super::relation::Lookup::equal(reference.clone(), probe.sql.clone(), "key", false, "member");
             scope.conditions.push(probe.sql.clone().is_null(true));
             scope.conditions.push(Sql::found(&matched, "present", PhysicalType::Int).is_null(false));
-            let id = self.cell(&source.fields["id"], scope.rows)?;
-            let revision = self.cell(&source.fields["revision"], scope.rows)?;
-            violations.push(self.select(vec![id.sql.aliased("source_key"), revision.sql.aliased("revision"),
-                probe.sql.aliased("target_key")],scope)?);
+            let mut columns = Vec::new();
+            if let Some(source) = &source {
+                let id = self.cell(&source.fields["id"], scope.rows)?;
+                let revision = self.cell(&source.fields["revision"], scope.rows)?;
+                columns.push(id.sql.aliased("source_key"));
+                columns.push(revision.sql.aliased("revision"));
+            }
+            columns.push(probe.sql.aliased("target_key"));
+            violations.push(self.select(columns, scope)?);
         }
         Ok(Query::union(violations, true))
     }

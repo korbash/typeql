@@ -78,13 +78,25 @@ fn reselect(
 
 pub(crate) fn advance_saved_wave() -> Result<()> {
     crate::context::with(|c| {
+        let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
+        let trace = |stage: &str| {
+            if let Some(start) = start {
+                eprintln!("typeql-saved-wave: stage={stage} elapsed_ms={}", start.elapsed().as_millis());
+            }
+        };
         let mut graph = c.module_graph.borrow_mut();
+        trace("prepare_names");
         c.store.cell_names_prepare()?;
+        trace("sync_roots");
         c.store.cell_sync_draft_roots()?;
         // Lua has finished. Discard anonymous recipes without live users
         // before following reverse edges from the staged declarations.
+        trace("collect_garbage");
         c.store.cell_collect_garbage()?;
-        graph.saved_cell_wave().map(|_| ())
+        trace("cells");
+        let result = graph.saved_cell_wave().map(|_| ());
+        trace(if result.is_ok() { "complete" } else { "failed" });
+        result
     })
 }
 
@@ -206,11 +218,28 @@ impl Graph {
                 }
             }
             let mut case_repairs = Vec::new();
+            // Count callbacks, not distinct cells. A single cell can be
+            // reconsidered several times during a substitution.
+            let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
+            let counters = std::cell::Cell::new((0_u64, 0_u64, 0_u64));
+            let progress = |selected: u64, evaluated: u64| {
+                let Some(start) = start else { return };
+                let (s, e, last) = counters.get();
+                let (s, e) = (s + selected, e + evaluated);
+                let elapsed = start.elapsed();
+                let report = elapsed.as_secs() >= last + 5 || selected + evaluated == 0;
+                if report {
+                    eprintln!("typeql-cell-wave: elapsed_ms={} reselected={s} evaluated={e}", elapsed.as_millis());
+                }
+                counters.set((s, e, if report { elapsed.as_secs() } else { last }));
+            };
+            progress(0, 0);
             let wave = crate::semantic_plan::Type::with_proof_memo(|| {
                 c.store.cell_substitute(
                     BTreeMap::new(),
                     &changed,
                     |formula, wave| {
+                        progress(1, 0);
                         let names = c.store.names();
                         if let Some(wave) = wave {
                             // Cached visits describe the stored graph. Selection
@@ -221,6 +250,7 @@ impl Graph {
                         }
                     },
                     |mut formula, previous| {
+                        progress(0, 1);
                         // A producer can be saved after a module which reads
                         // its key. Normalize these reads exactly as on a cold build.
                         if let Some(key) = Self::reselect_key(&formula)? {return Ok(key);}
@@ -291,7 +321,9 @@ impl Graph {
                         Ok(id)
                     },
                 )
-            })?;
+            });
+            progress(0, 0);
+            let wave = wave?;
             if !case_repairs.is_empty() {
                 let mut repaired = BTreeMap::<CellId, BTreeSet<String>>::new();
                 for (case, repairs, paths) in case_repairs {

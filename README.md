@@ -516,6 +516,15 @@ Use `typeql test` in a project with a `spec/` suite. In this SDK run
 with the development binaries available. The [SQLite history walkthrough](docs/materialization-refresh-history.md)
 creates a separate project for `typeql refresh dwh.DEAL_HISTORY --plan`.
 
+To locate a slow saved rebuild, set `TYPEQL_STORAGE_TRACE=1` before the
+workspace owner starts in a test project. In `.typeql/workspace-owner.log`,
+`typeql-saved-wave` marks the start of each finalization stage and its
+elapsed time since finalization began. During cell substitution,
+`typeql-cell-wave` counts reselection and evaluation calls. It reports at
+the start and end and on the next call after five seconds. Several calls
+can concern the same cell. A long individual operation can delay the next
+report. Tracing leaves the rebuild deadline unchanged.
+
 ### Namespace navigation
 
 In a saved file, hover over `tq.namespace`, `tq.use` or `tq.file_namespace` for

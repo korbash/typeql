@@ -917,6 +917,16 @@ impl Store {
             .collect::<Vec<_>>();
         let added = || -> Result<bool> { actual.without_null(null)?.subtype(target) };
         match &formula.operation {
+            // KnownReference carries the physical key unchanged. In a full
+            // binding the logical projection may be nullable even though the
+            // very same row slot is a required component of the local key.
+            Operation::KnownReference if added()? => {
+                let [raw, key] = inputs.as_slice() else { return Ok(false) };
+                let StaticType::Metric(key) = self.require_result(key)?.r#type else {
+                    return Ok(false);
+                };
+                self.trusted_recovered(raw, &key.result, null, depth + 1)
+            }
             Operation::Call {
                 method: Method::Inverse,
                 ..

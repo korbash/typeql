@@ -349,3 +349,167 @@ return out
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
+
+#[test]
+fn image_membership_compares_facts_not_their_payloads() {
+    let source = r#"
+local n=tq.namespace("sensor")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Event=tq.dimension{key=tq.String}
+local E=n.Event
+E:declare("tick",tq.Integer)
+local t=E:materialized_as{database="main",table="Events"}
+t.K=E.id.key[1]
+t.TICK=E.tick
+n.Events=t
+local g=tq.tuple{ref=E.id.key[1],started=E.tick}
+n.Groups=g:image()
+n.Codes=E.id.key[1]:image()
+n.All=tq.one_of{E,n.Groups}
+local A=n.All
+A.moment=A:case{{A:is(E),E.tick},{A:is(n.Groups),n.Groups.started}}
+local out=n.Event:with_namespace(tq.file_namespace("probe"))
+out.code=E.moment
+out.nominal=E:is(n.Codes)
+out.scalar=E.id.key[1]:is(n.Codes)
+out.object=E:is(n.Groups)
+out.primitive=E.tick:is(n.Groups)
+out.member=g:is(n.Groups)
+return out
+"#;
+    let query = compile(source, "", "");
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE Events(K TEXT, TICK INTEGER); INSERT INTO Events VALUES ('7',42),('007',42)",
+    )
+    .unwrap();
+    let mut statement = db.prepare(&query).unwrap();
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>("code")?,
+                r.get::<_, bool>("nominal")?,
+                r.get::<_, bool>("scalar")?,
+                r.get::<_, bool>("object")?,
+                r.get::<_, bool>("primitive")?,
+                r.get::<_, bool>("member")?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![(42, false, true, false, false, true); 2],
+        "{query}"
+    );
+}
+
+#[test]
+fn the_same_slice_can_cover_a_column_without_merging_unrelated_fields() {
+    // The two bindings deliberately disagree on the nullability of another
+    // slot. The physical code still witnesses membership on every line.
+    let source = MODEL.replace(
+        "line:declare(\"channel\",tq.Integer)",
+        "line:declare(\"channel\",tq.Integer|nil)",
+    );
+    let sql = compile(&source, "", "token");
+    assert!(
+        !sql.contains("OTHER") && !sql.contains(" JOIN ") && !sql.contains("UNION"),
+        "{sql}"
+    );
+    assert_eq!(
+        run::<String>(&sql, false),
+        vec![
+            (1, Some("07".into())),
+            (2, Some("07".into())),
+            (3, Some("7".into())),
+            (4, None)
+        ],
+        "{sql}"
+    );
+    let narrow = compile(
+        &source,
+        "t:with_inverse(function(row) return row:filter(row.CHANNEL:eq(2)) end)",
+        "token",
+    );
+    assert!(narrow.contains("OTHER"), "{narrow}");
+    assert_eq!(run::<String>(&narrow, true)[2], (3, None));
+}
+
+#[test]
+fn the_witness_scan_must_not_discard_a_different_null_row_key() {
+    let source = MODEL.replace("t.SEQ=line.id.key[1]", "t.OTHER_KEY=line.id.key[1]");
+    let sql = compile(&source, "", "token");
+    assert!(sql.contains("OTHER"), "{sql}");
+    let db = seeded(true);
+    db.execute_batch(
+        "ALTER TABLE EVENTS ADD COLUMN OTHER_KEY INTEGER;
+         INSERT INTO EVENTS VALUES(NULL,'orphan',1,99)",
+    )
+    .unwrap();
+    let value = db
+        .query_row(&sql, [], |row| row.get::<_, Option<String>>("projection"))
+        .unwrap();
+    assert_eq!(value, None, "{sql}");
+}
+
+#[test]
+fn secondary_reader_of_stored_current_keeps_image_number_local() {
+    let source = r#"
+local n=tq.namespace("sensor")
+local db=tq.namespace("inputs")
+tq.use(n)
+tq.set_default_namespace(n)
+local H=tq.history{id=tq.Integer,revision=tq.Integer}
+local V=H(1)
+V:declare("code",tq.String|nil)
+V:declare("channel",tq.Integer)
+n.Events=tq.one_of{V,H("deleted")}
+n.Live=n.Events:current()
+local L=n.Live
+local t=L:materialized_as{database="main",table="EVENTS"}
+t.SEQ=L.id.key[1]
+t.CODE=L.code
+t.CHANNEL=L.channel
+db.Live=t
+n.External=tq.dimension{key=tq.String}
+local A=n.External
+local s=A:materialized_as{database="main",table="OTHER"}
+s.K=A.id.key[1]
+db.External=s
+local all=tq.one_of{L,A}
+local code=all:case{{all:is(L),L.code},{all:is(A),A.id.key[1]}}
+n.Keys=code:image{"token"}
+n.Line=tq.dimension{key=tq.Integer}
+local R=n.Line
+R:declare("channel",tq.Integer|nil)
+R:declare("ref",n.Keys|nil)
+local f=R:materialized_as{database="main",table="EVENTS"}
+f.SEQ=R.id.key[1]
+f.CHANNEL=R.channel
+f.CODE=R.ref
+db.Lines=f
+local out=n.Line:with_namespace(tq.file_namespace("probe"))
+out.seqno=R.id.key[1]
+out.projection=R.ref.token
+return out
+"#;
+    let sql = compile(source, "", "");
+    assert!(
+        !sql.contains("OTHER") && !sql.contains(" JOIN ") && !sql.contains("UNION"),
+        "{sql}"
+    );
+    assert_eq!(
+        run::<String>(&sql, false),
+        vec![
+            (1, Some("07".into())),
+            (2, Some("07".into())),
+            (3, Some("7".into())),
+            (4, None),
+            (5, Some("77".into())),
+        ],
+        "{sql}"
+    );
+}

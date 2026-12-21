@@ -25,9 +25,11 @@ pub(super) fn append<'a>(
             continue;
         };
         if let crate::semantic_plan::subject::Term::Leaf(field) = reference.receiver {
-            if crate::history::witness(*field, reference.key, &mut store.fetch())? {
-                // There is no independent physical copy of Known. A subtype
-                // promise is checked by the logical assertion, not this slot.
+            if crate::history::witness(*field, reference.key, &mut store.fetch())?
+                || crate::history::declared_known_key(*field, reference.key, &mut store.fetch())?
+            {
+                // Known has no physical copy. Subtype promises and secondary
+                // readers are checked against the logical population.
                 continue;
             }
         }

@@ -2965,3 +2965,120 @@ return buyers
         1
     );
 }
+
+#[test]
+fn guarded_fields_need_storage_only_in_the_selected_part() {
+    let source = r#"
+local n=tq.namespace("reader")
+local db=tq.namespace("inputs")
+local tags=tq.value(tq.String,"w")|tq.value(tq.String,"u")|tq.value(tq.String,"v")
+n.Base=tq.dimension{key=tq.product{source=tags,native_id=tq.String}}
+local R=n.Base:with_namespace(n)
+R:declare("method_id", tq.String|nil)
+n.Withdrawal=n.Base:filter(R.id.key.source:eq("w"))
+local function part(name,d)
+    local t=d:materialized_as{database="main",table=name,key={"K"}}
+    t.K=R.id.key.native_id
+    if name=="W" then t.METHOD=R.method_id end
+    db[name]=t
+end
+part("W",n.Withdrawal)
+part("U",n.Base:filter(R.id.key.source:eq("u")))
+part("V",n.Base:filter(R.id.key.source:eq("v")))
+R.method=R:case{{R.id.key.source:eq("w"),R:case{{R.method_id:is("a"),"first"},default="second"}},default=R.id.key.source}
+local out=n.Base:with_namespace(tq.file_namespace("probe"))
+out.label=R.method
+return out
+"#;
+    for guard in ["R.id.key.source:eq(\"w\")", "R:is(n.Withdrawal)"] {
+        let model = Model::new(&[(
+            "report.lua",
+            &source.replace(
+                "case{{R.id.key.source:eq(\"w\"),",
+                &format!("case{{{{{guard},"),
+            ),
+        )]);
+        assert_errors(&model.rebuild(), &[]);
+        let query = aggregate_sql(&model, "report.lua");
+        let sql = query["sql"].as_str().unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE W(K TEXT,METHOD TEXT);CREATE TABLE U(K TEXT);CREATE TABLE V(K TEXT);
+            INSERT INTO W VALUES('1','a'),('2','b'),('3',NULL);INSERT INTO U VALUES('1');INSERT INTO V VALUES('1')").unwrap();
+        let mut statement = db.prepare(sql).unwrap();
+        let mut labels = statement
+            .query_map([], |row| row.get::<_, String>("label"))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        labels.sort();
+        assert_eq!(labels, ["first", "second", "second", "u", "v"], "{sql}");
+    }
+    let missing = source.replace("out.label=R.method", "out.label=R.method_id");
+    let model = Model::new(&[("report.lua", &missing)]);
+    let result = model.command(&["sql", "report.lua"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("no storage is selected for metric method_id"));
+}
+
+#[test]
+fn a_repeated_part_filter_in_another_module_keeps_the_local_reference() {
+    let facts = r#"
+local n = tq.namespace("demo")
+n.Order = tq.dimension{key=tq.String}
+local o = n.Order:with_namespace(n)
+o:declare("label",tq.String)
+local t = n.Order:materialized_as{database="D",table="ORDERS"}
+t.K = o.id.key[1]
+t.LABEL = o.label
+n.Orders = t
+n.P = tq.dimension{key=tq.product{source=tq.value(tq.String,"a")|tq.value(tq.String,"b"), number=tq.String}}
+local p = n.P:with_namespace(n)
+p:declare("status",tq.String)
+local store = p:with_namespace(tq.namespace("storage"))
+store:declare("order",n.Order | nil)
+n:with_fields_in(n).A = n.P:filter(p.id.key.source:eq("a"))
+local a = n.A:with_namespace(n)
+a.title = store.order:with_namespace(n).label
+"#;
+    let bindings = r#"
+local n = tq.namespace("demo")
+local p = n.P:with_namespace(n)
+local t = n.P:filter(p.id.key.source:eq("a")):materialized_as{database="D",table="AA",key={"K"}}
+t.K = p.id.key.number
+t.STATUS = p.status
+local r = t:row{K=tq.String}
+t[r.K] = p:with_namespace(tq.namespace("storage")).order.id.key[1]
+n.ATable = t
+local b = n.P:filter(p.id.key.source:eq("b")):materialized_as{database="D",table="BB",key={"K"}}
+b.K = p.id.key.number
+b.STATUS = p.status
+n.BTable = b
+p:require_storage()
+"#;
+    let report = r#"
+local n = tq.namespace("demo")
+local out = n.A:with_namespace(tq.file_namespace("probe"))
+out.title = n.A:with_namespace(n).title
+return out
+"#;
+    let model = Model::new(&[
+        ("datamodel/a.lua", facts),
+        ("datamodel/b.lua", bindings),
+        ("probe.lua", report),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "probe.lua");
+    let sql = query["sql"].as_str().unwrap();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("ATTACH ':memory:' AS D; CREATE TABLE D.ORDERS(K TEXT,LABEL TEXT); CREATE TABLE D.AA(K TEXT,STATUS TEXT); CREATE TABLE D.BB(K TEXT,STATUS TEXT);
+        INSERT INTO D.ORDERS VALUES('1','first'),('2','second'); INSERT INTO D.AA VALUES('1','a'),('3','a'); INSERT INTO D.BB VALUES('2','b')").unwrap();
+    let mut statement = db.prepare(sql).unwrap();
+    let mut titles = statement
+        .query_map([], |row| row.get::<_, Option<String>>("title"))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    titles.sort();
+    assert_eq!(titles, [None, Some("first".into())], "{sql}");
+}

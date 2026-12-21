@@ -235,3 +235,37 @@ fn a_daily_image_is_recovered_by_its_key_without_an_identity() {
                 {"formula":"sum(amount, {country = country, day = to_day(created_at)})","kind":"whole","slot":"REVENUE","table":"dwh.DAILY"}]}])
     );
 }
+
+#[test]
+fn nullable_product_recovers_all_required_components_and_keeps_optional_ones() {
+    let source = r#"
+local n=tq.namespace("reader")
+n.Entry=tq.dimension{key=tq.String}
+local R=n.Entry:with_namespace(n)
+R:declare("profile",tq.product{account=tq.Integer,synced=tq.Time,comment=tq.String|nil}|nil)
+local t=n.Entry:materialized_as{database="main",table="ENTRIES"}
+t.K=R.id.key[1]
+t.A=R.profile.account
+t.S=R.profile.synced
+t.C=R.profile.comment
+n.Rows=t
+R:require_storage()
+local out=n.Entry:with_namespace(tq.file_namespace("probe"))
+out.code=R.profile.account
+out.synced=R.profile.synced
+out.comment=R.profile.comment
+out.present=R.profile:is_not()
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let time = "2025-01-02T03:04:05Z";
+    let fixture = json!({"tables":[{"database":"main","name":"ENTRIES","fields":[
+        {"name":"K","kind":"string"},{"name":"A","kind":"integer"},{"name":"S","kind":"datetime"},{"name":"C","kind":"string"}],
+        "rows":[{"K":"absent","A":null,"S":null,"C":null},{"K":"live","A":0,"S":time,"C":null}]}],
+        "queries":[{"name":"nullable product","sql":sql,"parameters":[],"expected":[
+            {"code":null,"synced":null,"comment":null,"present":false},
+            {"code":0,"synced":time,"comment":null,"present":true}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1, "{sql}");
+}

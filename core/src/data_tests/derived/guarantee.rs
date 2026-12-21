@@ -67,6 +67,36 @@ pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
         let Some(formula) = store.formula(&name.cell)? else {
             continue;
         };
+        // A secondary reader trusts a typed key, but cannot supply its own
+        // evidence. Check it against the primary population independently.
+        if matches!(formula.operation, Operation::SourceField { .. }) {
+            let Some(CellInput::Cell(root)) = formula.inputs.first() else { continue };
+            let mut fetch = store.fetch();
+            let Some(target) = crate::history::reference(name.cell, &mut fetch)? else { continue };
+            if target.kind == crate::history::Kind::Known
+                && target.cell == crate::history::unfiltered(target.cell, &mut fetch)?
+                && crate::history::domain(*root, &mut fetch)?.is_none()
+            {
+                // A named Known field carries an identity-only type to avoid
+                // cycles through payload declarations. For enumeration follow
+                // its saved Name to the complete history in this snapshot.
+                let population = match formula.inputs.last() {
+                    Some(CellInput::Name(address)) => {
+                        let binding = store.cell_get_name(address)?.ok_or("missing Known name")?;
+                        crate::history::unwrapped(binding.cell, &mut fetch)?
+                    }
+                    _ => target.cell,
+                };
+                contracts.push(Guarantee {
+                    label: key.diagnostic(),
+                    id: fingerprint(&("secondary_reference", root, name.cell, population))?,
+                    root: *root,
+                    assertion: Assertion::Reference { field: name.cell, target: population },
+                    location: name.metadata.definition().cloned(),
+                });
+            }
+            continue;
+        }
         if !matches!(formula.operation, Operation::Formula { unique: true }) {
             continue;
         }
@@ -153,11 +183,30 @@ pub(super) fn record(
 ) -> Result<()> {
     let mut sources = BTreeMap::new();
     let mut bindings = BTreeSet::new();
+    let mut readers = BTreeMap::new();
+    let mut references = Arc::clone(independent);
     for group in by_scan.values() {
         let Some(first) = group.first() else {
             continue;
         };
         let address = first.rows.representation.storage.table();
+        // A single ordinary reader of a stored current() can be the
+        // subject of a reference check. Keep its aliases out of the
+        // evidence: only primary histories can enumerate Known.
+        if group.len() > 1 {
+            if let Some(i) = group.iter().position(|t| t.is_base()) {
+                let reader = group[i];
+                if group.iter().enumerate().all(|(j, t)| {
+                    t.rows.representation.storage.table() == address
+                        && (i == j || matches!(t.derived, Some(CheckKind::Current)))
+                }) && crate::history::domain(
+                    reader.rows.representation.domain.cell(store)?, &mut store.fetch(),
+                )?.is_none() {
+                    Arc::make_mut(&mut references).insert(reader.rows.binding.to_owned());
+                    readers.insert(reader.scan.as_str(), &group[i..=i]);
+                }
+            }
+        }
         if !group.iter().all(|table| {
             table.is_base()
                 && table.rows.representation.storage.table() == address
@@ -169,16 +218,20 @@ pub(super) fn record(
         bindings.extend(group.iter().map(|table| table.rows.binding.to_owned()));
     }
     let inverse = Arc::new(bindings);
+    readers.extend(sources.iter().map(|(&scan, &group)| (scan, group)));
     for guarantee in guarantees {
-        let allowed = match guarantee.assertion {
-            Assertion::Inverse(_) => &inverse,
-            Assertion::Partition(_) | Assertion::Reference { .. } => independent,
+        let (base, allowed) = match guarantee.assertion {
+            Assertion::Inverse(_) => (&sources, &inverse),
+            Assertion::Reference { .. } if crate::history::domain(
+                guarantee.root, &mut store.fetch(),
+            )?.is_none() => (&readers, &references),
+            Assertion::Partition(_) | Assertion::Reference { .. } => (&sources, independent),
         };
         guarantee.record(
             store,
             tests,
             batch.as_deref_mut(),
-            &sources,
+            base,
             Arc::clone(allowed),
         )?;
     }
@@ -252,6 +305,10 @@ impl Guarantee {
                 "unique", CheckKind::Unique, Unit::Values,
                 format!("Метрика {label} определена и инъективна на всей области объявления. Нарушение — NULL или значение, которое несут несколько фактов."),
             ),
+            Assertion::Reference { .. } if crate::history::domain(root, &mut store.fetch())?.is_none() => (
+                "reference", CheckKind::Reference, Unit::Rows,
+                format!("Каждый непустой ключ ссылки {label} известен по первичным историям. Нарушение содержит ключ ссылки."),
+            ),
             Assertion::Reference { .. } => (
                 "reference", CheckKind::Reference, Unit::Rows,
                 format!("Значение {label} принадлежит объявленному подмножеству известных ключей. Нарушение содержит ключ источника, ревизию и ключ ссылки."),
@@ -296,10 +353,11 @@ impl Guarantee {
             (None, _) => vec![],
             (_, Assertion::Reference { target, .. }) => {
                 let mut fetch = store.fetch();
-                let source = crate::history::domain(root, &mut fetch)?.ok_or("missing history")?;
+                let source = crate::history::domain(root, &mut fetch)?;
                 let linked = crate::history::reference_domain(target, &mut fetch)?.ok_or("missing target")?;
-                [("source_key", source.id), ("revision", source.revision), ("target_key", linked.id)]
-                    .into_iter().map(|(name, dtype)| Ok(column(name, crate::model::PhysicalType::logical(&dtype)?.into())))
+                source.into_iter().flat_map(|s| [("source_key", s.id), ("revision", s.revision)])
+                    .chain([("target_key", linked.id)])
+                    .map(|(name, dtype)| Ok(column(name, crate::model::PhysicalType::logical(&dtype)?.into())))
                     .collect::<Result<Vec<_>>>()?
             }
             (_, Assertion::Partition(_)) => vec![column("branches", ResultColumnType::Integer)],

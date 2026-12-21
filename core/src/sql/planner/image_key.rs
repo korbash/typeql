@@ -86,10 +86,12 @@ impl Planner<'_> {
                 continue;
             }
             covered = target.bindings.iter().any(|(_, binding)| match binding {
-                Binding::Read { binding } => {
-                    self.reads
-                        .covers_column(binding, &current.relation, &target.relation, other)
-                }
+                Binding::Read { binding } => current.bindings.iter().any(|(_, held)| {
+                    let Binding::Read { binding: reader } = held else { return false };
+                    self.reads.covers_column(
+                        reader, &current.relation, binding, &target.relation, other,
+                    )
+                }),
                 _ => false,
             });
         }

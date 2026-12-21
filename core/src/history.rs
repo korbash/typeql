@@ -740,8 +740,24 @@ pub(crate) fn reference_targets(cell: CellId, fetch: &mut dyn ReadCells) -> Resu
     }
 }
 
-/// Decode only a declared history reference from its complete, exactly
-/// typed key. A scalar probe supplied to an inverse has no such proof.
+/// A secondary reader can recover a declared Known reference from its own
+/// family's key. This does not make the reader a source of evidence. A raw
+/// number, an inverse and a current or filtered population are not Known.
+pub(crate) fn declared_known_key(field: CellId, key: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let field = unwrapped(field, fetch)?;
+    if !matches!(fetch.cell(&field)?.formula.operation, Operation::SourceField { .. }) {
+        return Ok(false);
+    }
+    let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
+    if owner.kind != Kind::Known || path != ["id"] {
+        return Ok(false);
+    }
+    let Some(target) = reference(field, fetch)? else { return Ok(false) };
+    Ok(target.kind == Kind::Known && target.family == owner.family
+        && target.cell == unfiltered(target.cell, fetch)?)
+}
+
+/// Only a primary reference contributes evidence to the population.
 pub(crate) fn witness(field: CellId, key: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
     let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
     if owner.kind != Kind::Known || path != ["id"] {
