@@ -364,12 +364,15 @@ fn unresolved_image_paths(
     {
         return Ok(Vec::new());
     }
-    if let Operation::Product {
-        named: true,
-        fields,
-    } = formula.operation
-    {
-        let fields = named_paths(fields.into_iter().filter_map(|field| field.name))?;
+    let roles = match formula.operation {
+        Operation::Product { named: true, fields } => {
+            Some(fields.into_iter().filter_map(|field| field.name).collect())
+        }
+        Operation::Case => case_image_roles(&formula.inputs)?,
+        _ => None,
+    };
+    if let Some(roles) = roles {
+        let fields = named_paths(roles.into_iter())?;
         return match names {
             None => Ok(fields),
             Some(names) => {
@@ -396,6 +399,45 @@ fn unresolved_image_paths(
         positional_paths(key)?
     };
     Ok(names.into_iter().zip(paths).collect())
+}
+
+/// A conditional tuple can be published before its members resolve. Prepare
+/// roles only when every non-null alternative spells out the same layout.
+/// A null branch contributes no facts to the image.
+fn case_image_roles(inputs: &[CellInput]) -> Result<Option<Vec<String>>> {
+    fn alternatives(inputs: &[CellInput]) -> impl Iterator<Item = CellId> + '_ {
+        // Case inputs are receiver, (condition, value)*, default.
+        inputs.iter().enumerate().skip(1).filter_map(|(i, input)| match input {
+            CellInput::Cell(cell) if i % 2 == 0 || i + 1 == inputs.len() => Some(*cell),
+            _ => None,
+        })
+    }
+
+    let mut pending = alternatives(inputs).collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    let mut roles = None;
+    while let Some(cell) = pending.pop() {
+        if !seen.insert(cell) {
+            continue;
+        }
+        crate::interrupt::charge(1)?;
+        let branch = crate::context::with(|c| c.store.formula(&cell))?
+            .ok_or("missing image branch formula")?;
+        match branch.operation {
+            Operation::Case => pending.extend(alternatives(&branch.inputs)),
+            Operation::Literal(cell_operation::Datum::Null) => {}
+            Operation::Product { named: true, fields } if !fields.is_empty() => {
+                let mut names = fields.into_iter().filter_map(|field| field.name).collect::<Vec<_>>();
+                names.sort();
+                if roles.as_ref().is_some_and(|other| other != &names) {
+                    return Ok(None);
+                }
+                roles = Some(names);
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(roles)
 }
 
 fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, Vec<String>)>> {

@@ -14,6 +14,92 @@ local key = tq.tuple(Order.customer, Order.purchase_day)
 "#;
 
 #[test]
+fn conditional_image_publishes_all_named_roles_before_and_after_its_provider() {
+    let source = r#"
+local n = tq.namespace("sensor")
+n.Event = tq.dimension{key=tq.Integer}
+local e = n.Event:with_namespace(n)
+e:declare("site", tq.String | nil)
+local t = n.Event:materialized_as{database="main",table="Events"}
+t.K = e.id.key[1]
+t.SITE = e.site
+n.Events = t
+"#;
+    let image = r#"
+local n = tq.namespace("sensor")
+local e = n.Event:with_namespace(n)
+local key = n.Event:case{{e.id.key[1]:gt(0), tq.tuple{num=e.id.key[1], place=e.site}}}
+local a = key:image()
+a.samples = n.Event:count{by=key}
+n:with_fields_in(n).Readings = a
+"#;
+    let report = r#"
+local n = tq.namespace("sensor")
+local a = n.Readings:with_namespace(n)
+local out = n.Readings:with_namespace(tq.file_namespace())
+out.event = a.num
+out.location = a.place
+out.total = a.samples
+return out
+"#;
+    for (first, last) in [(source, image), (image, source)] {
+        let model = Model::new(&[("a.lua", first), ("z.lua", last), ("zz.lua", report)]);
+        let saved = model.rebuild();
+        assert_errors(&saved, &[]);
+        for field in ["num", "place", "samples"] {
+            assert_eq!(metric_cells(&saved, "sensor", field).len(), 1, "{field}");
+        }
+        let query = aggregate_sql(&model, "zz.lua");
+        assert_eq!(
+            sql_execution::check(
+                &json!({
+                    "tables":[{
+                        "database":"main", "name":"Events",
+                        "fields":[{"name":"K","kind":"integer"},{"name":"SITE","kind":"string"}],
+                        "rows":[{"K":0,"SITE":"skip"},{"K":1,"SITE":"north"},{"K":2,"SITE":null}]
+                    }],
+                    "queries":[{
+                        "name":"conditional tuple", "sql":query["sql"], "parameters":query["parameters"],
+                        "expected":[{"event":1,"location":"north","total":1},{"event":2,"location":null,"total":1}]
+                    }]
+                }),
+                false
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn conditional_image_requires_a_common_layout_even_with_late_nested_branches() {
+    let provider = r#"
+local n = tq.namespace("sensor")
+n.Event = tq.dimension{key=tq.Integer}
+n.Event:with_namespace(n):declare("site", tq.String | nil)
+"#;
+    let formula = r#"
+local n = tq.namespace("sensor")
+local e = n.Event:with_namespace(n)
+local coords = tq.tuple{num=e.id.key[1], place=e.site}
+local fallback = n.Event:case{{e.id.key[1]:lt(0), coords}}
+local key = n.Event:case{{e.id.key[1]:gt(0), coords}, default=fallback}
+n:with_fields_in(n).Readings = key:image{"order_no", "location"}
+return n.Readings:with_namespace(n)
+"#;
+    let mixed = formula
+        .replace("default=fallback", "default=tq.tuple{other=e.id.key[1], zone=e.site}")
+        .replace("key:image{\"order_no\", \"location\"}", "key:image()");
+    for (fields, base) in [("a.lua", "z.lua"), ("z.lua", "a.lua")] {
+        let model = Model::new(&[(fields, formula), (base, provider)]);
+        assert_errors(&model.rebuild(), &[]);
+        assert_eq!(column_names(&display(&model, fields)), ["location", "order_no"]);
+        let heterogeneous = Model::new(&[(fields, &mixed), (base, provider)]);
+        assert_errors(&heterogeneous.rebuild(), &[]);
+        assert_eq!(column_names(&display(&heterogeneous, fields)), ["id"]);
+    }
+}
+
+#[test]
 fn local_image_shows_prepared_fields_without_publishing_names() {
     let source = format!(
         "{SETUP}{}",
