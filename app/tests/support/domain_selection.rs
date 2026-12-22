@@ -685,6 +685,90 @@ fn d5_aliases_and_repeated_views_of_one_object_do_not_compete() {
     );
 }
 #[test]
+fn d6_failed_image_projecting_its_input_name_settles_and_repairs() {
+    let provider = r#"
+local n = tq.namespace("sensor")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Event = tq.dimension{key=tq.Integer}
+local event = n.Event
+event:declare("device", tq.Integer)
+n.ByDevice = event.device.missing:image{"device"}
+"#;
+    let reader = r#"
+local n = tq.use("sensor")
+local out = tq.namespace("out")
+n.Event:with_namespace(out).source = n.Event.device
+n.ByDevice:with_namespace(out).chosen = n.ByDevice.device
+"#;
+    let model = Model::new(&[("model.lua", provider), ("reader.lua", reader)]);
+    let failed = model.rebuild();
+    assert_errors(&failed, &["no metric missing"; 2]);
+    let source = metric(&failed, "out", "source");
+    let inputs = selected_read(&model, &failed, "source");
+    assert!(inputs["formula"]["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|input| {
+            input["Name"]
+                == json!({
+                    "kind": "metric_family", "value": {"namespace": "sensor", "name": "device"}
+                })
+        }));
+
+    let fixed = provider.replace(".missing", "");
+    let repaired = model.save("model.lua", &fixed);
+    assert_errors(&repaired, &[]);
+    let cold = Model::new(&[("model.lua", &fixed), ("reader.lua", reader)]).rebuild();
+    assert_errors(&cold, &[]);
+    assert_eq!(metric(&repaired, "out", "source"), source);
+    assert_eq!(
+        metric(&repaired, "out", "chosen"),
+        metric(&cold, "out", "chosen")
+    );
+    let broken = model.save("model.lua", provider);
+    assert_errors(&broken, &["no metric missing"; 2]);
+    assert_eq!(
+        metric(&broken, "out", "chosen"),
+        metric(&failed, "out", "chosen")
+    );
+    assert_eq!(module_executions(&model.0, "reader"), 1);
+}
+
+#[test]
+fn d7_failed_image_preserves_ambiguity_and_true_name_cycles() {
+    let model = Model::new(&[(
+        "model.lua",
+        r#"
+local n = tq.namespace("sensor")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Event = tq.dimension{key=tq.Integer}
+local event = n.Event
+event:declare("device", tq.Integer)
+local other = tq.use("other")
+event:with_namespace(other):declare("device", tq.Integer)
+n.ByDevice = event.device:image{"device"}
+"#,
+    )]);
+    assert_errors(&model.rebuild(), &["ambiguous metric device"]);
+    let cycle = model.save(
+        "model.lua",
+        r#"
+local n = tq.use("sensor")
+tq.set_default_namespace(n)
+n.Event = tq.dimension{key=tq.Integer}
+n.ByDevice = n.Event.device:image{"device"}
+"#,
+    );
+    assert_errors(
+        &cycle,
+        &["cyclic metric names: sensor.device -> sensor.device"],
+    );
+}
+
+#[test]
 fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_lua() {
     let provider = format!("{DOMAINS}A.x=A.y+1;A.y=A.x+1;return true");
     let consumer="local ns=tq.use('core');ns.A:with_namespace(tq.namespace('out')).dependent=ns.A.x+3;return true";

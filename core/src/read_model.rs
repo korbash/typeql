@@ -541,9 +541,21 @@ fn checked_diagnostics(
         .map(|(_, name)| name.cell)
         .collect();
     let mut check = |view: &crate::storage::ReturnedView| -> Result<(), CoreError> {
-        if let Some(diagnostic) =
-            crate::dimension_display::check_returned(store, plans, view, &diagnosed)?
-        {
+        // Returned views are compiled after the saved wave has finished.
+        // Trace the start too, so a cancelled check identifies the active view.
+        let started = crate::interrupt::storage_trace().then(std::time::Instant::now);
+        if started.is_some() {
+            eprintln!("typeql-view-check: start module={:?}", view.module);
+        }
+        let result = crate::dimension_display::check_returned(store, plans, view, &diagnosed);
+        if let Some(started) = started {
+            eprintln!(
+                "typeql-view-check: end module={:?} elapsed_ms={}",
+                view.module,
+                started.elapsed().as_millis()
+            );
+        }
+        if let Some(diagnostic) = result? {
             diagnostics.push(diagnostic);
         }
         Ok(())

@@ -801,6 +801,16 @@ impl Evaluator {
                     StaticType::Error => match self.metric_shape(&cell, &mut fetch)? {
                         Some(dtype) => dtype,
                         None => {
+                            // Without a domain, publication uses the input cell
+                            // as a temporary address. A failed image can project
+                            // the very name it reads. Feeding its address back
+                            // into the read would rekey both cells indefinitely.
+                            // Keep the family subscription and the original cause.
+                            if let Some(CellInput::Cell(input)) = candidate_formula.inputs.first() {
+                                if key.domain() == Some(input) {
+                                    checked.remove(&key);
+                                }
+                            }
                             untyped_errors.push((key.clone(), cell.clone()));
                             continue;
                         }
