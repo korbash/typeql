@@ -118,11 +118,6 @@ pub(crate) fn reference_type(dtype: &Type) -> bool {
     }
 }
 
-pub(crate) fn is_branch_type(dtype: &Type) -> bool {
-    matches!(dtype, Type::OpaqueSubset { declaration, .. }
-        if declaration.namespace == "@sdk" && declaration.name.starts_with("history:branch:"))
-}
-
 pub(crate) fn recipe(op: Operation, inputs: impl IntoIterator<Item = CellId>) -> CellFormula {
     CellFormula {
         operation: op,
@@ -229,6 +224,97 @@ pub(crate) fn unwrapped(mut cell: CellId, fetch: &mut dyn ReadCells) -> Result<C
             return Ok(cell);
         };
         cell = *next;
+    }
+}
+
+/// One property of a history family. A branch declares it, and the family
+/// projects it onto its wider populations. Every such cell computes the same
+/// value on a shared fact, so they are one function and never competing
+/// definitions. A user formula over any of them is a new function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FamilyFunction {
+    pub(crate) family: CellId,
+    pub(crate) name: String,
+    /// Namespace of the branch declarations of a payload property. Two
+    /// namespaces declare two independent properties under one name. A
+    /// structural role belongs to the family itself and has none.
+    pub(crate) namespace: Option<String>,
+    /// States and stable keys are different facts with different functions.
+    pub(crate) states: bool,
+}
+
+/// Family functions of the candidates of one selection. Each history is
+/// described once, however many of its projections are candidates.
+#[derive(Default)]
+pub(crate) struct FamilyFunctions {
+    owners: BTreeMap<CellId, Option<Domain>>,
+}
+
+impl FamilyFunctions {
+    /// Recognise the property by its operation and family declaration, never
+    /// by the spelling of a visible name.
+    pub(crate) fn of(
+        &mut self,
+        metric: CellId,
+        fetch: &mut dyn ReadCells,
+    ) -> Result<Option<FamilyFunction>> {
+        let node = fetch.cell(&metric)?;
+        let Some(CellInput::Cell(owner)) = node.formula.inputs.first() else {
+            return Ok(None);
+        };
+        match &node.formula.operation {
+            Operation::SourceField { key, .. } => {
+                let branch = unwrapped(*owner, fetch)?;
+                let branch = fetch.cell(&branch)?;
+                let (Operation::HistoryBranch(Some(_)), Some(CellInput::Cell(family))) =
+                    (&branch.formula.operation, branch.formula.inputs.first())
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(FamilyFunction {
+                    family: *family,
+                    name: key.name.clone(),
+                    namespace: Some(key.namespace.clone()),
+                    states: true,
+                }))
+            }
+            Operation::HistoryProjection(role) => {
+                if !self.owners.contains_key(owner) {
+                    let described = domain(*owner, fetch)?;
+                    self.owners.insert(*owner, described);
+                }
+                let Some(domain) = &self.owners[owner] else {
+                    return Ok(None);
+                };
+                let states =
+                    matches!(domain.kind, Kind::History | Kind::Branch(_) | Kind::Filtered);
+                let namespace = if structural_role(role) {
+                    // A key population shares only the stable identity of
+                    // its family: the other roles exist on states alone.
+                    if !states && role != "id" {
+                        return Ok(None);
+                    }
+                    None
+                } else {
+                    let declared = domain.branches.values().find_map(|fields| fields.get(role));
+                    let Some(declared) = declared.filter(|_| states) else {
+                        return Ok(None);
+                    };
+                    // One history never mixes namespaces under one name.
+                    match &fetch.cell(declared)?.formula.operation {
+                        Operation::SourceField { key, .. } => Some(key.namespace.clone()),
+                        _ => return Ok(None),
+                    }
+                };
+                Ok(Some(FamilyFunction {
+                    family: domain.declaration,
+                    name: role.clone(),
+                    namespace,
+                    states,
+                }))
+            }
+            _ => Ok(None),
+        }
     }
 }
 

@@ -965,7 +965,7 @@ impl Graph {
             graph: self,
             read: population,
             selection: population,
-            before_inverse: false,
+            before_row_condition: false,
             row: None,
             slots: BTreeMap::new(),
             substituted: BTreeMap::new(),
@@ -1266,19 +1266,21 @@ impl Graph {
             fetch: &mut read_fetch,
             names: &mut names,
         }.unfold()?;
+        // Rule 7: the condition on rows, explicit or derived from the filters
+        // of the stored set over its stored columns; a chain of filters is
+        // their conjunction. It is evaluated on the physical values of the
+        // row: the types the stored set narrows hold only on rows that pass
+        // it, so it never reads them (semantics §5.4.1).
+        let (conditions, explicit) = row_conditions(store, &part.source, &part.domain)?;
         let mut build = RecipeBuild {
             graph: self,
             read,
             selection,
-            before_inverse: !part.source.row_inverse.is_empty(),
+            before_row_condition: !conditions.is_empty(),
             row,
             slots,
             substituted: BTreeMap::new(),
         };
-        // Rule 7: the condition on rows, explicit or derived from the filters
-        // of the stored set over its stored columns; a chain of filters is
-        // their conjunction.
-        let (conditions, explicit) = row_conditions(store, &part.source, &part.domain)?;
         let mut population = read;
         let mut row_premise = None;
         for condition in conditions {
@@ -1309,12 +1311,17 @@ impl Graph {
                     )
                     .into())
                 }
+                // A filter that the stored columns do not express selects no
+                // rows: every row of the table is then a fact of its set by
+                // the author's declaration (semantics §5.4.1, rule 7), and
+                // the data check of the table holds every row to the
+                // reader's promises.
                 None => {}
             }
         }
-        if build.before_inverse {
+        if build.before_row_condition {
             // The same expression can now use promises valid only on facts.
-            build.before_inverse = false;
+            build.before_row_condition = false;
             build.substituted.clear();
         }
         let mut fields = Vec::new();
@@ -1472,7 +1479,7 @@ impl Graph {
             graph: self,
             read,
             selection,
-            before_inverse: false,
+            before_row_condition: false,
             row,
             slots,
             substituted: BTreeMap::new(),
@@ -1592,8 +1599,9 @@ struct RecipeBuild<'g> {
     graph: &'g Graph,
     read: CellId,
     selection: CellId,
-    /// A table inverse decides *which* physical rows have the declared types.
-    before_inverse: bool,
+    /// The row condition decides *which* physical rows have the declared
+    /// types, so it reads every column with its nullable physical carrier.
+    before_row_condition: bool,
     /// The `row.COL` cells of `t:row`.
     row: Option<CellId>,
     /// The expressions of the full bindings by slot label.
@@ -1635,6 +1643,19 @@ impl RecipeBuild<'_> {
         crate::recoverability::Build::literal(self, &Datum::Null)
     }
 
+    /// The physical column `name` of the read with the type `dtype`.
+    fn typed_column(&mut self, name: &str, dtype: &crate::semantic_plan::Type) -> Result<CellId> {
+        let dtype = super::type_cell_for(dtype, &mut complete)?;
+        let raw = complete(CellFormula {
+            operation: Operation::RowColumn(name.into()),
+            inputs: vec![CellInput::Cell(self.read), CellInput::Cell(dtype)],
+        })?;
+        let row = complete(CellFormula {
+            operation: Operation::Composition(vec![name.into()]),
+            inputs: vec![CellInput::Cell(raw)],
+        })?;
+        self.graph.read_column(self.read, self.selection, Some(row), name)
+    }
 }
 
 /// Substitute a physical expression once per input DAG. The caller supplies
@@ -1675,10 +1696,10 @@ impl RowExpression for RecipeBuild<'_> {
 
     fn physical_column(&mut self, name: &str) -> Result<CellId> {
         let column = self.graph.read_column(self.read, self.selection, self.row, name)?;
-        if !self.before_inverse {
+        if !self.before_row_condition {
             return Ok(column);
         }
-        // The inverse reads the nullable physical carrier. In particular
+        // The row condition reads the nullable physical carrier. In particular
         // membership in a promised singleton must still inspect this row.
         let store = &crate::context::current().store;
         let result = store.require_result(&column)?;
@@ -1692,16 +1713,7 @@ impl RowExpression for RecipeBuild<'_> {
         if declared.subtype(&carrier)? && carrier.subtype(&declared)? {
             return Ok(column);
         }
-        let dtype = super::type_cell_for(&carrier, &mut complete)?;
-        let raw = complete(CellFormula {
-            operation: Operation::RowColumn(name.into()),
-            inputs: vec![CellInput::Cell(self.read), CellInput::Cell(dtype)],
-        })?;
-        let row = complete(CellFormula {
-            operation: Operation::Composition(vec![name.into()]),
-            inputs: vec![CellInput::Cell(raw)],
-        })?;
-        self.graph.read_column(self.read, self.selection, Some(row), name)
+        self.typed_column(name, &carrier)
     }
 }
 
@@ -1821,7 +1833,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
         let mut value = self.over_read(store, expression)?;
         // A column the short form names without `t:row` has the formula's
         // type already; otherwise the slot types the value by its formula.
-        if !self.before_inverse && !untyped_column {
+        if !self.before_row_condition && !untyped_column {
             value = complete(CellFormula {
                 operation: Operation::ImplementationSlot(column.into()),
                 inputs: [self.read, self.selection, value].into_iter().map(CellInput::Cell).collect(),

@@ -610,7 +610,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
 }
 
 #[test]
-fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
+fn a_hidden_declaration_is_no_candidate_and_a_visible_narrower_one_has_no_priority() {
     let mut engine = crate::Engine::memory().unwrap();
     engine.command(crate::Transaction::Begin).unwrap();
     append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
@@ -637,30 +637,51 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
         .with(|| {
             crate::context::with(|c| -> Result<()> {
                 let graph = c.module_graph.borrow();
-                let receiver = reference(&graph, &json!("@typeql:a"))?;
                 let general = reference(&graph, &json!("@typeql:general"))?;
                 let specific = reference(&graph, &json!("@typeql:specific"))?;
-                for (path, namespace, expected, candidate_count) in [
-                    ("hidden.lua", "general", general, 1),
-                    ("visible.lua", "specific", specific, 2),
-                ] {
-                    let selected = graph.lookup_decision(
+                let lookup = |path: &str, receiver: &str| {
+                    graph.lookup_decision(
                         &json!({"name":"value","scope":{"path":path}}),
-                        &receiver,
+                        &reference(&graph, &json!(receiver))?,
                         false,
-                    )?;
-                    assert_eq!(selected.candidates.len(), candidate_count);
+                    )
+                };
+                // A hidden declaration is no candidate. The same read is
+                // ambiguous in the file that sees both: the narrower domain
+                // gives the specific declaration no priority.
+                for (path, receiver) in [("hidden.lua", "@typeql:a"), ("visible.lua", "@typeql:b")]
+                {
+                    let selected = lookup(path, receiver)?;
+                    assert_eq!(selected.candidates.len(), 1);
                     let [(name, cell)] = selected.names.as_slice() else {
-                        panic!("expected one winner for {path}")
+                        panic!("expected one applicable declaration for {path}")
                     };
-                    let (scope, spelling) = name.member().unwrap();
-                    assert_eq!(scope.as_str(), namespace);
-                    assert_eq!(spelling, "value");
-                    assert_eq!(*cell, expected);
-                    assert_eq!(
-                        selected.formula.inputs[1],
-                        crate::storage::CellInput::Cell(expected)
-                    );
+                    assert_eq!(name.member().unwrap().0.as_str(), "general");
+                    assert_eq!(*cell, general);
+                    assert!(selected.formula.operation.condition().is_none());
+                }
+                let ambiguous = lookup("visible.lua", "@typeql:a")?;
+                let Some(
+                    crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict {
+                        conflicts,
+                    },
+                ) =
+                    ambiguous.formula.operation.condition()
+                else {
+                    panic!("two applicable declarations must conflict")
+                };
+                let mut namespaces = conflicts[0]
+                    .bindings
+                    .iter()
+                    .map(|key| key.member().unwrap().0.as_str())
+                    .collect::<Vec<_>>();
+                namespaces.sort_unstable();
+                assert_eq!(namespaces, ["general", "specific"]);
+                for cell in [general, specific] {
+                    assert!(ambiguous
+                        .formula
+                        .inputs
+                        .contains(&crate::storage::CellInput::Cell(cell)));
                 }
                 Ok(())
             })

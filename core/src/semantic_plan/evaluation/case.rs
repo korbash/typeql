@@ -202,6 +202,43 @@ pub(crate) struct PredicateEvidence {
     total: bool,
     range: Option<OrderedTest>,
     decisions: [OnceLock<Option<PredicateBound>>; 2],
+    /// The test itself takes the value of its outcome: TRUE, FALSE, or
+    /// anything but TRUE, including NULL (§3.2).
+    own: OwnTest,
+}
+
+struct OwnTest {
+    cell: CellId,
+    term: Term,
+    entire: Type,
+    bounds: [OnceLock<PredicateBound>; 3],
+}
+
+impl OwnTest {
+    fn bound(&self, outcome: Outcome) -> Result<&PredicateBound> {
+        let index = match outcome {
+            Outcome::True => 0,
+            Outcome::False => 1,
+            Outcome::NotTrue => 2,
+        };
+        if let Some(bound) = self.bounds[index].get() {
+            return Ok(bound);
+        }
+        let truth = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool);
+        let range = match outcome {
+            Outcome::True => truth.literal(&true.into())?,
+            Outcome::False => truth.literal(&false.into())?,
+            Outcome::NotTrue => truth.literal(&true.into())?.negate(),
+        };
+        let bound = PredicateBound {
+            term: self.term.clone(),
+            bound: self.entire.restrict(&range)?,
+            ancestors: Vec::new(),
+            excluded: Vec::new(),
+        };
+        let _ = self.bounds[index].set(bound);
+        Ok(self.bounds[index].get().expect("own bound just set"))
+    }
 }
 
 struct OrderedTest {
@@ -249,6 +286,11 @@ pub(super) enum Implication<'a> {
 }
 
 impl PredicateEvidence {
+    /// The restriction of the test's own value under an outcome.
+    pub(super) fn own(&self, outcome: Outcome) -> Result<(CellId, &Type, &PredicateBound)> {
+        Ok((self.own.cell, &self.own.entire, self.own.bound(outcome)?))
+    }
+
     pub(super) fn implication(&self, outcome: Outcome) -> Result<Option<Implication<'_>>> {
         let accepted = outcome == Outcome::True;
         if let Some(test) = &self.range {
@@ -518,10 +560,22 @@ impl BranchBounds {
         ))
     }
 
+    fn restrict(&mut self, cell: CellId, dtype: &Type, restriction: &Type) -> Result<()> {
+        let current = self.types.get(&cell).unwrap_or(dtype);
+        let refined = current.restrict(restriction)?;
+        self.reachable &= !refined.is_empty()?;
+        if &refined != current {
+            self.types.insert(cell, refined);
+        }
+        Ok(())
+    }
+
     fn assume(&mut self, proof: &PredicateEvidence, outcome: Outcome) -> Result<()> {
         if !self.reachable {
             return Ok(());
         }
+        let (cell, entire, own) = proof.own(outcome)?;
+        self.restrict(cell, entire, &own.bound)?;
         let (subject, entire, parents, bound, nonnull) = match proof.implication(outcome)? {
             None => return Ok(()),
             Some(Implication::Range(id, _, range)) => {
@@ -533,15 +587,7 @@ impl BranchBounds {
             Some(Implication::Restrict { subject, entire, parents, bound, nonnull }) =>
                 (subject, entire, parents, bound, nonnull),
         };
-        let mut include = |cell, dtype: &Type, restriction: &Type| -> Result<()> {
-            let current = self.types.get(&cell).unwrap_or(dtype);
-            let refined = current.restrict(restriction)?;
-            self.reachable &= !refined.is_empty()?;
-            if &refined != current {
-                self.types.insert(cell, refined);
-            }
-            Ok(())
-        };
+        let mut include = |cell, dtype: &Type, restriction: &Type| self.restrict(cell, dtype, restriction);
         include(subject, entire, &bound.bound)?;
         for ((cell, dtype, _), (_, parent)) in parents.iter().zip(&bound.ancestors) {
             include(*cell, dtype, parent)?;
@@ -1952,32 +1998,11 @@ impl Evaluator {
             let entire = value_type(&fetch.cell(&subject)?.result)?.clone();
             Ok(OrderedTest { subject, term, entire, intervals })
         }).transpose()?;
-        // A bare Bool and a comparison with no static operand restriction
-        // can still establish the truth of this very expression. They do
-        // not constrain either operand of a field-to-field comparison.
-        let value = if value.is_none() && membership.is_none() && range.is_none()
-            && matches!(vertex.formula.operation,
-                Operation::Member(_) | Operation::SourceField { .. } | Operation::Call {
-                    method: Method::Eq | Method::Ne | Method::Lt | Method::Lte | Method::Gt | Method::Gte, ..
-                })
-        {
-            let entire = value_type(&vertex.result)?.clone();
-            Some(StaticTest {
-                subject: cell,
-                bound: entire.restrict(&boolean.literal(&true.into())?)?,
-                entire,
-                ancestors: Vec::new(),
-                presence: None,
-            })
-        } else {
-            value
-        };
         // Normalize terms in the same graph view as the test. A later
         // reader can reuse either polarity without consulting its own view.
         let subject_term = match (&filter.value, &membership) {
             (Some((subject, _)), _) => Some(subject.clone()),
             (_, Some(test)) => Some(term(&test.subject, fetch)?),
-            _ if value.is_some() => Some(term(&cell, fetch)?),
             _ => None,
         };
         let parents = value.as_ref().map(|test| &test.ancestors)
@@ -1990,6 +2015,12 @@ impl Evaluator {
             value, membership, filter: Arc::new(filter),
             total: value_type(&vertex.result)?.disjoint(self.builtins.require("Null")?)?,
             decisions: Default::default(),
+            own: OwnTest {
+                cell,
+                term: term(&cell, fetch)?,
+                entire: value_type(&vertex.result)?.clone(),
+                bounds: Default::default(),
+            },
         });
         let _ = vertex.static_test.set(proof.clone());
         Ok(proof)
@@ -2464,32 +2495,28 @@ impl Evaluator {
             let mut branch = remaining.clone();
             let always = selection == Decision::Proved;
             remaining.reachable &= !always;
-            let compound = matches!(
-                condition.formula.operation,
-                Operation::Call {
-                    method: Method::And,
-                    ..
-                }
-            );
             // If the condition itself was applied outside its domain,
             // rejection gives no information about its inputs.
             let applicable = covered || key.disjoint(&null)?;
             self.for_each_test(condition.cell, true, fetch, |test| {
                 branch.assume(test, Outcome::True)?;
-                if !compound && applicable {
-                    remaining.assume(test, Outcome::NotTrue)?;
-                }
                 Ok(())
             })?;
-            if remaining.reachable && applicable && (compound || !key.disjoint(&null)? && matches!(
-                condition.formula.operation, Operation::Call {
-                    method: Method::Gt | Method::Gte | Method::Lt | Method::Lte, ..
-                }))
-            {
-                // The continuation may still include NULL. Its exact test
-                // was not TRUE, even if neither input can be narrowed.
-                remaining.types.insert(condition.cell, key.restrict(&truth.negate())?);
+            if applicable {
+                // A condition that was not TRUE says nothing about the
+                // operands of a conjunction, named or written in place:
+                // the traversal of the rejected outcome does not split it.
+                self.for_each_test(condition.cell, false, fetch, |test| {
+                    remaining.assume(test, Outcome::NotTrue)
+                })?;
+                if matches!(condition.value.r#type, StaticType::Metric(_)) {
+                    let own = self.predicate_proof(condition.cell, fetch)?;
+                    remaining.assume(&own, Outcome::NotTrue)?;
+                }
             }
+            // Its own outcome holds within its type at this position.
+            branch.restrict(condition.cell, &key, &key)?;
+            remaining.restrict(condition.cell, &key, &key)?;
             remaining_key = remaining.key()?;
             if !branch.reachable {
                 if ambient.is_none() {

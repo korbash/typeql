@@ -32,16 +32,18 @@ impl Planner<'_> {
                 };
                 let layout = self.selection_layout(&dtype.result)?;
                 let mut translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
-                // The row inverse is evaluated on the nullable carrier before
-                // the selected rows can rely on the column's declaration.
-                // Keep this widening local to the raw implementation cell.
+                // A physical column is NULL exactly where its type admits
+                // NULL: the row condition reads the nullable carrier, the
+                // facts it keeps read the promised type. Rows of an optional
+                // join stay nullable. Keep this local to the raw column cell.
                 if matches!(formula.operation, crate::storage::cell_operation::Operation::ImplementationColumn(_))
-                    && plan.properties.nullable
-                    && !translated.sql.nullable()
                     && translated.sql.physical() != PhysicalType::Variant
                 {
-                    let ty = translated.sql.physical();
-                    translated.sql = translated.sql.typed_nullable(ty, true);
+                    let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+                    let nullable = !dtype.result.disjoint(&null)? || self.rows(rows).optional;
+                    if nullable != translated.sql.nullable() {
+                        translated.sql = translated.sql.with_nullable(nullable);
+                    }
                 }
                 self.with_layout(translated, &dtype.result)
             }

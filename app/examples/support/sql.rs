@@ -1604,6 +1604,9 @@ fn read_rows(statement: &mut rusqlite::Statement<'_>, named: bool) -> rusqlite::
                         _ => json!(std::str::from_utf8(b).unwrap()),
                     }
                 }
+                // JSON has no infinity or NaN; a number SQLite overflowed
+                // is still not SQL NULL.
+                ValueRef::Real(n) if !n.is_finite() => json!(n.to_string()),
                 v => json_cell(v),
             })
             .collect();

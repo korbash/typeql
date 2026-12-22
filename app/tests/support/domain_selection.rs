@@ -217,14 +217,247 @@ return true
 }
 
 #[test]
-fn d5_renaming_different_metrics_does_not_combine_their_domains() {
-    let source = format!("{DOMAINS}A.left=1; B.right=2; ns.Both=A|B; return true");
+fn d5_a_history_field_and_its_projection_are_one_function_on_every_receiver() {
+    // `amount` is declared on two branches and projected onto the history.
+    // All three are visible in this file. They never compete: a branch
+    // reads its own declaration and the history reads the projection.
+    let source = r#"
+local n=tq.use('sample')
+tq.set_default_namespace(n)
+local revision=tq.history{id=tq.Integer, revision=tq.Integer}
+local first,second=revision(1),revision(2)
+first:declare('amount',tq.Integer)
+second:declare('amount',tq.Integer|nil)
+second:declare('note',tq.String)
+n.Past=tq.one_of{first,second,revision('deleted')}
+n.First,n.Second=first,second
+local out=tq.namespace('out')
+n.First:with_namespace(out).on_first=n.First.amount
+n.Second:with_namespace(out).on_second=n.Second.amount
+n.Past:with_namespace(out).on_history=n.Past.amount
+n.Past:with_namespace(out).note=n.Past.note
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let nullable = |name| {
+        read_metric(&model, &report, "out", name)["result"]["value"]["Metric"]["properties"]
+            ["nullable"]
+            .clone()
+    };
+    // A deleted state has no payload, and the first branch has no note.
+    assert_eq!(
+        ["on_first", "on_second", "on_history", "note"].map(nullable),
+        [json!(false), json!(true), json!(true), json!(true)]
+    );
+    let branch_fields = metric_cells(&report, "sample", "amount");
+    for (name, declared) in [("on_first", true), ("on_second", true), ("on_history", false)] {
+        let read = selected_read(&model, &report, name);
+        let selected = read["formula"]["inputs"][1]["Cell"].as_str().unwrap();
+        let operation = &model.rpc("typeql/inspect", json!({"cell":selected}))["formula"]["operation"];
+        assert_eq!(operation == "source-field", declared, "{name} reads {operation}");
+        assert!(!declared || branch_fields.iter().any(|cell| cell == selected));
+    }
+
+    // A formula of the author on the same branch is another function.
+    let competing = source.replace(
+        "local out=",
+        "n.First:with_namespace(tq.use('other')).amount=5\nlocal out=",
+    );
+    let report = Model::new(&[("demo/model.lua", &competing)]).rebuild();
+    assert_errors(&report, &["ambiguous metric amount"; 2]);
+    let lines = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [13, 15], "the reads on the first branch and on the history");
+}
+
+#[test]
+fn d5_carriers_of_one_history_property_register_and_read_however_their_domains_lie() {
+    // One namespace holds `amount` on three branches and on three histories
+    // of the family: nested (Early in All, a branch in each) and overlapping
+    // without nesting (Early and Late share the second branch).
+    let source = r#"
+local n=tq.use('sample')
+tq.set_default_namespace(n)
+local revision=tq.history{id=tq.Integer, revision=tq.Integer}
+local first,second,third,deleted=revision(1),revision(2),revision(3),revision('deleted')
+for _,branch in ipairs{first,second,third} do branch:declare('amount',tq.Integer) end
+n.Early=tq.one_of{first,second,deleted}
+n.Late=tq.one_of{second,third,deleted}
+n.All=tq.one_of{first,second,third,deleted}
+n.Second=second
+local out=tq.namespace('out')
+n.All:with_namespace(out).on_all=n.All.amount
+n.Early:with_namespace(out).on_early=n.Early.amount
+n.Late:with_namespace(out).on_late=n.Late.amount
+n.Second:with_namespace(out).on_second=n.Second.amount
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let selected = |name| {
+        let read = selected_read(&model, &report, name);
+        let cell = read["formula"]["inputs"][1]["Cell"].as_str().unwrap().to_owned();
+        let operation = model.rpc("typeql/inspect", json!({"cell":cell}))["formula"]["operation"].clone();
+        (cell, operation)
+    };
+    // Every receiver is covered by a carrier of its own: no read is piecewise.
+    let cells = ["on_all", "on_early", "on_late", "on_second"].map(selected);
+    for (index, (cell, operation)) in cells.iter().enumerate() {
+        assert_eq!(operation == "source-field", index == 3, "{operation}");
+        assert!(cells.iter().filter(|(other, _)| other == cell).count() == 1);
+    }
+
+    // Without a carrier covering the receiver the widest ones read it
+    // together, although Early and Late overlap on the second branch.
+    let union = source.replace("n.All=tq.one_of{first,second,third,deleted}", "n.All=n.Early|n.Late");
+    let model = Model::new(&[("demo/model.lua", &union)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let read = selected_read(&model, &report, "on_all");
+    assert_eq!(read["formula"]["operation"], "piecewise-member", "{read}");
+    assert_eq!(
+        read["result"]["value"]["Metric"]["properties"]["nullable"],
+        json!(true),
+        "a deleted state has no payload"
+    );
+
+    // A formula of the author is another function wherever it overlaps.
+    let competing = source.replace(
+        "local out=",
+        "n.Second:with_namespace(tq.use('other')).amount=5\nlocal out=",
+    );
+    let report = Model::new(&[("demo/model.lua", &competing)]).rebuild();
+    assert_errors(&report, &["ambiguous metric amount"; 4]);
+}
+
+#[test]
+fn d5_same_named_properties_of_one_branch_from_two_namespaces_are_two_functions() {
+    let source = r#"
+local revision=tq.history{id=tq.Integer, revision=tq.Integer}
+local a,b=tq.use('a'),tq.use('b')
+tq.set_default_namespace(a)
+a.Past=tq.one_of{revision(2),revision('deleted')}
+a.First=revision(1)
+a.First:with_namespace(a):declare('amount',tq.Integer)
+a.First:with_namespace(b):declare('amount',tq.String)
+local out=tq.namespace('out')
+a.First:with_namespace(out).x=a.First.amount
+return true
+"#;
+    // Both declarations have the same domain. Neither is preferred.
+    let report = Model::new(&[("demo/model.lua", source)]).rebuild();
+    assert_errors(&report, &["ambiguous metric amount"]);
+    assert_eq!(report["errors"][0]["line"], 10);
+
+    let chosen = source.replace("=a.First.amount", "=a.First:with_namespace(b).amount");
+    assert_ne!(chosen, source);
+    let model = Model::new(&[("demo/model.lua", &chosen)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    assert_eq!(
+        vec![selected_read(&model, &report, "x")["formula"]["inputs"][1]["Cell"]
+            .as_str()
+            .unwrap()
+            .to_owned()],
+        metric_cells(&report, "b", "amount")
+    );
+}
+
+#[test]
+fn d5_unproved_disjointness_is_ambiguous_only_on_an_unqualified_read_that_may_reach_both() {
+    let base = format!("{EXACT_DOMAINS}local first = tq.namespace('first')\nlocal second = tq.namespace('second')\nEmail:with_namespace(first).value = 1\nPhone:with_namespace(second).value = 'two'\ntq.use(first)\ntq.use(second)\nlocal out = tq.namespace('out')\n");
+    // Importing both namespaces is not an error, and a qualified read names
+    // its function whatever else is visible.
+    let qualified = format!("{base}User:with_namespace(out).one = User:with_namespace(first).value\nUser:with_namespace(out).two = User:with_namespace(second).value\nreturn true");
+    let model = Model::new(&[("demo/model.lua", &qualified)]);
+    let clean = model.rebuild();
+    assert_errors(&clean, &[]);
+    let chosen = |model: &Model, report: &Value, name: &str| {
+        selected_read(model, report, name)["formula"]["inputs"][1]["Cell"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        vec![chosen(&model, &clean, "one")],
+        metric_cells(&clean, "first", "value")
+    );
+    assert_eq!(
+        vec![chosen(&model, &clean, "two")],
+        metric_cells(&clean, "second", "value")
+    );
+
+    // A user may have both an email and a phone. Nothing proves otherwise,
+    // although both receivers below are covered by exactly one definition.
+    let unqualified = format!("{base}User:with_namespace(out).any = User.value\nEmail:with_namespace(out).mail = Email.value\nreturn true");
+    assert_errors(
+        &Model::new(&[("demo/model.lua", &unqualified)]).rebuild(),
+        &["ambiguous metric value"; 2],
+    );
+
+    // Narrowing the receiver to users without a phone leaves one applicable
+    // definition. It is the same function cell as the qualified read's.
+    let narrowed = format!("{base}core.NoPhone = User:filter(User.phone:is())\ncore.NoPhone:with_namespace(out).only = core.NoPhone.value\nUser:with_namespace(out).one = User:with_namespace(first).value\nreturn true");
+    let model = Model::new(&[("demo/model.lua", &narrowed)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    assert_eq!(
+        chosen(&model, &report, "only"),
+        chosen(&model, &report, "one")
+    );
+    assert_eq!(
+        vec![chosen(&model, &report, "only")],
+        metric_cells(&report, "first", "value")
+    );
+}
+
+#[test]
+fn d5_one_visible_name_on_disjoint_domains_is_one_function_whatever_its_origin() {
+    // The file scope decides, not the declared spelling or the namespace:
+    // two renamed metrics and two namespaces both give one function.
+    let source = format!(
+        "{DOMAINS}A.left=1; B.right='two'; ns.Both=A|B;
+A:with_namespace(tq.namespace('first')).label=1
+B:with_namespace(tq.namespace('second')).label='two'
+return true"
+    );
     let consumer = "
 local n=tq.use('core',{rename={left='value',right='value'}})
-n.Both:with_namespace(tq.namespace('out')).answer=n.Both.value
+tq.use('first')
+tq.use('second')
+local out=n.Both:with_namespace(tq.namespace('out'))
+out.answer=n.Both.value
+out.label=n.Both.label
 return true";
     let model = Model::new(&[("demo/base.lua", &source), ("demo/model.lua", consumer)]);
-    assert_errors(&model.rebuild(), &["ambiguous metric value"]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    for name in ["answer", "label"] {
+        let read = selected_read(&model, &report, name);
+        assert_eq!(
+            read["formula"]["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|input| input.get("Cell").is_some())
+                .count(),
+            4,
+            "the receiver, both branches and the scope: {read}"
+        );
+        let result = &read_metric(&model, &report, "out", name)["result"];
+        let parts = result["type"]["Metric"]["result"]["Set"]["parts"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the branch types join into a union: {result}"));
+        assert_eq!(parts.len(), 2, "{result}");
+        assert_eq!(result["value"]["Metric"]["properties"]["nullable"], false);
+    }
 }
 
 #[test]
@@ -324,26 +557,52 @@ fn d5_crossing_and_unknown_domains_fail_registration_even_when_hidden() {
  }
 }
 #[test]
-fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
-    let source=format!("{DOMAINS}A.value=10;Bot:with_namespace(tq.use('bots')).value='bot';B:with_namespace(tq.use('other')).value=false;local out=tq.namespace('out');A:with_namespace(out).wide=A.value;Bot:with_namespace(out).narrow=Bot.value;ns.Union=A|B;ns.Union:with_namespace(out).union=ns.Union.value;return true");
+fn d5_coverage_and_nesting_give_no_priority_and_partial_application_is_nullable() {
+    // `value` on A and on its subset Bot are two functions applicable to a
+    // bot. Full coverage does not pick the first on A, the narrower domain
+    // does not pick the second on Bot, and the union A|B inherits the tie.
+    let source=format!("{DOMAINS}A.value=10;local bots=tq.use('bots');Bot:with_namespace(bots).value='bot';B:with_namespace(tq.use('other')).value=false;local out=tq.namespace('out');
+A:with_namespace(out).wide=A.value
+Bot:with_namespace(out).narrow=Bot.value
+ns.Union=A|B;ns.Union:with_namespace(out).union=ns.Union.value
+B:with_namespace(out).single=B.value
+A:with_namespace(out).chosen=A:with_namespace(ns).value
+Bot:with_namespace(out).chosen_bot=Bot:with_namespace(bots).value
+return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"]);
-    let wide = selected_read(&model, &report, "wide");
-    let narrow = selected_read(&model, &report, "narrow");
-    assert_ne!(wide["formula"]["inputs"][1], narrow["formula"]["inputs"][1]);
+    crate::diagnostic_messages::assert_errors(&report, &["ambiguous metric value"; 3]);
+    let lines = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| error["line"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [2, 3, 4], "each unqualified read fails at its own line");
+    for error in report["errors"].as_array().unwrap() {
+        let places = error["related"].as_array().unwrap();
+        for name in ["core.value", "bots.value"] {
+            assert!(
+                places.iter().any(|place| place["name"] == name),
+                "missing declaration site {name}: {error}"
+            );
+        }
+    }
+    // A receiver that only one definition can apply to, and a qualified
+    // read, are not affected by the other visible definitions.
+    let returns = |name| {
+        read_metric(&model, &report, "out", name)["result"]["type"]["Metric"]["result"].clone()
+    };
+    assert_eq!(returns("single"), json!({"Base":{"Builtin":"Bool"}}));
+    assert_eq!(returns("chosen_bot"), json!({"Base":{"Builtin":"String"}}));
+    let chosen = selected_read(&model, &report, "chosen");
     let broad = model.rpc(
         "typeql/inspect",
-        json!({"cell":wide["formula"]["inputs"][1]["Cell"]}),
+        json!({"cell":chosen["formula"]["inputs"][1]["Cell"]}),
     );
     assert_eq!(
         broad["result"]["type"]["Metric"]["domain"],
         json!({"Base":{"Declared":{"namespace":"core","name":"A"}}})
-    );
-    assert!(
-        read_metric(&model, &report, "out", "narrow")["result"]["value"]
-            .get("Error")
-            .is_none()
     );
     let partial=format!("{DOMAINS}Bot.value='bot';local out=tq.namespace('out');A:with_namespace(out).partial=A.value;return true");
     let model = Model::new(&[("demo/model.lua", &partial)]);
@@ -357,7 +616,9 @@ fn d5_full_coverage_then_specificity_and_partial_nullable_application() {
 }
 #[test]
 fn d5_null_does_not_fall_back_and_namespaces_have_no_priority() {
-    let source=format!("{DOMAINS}A.value=7;Bot:with_namespace(tq.use('bots')).value=nil;local out=tq.namespace('out');Bot:with_namespace(out).chosen=Bot.value;return true");
+    // The function is fixed in the expression. Its null is the answer for a
+    // bot, although another visible function has a value for the same fact.
+    let source=format!("{DOMAINS}A.value=7;local bots=tq.use('bots');Bot:with_namespace(bots).value=nil;local out=tq.namespace('out');Bot:with_namespace(out).chosen=Bot:with_namespace(bots).value;return true");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -446,7 +707,7 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
     assert_eq!(scope(&first), scope(&reopened));
 }
 #[test]
-fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua() {
+fn d6_new_domain_candidate_becomes_ambiguous_and_disappearance_repairs_without_consumer_lua() {
     let base = format!(
         "{DOMAINS}
 local extra=tq.namespace('extra')
@@ -517,16 +778,27 @@ return true"
         json!([definition, hover, item, query["sql"], query["parameters"], query["result_columns"]])
     };
     let cold = snapshot("demo/base.lua", json!(1));
+    // A definition on the narrower Bot appears in another imported
+    // namespace. The saved read now has two applicable functions: it
+    // neither keeps the old one silently nor switches to the new one.
     let added = model.save("demo/extra.lua", narrow);
-    assert_eq!(added["errors"], json!([]), "{added}");
+    assert_errors(&added, &["ambiguous metric value"]);
     assert_eq!(metric_cells(&added, "extra", "value").len(), 1);
     assert_eq!(metric_cells(&added, "bots", "value").len(), 1);
     let selected = selected_read(&model, &added, "chosen");
-    assert_ne!(
-        before["formula"]["inputs"][1],
-        selected["formula"]["inputs"][1]
-    );
-    assert_ne!(snapshot("demo/extra.lua", json!("bot")), cold);
+    let candidates = |read: &Value| {
+        let mut cells = metric_cells(&added, "extra", "value");
+        cells.extend(metric_cells(&added, "bots", "value"));
+        cells.retain(|cell| {
+            read["formula"]["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|input| input["Cell"] == cell.as_str())
+        });
+        cells.len()
+    };
+    assert_eq!((candidates(&before), candidates(&selected)), (1, 2));
     let removed = model.save("demo/extra.lua", empty);
     assert_eq!(removed["errors"], json!([]), "{removed}");
     assert_eq!(
@@ -540,7 +812,7 @@ return true"
     assert_eq!(metric(&reopened, "out", "chosen"), metric(&first, "out", "chosen"));
     assert_eq!(snapshot("demo/base.lua", json!(1)), cold);
     let repaired = model.save("demo/extra.lua", narrow);
-    assert_eq!(repaired["errors"], json!([]), "{repaired}");
+    assert_errors(&repaired, &["ambiguous metric value"]);
     assert_eq!(
         metric(&added, "out", "chosen"),
         metric(&repaired, "out", "chosen")
@@ -559,11 +831,14 @@ return true"
 }
 #[test]
 fn d7_hover_completion_definition_and_execution_share_domain_selection() {
-    let source="\nlocal ns=tq.namespace('core')\nns.A=tq.dimension{key=tq.Integer}\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot:with_namespace(tq.use('bots')).value='bot'\nlocal out=tq.namespace('out')\nns.Bot:with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
+    // Two namespaces define `value`. Only the domain of the second one can
+    // hold a fact of B, so every consumer resolves the read to it.
+    let source="\nlocal ns=tq.namespace('core')\nns.A=tq.dimension{key=tq.Integer}\nns.B=tq.dimension{key=tq.Integer}\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.B:with_namespace(tq.use('bots')).value='bot'\nlocal out=tq.namespace('out')\nns.B:with_namespace(out).chosen=ns.B.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    let params = json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":9,"character":41}});
+    let character = source.lines().nth(9).unwrap().rfind("value").unwrap() + 2;
+    let params = json!({"textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/model.lua"))},"position":{"line":9,"character":character}});
     let definition = model.rpc("textDocument/definition", params.clone());
     assert_eq!(definition["range"]["start"]["line"], 7, "{definition}");
     let hover = model.rpc("textDocument/hover", params.clone());
@@ -934,7 +1209,7 @@ local slots = tq.namespace('slots')
 "#;
 
 #[test]
-fn d5_inclusion_across_namespaces_remains_selectable_and_same_namespace_is_rejected() {
+fn d5_inclusion_across_namespaces_needs_an_explicit_choice_and_same_namespace_is_rejected() {
     let provider = format!("{EXACT_DOMAINS}
 User:with_namespace(slots).value = 1
 Email:with_namespace(tq.namespace('narrow')).value = 2
@@ -952,15 +1227,23 @@ return true");
 
 local people = tq.namespace('people')
 local out = tq.namespace('out')
-tq.use('slots')
-tq.use('narrow')
-people.User:with_namespace(out).wide = people.User.value
-people.Email:with_namespace(out).narrow = people.Email.value
+local slots = tq.use('slots')
+local narrow = tq.use('narrow')
+people.User:with_namespace(out).wide = people.User:with_namespace(slots).value
+people.Email:with_namespace(out).narrow = people.Email:with_namespace(narrow).value
 return true
 "#;
     let entry = "  return true";
-    let wide = " tq.use('slots'); tq.use('narrow'); tq.use('people',{only={'identifier'}}); return tq.namespace('people').User";
-    let narrow = wide.replace(".User", ".Email");
+    // A file that sees one of the two namespaces has one function to show.
+    let wide = " tq.use('slots'); tq.use('people',{only={'identifier'}}); return tq.namespace('people').User";
+    let narrow = wide
+        .replace(".User", ".Email")
+        .replace("'slots'", "'narrow'");
+    // A file that sees both has two applicable functions on either receiver.
+    let both = "\nlocal people = tq.namespace('people')\ntq.use('slots')\ntq.use('narrow')\nlocal out = tq.namespace('both')\npeople.User:with_namespace(out).wide = people.User.value\npeople.Email:with_namespace(out).narrow = people.Email.value\nreturn true\n";
+    let ambiguous =
+        Model::new(&[("demo/provider.lua", provider.as_str()), ("demo/both.lua", both)]).rebuild();
+    assert_errors(&ambiguous, &["ambiguous metric value"; 2]);
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/provider.lua", &provider),
@@ -1011,12 +1294,16 @@ return true
 
     let same = provider.replace("tq.namespace('narrow')", "slots");
     let nested = model.save("demo/provider.lua", &same);
-    assert!(
-        has_error(
-            &nested,
-            "incompatible metric domains slots.value: nested domains are not proved disjoint"
-        ),
-        "{nested}"
+    // Both definitions now live in `slots`: the registration is rejected,
+    // the qualified read of `slots` has two applicable functions and the
+    // namespace `narrow` has none.
+    crate::diagnostic_messages::assert_errors(
+        &nested,
+        &[
+            "incompatible metric domains slots.value: nested domains are not proved disjoint",
+            "ambiguous metric value",
+            "no metric value",
+        ],
     );
     let required = same.replace("'email', tq.String | nil", "'email', tq.String");
     let duplicate = model.save("demo/provider.lua", &required);
@@ -1058,12 +1345,15 @@ return true"
     );
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    assert!(
-        has_error(
-            &report,
-            "incompatible metric domains slots.value: nested domains are not proved disjoint"
-        ),
-        "{report}"
+    // The registration is rejected once, and each read of the name on a
+    // receiver that both definitions apply to is ambiguous as well.
+    crate::diagnostic_messages::assert_errors(
+        &report,
+        &[
+            "incompatible metric domains slots.value: nested domains are not proved disjoint",
+            "ambiguous metric value",
+            "ambiguous metric value",
+        ],
     );
     assert_eq!(metric_cells(&report, "slots", "value").len(), 2);
 }
@@ -1188,9 +1478,15 @@ return true
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
     let changed_source = provider.replace("core.Subject = core.Other", "core.Subject = Phone");
     let changed = model.save("demo/provider.lua", &changed_source);
+    // The reader's receiver is now Phone. A user with a phone may have an
+    // email too, so the definition on Email applies to it as well.
     crate::diagnostic_messages::assert_errors(
         &changed,
-        &["incompatible metric domains slots.value: compatibility is not proved"; 2],
+        &[
+            "incompatible metric domains slots.value: compatibility is not proved",
+            "incompatible metric domains slots.value: compatibility is not proved",
+            "ambiguous metric value",
+        ],
     );
     assert_eq!(metric_cells(&changed, "slots", "value").len(), 2);
 
@@ -1321,8 +1617,17 @@ return true
 }
 
 #[test]
-fn d7_exact_filter_coverage_wins_before_specificity_and_ignores_unused_imports() {
-    let source = format!("{EXACT_DOMAINS}local fallback = tq.namespace('wide')\nUser:with_namespace(fallback).value = 'wide'\nEmail:with_namespace(slots).value = 2\ntq.use(fallback)\ntq.use(slots)\nlocal out = tq.namespace('out')\nUser:with_namespace(out).wide = User.value\nEmail:with_namespace(out).narrow = Email.value\nreturn true");
+fn d7_qualified_reads_choose_between_nested_exact_filters_and_ignore_unused_imports() {
+    let source = format!("{EXACT_DOMAINS}local fallback = tq.namespace('wide')\nUser:with_namespace(fallback).value = 'wide'\nEmail:with_namespace(slots).value = 2\ntq.use(fallback)\ntq.use(slots)\nlocal out = tq.namespace('out')\nUser:with_namespace(out).wide = User:with_namespace(fallback).value\nEmail:with_namespace(out).narrow = Email:with_namespace(slots).value\nreturn true");
+    // Without the qualification neither the covering definition on User
+    // nor the narrower one on the filter is preferred.
+    let unqualified = source
+        .replace("User:with_namespace(fallback).value\n", "User.value\n")
+        .replace("Email:with_namespace(slots).value\n", "Email.value\n");
+    assert_errors(
+        &Model::new(&[("demo/model.lua", &unqualified)]).rebuild(),
+        &["ambiguous metric value"; 2],
+    );
     let model = Model::new(&[("demo/model.lua", &source)]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);

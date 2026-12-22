@@ -2320,7 +2320,7 @@
    },
    {
     "name": "total",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    }
   ],

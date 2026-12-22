@@ -348,7 +348,7 @@
     "columns": [
       {
         "name": "e",
-        "nullable": true,
+        "nullable": false,
         "type": "Bool"
       },
       {

@@ -1926,7 +1926,6 @@ fn tagged_case_aggregate_keys_are_computed_before_the_common_grouping() {
 local key = Entry:case{{is_numeric,Detail.id.key[1]:inverse(Entry.identifier.native_id)}}
 local groups = key:image{'detail'}
 groups.total = Entry:count{by=key}
-groups.label = groups.detail.label
 "#,
     )
     .replace("return out", "return groups");
@@ -2955,7 +2954,7 @@ deal:require_storage{from={tables.DEALS}}
 local buyer=user.id.key[1]:inverse(deal.uid)
 local buyers=buyer:image{'buyer'}
 buyers.deals=schema.Deal:count{by=buyer}
-buyers.name=buyers.buyer.name
+-- The facts of the image are users: the visible `name` applies as it is.
 return buyers
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);

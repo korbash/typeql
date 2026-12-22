@@ -3,7 +3,7 @@ use super::*;
 use crate::formula::ExpressionKind;
 use crate::formula::Metadata;
 use crate::metric_properties::Properties;
-use crate::semantic_plan::{identity::BaseIdentity, values::SetPlan};
+use crate::semantic_plan::{domains::Domain, identity::BaseIdentity, values::SetPlan};
 mod when;
 pub(crate) use when::when_fields;
 
@@ -243,6 +243,14 @@ impl Evaluator {
                     SetRecipe::Subset(declaration) => {
                         Type::subset(declaration.clone(), set_type(&input(0)?.1)?)
                     }
+                    SetRecipe::FamilyMember {
+                        family,
+                        declaration,
+                    } => Type::family_member(
+                        family.clone(),
+                        declaration.clone(),
+                        set_type(&input(0)?.1)?,
+                    ),
                     SetRecipe::Structural(dtype) => dtype.clone(),
                     SetRecipe::Node(recipe) => {
                         source = match recipe {
@@ -626,12 +634,32 @@ impl Evaluator {
                 } else {
                     body.clone()
                 };
+                // A set read as a value is the fact where the fact belongs to
+                // the set and null elsewhere (semantics §2). The static type
+                // of the set is only its upper bound, so the proof compares
+                // the populations themselves.
+                let body_type = match &body.r#type {
+                    StaticType::Set(set) => {
+                        let covered = match (
+                            Domain::dimension_cell(body_id, fetch)?,
+                            Domain::dimension_cell(domain_id, fetch)?,
+                        ) {
+                            (Some(set), Some(domain)) => set.covers(&domain)?,
+                            _ => false,
+                        };
+                        if covered {
+                            set.clone()
+                        } else {
+                            set.union(self.builtins.require("Null")?)?
+                        }
+                    }
+                    _ => set_type(&body)?,
+                };
                 let returns = if inputs.len() > 2 {
                     set_type(&input(2)?.1)?
                 } else {
-                    set_type(&body)?
+                    body_type.clone()
                 };
-                let body_type = set_type(&body)?;
                 if !body_type.subtype(&returns)? {
                     return Err("metric formula has incompatible result type".into());
                 }

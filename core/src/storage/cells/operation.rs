@@ -183,6 +183,11 @@ pub(crate) enum SetRecipe {
     Subset(NominalDeclKey),
     Node(crate::sets::Node<usize>),
     Structural(Type),
+    /// A subset of the input that is disjoint from the family's other members.
+    FamilyMember {
+        family: NominalDeclKey,
+        declaration: NominalDeclKey,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

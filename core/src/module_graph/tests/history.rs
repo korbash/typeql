@@ -238,8 +238,9 @@ fn history_state_flattens_named_keys_in_order_and_unit_contributes_no_position()
     Ok(())
 }
 
-#[test]
-fn history_population_fingerprint_preserves_the_branch_contract() -> Result<()> {
+/// Population and membership fingerprints of a table storing the history
+/// `past.Event` after `edit` has changed its declarations.
+fn log_fingerprints(edit: impl FnOnce(&mut Vec<Value>)) -> Result<(String, String)> {
     let mut rows = family("Event", "value", json!("string"));
     let domain = named("past", "Event");
     rows.extend(first_key_part("id", domain.clone(), true));
@@ -266,18 +267,101 @@ fn history_population_fingerprint_preserves_the_branch_contract() -> Result<()> 
             }}}}
         }},"scope":{"namespace":"metrics"},"columns":columns}}),
     );
+    edit(&mut rows);
     let mut engine = declarations(rows)?;
     engine.saved_names_finish()?;
     engine.validate_declarations()?;
     engine.command(Transaction::Commit)?;
-    let (population, membership) = engine.published()?.population_fingerprints("past.Log")?;
-    assert_eq!(
-        (population.as_str(), membership.as_str()),
-        (
-            "40ac1105b420260005401340ab8dfdc235faf387c9640676c9ec8c284d637cf1",
-            "145f0ac5e3907edf70f7100e0e2a6235f7080c6d45715a725bcd5098e991fab0"
-        )
-    );
+    engine.published()?.population_fingerprints("past.Log")
+}
+
+#[test]
+fn history_population_fingerprint_follows_the_branch_contract_alone() -> Result<()> {
+    // No value is pinned: a pinned hash cannot tell an intended change of
+    // the encoding from a regression. The contract is what must show.
+    let row = |rows: &mut Vec<Value>, address: &str| {
+        let index = rows
+            .iter()
+            .position(|row| row["ref"] == format!("@typeql:Event:{address}"))
+            .expect("fixture declaration");
+        rows.remove(index)
+    };
+    let original = log_fingerprints(|_| {})?;
+    assert_eq!(log_fingerprints(|_| {})?, original);
+
+    // Declarations outside the branches of this history change nothing:
+    // another family, one more metric over the same states, and the order
+    // in which the author listed the alternatives.
+    let unrelated = log_fingerprints(|rows| {
+        rows.extend(family("Other", "note", json!("integer")));
+        rows.push(member("again", named("past", "Event"), "revision"));
+        let mut union = row(rows, "union");
+        let entries = &mut union["alternatives"]["entries"];
+        let (first, last) = (entries["n:1"].take(), entries["n:3"].take());
+        (entries["n:1"], entries["n:3"]) = (last, first);
+        rows.insert(6, union);
+    })?;
+    assert_eq!(unrelated, original);
+
+    // The contract of a branch is its label and its properties.
+    let retyped = log_fingerprints(|rows| {
+        for (address, at) in [("p1", 4), ("p4", 5)] {
+            let mut field = row(rows, address);
+            field["returns"] = json!("integer");
+            rows.insert(at, field);
+        }
+    })?;
+    let relabelled = log_fingerprints(|rows| {
+        let mut branch = row(rows, "v4");
+        branch["label"]["value"] = json!(5);
+        rows.insert(2, branch);
+    })?;
+    let mut seen = vec![original];
+    for changed in [retyped, relabelled] {
+        assert!(!seen.contains(&changed), "{changed:?} repeats {seen:?}");
+        seen.push(changed);
+    }
+    Ok(())
+}
+
+#[test]
+fn branch_properties_of_different_kinds_project_their_union() -> Result<()> {
+    // One branch refers to a user and the other holds a string. Branches
+    // are disjoint, so the property needs no common type or kind.
+    let mut syntax = family("User", "name", json!("string"));
+    let mut deal = family("Deal", "buyer", named("known", "User"));
+    let late = deal
+        .iter_mut()
+        .find(|row| row["ref"] == "@typeql:Deal:p4")
+        .expect("fixture declaration");
+    late["returns"] = json!("string");
+    syntax.extend(deal);
+    let mut engine = declarations(syntax)?;
+    engine.with(|| {
+        let c = crate::context::current();
+        let mut fetch = c.store.fetch();
+        let object = |ns, name| {
+            c.store
+                .cell_name(ns, name)
+                .map(|name| name.expect("published history").cell)
+        };
+        let result = |cell| -> Result<Type> {
+            match c.store.require_result(&cell)?.r#type {
+                StaticType::Metric(metric) => Ok(metric.result),
+                other => panic!("expected a metric, got {other:?}"),
+            }
+        };
+        let past = history::domain(object("past", "Deal")?, &mut fetch)?.unwrap();
+        let now = history::domain(object("now", "Deal")?, &mut fetch)?.unwrap();
+        let user = history::domain(object("known", "User")?, &mut fetch)?.unwrap();
+        let null = Type::builtin(BuiltinKind::Null);
+        let either = user.key_type().union(&Type::builtin(BuiltinKind::String))?;
+        assert_eq!(result(past.fields["buyer"])?, either.union(&null)?);
+        assert_eq!(result(now.fields["buyer"])?, either);
+        Ok::<(), crate::CoreError>(())
+    })?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
     Ok(())
 }
 

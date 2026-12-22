@@ -561,6 +561,36 @@ impl Evaluator {
         Ok(selection)
     }
 
+    /// Whether the cell is computed from the read of `member` on `receiver`.
+    fn computed_from_read(
+        cell: &CellId,
+        receiver: &CellId,
+        member: &cell_operation::Member,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<bool> {
+        let mut pending = vec![*cell];
+        let mut seen = BTreeSet::new();
+        while let Some(cell) = pending.pop() {
+            if !seen.insert(cell) {
+                continue;
+            }
+            crate::interrupt::check()?;
+            let formula = fetch.read(&cell)?.0;
+            if let Operation::Member(read) | Operation::PiecewiseMember(read) = &formula.operation {
+                if read.name == member.name
+                    && read.scope == member.scope
+                    && crate::semantic_plan::subject::member_receiver(&formula) == Some(receiver)
+                {
+                    return Ok(true);
+                }
+            }
+            pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
+                CellInput::Cell(cell) => Some(cell),
+                CellInput::Name(_) => None,
+            }));
+        }
+        Ok(false)
+    }
     pub(super) fn select_candidates(
         &mut self,
         formula: &CellFormula,
@@ -786,6 +816,7 @@ impl Evaluator {
             expanded.insert((key, visible));
         }
         let mut declarations = Vec::new();
+        let mut families = crate::history::FamilyFunctions::default();
         let mut untyped_errors = Vec::new();
         let mut cells = Vec::new();
         let mut exact_domains = Vec::new();
@@ -827,11 +858,8 @@ impl Evaluator {
                 declarations.push(Declaration {
                     id,
                     name: name_visible.clone(),
-                    namespace: key.member().expect("metric member").0.clone(),
-                    original: key
-                        .domain()
-                        .and_then(|_| key.member().map(|(_, n)| n.into())),
                     canonical: semantic_id == cell,
+                    family: families.of(semantic_id, &mut fetch)?,
                     semantic_id: semantic_id.to_string(),
                 });
                 cells.push(cell);
@@ -855,13 +883,13 @@ impl Evaluator {
                         continue;
                     };
                     let id = cells.len() + 1;
+                    let semantic_id = self.metric_identity(&cell, &mut fetch)?;
                     declarations.push(Declaration {
                         id,
                         name: name.into(),
-                        namespace: crate::storage::NameNamespace::from(String::new()),
-                        original: None,
                         canonical: true,
-                        semantic_id: self.metric_identity(&cell, &mut fetch)?.to_string(),
+                        family: families.of(semantic_id, &mut fetch)?,
+                        semantic_id: semantic_id.to_string(),
                     });
                     cells.push(cell.clone());
                     keys.push(None);
@@ -872,13 +900,38 @@ impl Evaluator {
                 }
             }
         }
-        let response = crate::dimensions::resolve_exact(
+        let mut response = crate::dimensions::resolve_exact(
             mode,
             wanted,
             &declarations,
             &exact_receiver,
             &exact_domains,
         )?;
+        // A cell is never its own input. A competing definition computed
+        // from this very read is therefore no candidate of the read. The
+        // rule is the break of that self-reference alone: it gives the
+        // definition no rank on any other read.
+        if let (Ranking::Lookup(entry), Operation::Member(member)) = (&response, &formula.operation) {
+            let rivals = entry.best.iter().map(|candidate| candidate.id).collect::<Vec<_>>();
+            let mut own = BTreeSet::new();
+            for id in rivals.iter().filter(|_| rivals.len() > 1) {
+                if Self::computed_from_read(&cells[id - 1], receiver, member, &mut fetch)? {
+                    own.insert(*id);
+                }
+            }
+            if !own.is_empty() && own.len() < rivals.len() {
+                let mut kept = declarations.iter().map(|declaration| !own.contains(&declaration.id));
+                exact_domains.retain(|_| kept.next().unwrap());
+                declarations.retain(|declaration| !own.contains(&declaration.id));
+                response = crate::dimensions::resolve_exact(
+                    mode,
+                    wanted,
+                    &declarations,
+                    &exact_receiver,
+                    &exact_domains,
+                )?;
+            }
+        }
         let mut selections = Vec::new();
         match &response {
             Ranking::Entries(entries) => {

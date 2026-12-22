@@ -7,53 +7,19 @@ use crate::{
     storage::CellNameKey,
 };
 
-// Publishing a history also exposes its existing branch fields. These are
-// projections of the same declarations, not additional user definitions.
-// Check the direct inputs: a user formula wrapping a projection is new.
-fn same_history_role(
+// Publishing a history also exposes its existing branch fields. Carriers of
+// one family property are that one function, not additional user
+// definitions, however their populations lie relative to one another.
+fn same_family_function(
     left: CellId,
     right: CellId,
     fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<bool> {
-    let a = fetch.cell(&left)?;
-    let b = fetch.cell(&right)?;
-    let (projection, other, other_id) =
-        if matches!(a.formula.operation, Operation::HistoryProjection(_)) {
-            (&a.formula, &b.formula, right)
-        } else {
-            (&b.formula, &a.formula, left)
-        };
-    let (Operation::HistoryProjection(role), Some(CellInput::Cell(owner))) =
-        (&projection.operation, projection.inputs.first())
-    else {
+    let mut functions = history::FamilyFunctions::default();
+    let Some(function) = functions.of(left, fetch)? else {
         return Ok(false);
     };
-    let Some(domain) = history::domain(*owner, fetch)? else {
-        return Ok(false);
-    };
-    use history::Kind;
-    if matches!(other.operation, Operation::SourceField { .. }) {
-        return Ok(domain.kind == Kind::History
-            && domain
-                .branches
-                .values()
-                .any(|fields| fields.get(role) == Some(&other_id)));
-    }
-    let (Operation::HistoryProjection(name), Some(CellInput::Cell(input))) =
-        (&other.operation, other.inputs.first())
-    else {
-        return Ok(false);
-    };
-    if name != role || !history::structural_role(role) {
-        return Ok(false);
-    }
-    let Some(origin) = history::domain(*input, fetch)? else {
-        return Ok(false);
-    };
-    let state = |kind| matches!(kind, Kind::History | Kind::Branch(_) | Kind::Filtered);
-    Ok(domain.family == origin.family
-        && (state(domain.kind) && state(origin.kind)
-            || role == "id" && !state(domain.kind) && !state(origin.kind)))
+    Ok(functions.of(right, fetch)? == Some(function))
 }
 
 impl Evaluator {
@@ -230,7 +196,7 @@ impl Evaluator {
                         )
                         .into())
                     }
-                    Compatibility::Nested if same_history_role(*left, *right, fetch)? => continue,
+                    _ if same_family_function(*left, *right, fetch)? => continue,
                     Compatibility::Nested => "nested domains are not proved disjoint",
                     Compatibility::Overlap => "overlap without nesting",
                     Compatibility::Unknown => "compatibility is not proved",

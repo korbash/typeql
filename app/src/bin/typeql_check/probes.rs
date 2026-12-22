@@ -975,7 +975,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         // plan. Keep it out of observations and growth checks.
                         let listed = run(&mut Timing::default(), None, true);
                         let mut forced_failures = Vec::new();
-                        if let Err(error) = compare_result(&case.expected, &listed) {
+                        if let Err(error) = compare_result(&case.expected, &listed)
+                            .and_then(|()| declared_nonnull(&listed))
+                        {
                             forced_failures.push(format!("listing choices: {error}"));
                         }
                         let alternatives = listed["materializations"]
@@ -987,7 +989,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         let runs = choices.len();
                         for k in choices {
                             let forced = run(&mut Timing::default(), Some(k), true);
-                            if let Err(error) = compare_result(&case.expected, &forced) {
+                            if let Err(error) = compare_result(&case.expected, &forced)
+                                .and_then(|()| declared_nonnull(&forced))
+                            {
                                 forced_failures.push(format!("forced choice {k}: {error}"));
                             }
                         }
@@ -1045,6 +1049,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if let Err(error) = compare_metrics(&case.expected, &actual["metrics"]) {
                 failures += 1;
                 eprintln!("{id}: {error}");
+            }
+            // A fixture that breaks its declarations on purpose cannot keep
+            // what the types promise.
+            if case.expected.get("lying_fixture").is_none() {
+                if let Err(error) = declared_nonnull(actual) {
+                    failures += 1;
+                    eprintln!("{id}: {error}");
+                }
             }
             if case.expected.get("structure_debt").is_some() {
                 structure_debts += 1;
@@ -1266,6 +1278,39 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
         _ => return Err(format!("invalid expected status {want}")),
     }
     Ok(())
+}
+
+/// A result column declared non-null holds no NULL in the rows. The
+/// declaration follows from the logical type of the column alone, so a NULL
+/// there shows a type that promises more than its formula gives.
+fn declared_nonnull(actual: &Value) -> Result<(), String> {
+    let (Some(columns), Some(rows)) = (actual["columns"].as_array(), actual["rows"].as_array())
+    else {
+        return Ok(());
+    };
+    let broken = columns
+        .iter()
+        .enumerate()
+        .filter(|(index, column)| {
+            column["nullable"] == false
+                && rows.iter().any(|row| {
+                    let cell = match column["name"].as_str() {
+                        Some(name) if row.is_object() => row.get(name),
+                        _ => row.get(*index),
+                    };
+                    cell.is_none_or(Value::is_null)
+                })
+        })
+        .map(|(_, column)| column["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    if broken.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "a column declared non-null holds NULL: {}",
+            broken.join(", ")
+        ))
+    }
 }
 
 fn row_bag(outcome: &Value) -> Result<BTreeMap<String, usize>, String> {
@@ -1722,6 +1767,23 @@ mod tests {
             &exact(r#"[[9.223372036854776e30,"x"]]"#)
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_null_in_a_column_declared_non_null_is_reported() {
+        let outcome = |rows| {
+            json!({"status":"ok","rows":rows,"columns":[
+                {"name":"a","type":"Integer","nullable":false},
+                {"name":"b","type":"String","nullable":true},
+            ]})
+        };
+        assert!(declared_nonnull(&outcome(json!([[1, null], [2, "x"]]))).is_ok());
+        assert!(declared_nonnull(&outcome(json!([{"b":null,"a":1}]))).is_ok());
+        for rows in [json!([[1, "x"], [null, "y"]]), json!([{"b":"x","a":null}])] {
+            let error = declared_nonnull(&outcome(rows)).unwrap_err();
+            assert!(error.ends_with(": a"), "{error}");
+        }
+        assert!(declared_nonnull(&json!({"status":"diagnostic"})).is_ok());
     }
 
     #[test]

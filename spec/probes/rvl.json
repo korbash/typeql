@@ -148,7 +148,7 @@
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -209,7 +209,7 @@
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -282,7 +282,7 @@
       },
       {
         "name": "x",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],

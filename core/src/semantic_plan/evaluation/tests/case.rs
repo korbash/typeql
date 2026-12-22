@@ -661,11 +661,16 @@ fn rejected_ordering_requires_a_total_condition_and_conjunction_does_not_invert_
     assert_eq!(subject, &y);
     assert_eq!(range.contains(&one), Some(false));
     assert_eq!(range.contains(&two), Some(true));
+    // A rejected nullable ordering decides only its own value (not TRUE);
+    // its operand may still be NULL, so it gets no range.
     let mut facts = FilterAssumptions::default();
-    for test in [both, maybe] {
-        assert_eq!(e.assume_predicate(test, false, &mut facts, &mut fetch, |_| false)?, Refinement::Same);
-        assert!(facts.is_empty());
-    }
+    assert_eq!(e.assume_predicate(both, false, &mut facts, &mut fetch, |_| false)?, Refinement::Same);
+    assert!(facts.is_empty());
+    assert_eq!(e.assume_predicate(maybe, false, &mut facts, &mut fetch, |_| false)?, Refinement::Narrower);
+    assert!(facts.range(&y).is_none());
+    let own = crate::semantic_plan::subject::term(&maybe, &mut fetch)?;
+    let rejected = types["Bool"].literal(&false.into())?.union(&types["Null"])?;
+    assert!(facts.bound_of(&own)?.unwrap().subtype(&rejected)?);
     assert_eq!(e.assume_predicate(below, false, &mut facts, &mut fetch, |_| false)?, Refinement::Narrower);
     let range = facts.range(&x).unwrap();
     assert_eq!(range.contains(&one), Some(false));
@@ -742,5 +747,130 @@ fn rejection_outside_a_predicates_population_does_not_exclude_the_default() -> R
     for id in [yes, no] {
         assert!(result_type_for_literal(&cells, &id).subtype(result_type(&actual))?);
     }
+    Ok(())
+}
+
+/// A condition takes the value of its own outcome. In the
+/// continuation of a CASE it is not TRUE, whatever its operands allow, so
+/// repeating it selects nothing; another condition stays reachable.
+#[test]
+fn a_condition_is_not_true_in_its_own_continuation() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let number = &types["Number"];
+    let optional = number.union(&types["Null"])?;
+    let flags = types["Bool"].union(&types["Null"])?;
+    let f = super::application::field(&mut cells, &rows, &item, &flags, "f", true, true);
+    let g = super::application::field(&mut cells, &rows, &item, &flags, "g", true, true);
+    let y = super::application::field(&mut cells, &rows, &item, &optional, "y", false, true);
+    let mut make = |method, inputs: Vec<CellId>, argument| {
+        let formula = CellFormula {
+            operation: Operation::Call { method, arguments: vec![argument] },
+            inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+        };
+        let value = evaluate(&mut e, &formula, &cells);
+        insert(&mut cells, formula, value)
+    };
+    let both = make(Method::And, vec![f, g], Syntax::Input(1));
+    let below = make(Method::Lt, vec![y], Syntax::Scalar(2.into()));
+    let absent = make(Method::Is, vec![y], Syntax::Scalar(Datum::Null));
+    let first = literal(&mut e, &mut cells, json!(1));
+    let second = literal(&mut e, &mut cells, json!(2));
+    let other = literal(&mut e, &mut cells, json!(3));
+    let without = number.literal(&1.into())?.union(&number.literal(&3.into())?)?;
+    let with = without.union(&number.literal(&2.into())?)?;
+    // A bare Bool, a conjunction and a nullable ordering, each repeated:
+    // the repetition is unreachable. After the same test the other
+    // condition (an operand of the conjunction, NULL of the ordered
+    // operand, an unrelated flag) is still possible.
+    for (test, again, possible) in [(f, f, g), (both, both, f), (below, below, absent)] {
+        for (next, expected) in [(again, &without), (possible, &with)] {
+            let actual = evaluate(&mut e, &case(&rows, &[(test, first), (next, second)], &other), &cells);
+            let actual = result_type(&actual);
+            assert!(actual.subtype(expected)? && expected.subtype(actual)?, "{actual:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A rejected conjunction says nothing about its operands, also when it is
+/// a published metric read by name: `case{{D.both, 1}, {D.f, 2}, default = 3}`
+/// gives 2 on a fact with `f` and without `g`.
+#[test]
+fn a_rejected_named_conjunction_keeps_its_operands_open() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let number = &types["Number"];
+    let flags = types["Bool"].union(&types["Null"])?;
+    let f = super::application::field(&mut cells, &rows, &item, &flags, "f", true, true);
+    let g = super::application::field(&mut cells, &rows, &item, &flags, "g", true, true);
+    let formula = CellFormula {
+        operation: Operation::Call { method: Method::And, arguments: vec![Syntax::Input(1)] },
+        inputs: vec![CellInput::Cell(f), CellInput::Cell(g)],
+    };
+    let value = evaluate(&mut e, &formula, &cells);
+    let both = insert(&mut cells, formula, value);
+    let declaration = CellFormula {
+        operation: Operation::Formula { unique: false },
+        inputs: vec![CellInput::Cell(rows), CellInput::Cell(both)],
+    };
+    let value = evaluate(&mut e, &declaration, &cells);
+    let published = insert(&mut cells, declaration, value);
+    let read = CellFormula {
+        operation: Operation::Member(crate::storage::cell_operation::Member::default()),
+        inputs: vec![CellInput::Cell(rows), CellInput::Cell(published)],
+    };
+    let value = evaluate(&mut e, &read, &cells);
+    let named = insert(&mut cells, read, value);
+    let first = literal(&mut e, &mut cells, json!(1));
+    let second = literal(&mut e, &mut cells, json!(2));
+    let other = literal(&mut e, &mut cells, json!(3));
+    let expected = [1, 2, 3].into_iter().try_fold(Type::empty(), |all, n| all.union(&number.literal(&n.into())?))?;
+    for condition in [both, named] {
+        let actual = evaluate(&mut e, &case(&rows, &[(condition, first), (f, second)], &other), &cells);
+        let actual = result_type(&actual);
+        assert!(actual.subtype(&expected)? && expected.subtype(actual)?, "{actual:?}");
+    }
+    Ok(())
+}
+
+/// The same rule at a reading position: an accepted filter makes its test
+/// TRUE, a rejected one leaves FALSE and NULL, and a rejected conjunction
+/// says nothing about either operand.
+#[test]
+fn a_filter_decides_its_own_test_but_not_the_operands_of_a_failed_conjunction() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let flags = types["Bool"].union(&types["Null"])?;
+    let f = super::application::field(&mut cells, &rows, &item, &flags, "f", true, true);
+    let g = super::application::field(&mut cells, &rows, &item, &flags, "g", true, true);
+    let formula = CellFormula {
+        operation: Operation::Call { method: Method::And, arguments: vec![Syntax::Input(1)] },
+        inputs: vec![CellInput::Cell(f), CellInput::Cell(g)],
+    };
+    let value = evaluate(&mut e, &formula, &cells);
+    let both = insert(&mut cells, formula, value);
+    let mut fetch = |id: &CellId| Ok(cells[id].clone());
+    let own = crate::semantic_plan::subject::term(&f, &mut fetch)?;
+    let truth = types["Bool"].literal(&true.into())?;
+    let falsity = types["Bool"].literal(&false.into())?.union(&types["Null"])?;
+    for (accepted, expected) in [(true, &truth), (false, &falsity)] {
+        let mut facts = FilterAssumptions::default();
+        assert_eq!(e.assume_predicate(f, accepted, &mut facts, &mut fetch, |_| false)?, Refinement::Narrower);
+        let bound = facts.bound_of(&own)?.unwrap();
+        assert!(bound.subtype(expected)? && expected.subtype(&bound)?, "{bound:?}");
+    }
+    let mut facts = FilterAssumptions::default();
+    e.assume_predicate(both, false, &mut facts, &mut fetch, |_| false)?;
+    assert!(facts.bound_of(&own)?.is_none());
+    let mut facts = FilterAssumptions::default();
+    e.assume_predicate(both, true, &mut facts, &mut fetch, |_| false)?;
+    assert_eq!(facts.bound_of(&own)?.unwrap(), truth);
     Ok(())
 }

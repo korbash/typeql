@@ -307,10 +307,12 @@ return ns
     }
 }
 
+/// A bot is a user, so the two namespaces give it two functions under
+/// `identifier` and under `name`. The file must say which one it shows.
 fn assert_seven_bot_columns(population: &str) {
     let declarations = r#"
 
-local core=tq.use('core')
+local core=tq.use('core',{hide={'identifier','name'}})
 local bots=tq.use('bots')
 core.User=tq.dimension{key=tq.Number}
 core.Bot=tq.dimension(core.User)
@@ -327,6 +329,24 @@ bot.identifier=bot.id.key[1]
 bot:declare('name',tq.String)
 "#;
     let source = format!("{declarations}\ncore.OnlyBots={population}\nreturn core.OnlyBots");
+    let unhidden = source.replace(",{hide={'identifier','name'}}", "");
+    // Importing both namespaces is not an error. Showing a bot is: the
+    // display stops at its first ambiguous name.
+    let ambiguous = Model::new(&[("demo/model.lua", &unhidden)]);
+    assert_eq!(ambiguous.rebuild()["errors"], json!([]));
+    let reply = ambiguous.rpc_reply(
+        "typeql/explorer",
+        json!({"args":["--explorer",json!({"method":"display","selector":{"path":ambiguous.0.join("demo/model.lua")}}).to_string()]}),
+    );
+    assert_eq!(reply["error"]["data"]["kind"], "ambiguous_metric", "{reply}");
+    assert_eq!(reply["error"]["data"]["name"], "identifier", "{reply}");
+    let namespaces = reply["error"]["data"]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|candidate| candidate["namespace"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(namespaces.into_iter().collect::<Vec<_>>(), ["bots", "core"]);
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -368,12 +388,12 @@ bot:declare('name',tq.String)
 }
 
 #[test]
-fn declared_bot_subtype_keeps_five_inherited_and_two_specific_bindings() {
+fn declared_bot_subtype_shows_five_inherited_and_two_chosen_bindings() {
     assert_seven_bot_columns("Bot");
 }
 
 #[test]
-fn membership_filter_keeps_five_inherited_and_two_specific_bindings() {
+fn membership_filter_shows_five_inherited_and_two_chosen_bindings() {
     assert_seven_bot_columns("User:filter(User:is(Bot))");
 }
 

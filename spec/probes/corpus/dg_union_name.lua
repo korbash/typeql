@@ -8,8 +8,11 @@ local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W
 local W2 = tq.use("probe_w2").build(s, dwh)
 local T, t = W2.T, W2.t
 local O = tq.file_namespace("output")
+-- A second function on User under the same visible name.
+local rival = tq.use("rival")
+User:with_namespace(rival).name = "rival"
 
 local out = Deal:with_namespace(O)
 out.identifier = deal.id.key[1]
-out.n = ref:with_namespace(s).name
+out.n = ref.name
 return out

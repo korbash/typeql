@@ -270,12 +270,14 @@ return Days:with_namespace(reports)
 }
 
 #[test]
-fn image_projections_and_imports_use_the_same_specificity_and_ambiguity_rules() {
+fn image_projections_and_imports_use_the_same_ambiguity_rule() {
+    // The image of a string key holds strings, never integers: the
+    // imported metric cannot apply and the local role is the one function.
     let source = format!(
         "{SETUP}{}",
         r#"
 local broad = tq.namespace('broad')
-tq.String:with_namespace(broad).address = 23
+tq.Integer:with_namespace(broad).address = 23
 tq.use(broad)
 local addresses = Order.customer:image{'address'}
 local published = Order.customer:image()
@@ -302,6 +304,21 @@ return addresses
     let model = Model::new(&[("demo/model.lua", &equal)]);
     let report = model.rebuild();
     assert_eq!(messages(&report), ["ambiguous metric address"], "{report}");
+
+    // An imported metric on every string applies to the facts of the image
+    // too. The local role is narrower and covers the image, yet neither
+    // gives it priority: the read and the display are ambiguous.
+    let wide = source.replace("tq.Integer:with_namespace(broad)", "tq.String:with_namespace(broad)");
+    let report = Model::new(&[("demo/model.lua", &wide)]).rebuild();
+    let found = messages(&report);
+    assert!(!found.is_empty(), "{report}");
+    assert!(
+        found.iter().all(|message| *message == "ambiguous metric address"),
+        "{report}"
+    );
+    let hidden = wide.replace("tq.use(broad)", "tq.use(broad, {hide={'address'}})");
+    let report = Model::new(&[("demo/model.lua", &hidden)]).rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
 }
 
 #[test]

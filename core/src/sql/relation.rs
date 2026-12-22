@@ -22,6 +22,7 @@ mod printer;
 mod share;
 #[path = "relation/simplify.rs"]
 mod simplify;
+pub(in crate::sql) use facts::excludes_null;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 use names::{readable, remember_hint};
 #[cfg(test)]
@@ -796,6 +797,29 @@ impl Sql {
         Sql::value(ValueOp::Scalar { carrier, nullable }, [self])
     }
 
+    /// The same value with the given nullability. A column is retyped in
+    /// place, so no rewrite that looks through typing annotations can
+    /// recover a different nullability of the same column.
+    pub(super) fn with_nullable(self, nullable: bool) -> Self {
+        match self.0.as_ref() {
+            Expression::Column(column) => Self::column_in_range(
+                &column.relation,
+                &column.name,
+                column.physical,
+                nullable,
+                column.literal.clone(),
+            ),
+            Expression::Value(ValueOp::Scalar { carrier, .. }, operands) => {
+                let inner = operands[0].clone().with_nullable(nullable);
+                inner.typed_nullable(*carrier, nullable)
+            }
+            _ => {
+                let carrier = self.physical();
+                self.typed_nullable(carrier, nullable)
+            }
+        }
+    }
+
     /// A column carrying a logical fact or product through the existing plan.
     /// Physical lowering replaces it with its typed leaves.
     pub(super) fn logical_column(relation: &str, name: &str) -> Self {
@@ -1229,8 +1253,6 @@ pub(super) struct Select {
     pub(super) inline: bool,
     /// The common row input of independently planned consumers.
     pub(super) shared_rows: bool,
-    /// The WHERE still qualifies physical rows, even through a shared scan CTE.
-    pub(super) scan_filter: bool,
     /// Proof for estimating these rows. Never part of SQL identity.
     pub(super) cost_origin: cost::Origin,
 }
@@ -1244,7 +1266,6 @@ impl Select {
             clauses: Vec::new(),
             inline: false,
             shared_rows: false,
-            scan_filter: false,
             cost_origin: cost::Origin::default(),
         }
     }

@@ -199,6 +199,16 @@ impl PredicateEvidence {
                 }
             }
         }
+        // The test itself: known TRUE (for example from an accepted filter
+        // or a catalog row) or impossible (for example a comparison with
+        // Null) decides it, whatever its operands allow.
+        let own = &self.own;
+        let known = facts(&own.term)?.0;
+        let known = own.entire.restrict(known.as_ref().unwrap_or(&own.entire))?;
+        let decided = Decision::selected(Some(&known), &own.bound(Outcome::True)?.bound)?;
+        if decided != Decision::Unknown {
+            return Ok(decided);
+        }
         let (Some(test), Some(subject)) = (&self.value, &self.subject_term) else {
             // A one-sided bound on a dynamic population cannot establish
             // that a membership test will succeed.

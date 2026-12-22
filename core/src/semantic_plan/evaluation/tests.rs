@@ -1455,12 +1455,16 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
     );
     bindings.insert(later_key.clone(), vec![narrow.clone()]);
     let nested = select(&mut evaluator, &changed, &bindings);
-    assert_ne!(
-        first.id().unwrap(),
-        nested.id().unwrap(),
-        "the fully covering narrower declaration wins"
-    );
-    assert!(nested.inputs.contains(&CellInput::Cell(narrow.clone())));
+    let Some(SelectionCondition::RejectedNameConflict { conflicts }) = nested.operation.condition()
+    else {
+        panic!("a narrower domain inside the selected one gives no priority");
+    };
+    for key in [&broad_key, &later_key] {
+        assert!(conflicts[0].bindings.contains(key));
+    }
+    for candidate in [&broad, &narrow] {
+        assert!(nested.inputs.contains(&CellInput::Cell(candidate.clone())));
+    }
     bindings.insert(later_key.clone(), vec![]);
     assert_eq!(
         first.id().unwrap(),

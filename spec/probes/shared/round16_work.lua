@@ -12,7 +12,6 @@ function M.terms(n, fields, storage)
         value = rows:case{{row.live, value + 1}, default = value}
     end
     local output = rows:filter(value:eq(n + 1))
-    output.identifier = row.id.key[1]
     output.value = value
     return output
 end

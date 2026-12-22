@@ -289,7 +289,7 @@
     "columns": [
       {
         "name": "n",
-        "nullable": true,
+        "nullable": false,
         "type": "Integer"
       }
     ],
@@ -346,7 +346,7 @@
       },
       {
         "name": "level",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       },
       {
@@ -489,7 +489,7 @@
     "columns": [
       {
         "name": "n",
-        "nullable": true,
+        "nullable": false,
         "type": "Integer"
       }
     ],
@@ -607,7 +607,7 @@
     "columns": [
       {
         "name": "n",
-        "nullable": true,
+        "nullable": false,
         "type": "Integer"
       }
     ],
@@ -1499,7 +1499,7 @@
       },
       {
         "name": "name",
-        "nullable": true,
+        "nullable": false,
         "type": "String"
       }
     ],
@@ -2677,7 +2677,7 @@
     "columns": [
       {
         "name": "d",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       },
       {
@@ -2687,7 +2687,7 @@
       },
       {
         "name": "y",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       }
     ],

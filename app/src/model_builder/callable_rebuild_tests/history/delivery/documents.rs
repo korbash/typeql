@@ -355,3 +355,112 @@ dwh.RESULT=u
         );
     }
 }
+
+/// The data test of a reader of `table`, whose rows are `columns`, run on
+/// each of `rows`: whether it reports the row.
+fn reader_reports<P: rusqlite::Params>(
+    model: &str,
+    columns: &str,
+    rows: impl IntoIterator<Item = P>,
+) -> Vec<bool> {
+    use typeql_protocol::refresh::Stage;
+    let mut p = Project::new();
+    p.write("closed.lua", Some(model));
+    let plan = full_plan(&mut p, SchemaProfile::Sqlite);
+    let sql = &plan
+        .jobs
+        .iter()
+        .find(|j| j.id == "read_contracts")
+        .expect("the subset reader promises narrower columns")
+        .sql;
+    let db = Connection::open_in_memory().unwrap();
+    let delta = SchemaProfile::Sqlite.stage(Stage::Changed(&plan.definition.address));
+    db.execute_batch(&format!("CREATE TABLE {delta}({columns})")).unwrap();
+    let places = vec!["?"; columns.split(',').count()].join(",");
+    rows.into_iter()
+        .map(|row| {
+            db.execute(&format!("DELETE FROM {delta}"), []).unwrap();
+            db.execute(&format!("INSERT INTO {delta} VALUES({places})"), row).unwrap();
+            db.query_row(&format!("SELECT EXISTS({sql})"), [], |r| r.get(0)).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn a_subset_reader_checks_only_the_rows_its_derived_condition_keeps() {
+    // The filter reads a stored column, so it selects the reader's rows. A
+    // row it rejects is outside Closed and promises nothing; a row it keeps
+    // must hold the fee Closed requires.
+    let reports = reader_reports(
+        r#"
+local n=tq.namespace("ticket")
+local db=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Q=tq.dimension{key=tq.Integer}
+local q=n.Q:with_namespace(n)
+q:declare("state",tq.String|nil)
+q:declare("fee",tq.Integer,{when=q.state:eq("closed")})
+local src=n.Q:materialized_as{database="raw",table="QS"}
+local out=n.Q:materialized_as{database="dwh",table="RESULT",refresh={mode="full"}}
+for _,t in ipairs{src,out} do
+  t.K=q.id.key[1]
+  t.STATE=q.state
+  t.FEE=q.fee
+end
+db.Qs=src
+db.RESULT=out
+n.Closed=n.Q:filter(q.state:eq("closed"))
+local closed=n.Closed:with_namespace(n)
+local t=n.Closed:materialized_as{database="dwh",table="RESULT",key={"K"}}
+t.K=closed.id.key[1]
+t.STATE=closed.state
+t.FEE=closed.fee
+db.ClosedRows=t
+"#,
+        "K INTEGER,STATE TEXT,FEE INTEGER",
+        [
+            params![1, None::<&str>, None::<i64>],
+            params![1, "open", None::<i64>],
+            params![1, "closed", 3],
+            params![1, "closed", None::<i64>],
+        ],
+    );
+    assert_eq!(reports, [false, false, false, true]);
+}
+
+#[test]
+fn a_subset_reader_without_a_derivable_condition_checks_every_row() {
+    // The filter also reads a property the table does not store: no row
+    // condition follows, every row is a fact of Kept (semantics §5.4.1,
+    // rule 7), and a row without CLOSED breaks what its reader promises.
+    let reports = reader_reports(
+        r#"
+local n=tq.namespace("ticket")
+local db=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+n.Q=tq.dimension{key=tq.Integer}
+local q=n.Q:with_namespace(n)
+q:declare("closed",tq.Integer|nil)
+q:declare("flag",tq.Bool|nil)
+local src=n.Q:materialized_as{database="raw",table="QS"}
+local out=n.Q:materialized_as{database="dwh",table="RESULT",refresh={mode="full"}}
+for _,t in ipairs{src,out} do
+  t.K=q.id.key[1]
+  t.CLOSED=q.closed
+end
+db.Qs=src
+db.RESULT=out
+n.Kept=n.Q:filter(q.closed:is_not():and_(q.flag))
+local kept=n.Kept:with_namespace(n)
+local t=n.Kept:materialized_as{database="dwh",table="RESULT",key={"K"}}
+t.K=kept.id.key[1]
+t.CLOSED=kept.closed
+db.KeptRows=t
+"#,
+        "K INTEGER,CLOSED INTEGER",
+        [params![1, 3], params![1, None::<i64>]],
+    );
+    assert_eq!(reports, [false, true]);
+}

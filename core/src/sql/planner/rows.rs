@@ -1354,8 +1354,12 @@ impl Planner<'_> {
                 Column {
                     name: name.clone(),
                     kind: result.storage_kind()?,
-                    // Scan compatibility uses the declared physical column. The
-                    // inverse reads its nullable carrier in its own expression.
+                    // What the reader promises on its facts. SQL never takes
+                    // it for the stored value: a scan and a reference to its
+                    // columns carry the physical value, which admits NULL
+                    // until a condition of that very SQL excludes it. The
+                    // promise enters where a cell of the reader is read on
+                    // the reader's facts (`Planner::metric`).
                     nullable,
                     physical_type: Some(physical),
                     document: if result.has_product_type()
@@ -1561,15 +1565,14 @@ impl Planner<'_> {
             .reads
             .get_mut(binding)
             .ok_or_else(|| crate::CoreError::Internal("column of an unregistered read".into()))?;
-        let Some(column) = read.members.get(name) else {
+        if !read.members.contains_key(name) {
             return defect("column outside the representation");
-        };
-        let nullable = column.nullable;
+        }
         read.raw.insert(name.to_owned());
         Ok(rows.at(
             &format!("__typeql_stored_{name}"),
             PhysicalType::Variant,
-            nullable,
+            true,
         ))
     }
 
@@ -1589,14 +1592,13 @@ impl Planner<'_> {
                 "the column {name} of values without a common layout"
             ));
         }
-        let nullable = column.nullable;
         read.demanded.insert(name.to_owned());
         // A mixed column is decoded once, in the read: its typed columns
         // are read back as one logical value.
         if column.stored_key.is_some() {
             return Ok(rows.logical(name));
         }
-        Ok(rows.at(name, physical, nullable))
+        Ok(rows.at(name, physical, true))
     }
 }
 
@@ -1820,7 +1822,6 @@ impl Reads {
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if !residual.is_empty() {
-                            select.scan_filter = true;
                             select.clauses.push(Clause::Where(residual));
                         }
                         select.query()
@@ -1955,36 +1956,9 @@ impl Read {
         match &self.storage {
             ReadStorage::Table(table) => {
                 let alias = crate::sql::table_alias(table);
-                let raw = |column: &Column| {
-                    let physical = match column.stored_key {
-                        Some(_) => PhysicalType::Variant,
-                        None => column.physical_type.unwrap_or(PhysicalType::Variant),
-                    };
-                    Ok(Sql::column(&alias, &column.name, physical, column.nullable))
-                };
-                let mut projection = demanded
-                    .iter()
-                    .map(|column| Self::projected(column, raw(column)?, shape))
-                    .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
-                projection.extend(self.stored(&raw)?);
-                if projection.is_empty() {
-                    projection.push(Sql::int(1).aliased("__row"));
-                }
-                let mut select = Select::new(projection);
-                select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));
-                if let Some((database, table)) = &self.scan {
-                    // Decoding the mandatory key is part of reading the
-                    // table. A nullable physical key needs a real filter.
-                    let key_only = predicates.is_empty()
-                        && self.scalar_key
-                        && self
-                            .members
-                            .get(&self.key[0])
-                            .is_some_and(|column| !column.nullable);
-                    select.cost_origin =
-                        crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
-                }
-                // A row whose whole scalar key is null is not a fact.
+                // A row whose whole scalar key is null is not a fact. This
+                // test reads the physical carrier, which admits NULL: the
+                // key's declared type holds only on the rows it keeps.
                 let mut conditions = predicates.to_vec();
                 if self.scalar_key {
                     let key_name = &self.key[0];
@@ -1993,7 +1967,7 @@ impl Read {
                             &alias,
                             key_name,
                             column.physical_type.unwrap_or(PhysicalType::Variant),
-                            column.nullable,
+                            true,
                         );
                         // A pushed predicate may already be this test.
                         let tested = |condition: &Sql| match condition.0.as_ref() {
@@ -2021,6 +1995,41 @@ impl Read {
                             ),
                         );
                     }
+                }
+                let raw = |column: &Column| {
+                    let physical = match column.stored_key {
+                        Some(_) => PhysicalType::Variant,
+                        None => column.physical_type.unwrap_or(PhysicalType::Variant),
+                    };
+                    // The scan holds the stored values: a column admits
+                    // NULL unless the conditions of this very scan exclude
+                    // it. What a reader promises about its facts is no
+                    // property of the stored rows.
+                    let nullable = column.stored_key.is_some()
+                        || !crate::sql::relation::excludes_null(&conditions, &alias, &column.name);
+                    Ok(Sql::column(&alias, &column.name, physical, nullable))
+                };
+                let mut projection = demanded
+                    .iter()
+                    .map(|column| Self::projected(column, raw(column)?, shape))
+                    .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
+                projection.extend(self.stored(&raw)?);
+                if projection.is_empty() {
+                    projection.push(Sql::int(1).aliased("__row"));
+                }
+                let mut select = Select::new(projection);
+                select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));
+                if let Some((database, table)) = &self.scan {
+                    // Decoding the mandatory key is part of reading the
+                    // table. A nullable physical key needs a real filter.
+                    let key_only = predicates.is_empty()
+                        && self.scalar_key
+                        && self
+                            .members
+                            .get(&self.key[0])
+                            .is_some_and(|column| !column.nullable);
+                    select.cost_origin =
+                        crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
                 }
                 if !conditions.is_empty() {
                     select.clauses.push(Clause::Where(conditions));

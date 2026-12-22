@@ -9,6 +9,5 @@ local O = tq.file_namespace("output")
 local s42 = Deal:case{{deal.tag:is("a"), "42"}, default = "x"}
 local v = Deal:case{{deal.isu:is(true), deal.aid}, {deal.isu:is(false), s42}}
 local G = Deal:filter(v:is(42, "42"))
-G.identifier = deal.id.key[1]
 G.v = v
 return G

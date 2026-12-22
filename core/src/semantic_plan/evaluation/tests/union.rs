@@ -44,8 +44,13 @@ fn independent_history_domains_do_not_compare_every_pair_of_variants() {
                 name: format!("Stream{i}"),
             };
             let root = Type::Base(BaseIdentity::Declared(family.clone()));
-            let variants = ["branch:1", "branch:deleted"]
-                .map(|role| Type::subset(crate::history::role(&family, role), root.clone()));
+            let variants = ["branch:1", "branch:deleted"].map(|role| {
+                Type::family_member(
+                    family.clone(),
+                    crate::history::role(&family, role),
+                    root.clone(),
+                )
+            });
             let dtype = Type::join_parts(variants.into_iter().collect()).unwrap();
             let source = dimension(&mut cells, &dtype);
             fields.push(constant(&mut cells, &source, &dtype, &types["Integer"], i));

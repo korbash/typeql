@@ -14,12 +14,8 @@ enum Reader {
 }
 
 pub(super) struct Simplifier {
-    memo: HashMap<(SqlId, Reader, bool), Sql>,
+    memo: HashMap<(SqlId, Reader), Sql>,
     literal_cases: HashMap<SqlId, CaseIndex>,
-    /// Whether a column typed without NULL holds no NULL. A filter or join
-    /// over a physical table is where that type is established, for
-    /// example by dropping rows whose declared key is NULL.
-    trust: bool,
 }
 
 impl Default for Simplifier {
@@ -27,14 +23,14 @@ impl Default for Simplifier {
         Self {
             memo: HashMap::new(),
             literal_cases: HashMap::new(),
-            trust: true,
         }
     }
 }
 
-/// A value that cannot be NULL where its type may be trusted.
-fn nonnull(value: &Sql, trust: bool) -> bool {
-    trust && !value.nullable()
+/// A value that cannot be NULL. A column of a physical table read before
+/// its row condition carries the nullable physical type.
+fn nonnull(value: &Sql) -> bool {
+    !value.nullable()
 }
 
 #[derive(Default)]
@@ -236,11 +232,6 @@ impl Simplifier {
         query.try_rewrite_selects(&mut |mut select| {
             // Relations whose missing row a WHERE conjunct rejects.
             let mut rejected = HashSet::new();
-            let physical = select
-                .from
-                .iter()
-                .chain(select.joins.iter().map(JoinClause::target))
-                .any(|input| !matches!(input.relation, RelationRef::Cte(_)));
             for item in &mut select.projection {
                 *item = self.value(item)?;
             }
@@ -249,13 +240,10 @@ impl Simplifier {
             for clause in &mut select.clauses {
                 match clause {
                     Clause::Where(parts) => {
-                        self.trust = !physical && !select.scan_filter;
                         let terms = parts
                             .iter()
                             .map(|part| self.simplify(part, Reader::Truth))
-                            .collect::<Result<Vec<_>>>();
-                        self.trust = true;
-                        let terms = terms?;
+                            .collect::<Result<Vec<_>>>()?;
                         *parts = junction_terms(true, terms)?;
                         rejected.extend(parts.iter().flat_map(null_rejected));
                         if parts.iter().all(|part| part.constant_bool() == Some(true)) {
@@ -298,14 +286,12 @@ impl Simplifier {
                 .clauses
                 .retain(|clause| !matches!(clause, Clause::Where(parts) if parts.is_empty()));
             let mut failure = Ok(());
-            self.trust = !physical;
             for join in &mut select.joins {
                 join.expressions_mut(&mut |probe| match self.value(probe) {
                     Ok(value) => *probe = value,
                     Err(error) => failure = Err(error),
                 });
             }
-            self.trust = true;
             failure?;
             // A left join whose missing row WHERE rejects keeps only matched
             // rows: it is an inner join.
@@ -325,7 +311,7 @@ impl Simplifier {
     }
 
     fn simplify(&mut self, value: &Sql, reader: Reader) -> Result<Sql> {
-        if let Some(known) = self.memo.get(&(value.1, reader, self.trust)) {
+        if let Some(known) = self.memo.get(&(value.1, reader)) {
             return Ok(known.clone());
         }
         crate::interrupt::planning_charge(1)?;
@@ -353,7 +339,7 @@ impl Simplifier {
             result
         };
         self.memo
-            .insert((value.1, reader, self.trust), result.clone());
+            .insert((value.1, reader), result.clone());
         Ok(result)
     }
 
@@ -393,7 +379,7 @@ impl Simplifier {
                     let reader = if truth && index + 1 == tested { Reader::Truth } else { Reader::Value };
                     values.push(self.simplify(part, reader)?);
                 }
-                Ok(coalesce(values, self.trust))
+                Ok(coalesce(values))
             }
             NativeOp::Case { simple, fallback } => {
                 let start = usize::from(simple);
@@ -410,7 +396,7 @@ impl Simplifier {
                 let otherwise = fallback
                     .then(|| self.simplify(&parts[end], reader))
                     .transpose()?;
-                Ok(case(base, arms, otherwise, reader, self.trust))
+                Ok(case(base, arms, otherwise, reader))
             }
             NativeOp::IsNull { negated, wrapped } => {
                 let operand = self.value(&parts[0])?;
@@ -750,10 +736,10 @@ fn text_call(call: Call, args: &[Sql]) -> Option<Sql> {
     }
 }
 
-fn coalesce(mut values: Vec<Sql>, trust: bool) -> Sql {
+fn coalesce(mut values: Vec<Sql>) -> Sql {
     values.retain(|value| !value.is_literal_null());
     // Arguments after the first one that cannot be NULL are never read.
-    if let Some(index) = values.iter().position(|value| nonnull(value, trust)) {
+    if let Some(index) = values.iter().position(|value| nonnull(value)) {
         values.truncate(index + 1);
     }
     match values.len() {
@@ -782,11 +768,10 @@ fn negate(operand: Sql, wrapped: bool) -> Sql {
 }
 
 fn null_test(pass: &mut Simplifier, operand: Sql, negated: bool, wrapped: bool, reader: Reader) -> Result<Sql> {
-    let trust = pass.trust;
     if operand.is_literal_null() {
         return Ok(Sql::bool(!negated));
     }
-    if nonnull(&operand, trust) && !operand.may_raise() {
+    if nonnull(&operand) && !operand.may_raise() {
         return Ok(Sql::bool(negated));
     }
     // `CASE WHEN p THEN x END IS NOT NULL` tests presence inside each arm.
@@ -806,7 +791,7 @@ fn null_test(pass: &mut Simplifier, operand: Sql, negated: bool, wrapped: bool, 
             if value.is_literal_null() {
                 Ok(Sql::bool(!negated))
             } else if !value.may_raise()
-                && (nonnull(value, trust) || when.is_some_and(|when| compares(when, value)))
+                && (nonnull(value) || when.is_some_and(|when| compares(when, value)))
             {
                 Ok(Sql::bool(negated))
             } else {
@@ -824,7 +809,7 @@ fn null_test(pass: &mut Simplifier, operand: Sql, negated: bool, wrapped: bool, 
             Some(value) => present(None, value)?,
             None => Sql::bool(!negated),
         };
-        return Ok(case(None, arms, Some(otherwise), reader, trust));
+        return Ok(case(None, arms, Some(otherwise), reader));
     }
     Ok(Sql::native(NativeOp::IsNull { negated, wrapped }, [operand]))
 }
@@ -982,7 +967,6 @@ fn distribute(pass: &mut Simplifier, operator: Operator, left: &Sql, right: &Sql
         let (a, b) = if flipped { (literal.clone(), result) } else { (result, literal.clone()) };
         compare(operator, a, b, true)
     };
-    let trust = pass.trust;
     let first = compared(&parts[1]);
     let otherwise = parts.get(end).map(compared);
     if end > 2 {
@@ -998,7 +982,7 @@ fn distribute(pass: &mut Simplifier, operator: Operator, left: &Sql, right: &Sql
         if later != default {
             if first.constant_bool() != Some(true) || later.constant_bool() != Some(true)
                 || default.constant_bool() != Some(false)
-                || reader == Reader::Value && (!trust || tail.nullable_test)
+                || reader == Reader::Value && tail.nullable_test
             {
                 return Ok(None);
             }
@@ -1014,7 +998,7 @@ fn distribute(pass: &mut Simplifier, operator: Operator, left: &Sql, right: &Sql
     {
         return Ok(None);
     }
-    let result = case(None, vec![(parts[0].clone(), first)], otherwise, reader, trust);
+    let result = case(None, vec![(parts[0].clone(), first)], otherwise, reader);
     Ok((!matches!(result.0.as_ref(), Expression::Native(NativeOp::Case { .. }, _))).then_some(result))
 }
 
@@ -1026,7 +1010,6 @@ fn case(
     arms: Vec<(Sql, Sql)>,
     fallback: Option<Sql>,
     reader: Reader,
-    trust: bool,
 ) -> Sql {
     let mut arms = arms;
     let mut fallback = fallback;
@@ -1098,7 +1081,7 @@ fn case(
         if let ([(when, then)], Some(otherwise)) = (arms.as_slice(), fallback.as_ref()) {
             let boolean =
                 then.physical() == PhysicalType::Bool && otherwise.physical() == PhysicalType::Bool;
-            let known = nonnull(when, trust) || reader == Reader::Truth;
+            let known = nonnull(when) || reader == Reader::Truth;
             if boolean && known {
                 match (then.constant_bool(), otherwise.constant_bool()) {
                     (_, Some(false)) if !then.may_raise() => {
@@ -1111,7 +1094,7 @@ fn case(
                             [grouped(when.clone()), grouped(otherwise.clone())],
                         );
                     }
-                    (Some(false), _) if !otherwise.may_raise() && nonnull(when, trust) => {
+                    (Some(false), _) if !otherwise.may_raise() && nonnull(when) => {
                         return both(&negate(when.clone(), true), otherwise);
                     }
                     _ => {}
@@ -1124,7 +1107,7 @@ fn case(
             && fallback.as_ref().and_then(Sql::constant_bool) == Some(false)
             && arms.iter().all(|(when, then)| {
                 then.constant_bool() == Some(true)
-                    && (reader == Reader::Truth || nonnull(when, trust))
+                    && (reader == Reader::Truth || nonnull(when))
             })
             && arms[1..].iter().all(|(when, _)| !when.may_raise())
         {

@@ -303,6 +303,15 @@ impl Evaluator {
                 continue;
             }
             let residual = self.for_each_test(predicate, accepted, fetch, |proof| {
+                let (cell, entire, own) = proof.own(Outcome::branch(accepted))?;
+                if own.bound != *entire {
+                    impossible |= facts.add_bound(own, entire, &may_keep_open)?;
+                    if !entire.disjoint(&null)? && own.bound.disjoint(&null)? {
+                        present.push(cell);
+                    }
+                    restrictions.push((cell, CaseResult::Values(own.bound.clone())));
+                    changed = true;
+                }
                 match proof.implication(Outcome::branch(accepted))? {
                     Some(Implication::Restrict { subject, entire, bound, .. })
                         if bound.bound != *entire || !bound.excluded.is_empty() => {

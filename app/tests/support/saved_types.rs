@@ -585,7 +585,7 @@ return outro
 }
 
 #[test]
-fn saved_scope_selection_keeps_broad_specific_partial_and_renamed_results() {
+fn saved_scope_selection_keeps_qualified_partial_and_renamed_results() {
     types(
         r#"
 
@@ -620,7 +620,7 @@ out.Filtered=User:filter(user.id.key[1]:eq(1))
 local filtered=out.Filtered:with_namespace(renamed)
 local user_out=User:with_namespace(out)
 user_out.base=user.price
-user_out.value=User.value
+user_out.value=user.value
 user_out.same=User:with_namespace(alias).value
 user_out.double_price=imported.double_price
 user_out.computed=computed.price
@@ -631,7 +631,7 @@ user_out.reference_id=user.reference.id.key[1]
 user_out.identity_fact=user.id.key[1]:inverse(user.id.key[1])
 user_out.same_fact=user_out.identity_fact
 user_out.identity=user.id.key[1]
-Bot:with_namespace(out).specific=Bot.value
+Bot:with_namespace(out).specific=Bot:with_namespace(alternate).value
 Bot:with_namespace(out).missing=Bot.missing
 mixed:with_namespace(out).partial_price=mixed_view.price
 mixed:with_namespace(out).partial_double=mixed_view.double_price

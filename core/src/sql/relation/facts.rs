@@ -310,11 +310,31 @@ fn where_facts(select: &Select) -> Vec<(ColumnRef, ColumnFacts)> {
     facts.into_iter().collect()
 }
 
-fn conjunct_facts(part: &Sql) -> Vec<(ColumnRef, Option<Arc<Literal>>)> {
-    let column = |value: &Sql| match value.0.as_ref() {
-        Expression::Column(column) if !column.relation.is_empty() => Some(column.clone()),
-        _ => None,
+/// Whether the top-level conjuncts `conditions` keep only rows where the
+/// column `name` of `relation` is not NULL: an `IS NOT NULL` test of it, a
+/// comparison reading it or its equality to a literal. A select filtered by
+/// them may state that output column non-null: its own SQL proves it.
+pub(in crate::sql) fn excludes_null(conditions: &[Sql], relation: &str, name: &str) -> bool {
+    let reads = |value: &Sql| {
+        value.as_column().is_some_and(|column| column.relation == relation && column.name == name)
     };
+    conditions.iter().any(|part| match part.0.as_ref() {
+        Expression::Native(NativeOp::Predicates { and: true, .. }, parts)
+        | Expression::Value(ValueOp::Boolean { and: true }, parts) => excludes_null(parts, relation, name),
+        Expression::Value(ValueOp::Equal(false), sides) => matches!(
+            sides.as_slice(),
+            [left, right] if (reads(left) && right.constant().is_some())
+                || (reads(right) && left.constant().is_some())
+        ),
+        _ => conjunct_facts(part)
+            .iter()
+            .any(|(column, _)| column.relation == relation && column.name == name),
+    })
+}
+
+fn conjunct_facts(part: &Sql) -> Vec<(ColumnRef, Option<Arc<Literal>>)> {
+    // A typing annotation of a column reads that column.
+    let column = |value: &Sql| value.as_column().filter(|column| !column.relation.is_empty()).cloned();
     match part.0.as_ref() {
         Expression::Value(ValueOp::IsNull(true), parts)
         | Expression::Native(NativeOp::IsNull { negated: true, .. }, parts) => {

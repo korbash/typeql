@@ -195,10 +195,17 @@ fn type_cell(
         Type::OpaqueSubset {
             declaration,
             parent,
+            family,
             ..
         } => {
             inputs.push(CellInput::Cell(type_cell(parent, finish, memo)?));
-            SetRecipe::Subset(declaration.clone())
+            match family {
+                Some(family) => SetRecipe::FamilyMember {
+                    family: family.clone(),
+                    declaration: declaration.clone(),
+                },
+                None => SetRecipe::Subset(declaration.clone()),
+            }
         }
         Type::Set(_) if dtype.has_position_roles() => SetRecipe::Structural(dtype.clone()),
         Type::Set(node) => {

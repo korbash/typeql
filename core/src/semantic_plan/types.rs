@@ -49,6 +49,9 @@ pub(crate) enum Type {
     OpaqueSubset {
         declaration: NominalDeclKey,
         parent: Arc<Type>,
+        /// Subsets declared as members of one family are pairwise disjoint:
+        /// a fact of the parent belongs to at most one of them.
+        family: Option<NominalDeclKey>,
         metadata: OnceLock<(TypeId, usize)>,
     },
     Set(InternedSet),
@@ -58,7 +61,12 @@ pub(crate) enum Type {
 enum WireType {
     Absent,
     Base(BaseIdentity),
-    OpaqueSubset { declaration: NominalDeclKey, parent: Box<Type> },
+    OpaqueSubset {
+        declaration: NominalDeclKey,
+        parent: Box<Type>,
+        #[serde(default)]
+        family: Option<NominalDeclKey>,
+    },
     Set(InternedSet),
 }
 
@@ -67,7 +75,9 @@ impl From<WireType> for Type {
         match wire {
             WireType::Absent => Self::Absent,
             WireType::Base(base) => Self::Base(base),
-            WireType::OpaqueSubset { declaration, parent } => Self::subset(declaration, *parent),
+            WireType::OpaqueSubset { declaration, parent, family } => {
+                Self::nominal_subset(declaration, *parent, family)
+            }
             WireType::Set(set) => Self::Set(set),
         }
     }
@@ -145,12 +155,17 @@ impl Serialize for Type {
             Self::OpaqueSubset {
                 declaration,
                 parent,
+                family,
                 ..
             } => {
+                let fields = 2 + usize::from(family.is_some());
                 let mut variant =
-                    serializer.serialize_struct_variant("Type", 2, "OpaqueSubset", 2)?;
+                    serializer.serialize_struct_variant("Type", 2, "OpaqueSubset", fields)?;
                 variant.serialize_field("declaration", declaration)?;
                 variant.serialize_field("parent", parent)?;
+                if let Some(family) = family {
+                    variant.serialize_field("family", family)?;
+                }
                 variant.end()
             }
             Self::Set(node) if serializer.is_human_readable() => {
@@ -169,8 +184,8 @@ impl Type {
         match self {
             Self::Absent => *ABSENT.get_or_init(|| TypeId::of(&"absent")),
             Self::Base(base) => TypeId::base(base),
-            Self::OpaqueSubset { declaration, parent, metadata } => metadata
-                .get_or_init(|| Self::subset_metadata(declaration, parent)).0,
+            Self::OpaqueSubset { declaration, parent, family, metadata } => metadata
+                .get_or_init(|| Self::subset_metadata(declaration, parent, family.as_ref())).0,
             Self::Set(node) => node.id(),
         }
     }
@@ -180,23 +195,91 @@ impl Type {
     pub(crate) fn tree_size(&self) -> usize {
         match self {
             Self::Absent | Self::Base(_) => 1,
-            Self::OpaqueSubset { declaration, parent, metadata } => metadata
-                .get_or_init(|| Self::subset_metadata(declaration, parent)).1,
+            Self::OpaqueSubset { declaration, parent, family, metadata } => metadata
+                .get_or_init(|| Self::subset_metadata(declaration, parent, family.as_ref())).1,
             Self::Set(node) => node.tree_size(),
         }
     }
 
     pub(crate) fn subset(declaration: NominalDeclKey, parent: Self) -> Self {
-        let metadata = OnceLock::from(Self::subset_metadata(&declaration, &parent));
+        Self::nominal_subset(declaration, parent, None)
+    }
+
+    /// A subset that shares no fact with any other member of `family`.
+    pub(crate) fn family_member(
+        family: NominalDeclKey,
+        declaration: NominalDeclKey,
+        parent: Self,
+    ) -> Self {
+        Self::nominal_subset(declaration, parent, Some(family))
+    }
+
+    fn nominal_subset(
+        declaration: NominalDeclKey,
+        parent: Self,
+        family: Option<NominalDeclKey>,
+    ) -> Self {
+        let metadata =
+            OnceLock::from(Self::subset_metadata(&declaration, &parent, family.as_ref()));
         Self::OpaqueSubset {
             declaration,
             parent: Arc::new(parent),
+            family,
             metadata,
         }
     }
 
-    fn subset_metadata(declaration: &NominalDeclKey, parent: &Self) -> (TypeId, usize) {
-        (TypeId::of(&("subset", declaration, parent.identity())), 1 + parent.tree_size())
+    fn subset_metadata(
+        declaration: &NominalDeclKey,
+        parent: &Self,
+        family: Option<&NominalDeclKey>,
+    ) -> (TypeId, usize) {
+        let id = match family {
+            Some(family) => TypeId::of(&("member", family, declaration, parent.identity())),
+            None => TypeId::of(&("subset", declaration, parent.identity())),
+        };
+        (id, 1 + parent.tree_size())
+    }
+
+    /// The family in which this subset is declared disjoint from the others.
+    pub(crate) fn disjoint_family(&self) -> Option<&NominalDeclKey> {
+        match self {
+            Self::OpaqueSubset { family, .. } => family.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Different members of one family under one parent share no fact. A
+    /// family says nothing about a member declared inside another member or
+    /// under another parent.
+    fn rival_member(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::OpaqueSubset {
+                    declaration: left,
+                    parent: over,
+                    family: Some(family),
+                    ..
+                },
+                Self::OpaqueSubset {
+                    declaration: right,
+                    parent: under,
+                    family: Some(other),
+                    ..
+                },
+            ) => family == other && over == under && left != right,
+            _ => false,
+        }
+    }
+
+    /// The type followed by each set it refines, up to its carrier.
+    fn bounds(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |dtype| {
+            dtype
+                .exclusions()
+                .map(|(base, _)| base)
+                .or_else(|| dtype.refinement_parent())
+        })
     }
 
     /// Logical carrier before choosing a dialect or a physical representation.
@@ -1574,10 +1657,12 @@ impl Type {
             _ => {}
         }
         if matches!(self.carrier(), Self::Base(_)) && matches!(other.carrier(), Self::Base(_)) {
+            // A refinement lies inside every set above it. Rival members
+            // anywhere above the two types therefore separate them.
             return Ok(self.carrier() != other.carrier()
-                || self != other
-                    && crate::history::is_branch_type(self)
-                    && crate::history::is_branch_type(other));
+                || self
+                    .bounds()
+                    .any(|left| other.bounds().any(|right| left.rival_member(right))));
         }
         self.intersection(other)?.is_empty()
     }
@@ -1817,15 +1902,18 @@ fn disjoint_axes(left: &[Type], right: &[&Type]) -> Result<bool> {
 
 fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
     let mut atom = None;
-    let mut branch = None;
+    let mut members = Vec::<&Type>::new();
     let mut literal: Option<(&Type, &Datum)> = None;
     for dtype in positive.iter().copied() {
-        // A state has exactly one payload, including the empty Deleted payload.
-        if crate::history::is_branch_type(dtype) {
-            if branch.is_some_and(|previous| previous != dtype) {
+        // A fact belongs to at most one member of a family. A history state,
+        // for instance, has exactly one payload, including the empty Deleted
+        // one. The conjunction lists every set above a refinement, and may
+        // interleave the members of several families.
+        if dtype.disjoint_family().is_some() {
+            if members.iter().any(|previous| previous.rival_member(dtype)) {
                 return Ok(false);
             }
-            branch = Some(dtype);
+            members.push(dtype);
         }
         if dtype.refinement_parent().is_some() {
             continue;
@@ -2153,5 +2241,89 @@ fn finite_complements_extend_a_nullable_scalar_exclusion() -> Result<()> {
     assert!(number.literal(&Datum::Integer(4))?.subtype(&narrowed)?);
     let other = integer.restrict(&two.union(&three)?.negate())?;
     assert_eq!(first.without_null(&null)?.restrict(&other)?, present);
+    Ok(())
+}
+
+#[test]
+fn members_of_one_family_are_disjoint_and_plain_subsets_are_not() -> Result<()> {
+    let key = |name: &str| NominalDeclKey {
+        namespace: "demo".into(),
+        name: name.into(),
+    };
+    let root = Type::Base(BaseIdentity::Declared(key("Order")));
+    let member = |family: &str, name: &str| Type::family_member(key(family), key(name), root.clone());
+    let (paid, open) = (member("Status", "Paid"), member("Status", "Open"));
+    assert!(paid.disjoint(&open)?);
+    assert!(paid.intersection(&open)?.is_empty()?);
+    assert!(paid.subtype(&open.negate())?);
+    assert!(!paid.disjoint(&paid)?);
+    assert!(paid.subtype(&root)? && !root.subtype(&paid.union(&open)?)?);
+
+    // Nothing is known between families, or about a subset outside them,
+    // whatever the declarations are called.
+    let plain = Type::subset(key("Paid"), root.clone());
+    assert_ne!(plain, paid);
+    for other in [&member("Channel", "Web"), &plain, &Type::subset(key("Vip"), root.clone())] {
+        assert!(!paid.disjoint(other)?);
+        assert!(!paid.intersection(other)?.is_empty()?);
+    }
+
+    // A name alone is no evidence: subsets spelled like the reserved
+    // carriers of history branches stay ordinary subsets.
+    let spelled = |label: &str| {
+        Type::subset(
+            NominalDeclKey {
+                namespace: "@sdk".into(),
+                name: format!("history:branch:{label}:4:demoOrder"),
+            },
+            root.clone(),
+        )
+    };
+    assert!(!spelled("1").disjoint(&spelled("2"))?);
+    assert!(!spelled("1").intersection(&spelled("deleted"))?.is_empty()?);
+
+    // Everything inside a member is outside its rivals, through any
+    // number of refinements and whatever other families lie in between.
+    let inside = |name: &str, parent: &Type| Type::subset(key(name), parent.clone());
+    let web = Type::family_member(key("Channel"), key("Web"), paid.clone());
+    let large = inside("Large", &web);
+    for narrowed in [&inside("Late", &paid), &web, &large] {
+        assert!(narrowed.disjoint(&open)? && open.disjoint(narrowed)?);
+        assert!(narrowed.disjoint(&inside("Stale", &open))?);
+        assert!(narrowed.intersection(&open)?.is_empty()?);
+        assert!(!narrowed.disjoint(&paid)?);
+        assert!(narrowed.subtype(&paid)?);
+    }
+    assert!(paid.restrict(&inside("Late", &root))?.disjoint(&open)?);
+    // A conjunction may list a member of another family between two rivals.
+    let all = |parts: &[&Type]| Type::from(Node::Intersection {
+        parts: parts.iter().map(|part| (*part).clone()).collect(),
+    });
+    let channel = member("Channel", "Web");
+    assert!(all(&[&paid, &channel, &open]).is_empty()?);
+    assert!(all(&[&channel, &paid, &member("Channel", "Shop")]).is_empty()?);
+    assert!(!all(&[&paid, &channel]).is_empty()?);
+
+    // The declaration is disjointness of members under one parent. It
+    // says nothing about a member nested in another member, or about
+    // members whose parents differ.
+    let nested = Type::family_member(key("Status"), key("Refunded"), paid.clone());
+    assert!(!nested.disjoint(&paid)? && !nested.intersection(&paid)?.is_empty()?);
+    assert!(nested.disjoint(&open)?, "it is inside Paid, a rival of Open");
+    let elsewhere = Type::family_member(key("Status"), key("Open"), inside("Vip", &root));
+    assert!(!paid.disjoint(&elsewhere)?);
+    assert!(!paid.intersection(&elsewhere)?.is_empty()?);
+
+    // The family is part of the type in every encoding.
+    let restored: Type = serde_json::from_value(serde_json::to_value(&paid).unwrap()).unwrap();
+    assert_eq!(restored, paid);
+    assert!(restored.disjoint(&open)?);
+    for bytes in [rmp_serde::to_vec_named(&paid), rmp_serde::to_vec(&paid)] {
+        let restored: Type = rmp_serde::from_slice(&bytes.unwrap()).unwrap();
+        assert_eq!(restored.disjoint_family(), Some(&key("Status")));
+    }
+    let restored: Type = rmp_serde::from_slice(&rmp_serde::to_vec(&plain).unwrap()).unwrap();
+    assert_eq!(restored, plain);
+    assert_eq!(restored.disjoint_family(), None);
     Ok(())
 }

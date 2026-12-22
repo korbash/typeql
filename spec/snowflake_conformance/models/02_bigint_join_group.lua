@@ -15,7 +15,6 @@ local D, d = base("D", tq.Integer, {uid = tq.Integer, amt = tq.Integer}, {
 })
 local buyer = u.id.key[1]:inverse(d.uid)
 local img = buyer:image{"buyer"}
-img.name = img.buyer.name
 img.bid = img.buyer.id.key[1]
 img.cnt = D:count{by = buyer}
 img.total = d.amt:sum{by = buyer}

@@ -32,5 +32,4 @@ local d = s.Entry:case{{Entry.identifier:is(numeric_key), det.id.key[1]:inverse(
 local img = d.cat:image{"cat"}
 img.cnt = s.Entry:count{by = d.cat}
 img.w = Entry.w:sum{by = d.cat}
-img.title = img.cat.title
 return img

@@ -3950,5 +3950,17 @@
   "cube_facts/g05_cube_constant_two_keys": ["cube.lua"],
   "cube_facts/g06_cube_constant_int": ["cube.lua"],
   "readable_names/n18_cube_names": ["cube.lua"],
-  "column_facts/f08_cube_filter_const": ["cube.lua"]
+  "column_facts/f08_cube_filter_const": ["cube.lua"],
+  "name_selection/union_read": ["support.lua","world.lua"],
+  "name_selection/union_display": ["support.lua","world.lua"],
+  "name_selection/union_aggregate": ["support.lua","world.lua"],
+  "name_selection/union_filter": ["support.lua","world.lua"],
+  "name_selection/union_key": ["support.lua","world.lua"],
+  "name_selection/union_tuple": ["support.lua","world.lua"],
+  "name_selection/branch_without_field": ["support.lua","world.lua"],
+  "name_selection/mixed_types": ["support.lua","world.lua"],
+  "name_selection/two_namespaces": ["support.lua","world.lua"],
+  "name_selection/nested_domains": ["support.lua","world.lua"],
+  "name_selection/explicit_choice": ["support.lua","world.lua"],
+  "name_selection/published_union": ["support.lua","world.lua"]
 }

@@ -1,3 +1,3 @@
 {
-  "corpus/q05": {"reason":"Имя типа Integer в параметре передаётся существующим HTTP binder как текст; SQLite при сравнении с текстовым параметром не возвращает сделки с amount > 20.","observed":{"status":"ok","rows":[],"columns":[{"name":"identifier","nullable":false,"type":"Integer"},{"name":"t","nullable":true,"type":"String"}]}}
+  "corpus/q05": {"reason":"Имя типа Integer в параметре передаётся существующим HTTP binder как текст; SQLite при сравнении с текстовым параметром не возвращает сделки с amount > 20.","observed":{"status":"ok","rows":[],"columns":[{"name":"identifier","nullable":false,"type":"Integer"},{"name":"t","nullable":false,"type":"String"}]}}
 }

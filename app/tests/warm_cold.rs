@@ -420,9 +420,11 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
 #[test]
 fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
     let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nshop.Purchase = tq.dimension{key=tq.Integer}\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
+    // A second function on User from another visible namespace. The same
+    // definition on the disjoint Purchase would join the first one instead.
     let other = main.replace(
-        "Purchase.m2 =",
-        "Purchase:with_namespace(tq.use('other')).m2 =",
+        "shop.Purchase.m2 =",
+        "shop.User:with_namespace(tq.use('other')).m2 =",
     );
     assert_steps(
         "main",

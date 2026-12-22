@@ -387,8 +387,10 @@ return out
 fn a_returned_local_image_does_not_repeat_its_field_declaration_error() {
     for fields in [
         "I.n=tq.tuple(deal.amt,deal.id.key[1]):max{by=deal.aid}",
-        "I.n=ref:with_namespace(s).name:uniq{by=deal.aid}",
-        "I.n=ref:with_namespace(s).name:uniq{by=deal.aid}\nI.m=ref:with_namespace(s).name:max{by=deal.aid}",
+        // A second function on User under the visible name makes the read
+        // of `name` on a user-or-bot reference ambiguous.
+        "local rival=tq.use('rival')\nUser:with_namespace(rival).name='rival'\nI.n=ref.name:uniq{by=deal.aid}",
+        "local rival=tq.use('rival')\nUser:with_namespace(rival).name='rival'\nI.n=ref.name:uniq{by=deal.aid}\nI.m=ref.name:max{by=deal.aid}",
     ] {
         let source=format!("{MODEL}\nlocal I=deal.aid:image{{'aid'}}\n{fields}\nreturn I\n");
         let model=Model::new(&[("demo/model.lua", &source)]);

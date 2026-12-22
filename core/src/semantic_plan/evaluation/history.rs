@@ -7,73 +7,6 @@ use crate::{
     storage::ReadCells,
 };
 
-fn compatible(a: &Type, b: &Type, null: &Type) -> Result<bool> {
-    let a = a.without_null(null)?;
-    let b = b.without_null(null)?;
-    if a.is_empty()? || b.is_empty()? {
-        return Ok(true);
-    }
-    match (a.product_layout(null)?, b.product_layout(null)?) {
-        (Some(left), Some(right)) if left.len() == right.len() => {
-            for (left, right) in left.iter().zip(right.iter()) {
-                if left.name != right.name || !compatible(&left.dtype, &right.dtype, null)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        (None, None) => Ok(a.nominal_roots() == b.nominal_roots()),
-        _ => Ok(false),
-    }
-}
-
-#[test]
-fn nested_payload_roles_require_the_same_names_and_reference_roots() -> Result<()> {
-    use crate::semantic_plan::identity::{BuiltinKind, NominalDeclKey};
-    let null = Type::builtin(BuiltinKind::Null);
-    let address = |inner: &str, name: &str| {
-        let target = Type::Base(BaseIdentity::Declared(NominalDeclKey {
-            namespace: "shop".into(),
-            name: name.into(),
-        }));
-        let version = ("version".into(), Type::builtin(BuiltinKind::Number));
-        let party = Type::named_product(&[(inner.into(), target), version.clone()])?;
-        Type::named_product(&[("party".into(), party), version])
-    };
-    let base = address("buyer", "User")?;
-    assert!(compatible(&base, &base, &null)?);
-    assert!(!compatible(&base, &address("seller", "User")?, &null)?);
-    assert!(!compatible(&base, &address("buyer", "Service")?, &null)?);
-    Ok(())
-}
-
-fn compatible_fields(d: &history::Domain, null: &Type, fetch: &mut dyn ReadCells) -> Result<()> {
-    let mut previous: BTreeMap<&str, Type> = BTreeMap::new();
-    for fields in d.branches.values() {
-        for (name, field) in fields {
-            let item = fetch.cell(field)?;
-            let StaticType::Metric(metric) = &item.result.r#type else {
-                return Err(format!("invalid history property {name}").into());
-            };
-            let current = metric.result.without_null(null)?;
-            if current.is_empty()? {
-                continue;
-            }
-            if let Some(first) = previous.get(name.as_str()) {
-                if !compatible(first, &current, null)? {
-                    return Err(format!(
-                        "incompatible history references or roles for property {name}"
-                    )
-                    .into());
-                }
-            } else {
-                previous.insert(name, current);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn nominal(dtype: Type) -> Result<Completed> {
     Completed::new(
         Value::Set {
@@ -120,7 +53,10 @@ impl Evaluator {
             HistoryBranch(label) => {
                 let d = history::Domain::from_family(source, fetch)?;
                 let label = label.map_or_else(|| "deleted".to_owned(), |label| label.to_string());
-                nominal(Type::subset(
+                // Every state has exactly one payload: the branches of a
+                // family are pairwise disjoint by declaration.
+                nominal(Type::family_member(
+                    d.family.clone(),
                     history::role(&d.family, &format!("branch:{label}")),
                     set_type(value)?,
                 ))
@@ -128,7 +64,8 @@ impl Evaluator {
             HistoryBatch => nominal(history::Domain::from_family(source, fetch)?.batch_type()),
             History => {
                 let d = history::Domain::from_history(formula.id()?, formula, fetch)?;
-                compatible_fields(&d, null, fetch)?;
+                // The fields of the branches need no common type or kind: the
+                // branches are disjoint, so a projection has the union of them.
                 // Distinct one_of populations may use the same declaration.
                 // Preserve their exact alternatives under the common root.
                 nominal(Type::join_parts(

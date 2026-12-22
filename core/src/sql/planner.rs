@@ -1020,15 +1020,26 @@ impl Planner<'_> {
                 .any(|(projection, _)| projection[index].nullable());
             carriers.push((physical, nullable));
         }
-        let mut result_columns = columns
-            .iter()
-            .zip(&carriers)
-            .map(|((name, _), &(physical, nullable))| ResultColumn {
+        // The declared nullability of a result column is a fact about its
+        // logical type alone: physical storage does not change types. What
+        // the SQL of a part proves about its own expression stays with that
+        // expression (`carriers`) and never becomes a declaration.
+        let null = crate::semantic_plan::Type::builtin(
+            crate::semantic_plan::identity::BuiltinKind::Null,
+        );
+        let mut result_columns = Vec::new();
+        for ((name, column), &(physical, _)) in columns.iter().zip(&carriers) {
+            let cell = self.fetch.cell(column.as_ref().unwrap_or(root))?;
+            let declared = match (&cell.result.r#type, column) {
+                (crate::semantic_plan::values::StaticType::Set(dtype), None) => dtype,
+                _ => value_type(&cell.result)?,
+            };
+            result_columns.push(ResultColumn {
                 name: name.clone(),
                 kind: physical.into(),
-                nullable,
-            })
-            .collect::<Vec<_>>();
+                nullable: !declared.disjoint(&null)?,
+            });
+        }
         if result_columns.is_empty() {
             result_columns.push(ResultColumn {
                 name: "__row".into(),
