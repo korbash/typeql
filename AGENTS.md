@@ -90,9 +90,9 @@ Key rules:
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
   A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
   The positional product of sets is flat and associative (`A * B * C` is a set of triples).
-  Across distinct functions select full coverage before partial applicability, then the most specific domain.
-  Ambiguity is an error; there is no per-fact dispatch, import-order priority or
-  fallback on null. The selection is fixed in the expression. Builder methods remain.
+  Several distinct applicable functions under one visible name are always ambiguous.
+  Coverage and domain nesting give no priority; choose with `with_namespace` or import options.
+  There is no per-fact dispatch, import-order priority or fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
   shadow each other. Reading a method as a metric or calling a metric as a
   method is an error.
