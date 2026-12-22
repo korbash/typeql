@@ -195,6 +195,11 @@ return out
     );
 }
 
+fn base_id(base: &str, key: impl Into<Value>) -> String {
+    let key = key.into();
+    format!(r#"{{"type":{{"@base":["s","{base}"]}},"key":[{key}]}}"#)
+}
+
 /// P-H: a product with a union of bases, and a union of bases with
 /// identities of different kinds, are shown by their identities.
 #[test]
@@ -207,8 +212,10 @@ P.isb=P.a:is(Bot)
 return P
 "#,
         json!([
-            {"a": 42, "f": "s1", "isb": false, "lvl": 3}, {"a": 42, "f": "s1", "isb": true, "lvl": 3},
-            {"a": 7, "f": "s1", "isb": false, "lvl": 3}, {"a": 8, "f": "s1", "isb": true, "lvl": 3}
+            {"a":base_id("User",42), "f":base_id("Svc","s1"), "isb":false, "lvl":3},
+            {"a":base_id("Bot",42), "f":base_id("Svc","s1"), "isb":true, "lvl":3},
+            {"a":base_id("User",7), "f":base_id("Svc","s1"), "isb":false, "lvl":3},
+            {"a":base_id("Bot",8), "f":base_id("Svc","s1"), "isb":true, "lvl":3}
         ]),
     );
     rows(
@@ -218,7 +225,7 @@ local out=s.Mixed:with_namespace(O)
 out.me=s.Mixed
 return out
 "#,
-        json!([{"me": "42"}, {"me": "7"}, {"me": "s1"}]),
+        json!([{"me":base_id("User",42)}, {"me":base_id("User",7)}, {"me":base_id("Svc","s1")}]),
     );
 }
 
@@ -235,9 +242,13 @@ out.has_aid=deal.aid:defined()
 return out
 "#,
         json!([
-            {"identifier": 1, "has_aid": 1}, {"identifier": 2, "has_aid": 2}, {"identifier": 3, "has_aid": 3},
-            {"identifier": 4, "has_aid": 4}, {"identifier": 5, "has_aid": 5}, {"identifier": 6, "has_aid": null},
-            {"identifier": 7, "has_aid": 7}
+            {"identifier":1, "has_aid":base_id("Deal",1)},
+            {"identifier":2, "has_aid":base_id("Deal",2)},
+            {"identifier":3, "has_aid":base_id("Deal",3)},
+            {"identifier":4, "has_aid":base_id("Deal",4)},
+            {"identifier":5, "has_aid":base_id("Deal",5)},
+            {"identifier":6, "has_aid":null},
+            {"identifier":7, "has_aid":base_id("Deal",7)}
         ]),
     );
 }

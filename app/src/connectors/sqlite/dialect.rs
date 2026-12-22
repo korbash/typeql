@@ -943,18 +943,28 @@ pub(crate) fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         }
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
-        // An integrality check must preserve exact IDs above 2^53.
-        "FLOOR" if a[0].is_i64() => a[0].clone(),
-        "FLOOR" if a[0].get("__snowflake_scalar") == Some(&json!("DECFLOAT")) => {
-            let s = text(0)?;
-            let (_, _, exponent) = decimal_parts(s).ok_or("FLOOR decimal")?;
+        // Never round an exact key through binary64. A negative exponent
+        // after stripping trailing zeros proves a nonzero fractional part.
+        "FLOOR" | "CEIL" if a[0].is_i64() => a[0].clone(),
+        "FLOOR" | "CEIL" if a[0]["__snowflake_scalar"] == "DECFLOAT" => {
+            let (negative, digits, exponent) = decimal_parts(text(0)?).ok_or("invalid decimal")?;
             if exponent >= 0 {
                 a[0].clone()
             } else {
-                json!(s.parse::<f64>().map_err(|_| "FLOOR decimal")?.floor())
+                let end = digits.len().saturating_sub(exponent.unsigned_abs() as usize);
+                let whole = if end == 0 {
+                    0
+                } else {
+                    digits[..end].parse::<u64>().map_err(|_| "integer overflow")?
+                };
+                let away_from_zero = negative == (name == "FLOOR");
+                let magnitude = i128::from(whole) + i128::from(away_from_zero);
+                let rounded = if negative { -magnitude } else { magnitude };
+                json!(i64::try_from(rounded).map_err(|_| "integer overflow")?)
             }
         }
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
+        "CEIL" => json!(a[0].as_f64().ok_or("CEIL value")?.ceil()),
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
         // Snowflake compares TIMESTAMP_TZ values as instants.
@@ -1209,6 +1219,7 @@ pub(crate) fn register(db: &Connection) {
         ("SYSTEM$TYPEOF", 1),
         ("TRY_TO_NUMBER", 3),
         ("FLOOR", 1),
+        ("CEIL", 1),
         ("TYPEQL_DIVISOR", 1),
         ("TYPEQL_INSTANT", 1),
         ("TYPEQL_STRICT_AND", -1),

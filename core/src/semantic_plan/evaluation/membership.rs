@@ -194,24 +194,21 @@ impl Evaluator {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
                 let key = dtype.clone();
                 let kind = key.storage_kind()?;
-                let mut whole = false;
-                let dynamic = if source.is_some() {
+                let population = if source.is_some() {
                     let resolved = source::for_cell(&target.cell, fetch)?;
-                    whole = !matches!(plan, SetPlan::Defined(_))
-                        && matches!(resolved.kind(), Kind::Nominal(domain) if *domain == key);
-                    matches!(plan, SetPlan::Defined(_)) || resolved.dynamic(true)
+                    let dynamic = matches!(plan, SetPlan::Defined(_)) || resolved.dynamic(true);
+                    Some(kernel::Population {
+                        target: key.clone(),
+                        kind,
+                        candidate: Expr::Input(target.cell.clone()),
+                        source: Source::Input(target.cell.clone()),
+                        dynamic,
+                        parameter: false,
+                        static_source: (!dynamic).then_some(resolved),
+                    })
                 } else {
-                    false
+                    None
                 };
-                let population = source.as_ref().map(|_| kernel::Population {
-                    target: key.clone(),
-                    kind,
-                    candidate: Expr::Input(target.cell.clone()),
-                    source: Source::Input(target.cell.clone()),
-                    dynamic,
-                    parameter: false,
-                    whole,
-                });
                 (key, population)
             }
             (Value::Literal { .. }, StaticType::Literal(dtype)) => (dtype.clone(), None),
@@ -229,7 +226,7 @@ impl Evaluator {
                             source: Source::Unit,
                             dynamic: true,
                             parameter: true,
-                            whole: false,
+                            static_source: None,
                         }),
                     ));
                 }
@@ -268,7 +265,7 @@ impl Evaluator {
                         },
                         dynamic: true,
                         parameter: false,
-                        whole: false,
+                        static_source: None,
                     }),
                 )
             }

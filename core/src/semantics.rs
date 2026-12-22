@@ -188,13 +188,15 @@ mod storage_tests {
     }
 }
 
-/// Public integer result rule shared by declaration and owned operation adapters.
+/// The semantic result and its SQL carrier must agree before a union or image.
+/// Omitted ROUND precision is normalized to zero by the operation adapter.
+/// A row-dependent precision does not prove that the result is integral.
 pub(crate) fn integer_operation(
-    method: crate::storage::cell_operation::Method,
+    call: crate::operations::ScalarCall,
     precision: Option<f64>,
 ) -> bool {
-    use crate::storage::cell_operation::Method::*;
-    matches!(method, Floor | Ceil) || method == Round && precision.unwrap_or(0.) <= 0.
+    use crate::operations::ScalarCall::*;
+    matches!(call, Floor | Ceil) || matches!(call, Round) && precision.is_some_and(|p| p <= 0.)
 }
 
 /// The named product rule used by set requests and owned value construction.

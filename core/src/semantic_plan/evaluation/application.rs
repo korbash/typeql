@@ -21,7 +21,12 @@ struct Applied<'a> {
     analysis: kernel::Analysis,
 }
 
-fn population(selected: CellId, target: Type, dynamic: bool, whole: bool) -> Result<Population> {
+fn population(
+    selected: CellId,
+    target: Type,
+    dynamic: bool,
+    static_source: Option<ResolvedSource>,
+) -> Result<Population> {
     let source = Source::Input(selected);
     Ok(Population {
         kind: target.storage_kind()?,
@@ -36,7 +41,7 @@ fn population(selected: CellId, target: Type, dynamic: bool, whole: bool) -> Res
         source,
         dynamic,
         parameter: false,
-        whole,
+        static_source,
     })
 }
 
@@ -341,7 +346,7 @@ impl Evaluator {
             constraints,
             fetch,
         )?;
-        let population = population(*selected_id, metric_domain, dynamic, false)?;
+        let population = population(*selected_id, metric_domain, dynamic, None)?;
         let expression = kernel::expression(*selected_id, *receiver_id, population, &analysis)?;
         let mut properties = plan.properties.clone();
         properties.nullable = analysis.nullable();
@@ -418,7 +423,7 @@ impl Evaluator {
                 *function,
                 applied.metric_domain,
                 applied.dynamic,
-                exact.declared_root().is_some(),
+                exact.declared_root().map(|_| exact.population().clone()),
             )?;
             let when = checks::build(&check, &Expr::Input(*receiver_id), &[target])?;
             branches.push(Branch {

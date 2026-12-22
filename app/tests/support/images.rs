@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "images/branches.rs"]
+mod branches;
+
 const SETUP: &str = r#"
 
 local shop = tq.namespace('shop')
