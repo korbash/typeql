@@ -58,6 +58,11 @@ top-level `tq.use`. Creating a namespace, publishing an object or calling
 options affect metric names only. For example, a prefix leaves the name
 of an exported function intact.
 
+The SDK ships standard modules. They are ordinary model Lua files included
+in every project and publish functions in the reserved namespace `std`,
+for example `local cube = tq.use("std").cube`. The cube factory is such a
+function and is not built into the engine. Model code still has no `require`.
+
 An import by itself creates no execution dependency. Reading or calling
 an exported function creates one on its provider. If the function is
 unavailable, the builder can defer the caller until the provider is

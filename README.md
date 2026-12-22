@@ -52,7 +52,9 @@ separate acceptance tests. Translated SQL on SQLite only checks the emulation.
 ### Primary facts and their history
 
 Declare the payload once on each live variant of the
-[primary history](docs/fact-contracts.md). Each batch part names its variant.
+[primary history](docs/fact-contracts.md). A family has one
+[input table](docs/history-input.md): key columns, `revision`, the variant
+label `version` (`-1` for a deletion) and the JSON document `params`.
 Use the same object name in three namespaces by convention. The compiler
 uses the expressions and their types. The namespace names are freely chosen.
 
@@ -64,17 +66,16 @@ uses the expressions and their types. The namespace names are freely chosen.
 
 Choose the greatest revision per key across **all** variants before excluding
 `Deleted`. A numeric revision needs no row timestamp. Ordinary derived dimensions
-need no history. Each state retains the first batch that supplied its key
-and revision. A different payload at the same revision blocks ingestion even
-if the latest state would be unchanged.
+need no history. Each state retains the batch that supplied its key and
+revision. A repeated key and revision blocks the delivery even if the
+payload is identical.
 
 See the [Lua declarations](docs/fact-contracts.md#как-объявить-свойства),
 [input format](docs/materialization-refresh.md#2-приём-данных),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
-Set [`changes.on_schema_change`](docs/fact-contracts.md#политика-смены-входной-схемы)
-to `"stop"` to review format changes for each variant. Both `"stop"` and
-the default `"compatible"` require proof of compatibility. Use
+The input table keeps one shape. A new live label needs a declared
+variant and a release, see [deliveries](docs/history-input.md#6-поставка). Use
 `typeql refresh` with `--plan`, `--run` and `--scope` to preview a decision
 without publishing data.
 
@@ -176,6 +177,13 @@ disjoint domains. For example, definitions of `label` on independent
 `User` and `Bot` roots can serve `User | Bot` together. A second definition
 on a nonempty subset of `User` conflicts with the first. Use a separate
 namespace for a different function with the same name.
+
+When a file sees several functions with one name, their visible domains
+decide. Provably disjoint domains act as one function on their union.
+Otherwise an unqualified read on a dimension that may fall into both
+domains is ambiguous. The import alone is not an error, and a read qualified
+with `with_namespace` is always allowed. Neither full coverage nor a
+narrower domain gives priority.
 
 `tq.use` returns the namespace for explicit access to objects such as
 `finance.User`. Its `only`, `hide`, `rename`, `prefix` and `suffix` options

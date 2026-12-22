@@ -25,6 +25,16 @@ Key rules:
   supports projections such as `x.id.key.sku`.
   History states use `History(S)` and the stable key plus revision. The key image
   and current facts share `KeyOf(S)` and the stable key alone.
+- A primary history has one input table of fixed shape: `_batch_id`, the key
+  columns, `revision`, `version` and a JSON document `params` (`VARIANT` in
+  Snowflake). The declared field types of a branch are the requirements on the
+  document. `version` is a positive live label or `-1` for deletion; `0` never
+  occurs in the input. There are no per-version tables, format registry,
+  content hash or schema-change policy. Errors are an ordinary declared branch
+  `S("error")` with its own fields, never an implicit remainder. A row that fits
+  no declared branch rejects the batch. Decoding must be unambiguous; when
+  declared formats can overlap, the author orders the attempts with
+  `input:with_inverse{...}`. See [the input format](docs/history-input.md).
 - For ordinary metrics, `f(null) = null` and `x ∉ A ⇒ f(x) = null`. A metric used as a dimension means
   `Defined(f)`; `false`, `0` and `""` are values. `contains`/`is_null` are checks,
   not metrics. Null grouping keys are dropped before aggregation.
@@ -61,8 +71,9 @@ Key rules:
   on `Bot` sets its declaration domain to `Bot`; a bot without observations and
   every user outside `Bot` get `null`.
 - `:first{by = key, order_by = order, n = 1}` selects a fact or a metric's
-  value on the selected fact. Order is mandatory. Always break ties by the
-  source fact's full system ID. Count null values as rows. A missing position
+  value on the selected fact. Order is mandatory and ascending; mark a key
+  with `key:desc()` for descending order, also in `lag` and `row_number`.
+  Always break ties by the source fact's full system ID. Count null values as rows. A missing position
   returns null. See semantics §6.
 - Relations are declared only on the many side as single-valued metrics
   (`Deal.buyer`). There are no reverse collections such as `User.deals`;
@@ -77,20 +88,23 @@ Key rules:
 - `tq.String(T)` denotes strings that can be parsed as a supported target type
   such as `tq.Date`, `tq.Number`, `tq.Integer` or `tq.Time`.
   `tq.String` is the unrestricted string type. `tq.NonZeroNumber` is a separate promise.
-- A cube is a Lua factory built from grouping, aggregates and `tq.one_of`. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
+- A cube is a Lua factory built from grouping, aggregates and `tq.one_of`, shipped as `std.cube` and never built into the engine. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
   Export/default alone does not import metrics. Mutual imports do not create execution dependencies.
 - One metric name per namespace denotes one function. Reject duplicate domains,
   overlaps (including nonempty nested domains) and unproved disjointness at
-  registration, even without readers. Combine provably disjoint definitions of
-  the same function before selection. Equal visible names from distinct imports
-  do not merge unrelated functions.
+  registration, even without readers. Visible definitions of one name whose
+  domains are provably disjoint form one function on the union of the domains,
+  whatever namespace each came from. When the field types differ between
+  branches, the result has their union type.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
   A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
   The positional product of sets is flat and associative (`A * B * C` is a set of triples).
-  Several distinct applicable functions under one visible name are always ambiguous.
+  Applicable definitions under one visible name that are not provably disjoint are
+  ambiguous, even if the data happens not to overlap. The error arises only on an
+  unqualified read of that name; importing both namespaces alone is not an error.
   Coverage and domain nesting give no priority; choose with `with_namespace` or import options.
   There is no per-fact dispatch, import-order priority or fallback on null. The selection is fixed in the expression. Builder methods remain.
 - `x.name` reads a metric and `x:name(...)` calls a builtin method; the two never
@@ -107,7 +121,7 @@ Key rules:
   projection. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical storage never changes logical formulas, types, fact identity or metric
   resolution. SQL = plan + bindings. `D:materialized_as{database, table}` describes a local table with
-  optional `key`, `optional` and `max_lag` settings. `ns.NAME = t` atomically
+  optional `key` and `max_lag` settings. `ns.NAME = t` atomically
   publishes the table and all its bindings. Check each table at publication,
   including its row key, physical types and equations. All published
   materializations automatically participate in recovery and SQL selection.
@@ -135,13 +149,8 @@ Key rules:
   through keys. Display values, including Unit's `"all"`, never identify facts.
 - Join by recovered identity, inner for tables covering all of `D` and left for
   subsets joined to the whole. A partition must provably cover the target
-  without overlap. `optional = true` stores values for all of `D` without
-  enumerating facts or providing set identity. Left-join without a presence
-  guard. Evaluate every equation on physical NULLs for a missing row, so
-  `coalesce(0)` can yield zero. Every `row.COL` has type `declared | nil`,
-  including the short form. Only the identity join column is checked against
-  its declared type. No optional tables over filters, on catalogs or in a
-  partition used as the enumerator.
+  without overlap. There is no table with optional rows: store a property of
+  some facts in a table over that subset and extend it with an ordinary formula.
 - `D:require_storage()` optionally requires static proof of enumeration, identity,
   visible base properties and necessary references. A namespace view limits
   the properties. For derived sets check identity and directly stored visible
@@ -180,7 +189,10 @@ Key rules:
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
 - All saved Lua files under the project root are modules, excluding service
-  directories and the installed SDK. Model Lua has global `tq` and no
+  directories and the installed SDK. The SDK's standard modules are the one
+  exception: ordinary model Lua files shipped with the SDK that join every
+  project and publish functions in the reserved `std` namespace, such as
+  `tq.use("std").cube`. Model Lua has global `tq` and no
   `require`. Publish shared functions as namespace objects. Reads and calls of
   exported Lua functions create execution dependencies on their providers.
 - Lua executes user code and sends declarations and file-scope facts (executed
