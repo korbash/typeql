@@ -1044,7 +1044,8 @@ impl PartialOrd for Query {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Node {
     Select(Select),
-    Union { inputs: Vec<Query>, all: bool },
+    /// Always UNION ALL. Duplicates are removed only by joins and grouping.
+    Union { inputs: Vec<Query> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1225,7 +1226,6 @@ pub(super) struct Select {
     pub(super) from: Option<From>,
     pub(super) joins: Vec<JoinClause>,
     pub(super) clauses: Vec<Clause>,
-    pub(super) distinct: bool,
     pub(super) inline: bool,
     /// The common row input of independently planned consumers.
     pub(super) shared_rows: bool,
@@ -1242,7 +1242,6 @@ impl Select {
             from: None,
             joins: Vec::new(),
             clauses: Vec::new(),
-            distinct: false,
             inline: false,
             shared_rows: false,
             scan_filter: false,
@@ -1506,12 +1505,11 @@ impl Query {
     ) -> std::result::Result<Self, E> {
         match self.0.as_ref() {
             Node::Select(select) => rewrite(select.clone()),
-            Node::Union { inputs, all } => Ok(Self::union(
+            Node::Union { inputs } => Ok(Self::union(
                 inputs
                     .iter()
                     .map(|query| query.try_rewrite_selects(rewrite))
                     .collect::<std::result::Result<_, E>>()?,
-                *all,
             )),
         }
     }
@@ -1571,9 +1569,8 @@ impl Query {
                 }
                 select.query()
             }
-            Node::Union { inputs, all } => Self::union(
+            Node::Union { inputs } => Self::union(
                 inputs.iter().map(|input| input.map_sources(replace)).collect(),
-                *all,
             ),
         }
     }
@@ -1644,60 +1641,19 @@ impl Query {
         }).count() as u64
     }
 
-    /// The keys of DISTINCT determine row identity inside the relation.
-    /// Only expose the named outputs that the enclosing query reads.
-    fn project_distinct(self, needed: &Columns, stages: &mut DistinctInputs) -> Self {
-        let (Columns::Named(needed), Some(fields)) = (needed, self.output_projection()) else {
-            return self;
-        };
-        let Some(keys) = fields.iter().map(|value| {
-            let name = value.output_name()?;
-            Some(Sql::column_like("distinct_rows", name, value))
-        }).collect::<Option<Vec<_>>>() else {
-            return self;
-        };
-        let mut projection = keys.iter()
-            .filter(|value| needed.contains(value.output_name().unwrap()))
-            .cloned()
-            .collect::<Vec<_>>();
-        if projection.len() == keys.len() {
-            return self;
-        }
-        if projection.is_empty() {
-            projection.push(Sql::int(1).aliased("__row"));
-        }
-        let input = match self.0.as_ref() {
-            Node::Select(select) => {
-                let mut select = select.clone();
-                debug_assert!(select.clauses.iter().all(|clause| {
-                    !matches!(clause, Clause::Order(_) | Clause::Limit(_))
-                }));
-                select.distinct = false;
-                select.query()
-            }
-            Node::Union { inputs, .. } => Self::union(inputs.clone(), true),
-        };
-        let mut select = Select::new(projection);
-        select.from = Some(From::aliased(stages.place(input, &keys), "distinct_rows"));
-        select.clauses.push(Clause::Group(keys));
-        select.query()
-    }
-
     fn retain_outputs(
         &self,
         needed: &Columns,
         requirements: &mut HashMap<String, Columns>,
-        stages: &mut DistinctInputs,
     ) -> Self {
         match self.0.as_ref() {
             Node::Select(select) => {
                 let mut select = select.clone();
                 if let Columns::Named(needed) = needed {
-                    if !select.distinct
-                        && select
-                            .projection
-                            .iter()
-                            .all(|value| value.output_name().is_some())
+                    if select
+                        .projection
+                        .iter()
+                        .all(|value| value.output_name().is_some())
                     {
                         let has_group = select.clauses.iter().any(|clause| {
                             matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
@@ -1731,55 +1687,30 @@ impl Query {
                 }
                 select.prune_lookups();
                 select.require_inputs(requirements);
-                let distinct = select.distinct;
-                let query = select.query();
-                if distinct { query.project_distinct(needed, stages) } else { query }
+                select.query()
             }
-            Node::Union { inputs, all } => {
-                let branch_outputs = if *all && self.output_names().is_some() {
+            Node::Union { inputs } => {
+                let branch_outputs = if self.output_names().is_some() {
                     needed
                 } else {
                     &Columns::All
                 };
-                let query = Self::union(
+                Self::union(
                     inputs.iter()
-                        .map(|input| input.retain_outputs(branch_outputs, requirements, stages))
+                        .map(|input| input.retain_outputs(branch_outputs, requirements))
                         .collect(),
-                    *all,
-                );
-                if *all { query } else { query.project_distinct(needed, stages) }
+                )
             }
         }
     }
 
-    pub(super) fn union(mut inputs: Vec<Self>, all: bool) -> Self {
+    /// UNION ALL of the inputs; a single input is itself.
+    pub(super) fn union(mut inputs: Vec<Self>) -> Self {
         if inputs.len() == 1 {
             inputs.pop().unwrap()
         } else {
-            Self::new(Node::Union { inputs, all })
+            Self::new(Node::Union { inputs })
         }
-    }
-}
-
-#[derive(Default)]
-struct DistinctInputs {
-    pending: Vec<(String, Query)>,
-    sequence: usize,
-}
-
-impl DistinctInputs {
-    fn place(&mut self, input: Query, keys: &[Sql]) -> RelationRef {
-        let needed = Columns::Named(keys.iter()
-            .map(|key| key.output_name().unwrap().to_owned())
-            .collect());
-        crate::interrupt::count_work_units(
-            crate::interrupt::WorkKind::UnreadCteColumns,
-            input.unread_columns(&needed),
-        );
-        self.sequence += 1;
-        let name = numbered_name("__typeql_distinct_input_", self.sequence);
-        self.pending.push((name.clone(), input));
-        RelationRef::Cte(name)
     }
 }
 
@@ -1842,7 +1773,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
             result.push((name, input));
             continue;
         };
-        if select.shared_rows || select.distinct
+        if select.shared_rows
             || select
                 .projection
                 .iter()
@@ -1981,7 +1912,7 @@ fn share_projection_columns(
     for (name, query) in ctes {
         let query = rename_input_columns(&query, &aliases);
         let query = match query.0.as_ref() {
-            Node::Select(select) if !select.distinct => {
+            Node::Select(select) => {
                 let mut select = select.clone();
                 let mut seen = HashMap::<(Sql, PhysicalType), String>::new();
                 let mut renamed = HashMap::new();
@@ -2262,8 +2193,7 @@ fn combine_grouping_sets(
             let Node::Select(select) = query.0.as_ref() else {
                 return None;
             };
-            (!select.distinct
-                && select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
+            (select.clauses.iter().all(|clause| matches!(clause, Clause::Where(_)))
                 && select
                     .projection
                     .iter()
@@ -2292,8 +2222,7 @@ fn combine_grouping_sets(
         let Some(select) = select else {
             continue;
         };
-        if select.distinct
-            || select.from.is_none()
+        if select.from.is_none()
             || select
                 .projection
                 .iter()
@@ -2604,7 +2533,7 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
         let from = select.from.as_ref()?;
         // A copy of a CTE adds no sharing, even as the common row input of
         // several consumers: the CTE it copies is already one read.
-        if !select.joins.is_empty() || !select.clauses.is_empty() || select.distinct || select.inline {
+        if !select.joins.is_empty() || !select.clauses.is_empty() || select.inline {
             return None;
         }
         let RelationRef::Cte(name) = &from.relation else {
@@ -2787,19 +2716,17 @@ pub(super) fn normalize_for(
     // After simplification: a condition of both sides of a pair is its `ON`.
     let (ctes, query) = pairs::pair_conditions(ctes, query);
     let mut requirements = HashMap::new();
-    let mut stages = DistinctInputs::default();
-    let query = query.retain_outputs(&Columns::All, &mut requirements, &mut stages);
+    let query = query.retain_outputs(&Columns::All, &mut requirements);
     query.validate_joins()?;
-    let mut normalized = stages.pending.drain(..).rev().collect::<Vec<_>>();
+    let mut normalized = Vec::new();
     for (name, input) in ctes.iter().rev() {
         if let Some(needed) = requirements.remove(name) {
-            let input = input.retain_outputs(&needed, &mut requirements, &mut stages);
+            let input = input.retain_outputs(&needed, &mut requirements);
             crate::interrupt::count_work_units(
                 crate::interrupt::WorkKind::UnreadCteColumns,
                 input.unread_columns(&needed),
             );
             normalized.push((name.clone(), input));
-            normalized.extend(stages.pending.drain(..).rev());
         }
     }
     // Pruning can leave a CTE that copies the surviving columns of another.

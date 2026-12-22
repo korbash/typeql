@@ -108,7 +108,7 @@ impl Key {
     }
 
     pub fn union(&self, ctes: &mut Ctes, parts: Vec<Query>) -> Candidates {
-        let relation = save(ctes, "sides", Query::union(parts, true));
+        let relation = save(ctes, "sides", Query::union(parts));
         let keys = self.names();
         let mut select = self.select(&relation, "a", &keys);
         select.clauses.push(Clause::Group(self.columns("a")));

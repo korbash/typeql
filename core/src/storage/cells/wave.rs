@@ -854,10 +854,8 @@ mod tests {
             Operation::fixture(operation.into(), Datum::Null)
         };
         let formula = Formula { operation, inputs };
-        let id = db.cell_put(&formula).unwrap();
-        db.cell_complete(&id, &super::test_result(json!(value)))
-            .unwrap();
-        id
+        db.save_cell(formula, super::test_result(json!(value)))
+            .unwrap()
     }
     #[test]
     fn graph_error_roots_retarget_without_duplicate_references_and_repair_collects_them() {
@@ -883,16 +881,16 @@ mod tests {
         )
         .unwrap();
         let unrelated = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Error("other cause".into()),
-                inputs: vec![],
-            })
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Error(
+                        "other cause".into(),
+                    ),
+                    inputs: vec![],
+                },
+                Completed::new(OwnedValue::Error("other cause".into()), StaticType::Error).unwrap(),
+            )
             .unwrap();
-        db.cell_complete(
-            &unrelated,
-            &Completed::new(OwnedValue::Error("other cause".into()), StaticType::Error).unwrap(),
-        )
-        .unwrap();
         db.cell_publish_error(
             &unrelated,
             &NameMetadata::fixture(
@@ -1165,7 +1163,6 @@ mod metric_retarget_tests {
                 )),
                 inputs: vec![],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let completed = Completed::new(
                 Value::Set {
                     plan: crate::semantic_plan::values::SetPlan::Static(dtype.clone()),
@@ -1174,8 +1171,7 @@ mod metric_retarget_tests {
                 StaticType::Set(dtype.clone()),
             )
             .unwrap();
-            store.cell_complete(&cell, &completed).unwrap();
-            cell
+            store.save_cell(formula, completed).unwrap()
         };
         let domain_key = |dtype: &Type| {
             crate::semantic_plan::domains::Domain::typed(dtype.clone())
@@ -1196,7 +1192,6 @@ mod metric_retarget_tests {
                 },
                 inputs: vec![Input::Cell(declaration)],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: crate::formula::ExpressionKind::Literal {
@@ -1219,8 +1214,7 @@ mod metric_retarget_tests {
                 }),
             )
             .unwrap();
-            store.cell_complete(&cell, &completed).unwrap();
-            cell
+            store.save_cell(formula, completed).unwrap()
         };
         let broad = Type::builtin(BuiltinKind::Number);
         let narrow = Type::refined(broad.clone(), crate::sets::Predicate::Integer);

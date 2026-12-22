@@ -20,9 +20,7 @@ fn saved(model: &Model, report: &Value) {
     );
     assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
-    for (field, expected) in [("factory_calls", 0), ("constructor_calls", 0)] {
-        assert_eq!(report["attempt"][field], expected, "{report}");
-    }
+    assert_eq!(report["attempt"]["constructor_calls"], 0, "{report}");
 }
 #[test]
 fn membership_provider_value_target_and_error_repair_recompute_without_consumer_lua() {

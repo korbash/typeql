@@ -2526,7 +2526,7 @@ fn operation(
 
 enum Tree {
     Select(Select, Vec<(String, Value)>),
-    Union(Vec<Tree>, bool),
+    Union(Vec<Tree>),
 }
 
 fn projection_type(query: &Query, position: usize) -> Option<usize> {
@@ -2590,12 +2590,11 @@ impl Tree {
                 }
                 Ok(select.query())
             }
-            Self::Union(inputs, all) => Ok(Query::union(
+            Self::Union(inputs) => Ok(Query::union(
                 inputs
                     .into_iter()
                     .map(|input| input.emit(layout))
                     .collect::<Result<Vec<_>>>()?,
-                all,
             )),
         }
     }
@@ -3053,7 +3052,7 @@ fn lower(
                 .collect();
             Ok((Tree::Select(output, values), layout))
         }
-        Node::Union { inputs, all } => {
+        Node::Union { inputs } => {
             let mut children = Vec::new();
             let mut branches = Vec::new();
             for input in inputs {
@@ -3062,7 +3061,7 @@ fn lower(
                 children.push(node);
             }
             let layout = union_schema(inputs, &branches, roles, layouts)?;
-            Ok((Tree::Union(children, *all), layout))
+            Ok((Tree::Union(children), layout))
         }
     }
 }

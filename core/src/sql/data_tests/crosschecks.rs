@@ -97,7 +97,7 @@ pub(in crate::sql) fn coverage(
     };
     let both = cte(
         ctes,
-        Query::union(vec![side(actual, true), side(expected, false)], true),
+        Query::union(vec![side(actual, true), side(expected, false)]),
     );
     let keys = |alias: &str| {
         actual

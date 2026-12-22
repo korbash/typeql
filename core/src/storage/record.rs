@@ -357,18 +357,17 @@ mod tests {
             assert_eq!(crate::canonical::key(&recovered).unwrap(), bytes);
             assert!(encoded.len() < bytes.len());
             let operation = Operation::ImplementationRepresentation {
-                binding: rep.name,
-                table: Some("sales".into()),
-                key,
-                catalog_rows: None,
-                json,
+                binding: rep.name.clone(),
+                storage: rep.storage,
+                scope: rep.scope,
+                name: rep.name,
                 unused: rep.unused,
                 optional: false,
                 max_lag: rep.max_lag,
                 fill: rep.fill,
             };
             let row = encode(&operation).unwrap();
-            for key in ["operation", "literals", "catalog_rows", "max_lag"] {
+            for key in ["operation", "literals", "storage", "max_lag"] {
                 assert!(!row.windows(key.len()).any(|part| part == key.as_bytes()));
             }
             assert_eq!(decode::<Operation>(&row).unwrap(), operation);

@@ -66,7 +66,7 @@ fn without_empty_branches(query: Query, empty: &HashSet<String>) -> (Query, bool
             let none = select_is_empty(select, empty);
             (query, none)
         }
-        Node::Union { inputs, all: true } => {
+        Node::Union { inputs } => {
             let mut kept = Vec::new();
             for input in inputs {
                 let (input, none) = without_empty_branches(input.clone(), empty);
@@ -92,9 +92,8 @@ fn without_empty_branches(query: Query, empty: &HashSet<String>) -> (Query, bool
                     kept[0] = first.query();
                 }
             }
-            (Query::union(kept, true), false)
+            (Query::union(kept), false)
         }
-        Node::Union { .. } => (query, false),
     }
 }
 
@@ -561,7 +560,7 @@ mod empty_tests {
         let ctes = vec![
             ("none".to_owned(), none.query()),
             ("some".to_owned(), some.query()),
-            ("both".to_owned(), Query::union(vec![reads("none"), reads("some")], true)),
+            ("both".to_owned(), Query::union(vec![reads("none"), reads("some")])),
         ];
         let output = reads("both");
         let (ctes, _) = simplify_with_facts(ctes, output).unwrap();

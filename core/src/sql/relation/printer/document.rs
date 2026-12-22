@@ -22,8 +22,10 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
     }
     if let Op::Root(storage) = op {
         use crate::model::DocumentStorage;
-        // Only old bindings without a known carrier need dynamic dispatch.
-        // Snowflake may fail on SYSTEM$TYPEOF comparisons in joins/unions.
+        // A known carrier comes from the writer's slot or the table's `json`
+        // option. Only a column with neither keeps automatic detection
+        // (reverse-sources.md). Snowflake may fail on SYSTEM$TYPEOF
+        // comparisons in joins/unions; a declared format avoids it.
         if !sqlite {
             match storage {
                 Some(DocumentStorage::Variant) => return write!(out, "{raw}"),

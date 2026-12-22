@@ -19,7 +19,6 @@ mod lag;
 pub(crate) mod row_key;
 pub(crate) use lag::meets_lag;
 pub(crate) use row_key::infer_row_key;
-pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
 
@@ -43,12 +42,13 @@ mod tests {
             StaticType::Set(dtype),
         )?;
         let put = |operation, inputs: &[CellId]| -> Result<CellId> {
-            let id = store.cell_put(&CellFormula {
+            store.save_cell(
+                CellFormula {
                 operation,
                 inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
-            })?;
-            store.cell_complete(&id, &completed)?;
-            Ok(id)
+                },
+                completed.clone(),
+            )
         };
         let a = put(Operation::ImplementationRead("a".into()), &[])?;
         let b = put(Operation::ImplementationRead("b".into()), &[])?;
@@ -81,15 +81,17 @@ mod tests {
         )
         .unwrap();
         let logical = store
-            .cell_put(&CellFormula {
+            .save_cell(
+                CellFormula {
                 operation: crate::storage::cell_operation::Operation::fixture(
                     "logical-fixture".into(),
                     crate::storage::cell_operation::Datum::Null,
                 ),
                 inputs: vec![],
-            })
+            },
+                completed.clone(),
+            )
             .unwrap();
-        store.cell_complete(&logical, &completed).unwrap();
         store
             .cell_bind(
                 "schema",
@@ -118,14 +120,16 @@ mod tests {
             let current = if version < 2 {
                 let key = format!("source-{version}");
                 let implementation = store
-                    .cell_put(&CellFormula {
+                    .save_cell(
+                        CellFormula {
                         operation: crate::storage::cell_operation::Operation::ImplementationRead(
                             key.clone(),
                         ),
                         inputs: vec![CellInput::Cell(logical.clone())],
-                    })
+                    },
+                        completed.clone(),
+                    )
                     .unwrap();
-                store.cell_complete(&implementation, &completed).unwrap();
                 let domain = store
                     .physical_input(
                         &key,
@@ -191,7 +195,7 @@ mod tests {
         assert!(store.physical_bindings().unwrap().is_empty());
     }
     #[test]
-    fn changing_physical_storage_creates_zero_logical_cells_and_ordinary_names_own_gc() {
+    fn changing_physical_storage_creates_only_the_table_cell_and_ordinary_names_own_gc() {
         let store = Store::memory().unwrap();
         let formula = CellFormula {
             operation: crate::storage::cell_operation::Operation::fixture(
@@ -200,21 +204,15 @@ mod tests {
             ),
             inputs: vec![],
         };
-        let cell = store.cell_put(&formula).unwrap();
-        let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
-        store
-            .cell_complete(
-                &cell,
-                &Completed::new(
+                let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
+        let cell = store.save_cell(formula, Completed::new(
                     Value::Set {
                         plan: SetPlan::Static(dtype.clone()),
                         source: None,
                     },
                     StaticType::Set(dtype),
                 )
-                .unwrap(),
-            )
-            .unwrap();
+                .unwrap()).unwrap();
         let domain = store
             .physical_input(
                 "source",
@@ -232,8 +230,6 @@ mod tests {
             )
             .unwrap();
         let mut binding = PhysicalBinding {
-            owner: "storage".into(),
-            factory: false,
             contract: Contract::Representation(Representation {
                 domain: domain.clone(),
                 selection: selection.clone(),
@@ -283,7 +279,8 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(store.stats().cells_created, before);
+        // The table cell records the contract; no logical cell is created.
+        assert_eq!(store.stats().cells_created, before + 1);
         let loaded = store.physical_binding("source").unwrap().unwrap();
         assert!(
             matches!(loaded.contract, Contract::Representation(Representation {
@@ -331,7 +328,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(store.stats().cells_created, before);
+        assert_eq!(store.stats().cells_created, before + 3);
         assert!(
             matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].as_str() == Some("changed"))
         );
@@ -366,7 +363,7 @@ impl BindingCell {
 /// The compact row codec numbers fields of structs, but stores the fields of
 /// struct variants positionally. Keep the table payload a struct so omitting
 /// an empty format map cannot shift the key. Named contract bytes stay stable.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TableStorage {
     pub database: String,
     pub table: String,
@@ -378,7 +375,7 @@ pub(crate) struct TableStorage {
     pub key: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Storage {
     Table(TableStorage),
     Finite {
@@ -390,6 +387,28 @@ impl Storage {
         match self {
             Self::Table(source) => Some((&source.database, &source.table)),
             Self::Finite { .. } => None,
+        }
+    }
+
+    /// The trusted explicit row key of a physical table.
+    pub(crate) fn explicit_key(&self) -> Option<&[String]> {
+        match self {
+            Self::Table(source) => source.key.as_deref(),
+            Self::Finite { .. } => None,
+        }
+    }
+
+    pub(crate) fn json(&self) -> Option<&BTreeMap<String, crate::model::DocumentFormat>> {
+        match self {
+            Self::Table(source) => Some(&source.json),
+            Self::Finite { .. } => None,
+        }
+    }
+
+    pub(crate) fn catalog_rows(&self) -> Option<&[BTreeMap<String, Datum>]> {
+        match self {
+            Self::Table(_) => None,
+            Self::Finite { rows } => Some(rows),
         }
     }
 }
@@ -514,6 +533,46 @@ pub(crate) enum ReadKind {
 }
 
 impl Representation {
+    /// The contract recorded by a representation cell. Its inputs are read
+    /// through the names `physical_input` publishes under its binding key:
+    /// selection, domain, row, slots, then each row condition.
+    pub(crate) fn of(formula: &CellFormula) -> Result<Self> {
+        let Operation::ImplementationRepresentation {
+            binding,
+            storage,
+            scope,
+            name,
+            unused,
+            optional,
+            max_lag,
+            fill,
+        } = &formula.operation
+        else {
+            return Err(crate::CoreError::Internal("not a table representation".into()));
+        };
+        let named = |slot: &str| BindingCell::named(binding, slot);
+        let conditions = row_key::representation_inputs(&formula.inputs)
+            .0
+            .len()
+            .saturating_sub(4);
+        Ok(Self {
+            domain: named("domain"),
+            selection: named("selection"),
+            row: Some(named("row")),
+            slots: Some(named("slots")),
+            optional: *optional,
+            max_lag: *max_lag,
+            fill: fill.clone(),
+            scope: scope.clone(),
+            storage: storage.clone(),
+            name: name.clone(),
+            unused: unused.clone(),
+            row_inverse: (0..conditions)
+                .map(|index| named(&format!("row_inverse:{index}")))
+                .collect(),
+        })
+    }
+
     /// Resolve only the physical carrier, never a promise about document
     /// contents. The same saved writer name governs ordinary reads and checks.
     pub(crate) fn document_storage(
@@ -1063,25 +1122,10 @@ impl Contract {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The contract a published binding Name selects through its cell.
+#[derive(Clone, Debug)]
 pub(crate) struct PhysicalBinding {
-    pub owner: String,
-    pub factory: bool,
     pub contract: Contract,
-}
-
-/// This row digest only invalidates local SQL plans on a rebind. It can
-/// change with the cache schema. Published refresh contracts use their own
-/// versioned inputs, independent of the bytes stored in redb.
-pub(super) struct IndexedBinding {
-    pub(super) binding: PhysicalBinding,
-    pub(super) digest: [u8; 32],
-}
-
-impl IndexedBinding {
-    fn new(binding: PhysicalBinding, bytes: &[u8]) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self { binding, digest: Sha256::digest(bytes).into() })
-    }
 }
 
 /// The technical label of the slot of a full binding `t[expression] =
@@ -1282,13 +1326,24 @@ impl Store {
         Ok(self.cell_get_name(&key)?.map(|name| (key, name)))
     }
 
+    /// The set a binding Name answers for: a recovery declaration has its
+    /// target as the first input; a table is its own subject.
+    pub(in crate::storage) fn binding_subject(&self, cell: &CellId) -> Result<CellId> {
+        let root = self.require_cell(cell)?;
+        Ok(match (&root.formula.operation, root.formula.inputs.first()) {
+            (Operation::ImplementationRecovery { .. }, Some(CellInput::Cell(target))) => *target,
+            _ => *cell,
+        })
+    }
+
     pub(crate) fn physical_is_published(&self, binding: &str) -> Result<bool> {
         let Some((key, candidate)) = self.physical_name(binding)? else {
             return Ok(false);
         };
+        let subject = self.binding_subject(&candidate.cell)?;
         Ok(
             !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
-                && !matches!(self.require_result(&candidate.cell)?.value, Value::Error(_)),
+                && !matches!(self.require_result(&subject)?.value, Value::Error(_)),
         )
     }
 
@@ -1299,45 +1354,48 @@ impl Store {
         let Some((_, candidate)) = self.physical_name(binding)? else {
             return Ok(None);
         };
-        if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
+        let subject = self.binding_subject(&candidate.cell)?;
+        if let Value::Error(cause) = self.require_result(&subject)?.value {
             return Err(cause.into());
         }
         self.physical_binding(binding)
     }
 
-    pub(super) fn load_physical_index(&self) -> Result<()> {
-        let physical = read!(self, tx, {
-            tx.open_table(BINDINGS)
-                .map_err(storage_error)?
-                .iter()
-                .map_err(storage_error)?
-                .map(|row| {
-                    let (key, value) = row.map_err(storage_error)?;
-                    let row = IndexedBinding::new(decode(value.value())?, value.value());
-                    Ok((key.value().to_owned(), row))
-                })
-                .collect()
-        })?;
-        self.revision_index.borrow_mut().physical = physical;
-        Ok(())
-    }
-
+    /// The contract of a binding, read from the literals of the cell its
+    /// Name selects. No other record of a physical contract exists.
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
-        Ok(self.map_physical_binding(key, Clone::clone))
+        self.observe_read(|reads| reads.binding(key));
+        let address = CellNameKey::Project(ProjectName::Binding(key.into()));
+        match self.cell_stored_name(&address)? {
+            Some(name) => self.binding_of(&name),
+            None => Ok(None),
+        }
     }
 
-    // A freshness check needs only metadata. Avoid cloning table contents.
-    fn map_physical_binding<T>(&self, key: &str, read: impl FnOnce(&PhysicalBinding) -> T) -> Option<T> {
-        self.observe_read(|reads| reads.binding(key));
-        if let Some(binding) = self.draft_physical_binding(key) {
-            return binding.as_ref().map(read);
-        }
-        self.revision_index
-            .borrow()
-            .physical
-            .get(key)
-            .map(|row| read(&row.binding))
+    /// The contract a binding Name carries.
+    pub(in crate::storage) fn binding_of(&self, name: &CellName) -> Result<Option<PhysicalBinding>> {
+        Ok(self.contract(&name.cell)?.map(|contract| PhysicalBinding { contract }))
     }
+
+    /// A table is the representation inside its writer claims; a recovery is
+    /// its declaration. A forwarded failure carries no contract.
+    pub(crate) fn contract(&self, cell: &CellId) -> Result<Option<Contract>> {
+        let mut cell = *cell;
+        loop {
+            let root = self.require_cell(&cell)?;
+            match (&root.formula.operation, root.formula.inputs.first()) {
+                (Operation::ImplementationWriter(_), Some(CellInput::Cell(inner))) => cell = *inner,
+                (Operation::ImplementationRepresentation { .. }, _) => {
+                    return Ok(Some(Contract::Representation(Representation::of(&root.formula)?)))
+                }
+                (Operation::ImplementationRecovery { recovery, .. }, _) => {
+                    return Ok(Some(Contract::Recovery((**recovery).clone())))
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
     pub(crate) fn published_bindings(
         &self,
         kind: BindingKind,
@@ -1372,13 +1430,15 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn physical_bindings(&self) -> Result<Vec<(String, PhysicalBinding)>> {
-        Ok(self
-            .revision_index
-            .borrow()
-            .physical
-            .iter()
-            .map(|(key, row)| (key.clone(), row.binding.clone()))
-            .collect())
+        let mut bindings = Vec::new();
+        for (key, name) in self.cell_name_prefix(CellNameKey::BINDING_PREFIX)? {
+            if let (CellNameKey::Project(ProjectName::Binding(key)), Some(binding)) =
+                (key, self.binding_of(&name)?)
+            {
+                bindings.push((key, binding));
+            }
+        }
+        Ok(bindings)
     }
     pub(crate) fn physical_input(
         &self,
@@ -1397,47 +1457,6 @@ impl Store {
             },
         )?;
         Ok(name)
-    }
-    pub(in crate::storage) fn physical_put(
-        &self,
-        key: &str,
-        value: &PhysicalBinding,
-    ) -> Result<()> {
-        let bytes = encode(value)?;
-        self.write(|tx| {
-            let mut table = tx
-                .open_table(BINDINGS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            if table
-                .get(key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .is_some_and(|old| old.value() == bytes)
-            {
-                return Ok(());
-            }
-            table
-                .insert(key, bytes.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            self.changed.set(true);
-            Ok(())
-        })?;
-        self.revision_index
-            .borrow_mut()
-            .physical
-            .insert(key.to_owned(), IndexedBinding::new(value.clone(), &bytes));
-        Ok(())
-    }
-    pub(in crate::storage) fn physical_remove(&self, key: &str) -> Result<()> {
-        self.write(|tx| {
-            tx.open_table(BINDINGS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .remove(key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            self.changed.set(true);
-            Ok(())
-        })?;
-        self.revision_index.borrow_mut().physical.remove(key);
-        Ok(())
     }
     /// The declared metric selected by a member or a saved alias.
     pub(crate) fn physical_declared_metric(&self, function: &CellId) -> Result<CellId> {
@@ -1497,7 +1516,7 @@ impl Store {
             if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
                 return Err(cause.into());
             }
-            if !self.source_meets_lag(binding, max_lag) {
+            if !self.source_meets_lag(binding, max_lag)? {
                 return Err(match max_lag {
                     Some(limit) => format!("physical source {table} does not meet max_lag {limit}s"),
                     None => format!("physical source {table} is not a published table"),

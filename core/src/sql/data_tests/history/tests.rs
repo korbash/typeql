@@ -140,14 +140,17 @@ fn empty_identity_image_emits_one_witness_only_for_observed_states() -> Result<(
         };
         let known_bad = crosschecks::coverage(&mut ctes, &observed, &known, false)?;
         let live_bad = crosschecks::coverage(&mut ctes, &observed, &current, false)?;
-        for (change, expected_known, expected_current) in [
-            ("", 0, 0),
-            ("INSERT INTO states VALUES (2,NULL,NULL),(1,1,7)", 1, 0),
-            ("INSERT INTO snapshot VALUES (7)", 0, 1),
-            ("INSERT INTO states VALUES (3,1,9)", 0, 0),
-            ("INSERT INTO snapshot VALUES (9)", 1, 1),
+        // The Unit image itself: no row for an empty history, else exactly one.
+        let image_rows = select(&known.source, vec![]).query();
+        for (change, expected_known, expected_current, witnesses) in [
+            ("", 0, 0, 0),
+            ("INSERT INTO states VALUES (2,NULL,NULL),(1,1,7)", 1, 0, 1),
+            ("INSERT INTO snapshot VALUES (7)", 0, 1, 1),
+            ("INSERT INTO states VALUES (3,1,9)", 0, 0, 1),
+            ("INSERT INTO snapshot VALUES (9)", 1, 1, 1),
         ] {
             db.execute_batch(change).unwrap();
+            assert_eq!(count(&db, &ctes, &image_rows)?, witnesses, "{change}");
             assert_eq!(count(&db, &ctes, &known_bad)?, expected_known, "{change}");
             assert_eq!(count(&db, &ctes, &live_bad)?, expected_current, "{change}");
         }

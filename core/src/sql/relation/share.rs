@@ -896,7 +896,6 @@ fn place_select(
     };
     let single = !grouped
         && !window_reads_shared
-        && !select.distinct
         && match reading {
             Order::Free => true,
             Order::Result => in_order(),
@@ -1305,7 +1304,7 @@ pub(in crate::sql) fn temporal_lookup(
                     select.query()
                 })
                 .collect();
-            (cte(&Query::union(columns, true), "probes"), "__key".to_owned())
+            (cte(&Query::union(columns), "probes"), "__key".to_owned())
         }
     };
     let probe = Sql::column("p", &key, key_carrier, true);
@@ -1338,7 +1337,7 @@ pub(in crate::sql) fn temporal_lookup(
     ]);
     observed.from = Some(From::aliased(observations.clone(), "o"));
     probe_selects.push(observed.query());
-    let union = Query::union(probe_selects, true);
+    let union = Query::union(probe_selects);
 
     let key = Sql::column("t", "__key", key_carrier, false);
     let probe = Sql::column("t", "__probe", PhysicalType::Bool, false);

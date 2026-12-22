@@ -462,3 +462,62 @@ return R
         json!([[1, "a1", null], [2, "b1", "b2"], [3, null, null]])
     );
 }
+
+/// A history whose branches are published names and stored by tables of
+/// their own: no table stores the whole history, so the demand pass and the
+/// planner read each declared branch as its own population.
+#[test]
+fn published_branches_stored_apart_are_read_as_the_whole_history() {
+    let source = r#"
+local n=tq.namespace("items")
+tq.use(n)
+tq.set_default_namespace(n)
+local S=tq.history{id=tq.Integer, revision=tq.Integer}
+n.Live=S(1)
+n.Live:declare("name", tq.String)
+-- A published branch enters the history by its name; the local deleted
+-- branch names the family.
+local gone_state=S("deleted")
+n.Routes=tq.one_of{n.Live, gone_state}
+local tables=tq.namespace("tables")
+local L=n.Live
+local live=L:materialized_as{database="dwh",table="LIVE"}
+live.id=L.key.id.key[1]
+live.revision=L.revision
+live.V=L.version
+live.G=L.batch.generation
+live.B=L.batch.batch_id
+live.NAME=L.name
+tables.Live=live
+local D=gone_state
+local gone=D:materialized_as{database="dwh",table="GONE"}
+gone.id=D.key.id.key[1]
+gone.revision=D.revision
+gone.V=D.version
+gone.G=D.batch.generation
+gone.B=D.batch.batch_id
+tables.Gone=gone
+local H=n.Routes
+local out=H:with_namespace(tq.namespace("out"))
+out.number=H.key.id.key[1]
+out.rev=H.revision
+out.version=H.version
+return out
+"#;
+    let mut p = Project::new();
+    let db = database();
+    db.execute_batch(
+        "
+        CREATE TABLE dwh.LIVE(id INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER,NAME TEXT);
+        CREATE TABLE dwh.GONE(id INTEGER NOT NULL,revision INTEGER NOT NULL,V INTEGER,G TEXT,B INTEGER);
+        INSERT INTO dwh.LIVE VALUES(1,1,1,'g',1,'a'),(2,1,1,'g',1,'b'),(1,3,1,'g',3,'c');
+        INSERT INTO dwh.GONE VALUES(1,2,-1,'g',2),(2,2,-1,'g',2);
+    ",
+    )
+    .unwrap();
+    p.write("states.lua", Some(source));
+    assert_eq!(
+        rows(&mut p, &db, "states.lua", "number,rev,version", "number,rev"),
+        json!([[1, 1, 1], [1, 2, null], [1, 3, 1], [2, 1, 1], [2, 2, null]])
+    );
+}

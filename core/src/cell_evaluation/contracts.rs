@@ -192,10 +192,7 @@ pub(super) fn representation(
     fetch: &mut dyn ReadCells,
 ) -> Result<Completed> {
     let Operation::ImplementationRepresentation {
-        table,
-        key,
-        catalog_rows,
-        json,
+        storage,
         unused,
         optional,
         fill,
@@ -204,6 +201,11 @@ pub(super) fn representation(
     else {
         unreachable!("only a representation carries table equations")
     };
+    let table = storage.table().map(|(_, table)| table);
+    let key = storage.explicit_key();
+    let catalog_rows = storage.catalog_rows();
+    let empty = BTreeMap::new();
+    let json = storage.json().unwrap_or(&empty);
     use crate::storage::bindings::row_key;
     let (inputs, local_key) = row_key::representation_inputs(&formula.inputs);
     let singleton = row_key::singleton_key(local_key, fetch)?;
@@ -430,12 +432,12 @@ pub(super) fn representation(
         })?;
     // Every table representation has a row key (semantics §5.4).
     let row_key = crate::storage::bindings::infer_row_key(
-        table.as_deref(),
+        table,
         &domain_cell,
         &domain,
         singleton,
         members,
-        key.as_deref(),
+        key,
         fetch,
     )?;
     if !fill.unmanaged() {

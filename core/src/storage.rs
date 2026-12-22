@@ -145,7 +145,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 84; // Mandatory root key declarations and system ID projections.
+const SCHEMA_VERSION: u32 = 85; // Physical contracts live only in the literals of their cells.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 65; // Primary history references can witness known keys.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -424,7 +424,6 @@ impl Store {
         store.initialize_schema()?;
         store.load_cells()?;
         store.load_names()?;
-        store.load_physical_index()?;
         store.remember_revision();
         Ok(store)
     }

@@ -60,7 +60,7 @@ impl Reads {
 
     // Hash self-delimiting values in index order. Keep the keys of the
     // queries, including empty ranges, but no snapshot or copied contracts.
-    fn fingerprint(&self, index: &RevisionIndex) -> Result<[u8; 32]> {
+    fn fingerprint(&self, store: &Store, index: &RevisionIndex) -> Result<[u8; 32]> {
         let mut digest = Sha256::new();
         let cell = |key: &NameKey| {
             index
@@ -75,7 +75,7 @@ impl Reads {
             poll()?;
             digest.update(crate::canonical::key(&("name", cell(key)))?);
         }
-        let mut pending = self.bindings.iter().collect::<BTreeSet<_>>();
+        let mut pending = self.bindings.clone();
         for (prefix, root) in &self.catalogs {
             poll()?;
             digest.update(crate::canonical::key(&("catalog", prefix, root))?);
@@ -96,7 +96,7 @@ impl Reads {
                         continue;
                     }
                     if let NameKey::Project(ProjectName::Binding(binding)) = key {
-                        pending.insert(binding);
+                        pending.insert(binding.clone());
                     }
                 }
                 digest.update(crate::canonical::key(&("member", key, entry.cell.0))?);
@@ -112,36 +112,32 @@ impl Reads {
                         unreachable!("only bindings have recovery selectors");
                     };
                     digest.update(crate::canonical::key(&("candidate", binding))?);
-                    pending.insert(binding);
+                    pending.insert(binding.clone());
                 }
             }
         }
 
         // All tables in the recovery participate in the choice. Even an
         // unchosen table can change without changing the recovery root.
+        // A binding's cell records its whole contract.
         let mut seen = BTreeSet::new();
         while let Some(binding) = pending.pop_first() {
             poll()?;
-            if !seen.insert(binding) {
+            if !seen.insert(binding.clone()) {
                 continue;
             }
             let key = NameKey::Project(ProjectName::Binding(binding.clone()));
-            let row = index.physical.get(binding);
-            digest.update(crate::canonical::key(&(
-                "binding",
-                binding,
-                cell(&key),
-                row.map(|row| row.digest),
-            ))?);
-            for (slot, id) in index.names.binding_inputs(binding) {
+            let bound = cell(&key);
+            digest.update(crate::canonical::key(&("binding", &binding, bound))?);
+            for (slot, id) in index.names.binding_inputs(&binding) {
                 poll()?;
                 digest.update(crate::canonical::key(&("slot", slot, id.0))?);
             }
-            if let Some(row) = row {
-                if let Contract::Recovery(recovery) = &row.binding.contract {
-                    poll()?;
-                    pending.extend(recovery.sources.values());
-                }
+            if let Some(Contract::Recovery(recovery)) =
+                bound.map(|id| store.contract(&CellId(id))).transpose()?.flatten()
+            {
+                poll()?;
+                pending.extend(recovery.sources.into_values());
             }
         }
         Ok(digest.finalize().into())
@@ -185,7 +181,7 @@ impl Manifest {
             ) => !reads.bindings.contains(binding),
             _ => true,
         });
-        let fingerprint = reads.fingerprint(&store.revision_index.borrow())?;
+        let fingerprint = reads.fingerprint(store, &store.revision_index.borrow())?;
         let weight = std::mem::size_of::<Self>()
             + crate::canonical::key(&reads)?.len()
             + 2 * (reads.names.len() * std::mem::size_of::<NameKey>()
@@ -220,7 +216,7 @@ impl Manifest {
         }
         // Readers may race to remember different publications. Each is
         // validated against the original fingerprint, outside the lock.
-        if self.reads.fingerprint(&store.revision_index.borrow())? != self.fingerprint {
+        if self.reads.fingerprint(store, &store.revision_index.borrow())? != self.fingerprint {
             return Ok(false);
         }
         *self.publication.lock().unwrap() = publication.clone();
@@ -241,8 +237,9 @@ fn fingerprint_distinguishes_empty_catalog_buckets() -> Result<()> {
     let mut reads = Reads::default();
     reads.catalog(&[7], &[root("Paid")]);
     reads.catalog(&[7], &[root("Deal")]);
+    let store = Store::memory()?;
     let index = RevisionIndex::default();
-    let empty = reads.fingerprint(&index)?;
+    let empty = reads.fingerprint(&store, &index)?;
     let with_request = |bucket| {
         let mut next = index.clone();
         next.names.set(
@@ -259,7 +256,7 @@ fn fingerprint_distinguishes_empty_catalog_buckets() -> Result<()> {
             false,
             None,
         );
-        reads.fingerprint(&next)
+        reads.fingerprint(&store, &next)
     };
     assert_eq!(empty, with_request(Some(root("User")))?);
     let paid = with_request(Some(root("Paid")))?;

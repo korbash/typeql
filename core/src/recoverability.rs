@@ -165,7 +165,29 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
         namespace: "shop".into(),
         name: "User".into(),
     }));
-    let target = Term::Leaf(CellId::fixture("Deal.buyer"));
+    let population = store.save_cell(
+        CellFormula {
+            operation: Operation::fixture("User".into(), Datum::Null),
+            inputs: vec![],
+        },
+        Completed::new(
+            Value::Set {
+                plan: crate::semantic_plan::values::SetPlan::Static(domain.clone()),
+                source: None,
+            },
+            StaticType::Set(domain.clone()),
+        )?,
+    )?;
+    let leaf = |name: &str| {
+        store.save_cell(
+            CellFormula {
+                operation: Operation::fixture(name.into(), Datum::Null),
+                inputs: vec![],
+            },
+            Completed::new(Value::Error("test leaf".into()), StaticType::Error)?,
+        )
+    };
+    let target = Term::Leaf(leaf("Deal.buyer")?);
     let mut columns = vec![StoredColumn {
         name: "BUYER".into(),
         physical: "BUYER".into(),
@@ -173,8 +195,8 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
     }];
     let mut expected = Vec::new();
     for (name, unique) in [("region", false), ("alternate", true), ("id", true)] {
-        let population = CellId::fixture("User");
-        let selected = store.cell_put(&CellFormula {
+        // A property is a complete cell whose population cell is saved first.
+        let formula = CellFormula {
             operation: Operation::SourceField {
                 key: MetricDeclKey {
                     namespace: "shop".into(),
@@ -185,7 +207,7 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
                 fixture_identity: false,
             },
             inputs: vec![],
-        })?;
+        };
         let source = Source::Nominal {
             domain: domain.clone(),
         };
@@ -206,9 +228,9 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
             domain: domain.clone(),
             result: Type::builtin(BuiltinKind::String),
         };
-        store.cell_complete(
-            &selected,
-            &Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?,
+        let selected = store.save_cell(
+            formula,
+            Completed::new(Value::Metric(metric), StaticType::Metric(dtype))?,
         )?;
         columns.push(StoredColumn {
             name: name.into(),
@@ -247,7 +269,7 @@ fn every_proven_key_survives_a_direct_read_and_a_non_unique_column() -> Result<(
 
     // Two independently stored reference roles yield one product, not
     // four whole-tuple recipes or one pair fixed by the column order.
-    let pair = Arc::new(Term::Leaf(CellId::fixture("Deal.parties")));
+    let pair = Arc::new(Term::Leaf(leaf("Deal.parties")?));
     let mut stored = Vec::new();
     for role in ["1", "2"] {
         let projection = Arc::new(Term::Project {
@@ -315,11 +337,7 @@ fn recovery_term_shares_each_immutable_graph_input() {
     };
     let store = crate::storage::Store::memory().unwrap();
     let value = Completed::new(Value::Error("test cell".into()), StaticType::Error).unwrap();
-    let save = |formula: CellFormula| {
-        let cell = store.cell_put(&formula).unwrap();
-        store.cell_complete(&cell, &value).unwrap();
-        cell
-    };
+    let save = |formula: CellFormula| store.save_cell(formula, value.clone()).unwrap();
     let mut root = save(leaf);
     let mut cells = vec![root];
     for _ in 0..12 {

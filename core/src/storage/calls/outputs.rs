@@ -155,30 +155,26 @@ mod tests {
             values::{Completed, StaticType, Value as V},
             Expr,
         };
-        let cell = db
-            .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::Integer(7),
-                ),
-                inputs: vec![],
-            })
-            .unwrap();
         let value = V::Literal {
             expression: Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             })),
         };
-        db.cell_complete(
-            &cell,
-            &Completed::new(
+        db.save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            },
+            Completed::new(
                 value,
                 StaticType::Literal(Type::Base(BaseIdentity::Builtin(BuiltinKind::Number))),
             )
             .unwrap(),
         )
-        .unwrap();
-        cell
+        .unwrap()
     }
     #[test]
     fn literals_containers_aliases_and_nil_keep_their_data_shape() {

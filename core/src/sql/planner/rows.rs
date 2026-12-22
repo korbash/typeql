@@ -820,7 +820,7 @@ impl Planner<'_> {
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
         }
-        let inputs = self.cte(&Query::union(selects, true), "fact_inputs")?;
+        let inputs = self.cte(&Query::union(selects), "fact_inputs")?;
         let fact = Sql::column("f", "value", physical, true);
         let mut unique = Select::new(vec![fact.clone().aliased("value")]);
         unique.from = Some(From::aliased(inputs, "f"));
@@ -2067,7 +2067,7 @@ impl Read {
                     projection.extend(self.stored(&missing)?);
                     selects.push(row(projection, true));
                 }
-                Ok(Query::union(selects, true))
+                Ok(Query::union(selects))
             }
         }
     }

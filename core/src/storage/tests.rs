@@ -119,7 +119,12 @@ fn fresh_shared_store_survives_first_command_abort() {
     };
     let id = {
         let store = Store::shared(&path).unwrap();
-        let id = store.cell_put(&formula).unwrap();
+        let id = store
+            .save_cell(
+                formula.clone(),
+                crate::storage::cells::test_result(serde_json::json!(1)),
+            )
+            .unwrap();
         store.abort().unwrap();
         id
     };
@@ -378,19 +383,27 @@ fn ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed() {
         ),
         inputs: vec![],
     };
-    let id = store.cell_put(&ready).unwrap();
+    let id = store
+        .save_cell(
+            ready.clone(),
+            crate::storage::cells::test_result(serde_json::json!(1)),
+        )
+        .unwrap();
     store.commit().unwrap();
     store.begin().unwrap();
     assert_eq!(store.formula(&id).unwrap().unwrap(), ready);
     assert!(store.transaction.borrow().is_none());
     assert!(store.read_transaction.borrow().is_some());
     store
-        .cell_put(&CellFormula {
-            operation: crate::storage::cell_operation::Operation::Literal(
-                crate::storage::cell_operation::Datum::Boolean(true),
-            ),
-            ..ready
-        })
+        .save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::Literal(
+                    crate::storage::cell_operation::Datum::Boolean(true),
+                ),
+                ..ready
+            },
+            crate::storage::cells::test_result(serde_json::json!(1)),
+        )
         .unwrap();
     assert!(store.transaction.borrow().is_some());
     assert!(store.read_transaction.borrow().is_none());
@@ -413,12 +426,15 @@ fn unrelated_added_modules_preserve_results_but_observed_mid_command_edits_canno
             .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
             .unwrap();
         id = store
-            .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::Integer(1),
-                ),
-                inputs: vec![],
-            })
+            .save_cell(
+                CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::Integer(1),
+                    ),
+                    inputs: vec![],
+                },
+                crate::storage::cells::test_result(serde_json::json!(1)),
+            )
             .unwrap();
         store.commit().unwrap();
     }
@@ -601,12 +617,15 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
             .is_none());
         assert!(policy(&store).conservative.is_empty());
         id = store
-            .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::String("previous model".into()),
-                ),
-                inputs: vec![],
-            })
+            .save_cell(
+                CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::String("previous model".into()),
+                    ),
+                    inputs: vec![],
+                },
+                crate::storage::cells::test_result(serde_json::json!(1)),
+            )
             .unwrap();
         store.commit().unwrap();
     }
@@ -622,12 +641,15 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
             .is_none());
         assert!(!policy(&store).conservative.is_empty());
         let next = store
-            .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::Literal(
-                    crate::storage::cell_operation::Datum::String("new model".into()),
-                ),
-                inputs: vec![],
-            })
+            .save_cell(
+                CellFormula {
+                    operation: crate::storage::cell_operation::Operation::Literal(
+                        crate::storage::cell_operation::Datum::String("new model".into()),
+                    ),
+                    inputs: vec![],
+                },
+                crate::storage::cells::test_result(serde_json::json!(1)),
+            )
             .unwrap();
         store.commit().unwrap();
         store.begin().unwrap();
@@ -910,26 +932,32 @@ fn rollback_removes_formulas_names_users_and_refcounts() {
     store.commit().unwrap();
     store.begin().unwrap();
     let input = store
-        .cell_put(&CellFormula {
-            operation: crate::storage::cell_operation::Operation::fixture(
-                "input".into(),
-                crate::storage::cell_operation::Datum::Integer(1),
-            ),
-            inputs: vec![],
-        })
+        .save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::fixture(
+                    "input".into(),
+                    crate::storage::cell_operation::Datum::Integer(1),
+                ),
+                inputs: vec![],
+            },
+            crate::storage::cells::test_result(serde_json::json!(1)),
+        )
         .unwrap();
     let name = CellNameKey::object("test", "value");
     let output = store
-        .cell_put(&CellFormula {
-            operation: crate::storage::cell_operation::Operation::fixture(
-                "output".into(),
-                crate::storage::cell_operation::Datum::Null,
-            ),
-            inputs: vec![
-                CellInput::Cell(input.clone()),
-                CellInput::Name(name.clone()),
-            ],
-        })
+        .save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::fixture(
+                    "output".into(),
+                    crate::storage::cell_operation::Datum::Null,
+                ),
+                inputs: vec![
+                    CellInput::Cell(input.clone()),
+                    CellInput::Name(name.clone()),
+                ],
+            },
+            crate::storage::cells::test_result(serde_json::json!(1)),
+        )
         .unwrap();
     store
         .cell_bind(

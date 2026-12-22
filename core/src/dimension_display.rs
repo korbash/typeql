@@ -162,7 +162,7 @@ fn resolve_returned(
     }
     if scope.namespace.is_none() {
         if let Some(view) = &returned.view {
-            scope.namespace = view.namespace.public().map(str::to_owned);
+            scope.namespace = Some(view.namespace.as_str().to_owned());
             scope.views = Some(view.views.clone());
         }
     }

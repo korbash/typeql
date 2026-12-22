@@ -327,6 +327,102 @@ fn failed_module_discards_new_binding_before_schema_reads() {
     });
 }
 
+/// The cell of a published table is the only record of its contract: a
+/// republication with other bindings selects a new cell, and a reopened
+/// store reads exactly the literals and inputs of that cell.
+#[test]
+fn table_contract_is_its_cell_across_republication_and_reopen() -> Result<()> {
+    use crate::storage::bindings::{columns, Contract, Storage};
+    use crate::storage::{CellNameKey, ProjectName};
+    let root = std::env::temp_dir().join(format!(
+        "typeql-binding-cells-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("model.redb");
+    // (physical table, column names) as readers see them, and the cell.
+    let read = |engine: &crate::Engine| -> Result<(String, Vec<String>, crate::storage::CellId)> {
+        engine.with(|| {
+            crate::context::with(|c| {
+                let mut tables = c
+                    .store
+                    .physical_bindings()?
+                    .into_iter()
+                    .filter_map(|(key, binding)| match binding.contract {
+                        Contract::Representation(table) => Some((key, table)),
+                        Contract::Recovery(_) => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(tables.len(), 1);
+                let (key, table) = tables.pop().unwrap();
+                let Storage::Table(storage) = &table.storage else {
+                    panic!("a physical table");
+                };
+                let names = columns(&c.store, &table.selection.cell(&c.store)?)?
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                let cell = c
+                    .store
+                    .cell_get_name(&CellNameKey::Project(ProjectName::Binding(key)))?
+                    .unwrap()
+                    .cell;
+                // Every reader goes through the cell the Name selects.
+                let Some(Operation::ImplementationRepresentation { storage: literal, .. }) =
+                    c.store.formula(&cell)?.map(|formula| formula.operation)
+                else {
+                    panic!("the binding selects its table cell");
+                };
+                assert_eq!(literal, table.storage);
+                Ok((storage.table.clone(), names, cell))
+            })
+        })
+    };
+    let publish = |engine: &mut crate::Engine, table: &str, columns: Value| -> Result<()> {
+        engine.command(crate::Transaction::Begin)?;
+        engine.saved_names_begin("model")?;
+        engine.saved_name_scope("model", false, true)?;
+        let mut records = vec![json!({"kind":"field","ref":"@typeql:f","domain":"@typeql:d",
+            "name":"value","returns":"number","location":{"path":"/model.lua","line":2}})];
+        // One table object `dwh.rows`, published again with other bindings.
+        records.extend(table_records(table, columns));
+        records[2]["name"] = json!("rows");
+        append_fixture(engine, row_fixture(records))?;
+        engine.save_module_return(crate::lua_boundary::ModuleSave {
+            name: "model".into(),
+            path: "/model.lua".into(),
+            output: crate::lua_boundary::LuaValue::Literal(crate::datum::Datum::Boolean(true)),
+            callables: Default::default(),
+            conservative: Vec::new(),
+        })?;
+        engine.saved_name_scope_finish("model", false)?;
+        engine.saved_names_finish()?;
+        engine.validate_declarations()?;
+        engine.command(crate::Transaction::Commit)
+    };
+    let mut engine = crate::Engine::open(&path)?;
+    publish(&mut engine, "first", json!([]))?;
+    let (table, names, first) = read(&engine)?;
+    assert_eq!((table.as_str(), names.len()), ("first", 0));
+    publish(
+        &mut engine,
+        "second",
+        json!([{"name":"VALUE","value":{"reference":"@typeql:f"}}]),
+    )?;
+    let republished = read(&engine)?;
+    // The same binding address now selects the new cell only.
+    assert_eq!(republished.0, "second");
+    assert_eq!(republished.1, ["VALUE"]);
+    assert_ne!(republished.2, first);
+    drop(engine);
+    let reopened = crate::Engine::open(&path)?;
+    assert_eq!(read(&reopened)?, republished);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+    Ok(())
+}
+
 #[test]
 fn lua_catalog_registration_is_retired() {
     let error = serde_json::from_value::<crate::lua_boundary::LuaRequest>(json!({
@@ -488,12 +584,12 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     key: Some(vec![]),
                     json: Default::default(),
                 });
-                let origin = NameOwner::from_module(binding.owner.clone());
                 use crate::storage::{CellNameKey, ProjectName};
                 let root = c
                     .store
                     .cell_get_name(&CellNameKey::Project(ProjectName::Binding(key.clone())))?
                     .unwrap();
+                let origin = root.metadata.owner_origin();
                 c.store.stage_physical_binding(
                     &key,
                     root.cell,
@@ -501,7 +597,8 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                     origin,
                     root.metadata.definition().cloned(),
                 )?;
-                assert_eq!(c.store.stats().cells_created, before);
+                // Only the new table cell, which records the contract.
+                assert_eq!(c.store.stats().cells_created, before + 1);
                 Ok(())
             })
         })
@@ -557,7 +654,7 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
                         panic!("expected one winner for {path}")
                     };
                     let (scope, spelling) = name.member().unwrap();
-                    assert_eq!(scope.public(), Some(namespace));
+                    assert_eq!(scope.as_str(), namespace);
                     assert_eq!(spelling, "value");
                     assert_eq!(*cell, expected);
                     assert_eq!(

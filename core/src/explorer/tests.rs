@@ -36,16 +36,15 @@ impl Saved {
     }
     fn put(&self, key: &str, value: Value, dtype: StaticType) -> CellId {
         let store = &self.engine.0.store;
-        let cell = store
-            .cell_put(&CellFormula {
-                operation: Operation::fixture(key.into(), 1.into()),
-                inputs: vec![],
-            })
-            .unwrap();
         store
-            .cell_complete(&cell, &Completed::new(value, dtype).unwrap())
-            .unwrap();
-        cell
+            .save_cell(
+                CellFormula {
+                    operation: Operation::fixture(key.into(), 1.into()),
+                    inputs: vec![],
+                },
+                Completed::new(value, dtype).unwrap(),
+            )
+            .unwrap()
     }
     fn bind(&self, namespace: &str, name: &str, file: &str, cell: &CellId) -> SavedAddress {
         self.engine
@@ -137,6 +136,9 @@ impl Saved {
             path: Some(path),
         }];
         document.link.display_name = None;
+        // Complete saved dimensions now carry their system `id` metric; the
+        // fixtures add only the metrics they publish explicitly.
+        document.metrics.retain(|metric| metric.link.name != "id");
         document
     }
 }

@@ -515,8 +515,16 @@ impl Walk<'_> {
                 self.visit(&field, Some(input))?;
             }
         } else if let Some(domain) = crate::history::domain(formula.id()?, fetch!(self))? {
+            // A whole history not selected is read by its declared branches,
+            // each as its own population (`Planner::populations`): a branch
+            // cell is the unwrapped declaration, which need not be an input
+            // of the history formula (a published branch is its name there).
             for branch in domain.variants.into_values() {
-                self.population(formula, &Source::Input(branch), &Above::default())?;
+                let (declaration, value) = fetch!(self).read(&branch)?;
+                let Plan::Set { source: Some(source), .. } = value.value else {
+                    return Err(crate::CoreError::Internal("a history branch without its population".into()));
+                };
+                self.population(&declaration, &source, &Above::default())?;
             }
         }
         Ok(())
@@ -935,11 +943,59 @@ impl Walk<'_> {
         }
     }
 
+    /// A node read on the current fact of `context`, by the rows each of its
+    /// operands is read on (`operands::reads`, the translation's owner too).
     fn node(&mut self, formula: &CellFormula, node: &super::super::values::Node, context: Option<usize>) -> Result<()> {
-        use crate::formula::ExpressionKind;
-        match &node.kind {
-            ExpressionKind::Window { partition_by, .. } => {
-                let Some(population) = &node.meta.source_type else { return Ok(()) };
+        use super::super::operands::Reads;
+        match super::super::operands::reads(node) {
+            Reads::Pointwise(operands) => {
+                for operand in operands {
+                    self.expression(formula, operand, context)?;
+                }
+                Ok(())
+            }
+            Reads::Field { plan, .. } => {
+                self.demand_field(formula, plan, context)?;
+                use crate::storage::cell_operation::Operation;
+                // The ID of a known object is intrinsic to the typed
+                // receiver, including an image of primary references.
+                // Its key signature is not another enumeration.
+                if matches!(&formula.operation, Operation::HistoryProjection(role) if role == "id")
+                    && crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?
+                        .nominal_domain().is_some_and(super::super::history::known)
+                {
+                    return Ok(());
+                }
+                if let Some(id) = context {
+                    let key = self.key(plan, formula)?;
+                    if self.contexts[id].keys.contains(&key) && matches!(formula.operation, Operation::HistoryProjection(_)) {
+                        return Ok(());
+                    }
+                }
+                self.population(formula, plan, &Above::default())?;
+                Ok(())
+            }
+            // Inside a measure the operands are read on the input rows, the
+            // rows of `context`.
+            Reads::Measure { metric, group_key, .. } => {
+                self.expression(formula, metric, context)?;
+                if let Some(key) = group_key {
+                    self.expression(formula, key, context)?;
+                }
+                Ok(())
+            }
+            Reads::First { metric, group_key, order_by } => {
+                self.expression(formula, metric, context)?;
+                if let Some(key) = group_key {
+                    self.expression(formula, key, context)?;
+                }
+                for order in order_by {
+                    self.expression(formula, order, context)?;
+                }
+                Ok(())
+            }
+            Reads::Window { population, partition_by, operands } => {
+                let Some(population) = population else { return Ok(()) };
                 let stage = StageInput::window(population, formula, fetch!(self) as &mut dyn ReadCells)?;
                 self.stage(&stage, formula, population, None)?;
                 let reader = match context {
@@ -951,84 +1007,30 @@ impl Walk<'_> {
                 };
                 self.read(&stage, reader);
                 // The operands are computed on the rows of the stage.
-                let mut operands = Vec::new();
-                node.kind.visit_refs(&mut |expr| { operands.push(expr.clone()); Ok(()) }, &mut |_| Ok(()), &mut |_| Ok(()))?;
                 let window = operands.iter().map(|expr| match expr {
                     Expr::Input(cell) => Some(*cell),
                     _ => None,
                 }).collect::<Vec<_>>();
-                for (index, operand) in operands.iter().enumerate() {
+                for (index, operand) in operands.into_iter().enumerate() {
                     self.operand(&stage, formula, operand, Operand::Window(window.clone(), index))?;
                 }
                 Ok(())
             }
-            ExpressionKind::First { metric, group_key, order_by, .. } => {
-                self.expression(formula, metric, context)?;
-                if let Some(key) = group_key {
-                    self.expression(formula, key, context)?;
-                }
-                for order in order_by {
-                    self.expression(formula, order, context)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Aggregate { metric, group_key, .. } => {
-                // Inside a measure: its operands are read on the input rows.
-                self.expression(formula, metric, context)?;
-                if let Some(key) = group_key {
-                    self.expression(formula, key, context)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Top { value, by, other, input_source, .. } => {
-                if let Some(source) = input_source {
+            // The input rows are enumerated; the walk does not attribute the
+            // facts the input operands are read on.
+            Reads::Top { probe, other, ranked, by, input } => {
+                if let Some(source) = input {
                     self.population(formula, source, &Above::default())?;
                 }
-                self.expression(formula, value, context)?;
+                self.expression(formula, probe, context)?;
                 self.expression(formula, other, context)?;
-                self.expression(formula, value, None)?;
+                self.expression(formula, ranked, None)?;
                 self.expression(formula, by, None)
             }
-            ExpressionKind::InQuery { value, candidate, candidate_source } => {
-                self.population(formula, candidate_source, &Above::default())?;
-                self.expression(formula, value, context)?;
+            Reads::InQuery { probe, candidate, candidates } => {
+                self.population(formula, candidates, &Above::default())?;
+                self.expression(formula, probe, context)?;
                 self.expression(formula, candidate, None)
-            }
-            _ => {
-                if let ExpressionKind::Field { plan, .. } = &node.kind {
-                    self.demand_field(formula, plan, context)?;
-                    // The ID of a known object is intrinsic to the typed
-                    // receiver, including an image of primary references.
-                    // Its key signature is not another enumeration.
-                    if matches!(&formula.operation, crate::storage::cell_operation::Operation::HistoryProjection(role) if role == "id")
-                        && crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?
-                            .nominal_domain().is_some_and(super::super::history::known)
-                    {
-                        return Ok(());
-                    }
-                    if let Some(id) = context {
-                        let key = self.key(plan, formula)?;
-                        if self.contexts[id].keys.contains(&key)
-                            && matches!(formula.operation, crate::storage::cell_operation::Operation::HistoryProjection(_)) {
-                            return Ok(());
-                        }
-                    }
-                }
-                let mut expressions = Vec::new();
-                let mut sources = Vec::new();
-                node.kind.visit_refs(
-                    &mut |expr| { expressions.push(expr.clone()); Ok(()) },
-                    &mut |plan| { sources.push(plan.clone()); Ok(()) },
-                    &mut |_| Ok(()),
-                )?;
-                node.kind.visit_refs(&mut |_| Ok(()), &mut |_| Ok(()), &mut |source| { sources.push(source.clone()); Ok(()) })?;
-                for expr in expressions {
-                    self.expression(formula, &expr, context)?;
-                }
-                for source in sources {
-                    self.population(formula, &source, &Above::default())?;
-                }
-                Ok(())
             }
         }
     }

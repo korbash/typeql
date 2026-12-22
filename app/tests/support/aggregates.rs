@@ -272,12 +272,7 @@ fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover()
     ] {
         let report = model.save("demo/provider.lua", &source);
         assert_eq!(report["errors"], json!([]));
-        for field in [
-            "modules_executed",
-            "new_cells",
-            "factory_calls",
-            "constructor_calls",
-        ] {
+        for field in ["modules_executed", "new_cells", "constructor_calls"] {
             assert_eq!(
                 report["attempt"][field].as_u64().unwrap_or(0),
                 0,

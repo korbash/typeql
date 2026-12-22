@@ -1,7 +1,6 @@
-//! Immutable indexes over the name and physical contract rows of a revision.
+//! Immutable indexes over the name rows of a revision.
 use super::*;
 use crate::semantic_plan::identity::NominalDeclKey;
-use crate::storage::bindings::IndexedBinding;
 use im::{OrdMap, OrdSet};
 
 type Root = Option<NominalDeclKey>;
@@ -13,7 +12,6 @@ pub(super) type RecoverySelector = (String, bool);
 pub(crate) struct RevisionIndex {
     pub(super) names: NameIndex,
     pub(in crate::storage) sdk_types: crate::temporal::Types,
-    pub(in crate::storage) physical: OrdMap<String, Arc<IndexedBinding>>,
 }
 
 #[derive(Clone, Default)]

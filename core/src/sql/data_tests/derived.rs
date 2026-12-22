@@ -37,7 +37,6 @@ fn direct_reference(stages: &[(String, Query)], output: &Query) -> bool {
                 _ => direct = false,
             }
             direct &= select.joins.is_empty()
-                && !select.distinct
                 && select.clauses.iter().all(|c| matches!(c, Clause::Where(_)));
             direct &= select.expressions().all(|value| {
                 !value.reads_lookup()
@@ -264,7 +263,7 @@ mod tests {
             extra.from = Some(from("db.other"));
             let tables = reference_scans(
                 &[],
-                &Query::union(vec![measures.query(), extra.query()], true),
+                &Query::union(vec![measures.query(), extra.query()]),
                 &ReadConstraint::Excluding("db.summary".into(), SchemaProfile::Snowflake),
             )
             .unwrap();

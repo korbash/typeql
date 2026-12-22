@@ -2,7 +2,7 @@
 use super::index::{NameIndex, RecoverySelector};
 use super::*;
 use crate::semantic_plan::{identity::NominalDeclKey, values::StaticType};
-use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
+use crate::storage::bindings::{BindingKind, Contract};
 use crate::storage::cell_operation::Operation;
 #[cfg(test)]
 use serde_json::json;
@@ -36,17 +36,6 @@ fn binding_member(key: &NameKey) -> bool {
     )
 }
 
-/// The saved contract of a binding parked by `module`.
-fn parked_contract(key: &NameKey) -> Option<String> {
-    match key {
-        NameKey::Project(ProjectName::Parked { module, key }) => match key.as_ref() {
-            NameKey::Project(ProjectName::Binding(binding)) => Some(format!("{binding}@{module}")),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[derive(Default)]
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
@@ -56,7 +45,6 @@ pub(in crate::storage) struct Draft {
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
     names: NameIndex,
-    bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
     selection_changes: BTreeSet<NameKey>,
@@ -262,13 +250,6 @@ impl Store {
             .transpose()?
             .flatten();
         if let NameKey::Project(ProjectName::Binding(binding)) = &key {
-            if value
-                .as_ref()
-                .and_then(|name| self.forwarded_target(name))
-                .is_some()
-            {
-                draft.bindings.remove(binding);
-            }
             let previous = draft
                 .names
                 .get(&key)
@@ -696,36 +677,24 @@ impl Store {
             value.metadata.forget_declaration_ref();
             value
         });
-        let value = saved.as_ref();
-        self.store_name(key, value)?;
-        if let (Some(_), NameKey::Project(ProjectName::Binding(key))) = (value, key) {
-            if let Some(binding) = draft.bindings.get(key) {
-                self.physical_put(key, binding)?;
-            }
-        }
-        if let (Some(_), Some(key)) = (value, parked_contract(key)) {
-            if let Some(binding) = draft.bindings.get(&key) {
-                self.physical_put(&key, binding)?;
-            }
-        }
-        Ok(())
+        self.store_name(key, saved.as_ref())
     }
 
-    pub(crate) fn stage_physical_binding(
+    /// Publish the binding `key` as the cell that records its contract: a
+    /// table representation (possibly inside writer claims) or a recovery
+    /// declaration. The Name is the only record of the binding.
+    pub(crate) fn publish_physical_binding(
         &self,
         key: &str,
         root: CellId,
-        contract: Contract,
         origin: NameOwner,
         definition: Option<crate::lua_boundary::DeclarationLocation>,
     ) -> Result<()> {
         let address = NameKey::Project(ProjectName::Binding(key.into()));
-        let kind = contract.kind();
-        let binding = PhysicalBinding {
-            owner: origin.declared_by.clone(),
-            factory: origin.is_factory(),
-            contract,
-        };
+        let kind = self
+            .contract(&root)?
+            .ok_or("a physical binding needs a table or recovery cell")?
+            .kind();
         let name = Name {
             source: None,
             cell: root,
@@ -740,20 +709,15 @@ impl Store {
             .is_some_and(|holder| holder.cell == root && owner(&holder) == owner(&name))
         {
             // Parked behind another module's table: that module's object
-            // reports the duplicate; the contract waits with the parked Name.
-            let parked = Self::parked_key(&address, owner(&name));
-            let key = parked_contract(&parked).expect("a parked binding");
-            return self.stage_contract(&parked, &key, binding);
+            // reports the duplicate; the contract waits in the parked Name.
+            return Ok(());
         }
         self.cell_publish_error(
             &root,
             &name.metadata,
             DiagnosticSubject::Name(address.clone()),
         )?;
-        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-            self.stage_name(draft, address.clone(), Some(name.clone()))?;
-        }
-        self.stage_contract(&address, key, binding)
+        Ok(())
     }
 
     /// Neither a failed implementation nor a failed requirement retains the
@@ -778,8 +742,8 @@ impl Store {
         }
     }
 
-    /// Index the role saved in the name, even on reopen before the physical
-    /// contracts are loaded. The planner and its manifest use this same range.
+    /// Index the role saved in the name by the target of its declaration.
+    /// The planner and its manifest use this same range.
     fn recovery_selector(&self, key: &NameKey, name: &Name) -> Result<Option<RecoverySelector>> {
         use crate::semantic_plan::values::{population_key, population_of};
 
@@ -795,7 +759,11 @@ impl Store {
             return Ok(None);
         }
         let forwarded = self.forwarded_target(name);
-        let target = self.require_cell(forwarded.as_ref().unwrap_or(&name.cell))?;
+        let target = match forwarded {
+            Some(target) => target,
+            None => self.binding_subject(&name.cell)?,
+        };
+        let target = self.require_cell(&target)?;
         population_of(target.result.value.clone())
             .map(|source| {
                 Ok((
@@ -849,45 +817,6 @@ impl Store {
         Ok(eligible)
     }
 
-    /// Save `binding` under `key` with the Name at `address`.
-    fn stage_contract(&self, address: &NameKey, key: &str, binding: PhysicalBinding) -> Result<()> {
-        if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-            draft.changes.insert(address.clone());
-            draft.bindings.insert(key.into(), binding);
-            return Ok(());
-        }
-        self.physical_put(key, &binding)
-    }
-
-    /// The contract waiting with a parked binding Name.
-    fn parked_binding(&self, parked: &NameKey) -> Result<Option<PhysicalBinding>> {
-        let Some(key) = parked_contract(parked) else {
-            return Ok(None);
-        };
-        if let Some(binding) = self
-            .draft()
-            .as_ref()
-            .and_then(|draft| draft.bindings.get(&key))
-        {
-            return Ok(Some(binding.clone()));
-        }
-        self.physical_binding(&key)
-    }
-
-    pub(in crate::storage) fn draft_physical_binding(
-        &self,
-        key: &str,
-    ) -> Option<Option<PhysicalBinding>> {
-        let current = self.draft();
-        let draft = current.as_ref()?;
-        let address = NameKey::Project(ProjectName::Binding(key.into()));
-        match draft.names.get(&address)? {
-            Some(name) if self.forwarded_target(name).is_some() => Some(None),
-            Some(_) => draft.bindings.get(key).cloned().map(Some),
-            None => Some(None),
-        }
-    }
-
     /// Current binding keys of one kind with the cause of each failed root.
     pub(in crate::storage) fn binding_keys_with_causes(
         &self,
@@ -906,7 +835,7 @@ impl Store {
                     _ => None,
                 }
             })
-            .map(|(key, cell)| match self.require_result(&cell)?.value {
+            .map(|(key, cell)| match self.require_result(&self.binding_subject(&cell)?)?.value {
                 crate::semantic_plan::values::Value::Error(cause) => Ok((key, Some(cause.into()))),
                 _ => Ok((key, None)),
             })
@@ -1195,17 +1124,8 @@ impl Store {
         }
         let mut value = candidate.clone();
         value.metadata.blocked_metric_key = None;
-        let contract = self.parked_binding(parked)?;
         self.cell_delete_name(parked)?;
         self.cell_put_name(key, &value)?;
-        if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) =
-            (contract, key.as_ref())
-        {
-            if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
-                self.stage_name(draft, (**key).clone(), Some(value.clone()))?;
-            }
-            self.stage_contract(key, binding, contract)?;
-        }
         let mut moved = self.cell_remove_parked_diagnostics(parked)?;
         moved.extend([parked.clone(), (**key).clone()]);
         Ok(Some(moved))
@@ -1255,14 +1175,6 @@ impl Store {
         if !key.builtin() {
             if let Some(draft) = self.writer()?.name_draft.borrow_mut().as_mut() {
                 draft.changes.insert(key.clone());
-                if value.is_none() {
-                    if let NameKey::Project(ProjectName::Binding(binding)) = key {
-                        draft.bindings.remove(binding);
-                    }
-                    if let Some(binding) = parked_contract(key) {
-                        draft.bindings.remove(&binding);
-                    }
-                }
                 return self.stage_name(draft, key.clone(), value);
             }
         }
@@ -1316,7 +1228,7 @@ impl Store {
                 reference: format!("{site}:{cell}"),
             }));
         }
-        let NameKey::Metric { namespace: namespace @ NameNamespace::Public(_), name, .. } = key else {
+        let NameKey::Metric { namespace: namespace @ NameNamespace(_), name, .. } = key else {
             // Base keys stay at their independent nominal root.
             return Ok(key.clone());
         };
@@ -1420,14 +1332,6 @@ impl Store {
             .transpose()?
             .flatten();
         let old = previous.as_ref();
-        if let NameKey::Project(ProjectName::Binding(name)) = key {
-            if value.is_none_or(|name| self.forwarded_target(name).is_some()) {
-                self.physical_remove(name)?;
-            }
-        }
-        if let (None, Some(name)) = (value, parked_contract(key)) {
-            self.physical_remove(&name)?;
-        }
         if let NameKey::Project(ProjectName::MemberRead {
             module, path, field, ..
         }) = key
@@ -1740,7 +1644,7 @@ impl Store {
             let mut places = Vec::new();
             let mut metric_shapes = BTreeMap::new();
             if let DiagnosticSubject::Name(NameKey::Metric {
-                namespace: NameNamespace::Public(namespace),
+                namespace: NameNamespace(namespace),
                 name,
                 ..
             }) = &subject
@@ -1981,7 +1885,6 @@ impl Store {
                 }
             }
         }
-        #[cfg(test)]
         crate::interrupt::count_work_units(
             crate::interrupt::WorkKind::DiagnosticOrigins,
             (failures.len() + reported.values().map(BTreeSet::len).sum::<usize>()) as u64,
@@ -2446,7 +2349,7 @@ impl Store {
             .collect()
     }
 
-    fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
+    pub(in crate::storage) fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
         self.raw_names(prefix, None, None)
             .into_iter()
             .map(|(key, mut name)| {
@@ -2518,15 +2421,10 @@ mod saved_wave_tests {
     #[test]
     fn errors_outside_execution_use_the_matching_candidate_owner_never_a_filepath() {
         let store = Store::memory().unwrap();
-        let cell = store
-            .cell_put(&Formula {
+        let cell = store.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Error("cause".into()),
                 inputs: vec![],
-            })
-            .unwrap();
-        store
-            .cell_complete(&cell, &super::test_result(json!({"error":"cause"})))
-            .unwrap();
+            }, super::test_result(json!({"error":"cause"}))).unwrap();
         for (module, path) in [("owner", "/owner.lua"), ("unrelated", "/other.lua")] {
             store
                 .cell_bind(
@@ -2641,17 +2539,14 @@ mod saved_wave_tests {
     fn executing_a_module_replaces_all_its_errors_and_preserves_other_modules() {
         let store = Store::memory().unwrap();
         let cell = store
-            .cell_put(&Formula {
+            .save_cell(
+                Formula {
                 operation: crate::storage::cell_operation::Operation::Error(
                     "original cause".into(),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        store
-            .cell_complete(
-                &cell,
-                &super::test_result(json!({"error":"original cause"})),
+                },
+                super::test_result(json!({"error":"original cause"})),
             )
             .unwrap();
         let diagnostic = |module| {
@@ -2748,12 +2643,15 @@ mod saved_wave_tests {
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {
         let store = Store::memory().unwrap();
         let cell = store
-            .cell_put(&Formula {
+            .save_cell(
+                Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),
                 inputs: vec![],
-            })
+            },
+                super::test_result(json!(1)),
+            )
             .unwrap();
         let value = Name {
             source: None,
@@ -2849,16 +2747,12 @@ mod side_effect_exports_tests {
             ..Default::default()
         })
         .unwrap();
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(1),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &super::test_result(json!(1)))
-            .unwrap();
+            }, super::test_result(json!(1))).unwrap();
         db.saved_names_begin("entry").unwrap();
         db.saved_name_scope("consumer", false, true).unwrap();
         db.cell_bind(

@@ -485,9 +485,26 @@ impl Planner<'_> {
         }
     }
 
+    /// A node on `rows`, by the rows each of its operands is read on
+    /// (`operands::reads`, the demand pass's owner too).
     fn node_value(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
+        use super::operands::Reads;
+        Ok(match super::operands::reads(node) {
+            Reads::Pointwise(_) => return self.pointwise(formula, node, rows),
+            Reads::Field { plan, name } => return self.field(formula, plan, name, rows),
+            Reads::Measure { name, metric, .. } => Value::plain(self.aggregated(formula, node, name, metric, rows)?),
+            Reads::First { .. } => return defect("ordered selection outside its group"),
+            Reads::Top { .. } => self.top(formula, node, rows)?,
+            Reads::Window { .. } => self.windowed(formula, node, rows)?,
+            Reads::InQuery { probe, candidate, candidates } => {
+                Value::plain(self.in_query(formula, probe, candidate, candidates, rows)?)
+            }
+        })
+    }
+
+    /// A node whose operands are all read on `rows`.
+    fn pointwise(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
         Ok(match &node.kind {
-            ExpressionKind::Field { plan, name } => return self.field(formula, plan, name, rows),
             ExpressionKind::Null {} => Value::null(),
             ExpressionKind::Unit {} => Value::unit(),
             ExpressionKind::Literal { value: literal } => {
@@ -716,11 +733,6 @@ impl Planner<'_> {
                     std::iter::once(probe).chain(values),
                 ))
             }
-            ExpressionKind::InQuery {
-                value: probe,
-                candidate,
-                candidate_source,
-            } => Value::plain(self.in_query(formula, probe, candidate, candidate_source, rows)?),
             ExpressionKind::RangeContains {
                 value: operand,
                 parameter: range,
@@ -768,12 +780,12 @@ impl Planner<'_> {
                     ],
                 ))
             }
-            ExpressionKind::Aggregate { name, metric, .. } => {
-                Value::plain(self.aggregated(formula, node, *name, metric, rows)?)
-            }
-            ExpressionKind::First { .. } => return defect("ordered selection outside its group"),
-            ExpressionKind::Top { .. } => self.top(formula, node, rows)?,
-            ExpressionKind::Window { .. } => self.windowed(formula, node, rows)?,
+            ExpressionKind::Field { .. }
+            | ExpressionKind::Aggregate { .. }
+            | ExpressionKind::First { .. }
+            | ExpressionKind::Top { .. }
+            | ExpressionKind::Window { .. }
+            | ExpressionKind::InQuery { .. } => return defect("a node read on other rows translated pointwise"),
         })
     }
 

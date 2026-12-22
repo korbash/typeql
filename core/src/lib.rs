@@ -35,7 +35,6 @@ pub mod interrupt;
 /// Longest input chain of a formula; Lua stops a module that builds a deeper one.
 pub use semantic_plan::depth::MAX_FORMULA_DEPTH;
 pub mod lua_boundary;
-use std::collections::BTreeMap;
 /// Inputs owned by an embedding process. No process-global environment changes
 /// are needed by the workspace owner.
 #[derive(Clone, Default)]
@@ -446,10 +445,6 @@ impl Engine {
             self.0.store.runtime_source(path, source);
             Ok(())
         })
-    }
-
-    pub fn input_versions(&self) -> Result<BTreeMap<String, Option<String>>, CoreError> {
-        self.attempt("storage:input_versions", || self.0.store.input_versions())
     }
 
     pub fn finish_names(&self) -> Result<(), CoreError> {

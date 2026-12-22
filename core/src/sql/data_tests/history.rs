@@ -73,6 +73,25 @@ fn repeated(ctes: &mut Ctes, rows: &Rows) -> Query {
     conflicts.query()
 }
 
+/// The image of a Unit key: one row exactly when some state exists. An
+/// ungrouped count always yields one row; keeping a positive count drops
+/// it for an empty history.
+fn unit_witness(ctes: &mut Ctes, source: &RelationRef) -> RelationRef {
+    let total = Sql::call(Call::Count, [Sql::int(1)])
+        .group_aggregate()
+        .aliased("witness");
+    let counted = stage(ctes, select(source, vec![total]).query());
+    let witness = Sql::column("h", "witness", PhysicalType::Int, false);
+    let mut observed = select(&counted, vec![witness.clone().aliased("witness")]);
+    observed.clauses.push(Clause::Where(vec![Sql::binary(
+        Operator::Greater,
+        witness,
+        Sql::int(0),
+        false,
+    )]));
+    stage(ctes, observed.query())
+}
+
 /// Identity and current are keyed by precisely the same roles. Only the
 /// latter reads the payload of the greatest revision, even if it is Deleted.
 fn image(
@@ -81,6 +100,9 @@ fn image(
     revision: &Field,
     current: Option<(&Field, &[Field])>,
 ) -> RelationRef {
+    if states.keys.is_empty() && current.is_none() {
+        return unit_witness(ctes, &states.source);
+    }
     let mut fields = project(&states.keys, "h");
     if current.is_some() {
         fields.push(
@@ -90,11 +112,9 @@ fn image(
         );
     }
     let mut grouped = select(&states.source, fields);
-    if states.keys.is_empty() {
-        // DISTINCT over the witness yields no row for an empty history.
-        // MAX alone yields NULL then, which will not join to a revision.
-        grouped.distinct = current.is_none();
-    } else {
+    // Without keys MAX alone yields NULL for an empty history, which will
+    // not join to a revision.
+    if !states.keys.is_empty() {
         grouped.clauses.push(Clause::Group(
             states.keys.iter().map(|f| column("h", f)).collect(),
         ));
@@ -165,7 +185,7 @@ fn catalog_mismatches<'a>(
         value: None,
     };
     let required = Rows {
-        source: stage(ctes, Query::union(expected, true)),
+        source: stage(ctes, Query::union(expected)),
         keys,
         value: None,
     };

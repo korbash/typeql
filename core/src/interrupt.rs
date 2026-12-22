@@ -140,7 +140,6 @@ pub enum WorkKind {
     ModuleLookups,
     ModuleDecodes,
     /// Cell IDs retained across local and shared diagnostic origin sets.
-    #[cfg(test)]
     DiagnosticOrigins,
     FactorySourceTransfers,
     CellWaveVisits,

@@ -506,14 +506,14 @@ local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fa
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
   callables=J.object(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
-assert(pcall(N.request,{operation='storage',method='input_versions'})==not SYNCHRONOUS)
+assert(pcall(N.request,{operation='storage',method='stats'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
     "#.replace("SYNCHRONOUS", if synchronous { "true" } else { "false" })).unwrap();
         let mut probe = Client::new(&host);
         probe.command("begin");
         assert!(
             probe
-                .call(json!({"operation":"storage","method":"input_versions"}))
+                .call(json!({"operation":"storage","method":"stats"}))
                 .ok
         );
         probe.command("abort");
@@ -534,7 +534,7 @@ local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
         client.command("begin");
         assert!(
             client
-                .call(json!({"operation":"storage","method":"input_versions"}))
+                .call(json!({"operation":"storage","method":"stats"}))
                 .ok
         );
         let published = host.published.read().unwrap();

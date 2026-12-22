@@ -120,7 +120,7 @@ pub enum InventoryScope {
 
 fn inventory_member(key: &Key) -> Option<(&str, String)> {
     let (namespace, name) = key.member()?;
-    let namespace = namespace.public()?;
+    let namespace = namespace.as_str();
     let name = match key.domain() {
         Some(domain) => format!("{name}\0{domain}"),
         None => name.to_owned(),
@@ -353,7 +353,7 @@ impl PublishedModel {
         let mut receivers = BTreeMap::<String, String>::new();
         for (key, binding) in store.cell_names()? {
             let Some((namespace, name)) = key.member() else { continue };
-            let Some(namespace) = namespace.public() else { continue };
+            let namespace = namespace.as_str();
             let domain = key.domain().map(ToString::to_string);
             if domain.is_none() {
                 let Some(receiver) = store.cell_dimension_domain(&binding.cell)? else { continue };
@@ -1605,23 +1605,21 @@ mod saved_explorer_tests {
         let engine = crate::Engine::for_store(store.clone());
         let cell = engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
-            let cell = store
-                .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::fixture(
-                        "saved-metric-link-fixture".into(),
-                        crate::storage::cell_operation::Datum::Integer(7),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
+            let cell_formula = CellFormula {
+                operation: crate::storage::cell_operation::Operation::fixture(
+                    "saved-metric-link-fixture".into(),
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            };
             let expr = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+            let cell = store
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
@@ -1766,15 +1764,14 @@ mod saved_explorer_tests {
                 ),
                 inputs: vec![],
             };
-            let cell = store.cell_put(&formula).unwrap();
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+            let cell = store
+                .save_cell(
+                    formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal { domain: number() },
@@ -1886,17 +1883,19 @@ mod saved_explorer_tests {
             .contains("удалено или изменено"));
         engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
-            let other = store
-                .cell_put(&CellFormula {
-                    operation: crate::storage::cell_operation::Operation::fixture(
-                        "saved-other".into(),
-                        crate::storage::cell_operation::Datum::Integer(8),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
             let result = store.require_result(&cell).unwrap();
-            store.cell_complete(&other, &result).unwrap();
+            let other = store
+                .save_cell(
+                    CellFormula {
+                        operation: crate::storage::cell_operation::Operation::fixture(
+                            "saved-other".into(),
+                            crate::storage::cell_operation::Datum::Integer(8),
+                        ),
+                        inputs: vec![],
+                    },
+                    result,
+                )
+                .unwrap();
             store
                 .cell_bind(
                     "sample",

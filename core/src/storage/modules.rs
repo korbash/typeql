@@ -655,7 +655,7 @@ impl Store {
         let mut result = Vec::new();
         for (address, binding) in self.cell_namespace_functions()? {
             let CellNameKey::Object {
-                namespace: NameNamespace::Public(namespace),
+                namespace: NameNamespace(namespace),
                 name,
             } = address
             else {
@@ -910,7 +910,7 @@ impl Store {
                 key => key,
             };
             if let CellNameKey::Object {
-                namespace: NameNamespace::Public(ns),
+                namespace: NameNamespace(ns),
                 name,
             } = key
             {
@@ -957,7 +957,7 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let mut names = std::collections::BTreeSet::new();
         for owner in owners {
-            let source::RegionOwner::Name { key, declared_by } = owner;
+            let source::RegionOwner { key, declared_by } = owner;
             if self.cell_get_name(&key)?.iter().any(|candidate| {
                 candidate.metadata.owner() == declared_by
                     && candidate.metadata.definition().is_some_and(|definition| {

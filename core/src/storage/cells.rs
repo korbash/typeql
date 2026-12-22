@@ -435,15 +435,6 @@ impl Store {
         Ok(id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
-        let id = formula.id()?;
-        if !self.cell_has_formula(&id)? {
-            self.save_formula(id, formula)?;
-        }
-        Ok(id)
-    }
-
     fn save_formula(&self, id: CellId, formula: &Formula) -> Result<()> {
         // No publishing a formula before the cells it references.
         for input in &formula.inputs {
@@ -480,15 +471,7 @@ impl Store {
                 let (id, formula) = row.map_err(storage_error)?;
                 let id = CellId(*id.value());
                 let Some(result) = results.get(&id.0).map_err(storage_error)? else {
-                    // Unit fixtures exercise incomplete writes directly.
-                    #[cfg(test)]
-                    {
-                        continue;
-                    }
-                    #[cfg(not(test))]
-                    {
-                        return Err(missing_result(&id));
-                    }
+                    return Err(missing_result(&id));
                 };
                 let formula = codec::read_formula(formula.value())?;
                 let result = codec::read_result(result.value())?;
@@ -510,33 +493,11 @@ impl Store {
     }
 
     pub(crate) fn formula(&self, id: &CellId) -> Result<Option<Formula>> {
-        if let Some(cell) = self.cell(id) {
-            return Ok(Some(cell.formula.clone()));
-        }
-        // Unit fixtures can create intentionally incomplete formula rows.
-        #[cfg(test)]
-        if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
-            return read!(self, tx, {
-                let table = tx.open_table(CELLS).map_err(storage_error)?;
-                table
-                    .get(&id.0)
-                    .map_err(storage_error)?
-                    .map(|data| codec::read_formula(data.value()))
-                    .transpose()
-            });
-        }
-        Ok(None)
+        Ok(self.cell(id).map(|cell| cell.formula.clone()))
     }
 
     pub(super) fn cell_has_formula(&self, id: &CellId) -> Result<bool> {
-        #[cfg(test)]
-        {
-            return self.formula(id).map(|formula| formula.is_some());
-        }
-        #[cfg(not(test))]
-        {
-            Ok(self.cell(id).is_some())
-        }
+        Ok(self.cell(id).is_some())
     }
 
     pub(crate) fn result(&self, id: &CellId) -> Result<Option<CellResult>> {
@@ -553,26 +514,6 @@ impl Store {
     pub(crate) fn require_result(&self, id: &CellId) -> Result<CellResult> {
         Ok(self.require_cell(id)?.result.clone())
     }
-    #[cfg(test)]
-    pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
-        let formula = self.formula(id)?.ok_or("result without a formula cell")?;
-        result.validate_inputs(&formula)?;
-        if let Some(previous) = self.cell(id) {
-            if codec::result(&previous.result)? != codec::result(result)? {
-                return Err(crate::CoreError::Internal(format!(
-                    "attempt to change immutable cell {} ({:?})",
-                    id, formula.operation
-                )));
-            }
-            return Ok(());
-        }
-        self.save_result(*id, result)?;
-        self.graph
-            .borrow_mut()
-            .insert(*id, Cell::new(formula, result.clone()));
-        Ok(())
-    }
-
     fn save_result(&self, id: CellId, result: &CellResult) -> Result<()> {
         let data = codec::result(result)?;
         self.write(|tx| {
@@ -590,7 +531,7 @@ impl Store {
 }
 
 #[cfg(test)]
-pub(super) fn test_result(value: Value) -> CellResult {
+pub(crate) fn test_result(value: Value) -> CellResult {
     use crate::formula::{Expression, Metadata};
     use crate::semantic_plan::{
         identity::{BaseIdentity, BuiltinKind},
@@ -636,15 +577,12 @@ mod tests {
     #[test]
     fn a_name_publication_replaces_roots_without_rewriting_retained_names_or_cells() {
         let db = Store::memory().unwrap();
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(3),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &test_result(json!(3))).unwrap();
+            }, test_result(json!(3))).unwrap();
         let binding = Name {
             source: None,
             cell: cell.clone(),
@@ -718,16 +656,12 @@ mod tests {
     #[test]
     fn discarded_name_publications_and_their_diagnostics_do_not_replace_saved_roots() {
         let db = Store::memory().unwrap();
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(3),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
-            .unwrap();
+            }, test_result(json!({"error":"failure"}))).unwrap();
         db.cell_bind(
             "model",
             "saved",
@@ -775,15 +709,12 @@ mod tests {
     #[test]
     fn removing_a_name_keeps_aliases_and_historical_cell_results() {
         let db = Store::memory().unwrap();
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(3),
                 ),
                 inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(&cell, &test_result(json!(3))).unwrap();
+            }, test_result(json!(3))).unwrap();
         let binding = Name {
             source: None,
             cell: cell.clone(),
@@ -815,13 +746,10 @@ mod tests {
                     ),
                     inputs: vec![],
                 };
-                let old = c.store.cell_put(&formula(2)).unwrap();
-                let new = c.store.cell_put(&formula(3)).unwrap();
-                assert_ne!(old, new);
                 let result = test_result(json!({"type":"number"}));
-                c.store.cell_complete(&old, &result).unwrap();
-                assert!(c.store.result(&new).unwrap().is_none());
-                c.store.cell_complete(&new, &result).unwrap();
+                let old = c.store.save_cell(formula(2), result.clone()).unwrap();
+                let new = c.store.save_cell(formula(3), result).unwrap();
+                assert_ne!(old, new);
                 c.store
                     .cell_bind(
                         "sales",
@@ -849,7 +777,7 @@ mod tests {
                 assert!(c.store.result(&old).unwrap().is_some());
                 assert!(c
                     .store
-                    .cell_complete(&old, &test_result(json!({})))
+                    .save_cell(formula(2), test_result(json!({})))
                     .is_err());
                 let independent = Store::memory().unwrap();
                 assert!(independent.formula(&old).unwrap().is_none());
@@ -876,16 +804,12 @@ mod tests {
     }
 
     fn failed_cell(db: &Store, value: i64, inputs: Vec<CellId>) -> CellId {
-        let cell = db
-            .cell_put(&Formula {
+        let cell = db.save_cell(Formula {
                 operation: crate::storage::cell_operation::Operation::Literal(
                     crate::storage::cell_operation::Datum::Integer(value),
                 ),
                 inputs: inputs.into_iter().map(Input::Cell).collect(),
-            })
-            .unwrap();
-        db.cell_complete(&cell, &test_result(json!({"error":"failure"})))
-            .unwrap();
+            }, test_result(json!({"error":"failure"}))).unwrap();
         cell
     }
 

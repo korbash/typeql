@@ -10,8 +10,6 @@
 //! (`values::cell`): the rows carry the part and the stage, and the result
 //! never depends on the select being built, so each node of the formula DAG
 //! is translated once per rows.
-#[cfg(test)]
-mod alternatives;
 mod apply;
 mod calls;
 mod conditions;
@@ -24,6 +22,7 @@ mod guard;
 mod history;
 mod image_key;
 mod lookups;
+mod operands;
 mod parts;
 mod pipeline;
 mod reads;
@@ -243,27 +242,12 @@ fn with_decisions<T>(
         let temporary = &mut projection.clone();
         let demand_phase = Phase::Demand.enter();
         let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&attempt.store().sdk_types())?;
-        // The restricted source may have its own recovery. Removing that
-        // filter changes which record must supply the stage's operands.
-        // An unsupported optional proof can fall back to the full input. Keep
-        // resource, cancellation and engine failures visible to the request.
-        let (reader_conditions, demand) = match conditions::collect(
-            attempt,
-            temporary,
-            &mut evaluator,
-            root,
-            columns,
-            whole,
-            late,
-        ) {
-            Ok(collected) => collected,
-            Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
-                attempt.misses(1);
-                crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
-                Default::default()
-            }
-            Err(error) => return Err(error.into()),
-        };
+        // A failure of the demand pass is a failure of the request: planning
+        // on without the collected conditions and demand would silently
+        // build another query. What the pass cannot prove is its result
+        // (a whole stage, an unattributed read), never an error.
+        let (reader_conditions, demand) =
+            conditions::collect(attempt, temporary, &mut evaluator, root, columns, whole, late)?;
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
         let decisions =
@@ -1092,7 +1076,7 @@ impl Planner<'_> {
         match selects.len() {
             1 => Ok((selects.pop().expect("one select"), result_columns)),
             _ => {
-                let rows = self.cte(&Query::union(selects, true), "rows")?;
+                let rows = self.cte(&Query::union(selects), "rows")?;
                 if let super::relation::RelationRef::Cte(name) = &rows {
                     self.display_parts = Some(name.clone());
                 }

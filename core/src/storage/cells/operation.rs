@@ -99,21 +99,19 @@ pub(crate) enum Operation {
     /// claim checks that writer against the arrival owner of the fact root.
     ImplementationWriter(String),
     /// A published table (reverse-sources.md «Таблица»): the object of its
-    /// `(namespace, name)` key. Its inputs are the composition of the column
-    /// formulas, the stored dimension, the row types, the slot expressions,
-    /// then each explicit row condition, followed for a single nominal
-    /// root by its BaseKey name and the selected metric when available.
-    /// `binding` is the key of its physical contract, `table` names a table,
-    /// or is `None` for a finite catalog. `key` is the trusted explicit row
-    /// key, by column names.
+    /// `(namespace, name)` key and the only record of its physical contract.
+    /// Its inputs are the composition of the column formulas, the stored
+    /// dimension, the row types, the slot expressions, then each explicit
+    /// row condition, followed for a single nominal root by its BaseKey name
+    /// and the selected metric when available. `binding` is the key of the
+    /// contract and of its input names, `storage` the physical table or the
+    /// finite catalog, `scope` the view of the declaring file and `name` the
+    /// `namespace.name` of the table object.
     ImplementationRepresentation {
         binding: String,
-        table: Option<String>,
-        key: Option<Vec<String>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        json: BTreeMap<String, crate::model::DocumentFormat>,
+        storage: crate::storage::bindings::Storage,
+        scope: FileScope,
+        name: String,
         /// Columns marked `tq.unused`: no expression reads them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unused: Vec<String>,

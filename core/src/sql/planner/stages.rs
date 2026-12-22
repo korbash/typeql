@@ -1298,7 +1298,7 @@ impl Planner<'_> {
                 let physical = probe_sql.physical();
                 let relation = self.row_cte(
                     identity.clone(),
-                    &crate::sql::relation::Query::union(selects, true),
+                    &crate::sql::relation::Query::union(selects),
                     "top_input",
                 );
                 let alias = self.alias("q");
@@ -1432,7 +1432,7 @@ impl Planner<'_> {
                     }
                     selects.push(self.select(projection, part)?);
                 }
-                self.record_cte(union.name, crate::sql::relation::Query::union(selects, true));
+                self.record_cte(union.name, crate::sql::relation::Query::union(selects));
             }
             let group = stage.group.map(|group| self.write_key(&group)).transpose()?;
             let identity = stage.identity.map(|identity| self.write_key(&identity)).transpose()?;

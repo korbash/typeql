@@ -562,7 +562,7 @@ struct Selection {
 /// complete cover or construct a greedy one. Every
 /// demanded stage is read from the chosen reads (their measures are wants);
 /// a forced choice also builds each one from its input in turn.
-fn legacy(
+fn cheapest_cover(
     recovery: &Recovery,
     demand: &Demand,
     requests: &Requests<'_>,
@@ -773,10 +773,11 @@ pub(super) fn decide(
     let Selection { decision, alternatives, approximate, rejected } = if costed {
         let enumerators = recovery.options(RecoveryGoal::Facts).map(|option| option.index).collect::<Vec<_>>();
         let decision = suppliers::select(binding, &enumerators, demand, &requests, |key, options| attempt.choose_read(key, options))?;
-        // The global search owns the alternatives, not the legacy mixed radix.
+        // The global search owns the alternatives, not the forced-choice radix
+        // of `cheapest_cover`.
         Selection { decision, alternatives: 1, approximate: false, rejected: Vec::new() }
     } else {
-        legacy(recovery, demand, &requests, &wanted, first, forced, every, deadline)?
+        cheapest_cover(recovery, demand, &requests, &wanted, first, forced, every, deadline)?
     };
     let mut labels = BTreeMap::new();
     for want in decision.demand.iter()

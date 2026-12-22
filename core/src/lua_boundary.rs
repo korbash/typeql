@@ -1102,7 +1102,6 @@ pub enum StorageRequest {
         path: String,
         source: String,
     },
-    InputVersions {},
     ModuleGet {
         name: String,
         path: String,
@@ -1142,7 +1141,6 @@ pub enum GraphRequest {
 pub enum LuaResponse {
     Acknowledged(bool),
     Captures(Vec<DimensionInput>),
-    InputVersions(std::collections::BTreeMap<String, Option<String>>),
     ModuleInfo(ModuleInfo),
     ModuleOutput(ModuleOutput),
     Callable(Option<CallableCode>),
@@ -1164,9 +1162,6 @@ impl crate::Engine {
                     .map(acknowledge),
                 StorageRequest::RuntimeSource { path, source } => {
                     self.runtime_source(path, source).map(acknowledge)
-                }
-                StorageRequest::InputVersions {} => {
-                    self.input_versions().map(LuaResponse::InputVersions)
                 }
                 StorageRequest::ModuleGet { name, path } => {
                     self.module_get(&name, &path).map(LuaResponse::ModuleInfo)

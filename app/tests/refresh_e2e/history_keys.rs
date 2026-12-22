@@ -320,3 +320,91 @@ db.CATALOG=catalog
     c.publish("ROUTES", 3, false);
     verify(-1);
 }
+
+/// known() reads every key witness, repeated across revisions, branches,
+/// fields and sources. Grouping keeps exactly one row per key.
+#[test]
+fn known_keys_appear_once_across_revisions_fields_and_sources() {
+    const ROUTES: &str = r#"
+local n=tq.namespace("yard")
+local db=tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+local function stored(h,name)
+    local t=h:materialized_as{database="dwh",table=name.."_HISTORY",
+        changes={input={database="raw",table=name}}}
+    t.revision=h.revision
+    t.V=h.version
+    t.G=h.batch.generation
+    t.B=h.batch.batch_id
+    t.id=h.key.id.key[1]
+    return t
+end
+local route=tq.history{id=tq.Integer,revision=tq.Integer}
+n.Routes=tq.one_of{route(1),route("deleted")}
+db.ROUTES_HISTORY=stored(n.Routes,"ROUTES")
+n.Route=n.Routes:known()
+"#;
+    const CATALOG: &str = r#"
+local p=n.Route
+local catalog=p:materialized_as{database="dwh",table="CATALOG",refresh={mode="full"}}
+catalog.K=p.id.key[1]
+db.CATALOG=catalog
+"#;
+    const VISITS: &str = r#"
+local visit=tq.history{id=tq.Integer,revision=tq.Integer}
+local live=visit(1)
+live:declare("origin",n.Route)
+live:declare("target",n.Route)
+n.Visits=tq.one_of{live,visit("deleted")}
+local h=n.Visits
+local t=stored(h,"VISITS")
+t.O=h.origin.id.key[1]
+t.T=h.target.id.key[1]
+db.VISITS_HISTORY=t
+"#;
+    let keys = |c: &Case, expected: &[i64]| {
+        c.run("CATALOG", &[]);
+        let expected = expected.iter().map(|k| vec![Integer(*k)]).collect::<Vec<_>>();
+        c.assert_rows("CATALOG", "K", 1, &expected);
+    };
+    let tables = |c: &Case, name: &str, payload: &str| {
+        c.raw
+            .execute_batch(&format!(
+                "CREATE TABLE {name}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL{payload}) STRICT;
+                 CREATE TABLE {name}_DELETED(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;"
+            ))
+            .unwrap();
+    };
+
+    // One source with one field: repeated revisions and a deletion.
+    let single = Case::empty(&format!("{ROUTES}{CATALOG}"));
+    producer::registry(&single.raw);
+    tables(&single, "ROUTES", "");
+    single
+        .raw
+        .execute_batch(
+            "INSERT INTO ROUTES VALUES(1,7,1),(1,7,2),(1,8,1),(1,9,1);
+             INSERT INTO ROUTES_DELETED VALUES(1,8,3);",
+        )
+        .unwrap();
+    single.publish("ROUTES", 1, false);
+    keys(&single, &[7, 8, 9]);
+
+    // Several sources and fields with overlapping keys.
+    let shared = Case::empty(&format!("{ROUTES}{VISITS}{CATALOG}"));
+    producer::registry(&shared.raw);
+    tables(&shared, "ROUTES", "");
+    tables(&shared, "VISITS", ", O INTEGER NOT NULL, T INTEGER NOT NULL");
+    shared
+        .raw
+        .execute_batch(
+            "INSERT INTO ROUTES VALUES(1,7,1),(1,7,2);
+             INSERT INTO VISITS VALUES(1,1,1,7,8),(1,1,2,8,7),(1,2,1,8,8),(1,3,1,9,7);
+             INSERT INTO VISITS_DELETED VALUES(1,3,2);",
+        )
+        .unwrap();
+    shared.publish("ROUTES", 1, false);
+    shared.publish("VISITS", 1, false);
+    keys(&shared, &[7, 8, 9]);
+}

@@ -29,9 +29,7 @@ enum Plan {
 }
 
 fn save(store: &Store, formula: &CellFormula, value: &Completed) -> Result<CellId> {
-    let id = store.cell_put(formula)?;
-    store.cell_complete(&id, value)?;
-    Ok(id)
+    store.save_cell(formula.clone(), value.clone())
 }
 
 pub(super) fn stage(store: &Store, id: &CellId, cells: &Cells) -> Result<()> {

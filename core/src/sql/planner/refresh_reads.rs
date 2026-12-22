@@ -534,8 +534,7 @@ fn numeric_choices(
         _ => None,
     });
     for value in &select.projection {
-        let numeric_key = select.distinct && value.physical().has_numeric_classes()
-            || group.is_some_and(|keys| {
+        let numeric_key = group.is_some_and(|keys| {
                 keys.iter().any(|key| {
                     key.physical().has_numeric_classes()
                         && value.contains(|node| node == key.0.as_ref())
@@ -842,7 +841,7 @@ impl Planner<'_> {
         match parts.len() {
             0 => super::defect("refresh population without a typed scope"),
             1 => Ok(parts.pop().expect("one part")),
-            _ => Ok(Query::union(parts, true)),
+            _ => Ok(Query::union(parts)),
         }
     }
 }

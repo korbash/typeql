@@ -764,23 +764,19 @@ mod tests {
         ));
         let cell = owner.with(|| {
             owner.0.command(crate::Transaction::Begin).unwrap();
+            let declared_formula = CellFormula {
+                operation: Operation::fixture(
+                    "domain-fixture".into(),
+                    crate::storage::cell_operation::Datum::String("sample.Input".into()),
+                ),
+                inputs: vec![],
+            };
             let declared = owner
                 .0
                 .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "domain-fixture".into(),
-                        crate::storage::cell_operation::Datum::String("sample.Input".into()),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
-            owner
-                .0
-                .store
-                .cell_complete(
-                    &declared,
-                    &Completed::new(
+                .save_cell(
+                    declared_formula,
+                    Completed::new(
                         OwnedValue::Set {
                             plan: crate::semantic_plan::values::SetPlan::Static(
                                 domain_type.clone(),
@@ -812,27 +808,23 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let cell = owner
-                .0
-                .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "saved-metric-read-fixture".into(),
-                        crate::storage::cell_operation::Datum::Integer(7),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
+            let cell_formula = CellFormula {
+                operation: Operation::fixture(
+                    "saved-metric-read-fixture".into(),
+                    crate::storage::cell_operation::Datum::Integer(7),
+                ),
+                inputs: vec![],
+            };
             let expression = Expr::Node(Box::new(crate::formula::Expression {
                 meta: Default::default(),
                 kind: ExpressionKind::Literal { value: 7.into() },
             }));
-            owner
+            let cell = owner
                 .0
                 .store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Metric(MetricPlan {
                             shape: crate::model::MetricShape::Scalar,
                             source: Source::Nominal {
@@ -877,13 +869,12 @@ mod tests {
                 operation: Operation::Scope(scope.clone()),
                 inputs: vec![],
             };
-            let scope_cell = owner.0.store.cell_put(&formula).unwrap();
-            owner
+            let scope_cell = owner
                 .0
                 .store
-                .cell_complete(
-                    &scope_cell,
-                    &Completed::new(OwnedValue::Scope(scope), StaticType::Scope).unwrap(),
+                .save_cell(
+                    formula,
+                    Completed::new(OwnedValue::Scope(scope), StaticType::Scope).unwrap(),
                 )
                 .unwrap();
             owner
@@ -970,23 +961,19 @@ mod tests {
                     name: "Other".into(),
                 },
             ));
+            let cell_formula = CellFormula {
+                operation: Operation::fixture(
+                    "domain-fixture".into(),
+                    crate::storage::cell_operation::Datum::String("sample.Other".into()),
+                ),
+                inputs: vec![],
+            };
             let cell = owner
                 .0
                 .store
-                .cell_put(&CellFormula {
-                    operation: Operation::fixture(
-                        "domain-fixture".into(),
-                        crate::storage::cell_operation::Datum::String("sample.Other".into()),
-                    ),
-                    inputs: vec![],
-                })
-                .unwrap();
-            owner
-                .0
-                .store
-                .cell_complete(
-                    &cell,
-                    &Completed::new(
+                .save_cell(
+                    cell_formula,
+                    Completed::new(
                         OwnedValue::Set {
                             plan: crate::semantic_plan::values::SetPlan::Static(other.clone()),
                             source: None,

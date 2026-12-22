@@ -1478,8 +1478,11 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
                 save(db, cells, input);
             }
         }
-        assert_eq!(db.cell_put(&cells[id].0).unwrap(), *id);
-        db.cell_complete(id, &cells[id].1).unwrap();
+        assert_eq!(
+            db.save_cell(cells[id].0.clone(), cells[id].1.clone())
+                .unwrap(),
+            *id
+        );
     }
     for id in cells.keys() {
         save(&db, &cells, id);
@@ -1502,9 +1505,8 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
         },
     )
     .unwrap();
-    let read = db.cell_put(&first).unwrap();
-    let value = evaluate(&mut evaluator, &first, &cells);
-    db.cell_complete(&read, &value).unwrap();
+        let value = evaluate(&mut evaluator, &first, &cells);
+    let read = db.save_cell(first.clone(), value).unwrap();
     db.cell_bind(
         "fixture",
         "lookup",
@@ -1956,8 +1958,8 @@ fn name_cycle_visits_follow_new_alias_edges() {
     let mut cells = Cells::new();
     let cell = domain(&mut cells, &item);
     let db = &crate::context::current().store;
-    db.cell_put(&cells[&cell].0).unwrap();
-    db.cell_complete(&cell, &cells[&cell].1).unwrap();
+    db.save_cell(cells[&cell].0.clone(), cells[&cell].1.clone())
+        .unwrap();
     let evaluator = || Evaluator::new(&types).unwrap();
     let publish = |key: &CellNameKey, source| {
         db.cell_put_name(key, &CellName {

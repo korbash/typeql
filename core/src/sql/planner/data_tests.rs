@@ -359,7 +359,7 @@ impl Planner<'_> {
                 Sql::int(index as i64).aliased("branch"),
             ], scope)?);
         }
-        let rows = self.cte(&Query::union(selects, true), "one_of_members")?;
+        let rows = self.cte(&Query::union(selects), "one_of_members")?;
         let branch = Sql::column("m", "branch", PhysicalType::Int, false);
         let count = Sql::native(NativeOp::DistinctCount, [branch]).group_aggregate();
         let mut grouped = Select::new(vec![count.aliased("branches")]);
@@ -393,7 +393,7 @@ impl Planner<'_> {
             let key = self.carried_key(&member, &base, &linked.id)?;
             keys.push(self.select(vec![key.sql.aliased("key"), Sql::int(1).aliased("present")], scope)?);
         }
-        let reference = self.cte(&Query::union(keys, true), "allowed_keys")?;
+        let reference = self.cte(&Query::union(keys), "allowed_keys")?;
         let mut violations = Vec::new();
         for mut scope in self.populations(root)? {
             let fact = self.cell(field, scope.rows)?;
@@ -411,7 +411,7 @@ impl Planner<'_> {
             columns.push(probe.sql.aliased("target_key"));
             violations.push(self.select(columns, scope)?);
         }
-        Ok(Query::union(violations, true))
+        Ok(Query::union(violations))
     }
 
     pub(super) fn inverse_contract(&mut self, root: &CellId, metric: &CellId) -> Result<Query> {
@@ -422,7 +422,7 @@ impl Planner<'_> {
         let parts = scopes.into_iter().zip(values).map(|(scope, value)| {
             self.select(vec![value.aliased("key")], scope)
         }).collect::<Result<Vec<_>>>()?;
-        let rows = self.cte(&Query::union(parts, true), "inverse_rows")?;
+        let rows = self.cte(&Query::union(parts), "inverse_rows")?;
         let key = Sql::column("r", "key", PhysicalType::Variant, true);
         let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
         // For a scalar, count the actual values. A logical IS NULL can

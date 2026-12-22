@@ -425,9 +425,9 @@ return out
 fn measure_saved_tree_requests() {
     let model = Model::new(&[("report.lua", "return tq.Unit")], &[]);
     for i in 0..200 {
-        fs::create_dir_all(model.root.join(format!("target/dirs/{i}"))).unwrap();
+        fs::create_dir_all(model.root.join(format!("node_modules/dirs/{i}"))).unwrap();
         for j in 0..20 {
-            model.write(&format!("target/files/{i}/{j}.txt"), b"x");
+            model.write(&format!("node_modules/files/{i}/{j}.txt"), b"x");
         }
     }
     let run = || {
@@ -442,7 +442,7 @@ fn measure_saved_tree_requests() {
     for round in 0..6 {
         for step in 0..3 {
             let index = (round + if round < 3 { step } else { 2 - step }) % 3;
-            let stored = model.root.join("target").join(names[index]);
+            let stored = model.root.join("node_modules").join(names[index]);
             let current = model.root.join("extra");
             if index != 0 {
                 fs::rename(&stored, &current).unwrap();

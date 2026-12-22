@@ -364,7 +364,6 @@ pub struct Worker {
 }
 #[derive(Debug)]
 pub(crate) struct BuildStats {
-    pub(crate) factory_calls: u64,
     pub(crate) constructor_calls: u64,
 }
 
@@ -585,7 +584,6 @@ impl Worker {
                 })
             })?;
             Ok(BuildStats {
-                factory_calls: self.wave.get("factories_executed").copied().unwrap_or(0),
                 constructor_calls: self.wave.get("constructors_executed").copied().unwrap_or(0),
             })
         })();
@@ -951,11 +949,6 @@ impl Worker {
             json!({"operation":operation,"elapsed_ms":unit_started.elapsed().as_millis(),"reason":match &result {Ok(v) if v["ok"]==true=>"completed",Ok(_)=>"calculation error",Err(e)=>e.message.as_str()},"storage":result.as_ref().ok().map(|v|&v["storage"])}),
         );
         if let Ok(value) = &result {
-            if !builder {
-                for module in value["module_events"].as_array().into_iter().flatten() {
-                    crate::journal::event(&workspace.root, "module", module.clone());
-                }
-            }
             if let Some(count) = value["constructors_executed"].as_u64().filter(|n| *n > 0) {
                 crate::journal::event(&workspace.root, "constructors", json!({"executed":count}));
             }
@@ -966,12 +959,6 @@ impl Worker {
                 self.wave.insert(key.into(), count);
             }
         }
-        *self.wave.entry("modules_executed".into()).or_default() += value["module_events"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| row["executed"] == true)
-            .count() as u64;
         if value["ok"] == true {
             for key in ["constructors_executed", "constructor_memo_hits"] {
                 *self.wave.entry(key.into()).or_default() += value[key].as_u64().unwrap_or(0);
@@ -1004,7 +991,7 @@ fn trace(operation: &str, response: &Value, elapsed: Duration) {
         .collect();
     eprintln!(
         "typeql-engine: {}",
-        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time,"modules":response["module_events"]})
+        json!({"methods":t["methods"],"storage":response["storage"],"operation":operation,"error":response["error"],"calls":t["calls"],"sent_bytes":t["sent_bytes"],"received_bytes":t["received_bytes"],"host_ns":host,"transport_ns":exchange.saturating_sub(host),"lua_ns":wall.saturating_sub(exchange),"wall_ns":wall,"top_count":top_count,"top_time":top_time})
     );
 }
 

@@ -347,7 +347,6 @@ fn saved_name_documentation(editor_links: bool) {
         let hover = fixture.hover_at(&mut worker, file, "first\n");
         assert_eq!(report["modules_executed"], 0, "{report}");
         assert_eq!(report["new_cells"], 0, "{report}");
-        assert_eq!(report["factory_calls"], 0, "{report}");
         assert_eq!(report["constructor_calls"], 0, "{report}");
         assert_eq!(lookup("first").metadata.doc(), expected.as_str(), "{saved}");
         assert_eq!(lookup("second").metadata.doc(), Some("Second export"));

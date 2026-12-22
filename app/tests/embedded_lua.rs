@@ -212,7 +212,7 @@ for _,v in ipairs(invalid) do
 end
 for _,request in ipairs({
  {operation='storage',method='module_get',name='transport_probe',path=path,extra='unexpected'},
- {operation='storage',method='input_versions',extra='unexpected'},
+ {operation='storage',method='stats',extra='unexpected'},
  {operation='module_graph',method='append',records=J.array(),extra='unexpected'},
  {operation='storage',method='module_callable',key={module='missing',selector='absent',extra='unexpected'}},
 }) do

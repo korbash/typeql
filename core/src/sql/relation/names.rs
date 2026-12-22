@@ -489,8 +489,8 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
 
 /// A select whose projection starts with every output of its input CTE,
 /// in order and under the same names, reads them as `p.*`. Only over a CTE
-/// (a physical table's columns are not fully known), never in a grouped or
-/// distinct select, and only when no later item repeats one of the names.
+/// (a physical table's columns are not fully known), never in a grouped
+/// select, and only when no later item repeats one of the names.
 /// The last step before printing: it changes the text, not a column.
 pub(super) fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     let outputs = ctes
@@ -502,8 +502,7 @@ pub(super) fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Ve
         .collect::<HashMap<_, _>>();
     let starred = |query: &Query| {
         query.rewrite_selects(&mut |mut select| {
-            let grouped = select.distinct
-                || select.clauses.iter().any(|clause| {
+            let grouped = select.clauses.iter().any(|clause| {
                     matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
                 })
                 || select.projection.iter().any(Sql::contains_group_aggregate);

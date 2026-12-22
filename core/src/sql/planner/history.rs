@@ -137,13 +137,13 @@ impl Planner<'_> {
         inputs: BTreeMap<CellId, Vec<CellId>>,
     ) -> Result<Vec<Scope>> {
         use super::scope::Rows;
-        use crate::sql::relation::{Query, Select};
+        use crate::sql::relation::{Clause, From, Query, Select};
         let base = base.ok_or("missing key carrier")?;
         let own = crate::history::source_history(formula.id()?, self.fetch())?
             .ok_or("missing primary history")?;
         let mut queries = Vec::new();
         let mut template = None;
-        let single = inputs.len() == 1 && inputs[&own.cell].len() == 1;
+        let mut physical: Option<PhysicalType> = None;
         for (input, fields) in inputs {
             for scope in self.populations(&input)? {
                 for field in &fields {
@@ -151,19 +151,29 @@ impl Planner<'_> {
                     let value = self.cell(field, read.rows)?;
                     let key = self.carried_key(&value, &base, &own.id)?;
                     read.conditions.push(key.sql.clone().is_null(true));
-                    let mut select = Select::new(vec![key.sql.clone().aliased("value")]);
-                    select.distinct = single;
+                    let select = Select::new(vec![key.sql.clone().aliased("value")]);
                     queries.push(self.select_from(select, read, Vec::new())?);
+                    let kind = key.sql.physical();
+                    physical = Some(physical.map_or(kind, |other| other.common(kind)));
                     template = Some(key.as_fact(Some(base.clone()), None));
                 }
             }
         }
-        let Some(group) = template else { return defect("known without a source"); };
-        let relation = self.cte(&Query::union(queries, false), "known")?;
+        let (Some(group), Some(physical)) = (template, physical) else {
+            return defect("known without a source");
+        };
+        // Every witness reads its keys, repeated across revisions and
+        // sources. Grouping above UNION ALL keeps one row per key.
+        let witnesses = self.cte(&Query::union(queries), "known_witnesses")?;
+        let key = Sql::column("w", "value", physical, true);
+        let mut unique = Select::new(vec![key.clone().aliased("value")]);
+        unique.from = Some(From::aliased(witnesses, "w"));
+        unique.clauses.push(Clause::Group(vec![key]));
+        let relation = self.cte(&unique.query(), "known")?;
         let alias = self.alias("known");
         let mut rows = Rows::new(relation, &alias, vec![(
             population.to_owned(),
-            Binding::Value { physical: group.sql.physical(), group: Some(Arc::new(group)) },
+            Binding::Value { physical, group: Some(Arc::new(group)) },
         )]);
         rows.domain = Some(base);
         rows.whole = Some(population.to_owned());

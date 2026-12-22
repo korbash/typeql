@@ -744,9 +744,9 @@ mod tests {
         // The printer only needs recipes. No evaluator or source is available.
         let result = Completed::new(Value::Error("fixture".into()), StaticType::Error).unwrap();
         let put = |operation, inputs| {
-            let id = store.cell_put(&CellFormula { operation, inputs }).unwrap();
-            store.cell_complete(&id, &result).unwrap();
-            id
+            store
+                .save_cell(CellFormula { operation, inputs }, result.clone())
+                .unwrap()
         };
         let mut current = put(Operation::Literal("стоимость".into()), vec![]);
         for _ in 0..30 {

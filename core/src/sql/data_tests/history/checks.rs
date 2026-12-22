@@ -270,7 +270,7 @@ pub(crate) fn deliveries(
                 .query(),
             );
         }
-        let count = stage(&mut ctes, Query::union(counts, true));
+        let count = stage(&mut ctes, Query::union(counts));
         let names =
             ["delivery", "branch", "required", "observed"].map(|s| (s.into(), PhysicalType::Int));
         let mut bad = select(&count, project(&names, "h"));
@@ -303,7 +303,7 @@ pub(crate) fn deliveries(
             "Закреплённый реестр охватывает весь каталог поставок с точным временем, поколением и признаком breaking".into(),
         )?);
         let raw = Rows {
-            source: stage(&mut ctes, Query::union(parts, true)),
+            source: stage(&mut ctes, Query::union(parts)),
             keys: actual.keys.clone(),
             value: None,
         };

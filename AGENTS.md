@@ -99,7 +99,8 @@ Key rules:
   domains are provably disjoint form one function on the union of the domains,
   whatever namespace each came from. When the field types differ between
   branches, the result has their union type.
-- Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
+- A metric is applied by name only as `x.name`; `x[metric]` and `metric(x)` are absent.
+  A built metric expression is applied with the methods `f:at(x)`, `f:inverse(v)` and `f:asof(x)`.
   A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
   The positional product of sets is flat and associative (`A * B * C` is a set of triples).
   Applicable definitions under one visible name that are not provably disjoint are

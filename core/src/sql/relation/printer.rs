@@ -322,11 +322,7 @@ impl Query {
     fn render(&self, d: Dialect, out: &mut Output<'_>) -> fmt::Result {
         match self.0.as_ref() {
             Node::Select(select) => {
-                out.write_str(if select.distinct {
-                    "SELECT DISTINCT"
-                } else {
-                    "SELECT"
-                })?;
+                out.write_str("SELECT")?;
                 let line = if select.inline { " " } else { "\n  " };
                 out.write_str(line)?;
                 for (i, value) in select.projection.iter().enumerate() {
@@ -357,10 +353,10 @@ impl Query {
                     write!(out, "{}{}", if inline { " " } else { "\n" }, d.show(clause))?;
                 }
             }
-            Node::Union { inputs, all } => {
+            Node::Union { inputs } => {
                 for (position, input) in inputs.iter().enumerate() {
                     if position != 0 {
-                        out.write_str(if *all { "\nUNION ALL\n" } else { "\nUNION\n" })?;
+                        out.write_str("\nUNION ALL\n")?;
                     }
                     input.render(d, out)?;
                 }
@@ -1659,7 +1655,7 @@ mod dialect_tests {
             select.from = Some(From::aliased(RelationRef::Table(table.into()), "s"));
             select.query()
         };
-        let union = Query::union(vec![branch("raw.A"), branch("raw.B")], true);
+        let union = Query::union(vec![branch("raw.A"), branch("raw.B")]);
         let sql = print_for(&[], &union, Dialect::Snowflake).unwrap();
         let branches = sql.split("UNION ALL").collect::<Vec<_>>();
         assert_eq!(branches.len(), 2);

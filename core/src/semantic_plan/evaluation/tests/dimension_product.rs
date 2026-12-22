@@ -118,8 +118,11 @@ fn saved_product_results_and_names_survive_store_reopen() {
                 save(db, cells, input);
             }
         }
-        assert_eq!(db.cell_put(&cells[id].0).unwrap(), *id);
-        db.cell_complete(id, &cells[id].1).unwrap();
+        assert_eq!(
+            db.save_cell(cells[id].0.clone(), cells[id].1.clone())
+                .unwrap(),
+            *id
+        );
     }
     {
         let db = Store::shared(&path).unwrap();

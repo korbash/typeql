@@ -146,7 +146,6 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
     assert_eq!(counts["status"], "success", "{counts}");
-    assert_eq!(counts["factory_calls"], 0, "{counts}");
     assert_eq!(counts["modules"], json!(["lua.sample.project"]), "{counts}");
     let report = fixture.1.rebuild(|| false).unwrap();
     let errors = report["errors"].to_string();

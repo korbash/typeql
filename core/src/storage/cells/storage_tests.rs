@@ -9,10 +9,8 @@ fn literal(db: &Store, value: u64) -> CellId {
         ),
         inputs: vec![],
     };
-    let cell = db.cell_put(&formula).unwrap();
-    db.cell_complete(&cell, &super::test_result(json!(value)))
-        .unwrap();
-    cell
+    db.save_cell(formula, super::test_result(json!(value)))
+        .unwrap()
 }
 fn candidate(cell: &CellId) -> Name {
     Name {
@@ -79,8 +77,8 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
     use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
     use operation::{Member, Operation};
 
-    let namespace = NameNamespace::Public("sales".into());
-    let columns = NameNamespace::Public("decoder".into());
+    let namespace = NameNamespace("sales".into());
+    let columns = NameNamespace("decoder".into());
     let scope = CellId::fixture("scope");
     let keys = vec![
         NameKey::object(namespace.clone(), "orders"),
@@ -736,32 +734,31 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
         let db = Store::open(&path).unwrap();
         let value = crate::scope::FileScope::default();
         scope = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(
-            &scope,
-            &crate::semantic_plan::values::Completed::new(
-                crate::semantic_plan::values::Value::Scope(value),
-                crate::semantic_plan::values::StaticType::Scope,
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::Scope(value.clone()),
+                    inputs: vec![],
+                },
+                crate::semantic_plan::values::Completed::new(
+                    crate::semantic_plan::values::Value::Scope(value),
+                    crate::semantic_plan::values::StaticType::Scope,
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
+            .unwrap();
         db.cell_put_name(&NameKey::FileScope(file.into()), &candidate(&scope))
             .unwrap();
         let reader = db
-            .cell_put(&Formula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "test".into(),
-                    crate::storage::cell_operation::Datum::Integer(0),
-                ),
-                inputs: vec![Input::Name(scope_name.clone())],
-            })
-            .unwrap();
-        db.cell_complete(&reader, &super::test_result(json!(0)))
+            .save_cell(
+                Formula {
+                    operation: crate::storage::cell_operation::Operation::fixture(
+                        "test".into(),
+                        crate::storage::cell_operation::Datum::Integer(0),
+                    ),
+                    inputs: vec![Input::Name(scope_name.clone())],
+                },
+                super::test_result(json!(0)),
+            )
             .unwrap();
         db.cell_bind("fixture", "reader", &candidate(&reader))
             .unwrap();

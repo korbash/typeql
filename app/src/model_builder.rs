@@ -853,7 +853,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                     ));
                 }
                 Ok(
-                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":shared.parse_work.count()-parsed,"factory_calls":response.factory_calls,"constructor_calls":response.constructor_calls}),
+                    json!({"status":"success","revision":files.revision().map_err(|e|e.to_string())?,"modules":storage.modules,"modules_executed":storage.modules.len(),"new_cells":storage.storage.cells_created,"writes":storage.storage.writes,"write_tables":storage.storage.write_tables,"deleted_cells":storage.storage.cells_deleted,"memo_hits":storage.memo_hits,"parsed":shared.parse_work.count()-parsed,"constructor_calls":response.constructor_calls}),
                 )
             })?
         }).and_then(|result| result);
@@ -1252,7 +1252,7 @@ pub(crate) mod tests {
     #[test]
     fn directory_moves_across_the_module_boundary_need_no_notification() {
         let fixture = Fixture::with_watcher(false);
-        let hidden = fixture.root.join("target");
+        let hidden = fixture.root.join("node_modules");
         let visible = fixture.root.join("nested");
         std::fs::create_dir_all(hidden.join("child")).unwrap();
         std::fs::write(hidden.join("child/probe.lua"), "error('moved module')").unwrap();
