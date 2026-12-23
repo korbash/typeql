@@ -503,6 +503,174 @@ impl Evaluator {
         Ok(current)
     }
 
+    /// The address a prepared field has on its local dimension. Publishing a
+    /// union or a history checks the destination of its fields, and the
+    /// published field is declared on that check: still the same function.
+    fn unpublished(cell: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<CellId> {
+        let mut formula = fetch.read(&cell)?.0;
+        if !matches!(formula.operation, Operation::Formula { .. }) {
+            return Ok(cell);
+        }
+        let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
+            return Ok(cell);
+        };
+        let check = fetch.read(domain)?.0;
+        let (Operation::CheckFieldDestination { .. }, Some(local)) =
+            (&check.operation, check.inputs.first())
+        else {
+            return Ok(cell);
+        };
+        formula.inputs[0] = local.clone();
+        formula.id()
+    }
+
+    /// The definitions a union field was selected from, directly or through
+    /// nested unions. The field is the name read on its own domain, so on the
+    /// facts they share it is the same function as each of them.
+    fn restated(
+        cell: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<BTreeSet<CellId>> {
+        let mut restated = BTreeSet::new();
+        let mut pending = vec![*cell];
+        while let Some(cell) = pending.pop() {
+            crate::interrupt::check()?;
+            let formula = fetch.read(&cell)?.0;
+            if !matches!(formula.operation, Operation::Formula { .. }) {
+                continue;
+            }
+            let [CellInput::Cell(domain), CellInput::Cell(body)] = formula.inputs.as_slice() else {
+                continue;
+            };
+            let union = crate::history::unwrapped(*domain, fetch)?;
+            if !matches!(fetch.read(&union)?.0.operation, Operation::OneOf) {
+                continue;
+            }
+            let body = fetch.read(body)?.0;
+            let (Operation::Member(read) | Operation::PiecewiseMember(read)) = &body.operation
+            else {
+                continue;
+            };
+            if read.path.as_ref().is_some_and(|path| !path.is_empty())
+                || read.condition.is_some()
+                || !matches!(body.inputs.first(), Some(CellInput::Cell(read))
+                    if fetch.current(read) == fetch.current(&union))
+            {
+                continue;
+            }
+            for input in &body.inputs[1..] {
+                let CellInput::Cell(selected) = input else {
+                    continue;
+                };
+                let selected = fetch.current(selected);
+                if Self::scope_context(&fetch.read(&selected)?.0).is_none()
+                    && restated.insert(selected)
+                {
+                    pending.push(selected);
+                }
+            }
+        }
+        Ok(restated)
+    }
+
+    /// The branches a `one_of` declares pairwise disjoint, nested unions
+    /// flattened. The claim is about facts, so it holds on every subset of the
+    /// union and on every value declared to belong to it, whatever its name.
+    fn declared_branches(
+        receiver: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Vec<Domain>> {
+        let Some(union) = Self::claimed_union(*receiver, fetch)? else {
+            return Ok(Vec::new());
+        };
+        let mut branches = Vec::new();
+        let mut pending = union.inputs;
+        while let Some(input) = pending.pop() {
+            crate::interrupt::check()?;
+            let CellInput::Cell(branch) = input else {
+                continue;
+            };
+            let dimension = crate::history::unwrapped(branch, fetch)?;
+            let (formula, _) = fetch.read(&dimension)?;
+            if matches!(formula.operation, Operation::OneOf) {
+                pending.extend(formula.inputs);
+                continue;
+            }
+            // Without a domain of some branch there is no claim.
+            match Domain::dimension_cell(&dimension, fetch)? {
+                Some(domain) => branches.push(domain),
+                None => return Ok(Vec::new()),
+            }
+        }
+        Ok(branches)
+    }
+
+    /// The `one_of` that holds every fact of a dimension or every non-null
+    /// value of a metric.
+    fn claimed_union(
+        receiver: CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<CellFormula>> {
+        use crate::lua_boundary::SetOperator;
+        let mut pending = vec![receiver];
+        let mut seen = BTreeSet::new();
+        while let Some(cell) = pending.pop() {
+            crate::interrupt::check()?;
+            let cell = crate::history::unwrapped(cell, fetch)?;
+            if !seen.insert(cell) {
+                continue;
+            }
+            let (formula, _) = fetch.read(&cell)?;
+            let cells = formula
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    CellInput::Cell(cell) => Some(*cell),
+                    CellInput::Name(_) => None,
+                })
+                .collect::<Vec<_>>();
+            match &formula.operation {
+                Operation::OneOf => return Ok(Some(formula)),
+                // The value of the selected function, of a formula body, of a
+                // declared field and of a function applied elsewhere.
+                Operation::Member(member) if !member.projection => {
+                    pending.extend(cells.get(1).copied());
+                }
+                Operation::Formula { .. } | Operation::SourceField { .. } => {
+                    pending.extend(cells.get(1).copied());
+                }
+                Operation::Refine(_)
+                | Operation::Call {
+                    method: Method::Filter | Method::At | Method::First,
+                    ..
+                } => pending.extend(cells.first().copied()),
+                Operation::SetExpression {
+                    operator: SetOperator::Intersection,
+                    ..
+                } => pending.extend(cells),
+                // `T | nil` has the non-null values of `T`.
+                Operation::SetExpression {
+                    operator: SetOperator::PublicUnion,
+                    ..
+                } => {
+                    let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+                    let mut values = Vec::new();
+                    for part in cells {
+                        if !matches!(&fetch.read(&part)?.1.r#type, StaticType::Set(dtype) if *dtype == null)
+                        {
+                            values.push(part);
+                        }
+                    }
+                    if values.len() == 1 {
+                        pending.append(&mut values);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
     fn projection_uses_prepared_fields(
         mut formula: CellFormula,
         fetch: &mut dyn crate::storage::ReadCells,
@@ -579,7 +747,8 @@ impl Evaluator {
             if let Operation::Member(read) | Operation::PiecewiseMember(read) = &formula.operation {
                 if read.name == member.name
                     && read.scope == member.scope
-                    && crate::semantic_plan::subject::member_receiver(&formula) == Some(receiver)
+                    && crate::semantic_plan::subject::member_receiver(&formula)
+                        .is_some_and(|read| fetch.current(read) == fetch.current(receiver))
                 {
                     return Ok(true);
                 }
@@ -860,7 +1029,7 @@ impl Evaluator {
                     name: name_visible.clone(),
                     canonical: semantic_id == cell,
                     family: families.of(semantic_id, &mut fetch)?,
-                    semantic_id: semantic_id.to_string(),
+                    semantic_id: Self::unpublished(semantic_id, &mut fetch)?.to_string(),
                 });
                 cells.push(cell);
                 keys.push(Some(key.clone()));
@@ -869,44 +1038,75 @@ impl Evaluator {
                 );
             }
         }
+        let branches = Self::declared_branches(receiver, &mut fetch)?;
         if !access.qualified {
-            if let Some((_, fields)) =
-                cell_operation::prepared_descriptor(receiver_formula, |id| {
-                    fetch.read(id).map(|(formula, _)| formula)
-                })?
+            let fields = cell_operation::local_fields(receiver_formula, |id| {
+                fetch.read(id).map(|(formula, _)| formula)
+            })?;
+            for cell_operation::LocalField { name, cell, .. } in fields
+                .into_iter()
+                .filter(|field| wanted.is_none_or(|wanted| field.name == wanted))
             {
-                for (name, cell) in fields
-                    .into_iter()
-                    .filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted))
-                {
-                    let Some(dtype) = self.metric_shape(&cell, &mut fetch)? else {
-                        continue;
-                    };
-                    let id = cells.len() + 1;
-                    let semantic_id = self.metric_identity(&cell, &mut fetch)?;
-                    declarations.push(Declaration {
-                        id,
-                        name: name.into(),
-                        canonical: true,
-                        family: families.of(semantic_id, &mut fetch)?,
-                        semantic_id: semantic_id.to_string(),
-                    });
-                    cells.push(cell.clone());
-                    keys.push(None);
-                    exact_domains.push(
-                        Domain::metric_cell(&cell, &mut fetch)?
-                            .unwrap_or(Domain::typed(dtype.domain)),
-                    );
+                let Some(dtype) = self.metric_shape(&cell, &mut fetch)? else {
+                    continue;
+                };
+                let id = cells.len() + 1;
+                let semantic_id = self.metric_identity(&cell, &mut fetch)?;
+                declarations.push(Declaration {
+                    id,
+                    name,
+                    canonical: true,
+                    family: families.of(semantic_id, &mut fetch)?,
+                    semantic_id: Self::unpublished(semantic_id, &mut fetch)?.to_string(),
+                });
+                cells.push(cell);
+                keys.push(None);
+                exact_domains.push(
+                    Domain::metric_cell(&cell, &mut fetch)?.unwrap_or(Domain::typed(dtype.domain)),
+                );
+            }
+        }
+        // A field of a union and the definitions it was selected from are one
+        // function. Where such a definition covers the receiver it is the more
+        // exact one, otherwise the field stands for it.
+        let mut same = BTreeSet::new();
+        for (field, own) in declarations.iter().zip(&cells) {
+            let restated = Self::restated(own, &mut fetch)?;
+            if restated.is_empty() {
+                continue;
+            }
+            if let Operation::Member(member) = &formula.operation {
+                // The read a field is computed from selects its definitions.
+                if Self::computed_from_read(own, receiver, member, &mut fetch)? {
+                    continue;
+                }
+            }
+            let whole = &exact_domains[field.id - 1];
+            for (part, cell) in declarations.iter().zip(&cells) {
+                if part.name != field.name || !restated.contains(&fetch.current(cell)) {
+                    continue;
+                }
+                let part_domain = &exact_domains[part.id - 1];
+                if part_domain.covers(&exact_receiver)? {
+                    same.insert(field.id);
+                } else if whole.covers(&exact_receiver)? || whole.covers(part_domain)? {
+                    same.insert(part.id);
                 }
             }
         }
-        let mut response = crate::dimensions::resolve_exact(
-            mode,
-            wanted,
-            &declarations,
-            &exact_receiver,
-            &exact_domains,
-        )?;
+        declarations.retain(|declaration| !same.contains(&declaration.id));
+        let receiver_domain = crate::dimensions::Receiver {
+            domain: &exact_receiver,
+            branches: &branches,
+        };
+        let rank = |declarations: &[Declaration]| {
+            let domains = declarations
+                .iter()
+                .map(|declaration| exact_domains[declaration.id - 1].clone())
+                .collect::<Vec<_>>();
+            crate::dimensions::resolve_exact(mode, wanted, declarations, &receiver_domain, &domains)
+        };
+        let mut response = rank(&declarations)?;
         // A cell is never its own input. A competing definition computed
         // from this very read is therefore no candidate of the read. The
         // rule is the break of that self-reference alone: it gives the
@@ -920,16 +1120,8 @@ impl Evaluator {
                 }
             }
             if !own.is_empty() && own.len() < rivals.len() {
-                let mut kept = declarations.iter().map(|declaration| !own.contains(&declaration.id));
-                exact_domains.retain(|_| kept.next().unwrap());
                 declarations.retain(|declaration| !own.contains(&declaration.id));
-                response = crate::dimensions::resolve_exact(
-                    mode,
-                    wanted,
-                    &declarations,
-                    &exact_receiver,
-                    &exact_domains,
-                )?;
+                response = rank(&declarations)?;
             }
         }
         let mut selections = Vec::new();

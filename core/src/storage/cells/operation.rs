@@ -407,3 +407,51 @@ pub(crate) fn prepared_descriptor(
     });
     Ok(value)
 }
+
+/// One field of a local dimension, declared on the exact `domain`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LocalField {
+    pub domain: super::CellId,
+    pub name: String,
+    pub cell: super::CellId,
+}
+
+/// The fields a name read finds on a local dimension besides the visible
+/// metrics: its own prepared fields, or, on a bare `one_of`, the fields of its
+/// local branches, each on its own domain. A published object has no local
+/// fields: its metrics are visible by the ordinary rule.
+pub(crate) fn local_fields(
+    formula: super::Formula,
+    mut fetch: impl FnMut(&super::CellId) -> Result<super::Formula, crate::CoreError>,
+) -> Result<Vec<LocalField>, crate::CoreError> {
+    let mut fields = std::collections::BTreeSet::new();
+    let mut pending = vec![formula];
+    'dimensions: while let Some(mut formula) = pending.pop() {
+        crate::interrupt::check()?;
+        while let Operation::NamedValue { key, .. } = &formula.operation {
+            if matches!(key, NameKey::Object { .. }) {
+                continue 'dimensions;
+            }
+            let Some(super::Input::Cell(selected)) = formula.inputs.first() else {
+                continue 'dimensions;
+            };
+            formula = fetch(selected)?;
+        }
+        if let Some((domain, own)) = prepared_fields(&formula) {
+            fields.extend(own.map(|(name, cell)| LocalField {
+                domain: *domain,
+                name: name.to_owned(),
+                cell: *cell,
+            }));
+            continue;
+        }
+        if matches!(formula.operation, Operation::OneOf) {
+            for input in &formula.inputs {
+                if let super::Input::Cell(branch) = input {
+                    pending.push(fetch(branch)?);
+                }
+            }
+        }
+    }
+    Ok(fields.into_iter().collect())
+}

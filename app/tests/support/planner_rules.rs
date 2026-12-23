@@ -281,9 +281,7 @@ local full=key:image()
 full.n=source:count{by=key}
 local grand=tq.tuple{kk=tq.unit,level=''}:image()
 grand.n=source:count():at(tq.unit)
-local out=tq.one_of{full,grand}
-for _,name in ipairs{'kk','level','n'} do out[name]=out:case{{out:is(full),full[name]},{out:is(grand),grand[name]}} end
-return out
+return tq.one_of{full,grand}
 "#;
     let sql = sql_of(body);
     assert_eq!(
@@ -314,9 +312,7 @@ local full=key:image()
 full.n=source:count{by=key}
 local grand=tq.tuple{kk=tq.unit,level=''}:image()
 grand.n=source:count():at(tq.unit)
-local out=tq.one_of{full,grand}
-for _,name in ipairs{'kk','level','n'} do out[name]=out:case{{out:is(full),full[name]},{out:is(grand),grand[name]}} end
-return out
+return tq.one_of{full,grand}
 "#);
     let profile = sql_execution::profile(&sql);
     assert_eq!(profile.occurrences("clause:grouping_sets"), 1, "{sql}");

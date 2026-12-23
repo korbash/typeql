@@ -275,24 +275,8 @@ impl Graph {
                             start: std::time::Instant::now(),
                             total: &evaluation,
                         });
-                        // A producer can be saved after a module which reads
-                        // its key. Normalize these reads exactly as on a cold build.
-                        if let Some(key) = Self::reselect_key(&formula)? {return Ok(key);}
-                        if let (Operation::Member(member), Some(crate::storage::CellInput::Cell(id))) =
-                            (&formula.operation, formula.inputs.first()) {
-                            if let Some(name) = member.name.as_deref() {
-                                if matches!(name, "key" | "type") && member.scope.is_some() {
-                                    if let Some(selected) = Self::identity_part(*id, name)? {
-                                        return Ok(selected);
-                                    }
-                                } else if member.projection {
-                                    if let Ok(index) = name.parse::<usize>() {
-                                        if let Some(selected) = Self::key_position(*id, index)? {
-                                            return Ok(selected);
-                                        }
-                                    }
-                                }
-                            }
+                        if let Some(read) = Self::normalized_read(&formula)? {
+                            return Ok(read);
                         }
                         if matches!(formula.operation, Operation::PreparedFields(_)) {
                             Self::refresh_history_descriptor(&mut formula)?;
@@ -377,6 +361,30 @@ impl Graph {
             Ok(wave)
         })
     }
+
+    /// A producer can be saved after a module which reads its key, and a
+    /// receiver can move. Normalize such reads exactly as on a cold build.
+    pub(super) fn normalized_read(formula: &CellFormula) -> Result<Option<CellId>> {
+        if let Some(key) = Self::reselect_key(formula)? {
+            return Ok(Some(key));
+        }
+        let (Operation::Member(member), Some(crate::storage::CellInput::Cell(id))) =
+            (&formula.operation, formula.inputs.first())
+        else {
+            return Ok(None);
+        };
+        let Some(name) = member.name.as_deref() else {
+            return Ok(None);
+        };
+        if matches!(name, "key" | "type") && member.scope.is_some() {
+            return Self::identity_part(*id, name);
+        }
+        match name.parse::<usize>() {
+            Ok(index) if member.projection => Self::key_position(*id, index),
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn reject_module(
         &mut self,
         reference: Option<&str>,

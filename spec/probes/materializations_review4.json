@@ -1291,7 +1291,7 @@
    {
     "name": "revenue",
     "type": "Number",
-    "nullable": true
+    "nullable": false
    }
   ],
   "rows": [

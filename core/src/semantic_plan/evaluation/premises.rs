@@ -302,8 +302,8 @@ impl Evaluator {
             if !visited.insert((predicate, accepted)) {
                 continue;
             }
-            let residual = self.for_each_test(predicate, accepted, fetch, |proof| {
-                let (cell, entire, own) = proof.own(Outcome::branch(accepted))?;
+            let residual = self.for_each_test(predicate, Outcome::branch(accepted), fetch, |proof, outcome| {
+                let (cell, entire, own) = proof.own(outcome)?;
                 if own.bound != *entire {
                     impossible |= facts.add_bound(own, entire, &may_keep_open)?;
                     if !entire.disjoint(&null)? && own.bound.disjoint(&null)? {
@@ -312,25 +312,32 @@ impl Evaluator {
                     restrictions.push((cell, CaseResult::Values(own.bound.clone())));
                     changed = true;
                 }
-                match proof.implication(Outcome::branch(accepted))? {
-                    Some(Implication::Restrict { subject, entire, bound, .. })
-                        if bound.bound != *entire || !bound.excluded.is_empty() => {
-                        impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
-                        if !entire.disjoint(&null)? && bound.bound.disjoint(&null)? {
-                            present.push(subject);
+                match proof.implication(outcome)? {
+                    Some(Implication::Restrict { subject, entire, bound, .. }) => {
+                        if bound.bound != *entire || !bound.excluded.is_empty() {
+                            impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
+                            if !entire.disjoint(&null)? && bound.bound.disjoint(&null)? {
+                                present.push(subject);
+                            }
+                            restrictions.push((subject, CaseResult::Values(bound.bound.clone())));
+                            changed = true;
                         }
-                        restrictions.push((subject, CaseResult::Values(bound.bound.clone())));
-                        changed = true;
                     }
-                    Some(Implication::Range(id, subject, range)) => {
-                        facts.insert_range(subject.clone(), range.clone());
-                        let combined = facts.range(subject).expect("range just inserted");
+                    Some(Implication::Range { subject, term, interval }) => {
+                        facts.insert_range(term.clone(), interval.clone());
+                        let combined = facts.range(term).expect("range just inserted");
                         impossible |= combined.is_empty();
-                        restrictions.push((id, CaseResult::Range(combined)));
-                        present.push(id);
+                        restrictions.push((subject, CaseResult::Range(combined)));
+                        present.push(subject);
                         changed = true;
                     }
-                    _ => {}
+                    None => {}
+                }
+                for operand in proof.present_operands(outcome) {
+                    impossible |= facts.add_bound(&operand.present, &operand.entire, &may_keep_open)?;
+                    restrictions.push((operand.cell, CaseResult::Values(operand.present.bound.clone())));
+                    present.push(operand.cell);
+                    changed = true;
                 }
                 Ok(())
             })?;

@@ -97,15 +97,62 @@ impl Graph {
         if let Some(location) = &site.location {
             self.keep_local_check(cell, location)?;
         }
-        if prepared {
+        let fields = self.union_fields(cell, site)?;
+        if prepared || !fields.is_empty() {
             // An unbound object may turn out to be a branch. Keep a local
             // descriptor to gain or lose fields on subsequent name waves.
-            self.complete_expression(site, name, descriptor(cell, vec![]))?;
+            self.complete_expression(site, name, descriptor(cell, fields))?;
             return self.record_local_dimension(site, site.location.clone());
         }
         self.values
             .insert(site.reference.clone(), AddressValue::Cell(cell));
         Ok(())
+    }
+
+    /// The fields a local `one_of` takes from its local branches. One name is
+    /// one function: each is the name read on the union by the ordinary
+    /// selection, where the declared disjointness of the branches is the
+    /// proof, and is declared on the exact union. Building the union reads
+    /// nothing: a name without one function on it is reported where it is
+    /// read, displayed or published.
+    fn union_fields(&self, union: CellId, site: &ExpressionSite) -> Result<Vec<(String, CellId)>> {
+        let Some(location) = &site.location else {
+            return Ok(Vec::new());
+        };
+        let formula_of = |id: &CellId| {
+            crate::context::with(|c| c.store.formula(id))?
+                .ok_or_else(|| "missing one_of branch formula".into())
+        };
+        // `return tq.one_of{...}` is a tail call without a source line.
+        let path = match location.path.as_str() {
+            "<runtime>" => crate::context::with(|c| c.store.executing_file()),
+            _ => None,
+        }
+        .unwrap_or_else(|| location.path.clone());
+        let names = cell_operation::local_fields(formula_of(&union)?, formula_of)?
+            .into_iter()
+            .map(|field| field.name)
+            .collect::<std::collections::BTreeSet<_>>();
+        names
+            .into_iter()
+            .map(|name| {
+                let (read, _) = self.lookup_decision_for(
+                    Some(&name),
+                    &crate::lua_boundary::DisplayScope::default(),
+                    Some(&path),
+                    &union,
+                    false,
+                )?;
+                let field = complete(CellFormula {
+                    operation: Operation::Formula { unique: false },
+                    inputs: vec![
+                        CellInput::Cell(union),
+                        CellInput::Cell(complete(read.formula)?),
+                    ],
+                })?;
+                Ok((name, field))
+            })
+            .collect()
     }
 
     // Only peel an explicit union with the built-in Null. Preserve the

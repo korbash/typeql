@@ -4122,9 +4122,9 @@
   },
   "probe_g01_cube2": {
     "columns": [
-      "lvl",
+      "level",
       "status",
-      "t"
+      "total"
     ],
     "rows": [
       [

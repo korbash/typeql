@@ -26,14 +26,6 @@ local function mcube(roles, levels, measures)
     branches[#branches + 1] = rows
   end
   local rows = tq.one_of(branches)
-  local function project(name)
-    local cases = {}
-    for i, b in ipairs(branches) do cases[i] = {rows:is(b), b[name]} end
-    rows[name] = rows:case(cases)
-  end
-  for _, r in ipairs(roles) do project(r) end
-  project('level')
-  for name in pairs(measures) do project(name) end
   return rows
 end
 local M = {cnt = function(v, key) return v:count{by = key} end, sm = function(v, key) return v.v:sum{by = key} end}

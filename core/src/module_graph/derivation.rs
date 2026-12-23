@@ -1599,8 +1599,10 @@ struct RecipeBuild<'g> {
     graph: &'g Graph,
     read: CellId,
     selection: CellId,
-    /// The row condition decides *which* physical rows have the declared
-    /// types, so it reads every column with its nullable physical carrier.
+    /// The row condition decides *which* physical rows are facts. It reads
+    /// a column with its type declared by `t:row` (trusted for the whole
+    /// table), otherwise with its nullable physical carrier; never with a
+    /// type the condition itself narrows (semantics §3.2, order, item 4).
     before_row_condition: bool,
     /// The `row.COL` cells of `t:row`.
     row: Option<CellId>,
@@ -1699,9 +1701,17 @@ impl RowExpression for RecipeBuild<'_> {
         if !self.before_row_condition {
             return Ok(column);
         }
-        // The row condition reads the nullable physical carrier. In particular
-        // membership in a promised singleton must still inspect this row.
         let store = &crate::context::current().store;
+        if let Some(row) = self.row {
+            if let crate::semantic_plan::values::Value::Composition { members, .. } = &store.require_result(&row)?.value {
+                if members.iter().any(|(column, _)| column == name) {
+                    return Ok(column);
+                }
+            }
+        }
+        // Without a declaration the condition reads the nullable physical
+        // carrier. In particular membership in a promised singleton must
+        // still inspect this row.
         let result = store.require_result(&column)?;
         let declared = crate::semantic_plan::evaluation::set_type(&result)?;
         let Some(carrier) = crate::scalar::row_carrier(&declared)? else {

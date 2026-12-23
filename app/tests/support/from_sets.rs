@@ -1620,14 +1620,6 @@ tq.namespace('fixture_report').build=function(source, namespace, keys, roles, le
     branches[#branches+1] = rows
   end
   local rows = tq.one_of(branches)
-  local function project(name)
-    local cases = {}
-    for i, branch in ipairs(branches) do cases[i] = {rows:is(branch), branch[name]} end
-    rows[name] = rows:case(cases)
-  end
-  for _, role in ipairs(roles) do project(role) end
-  project('level')
-  for name in pairs(measures) do project(name) end
   return rows
 end
 "#;
@@ -2244,7 +2236,7 @@ return out
 }
 
 #[test]
-fn catalogs_accept_typed_days_and_timestamps_and_totals_on_rows_are_null() {
+fn catalogs_accept_typed_days_and_timestamps_and_a_total_is_one_value_on_all_rows() {
     let source = r#"
 
 local n = tq.namespace('typed_catalog')
@@ -2273,7 +2265,8 @@ return out
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
     let shape = sql_execution::profile(&sql);
-    assert!(shape.occurrences("function:SUM") == 0, "{sql}");
+    // The total is computed once, not for every row.
+    assert!(shape.occurrences("function:SUM") == 1, "{sql}");
     assert!(
         // A UTC day of a raw instant is a range of it: nothing is truncated per row.
         shape.occurrences("function:DATE_TRUNC") == 0,
@@ -2283,8 +2276,8 @@ return out
         sql_execution::check(
             &json!({"tables":[], "queries":[{
                 "name":"typed catalog", "sql":sql, "parameters":[],
-                "expected":[{"identifier":1,"day":"2026-03-01","stamp":"2026-03-01T13:00:00Z","matches":true,"total":null},
-                            {"identifier":2,"day":"2026-03-02","stamp":"2026-03-02T13:00:00Z","matches":false,"total":null}]
+                "expected":[{"identifier":1,"day":"2026-03-01","stamp":"2026-03-01T13:00:00Z","matches":true,"total":3},
+                            {"identifier":2,"day":"2026-03-02","stamp":"2026-03-02T13:00:00Z","matches":false,"total":3}]
             }]}),
             false,
         ),

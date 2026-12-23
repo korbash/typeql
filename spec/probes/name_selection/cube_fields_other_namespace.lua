@@ -5,27 +5,22 @@ tq.set_default_namespace(s)
 s.Deal = tq.dimension{key = tq.Integer}
 local Deal = s.Deal
 Deal:declare("status", tq.String)
+Deal:declare("amount", tq.Integer)
 local t = tq.catalog{schema = Deal, rows = {
-  {ID = 1, STATUS = "paid"}, {ID = 2, STATUS = "paid"}, {ID = 3, STATUS = "all"}}}
+  {ID = 1, STATUS = "paid", AMOUNT = 10}, {ID = 2, STATUS = "paid", AMOUNT = 30}, {ID = 3, STATUS = "all", AMOUNT = 60}}}
 t.ID = Deal.id.key[1]
 t.STATUS = Deal.status
+t.AMOUNT = Deal.amount
 dwh.DEALS = t
 local detail = tq.tuple{level = "status", axis = Deal.status}
 local by_status = detail:image()
 by_status.n = Deal:count{by = detail}
 local grand = tq.tuple{level = "", axis = tq.unit}
 local total = grand:image()
-total.n = Deal:count():at(tq.unit)
-local levels = tq.one_of{by_status, total}
-for _, name in ipairs{"level", "axis", "n"} do
-  levels[name] = levels:case{
-    {levels:is(by_status), by_status[name]},
-    {levels:is(total), total[name]},
-  }
-end
--- The fields of the union are published in a namespace this file does not
--- import. Each level keeps its own field as the only visible definition of
--- the name, so the reads inside the case above have one candidate.
+total.n = Deal:count()
+-- The roles, `level` and the measure come from the levels: on the union
+-- each name is one function, with no manual case. The fields are published
+-- in a namespace this file does not import.
 local cube = tq.namespace("cube")
-s:with_fields_in(cube).Levels = levels
+s:with_fields_in(cube).Levels = tq.one_of{by_status, total}
 return s.Levels:with_namespace(cube)

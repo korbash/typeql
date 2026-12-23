@@ -176,12 +176,14 @@ t.TOTAL = Deal.amount:sum{}
 t.PAID_TOTAL = Paid.amount:sum{}
 w.TOTAL2 = t
 
-o.all = Deal.amount:sum{}:at(tq.unit)
-o.paid = Paid.amount:sum{}:at(tq.unit)
+o.all = Deal.amount:sum{}
+o.paid = Paid.amount:sum{}
 ```
 
-Точно так же `t.VISITS = Visit:count{}` связывает колонку с числом фактов, а
-`Visit:count{}:at(tq.unit)` читает ту же меру. Без наблюдений значение равно `null`.
+Агрегат без ключа в формуле над другим получателем означает своё значение на
+`tq.unit` ([семантика, §6](semantics.md#6-агрегации-и-куб)). Точно так же
+`t.VISITS = Visit:count{}` связывает колонку с числом фактов, а `Visit:count{}`
+в формуле отчёта читает ту же меру. Без наблюдений значение равно `null`.
 У всех модулей проекта один Unit. Каждый модуль может независимо публиковать свои
 таблицы итогов. В раннем прототипе M3 общий список источников Unit не позволял этого.
 

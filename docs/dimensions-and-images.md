@@ -346,11 +346,8 @@ local function buyer_day_cube(source)
   end
   local detail = branch(source.day, true)
   local subtotal = branch(tq.unit, false)
-  local rows = tq.one_of{detail, subtotal}
-  for _, name in ipairs{"buyer", "day", "level", "orders", "total"} do
-    rows[name] = rows:case{{rows:is(detail), detail[name]}, {rows:is(subtotal), subtotal[name]}}
-  end
-  return rows
+  -- Одноимённые роли и меры уровней читаются на объединении как одна функция.
+  return tq.one_of{detail, subtotal}
 end
 local cube_metrics = tq.file_namespace("cube")
 shop:with_fields_in(cube_metrics).SalesCube = buyer_day_cube(Bought)

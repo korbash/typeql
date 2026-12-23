@@ -2,13 +2,14 @@
 //! branches is a DAG. Branch narrowing must evaluate each shared input once
 //! per assumption set, not once per path.
 use super::dates::{scalar, temporal_types};
+use super::super::case::NESTED_CASES;
 use super::*;
 
 /// Inputs one evaluation may read before the test stops it. A path walk of
-/// the 40-level chain needs about 2^40 reads.
+/// a chain of N levels needs about 2^N reads.
 const FETCH_LIMIT: usize = 200_000;
-/// Inputs one level of the chain may read.
-const READS_PER_LEVEL: usize = 64;
+/// Inputs a level of the chain may read for each level below it.
+const READS_PER_NESTED_LEVEL: usize = 16;
 
 #[test]
 fn conditional_fields_do_not_retype_a_shared_unconditional_formula_for_each_filter() -> Result<()> {
@@ -128,7 +129,7 @@ fn nested_case_over_a_shared_previous_value_reads_a_bounded_number_of_inputs_per
     };
     let mut x = amount;
     let mut reads = Vec::new();
-    for i in 1..=40 {
+    for i in 1..=NESTED_CASES {
         let test = CellFormula {
             operation: Operation::Call {
                 method: Method::Is,
@@ -158,14 +159,63 @@ fn nested_case_over_a_shared_previous_value_reads_a_bounded_number_of_inputs_per
         panic!("{:?}", cells[&x].1)
     };
     assert!(dtype.result.subtype(&number).unwrap());
-    // Equal assumption sets share results, a narrowing that proves nothing
-    // new does not re-evaluate its readers, and a nested case deeper than one
-    // level keeps its stored type: every level reads a bounded number of
-    // inputs, so the whole chain is linear.
+    eprintln!("nested case chain, inputs read per level: {reads:?}, total {}", reads.iter().sum::<usize>());
+    // Equal assumption sets share results and a narrowing that proves nothing
+    // new does not re-evaluate its readers: a level reads each of the levels
+    // below it a bounded number of times, not once per path.
     assert!(
-        reads.iter().all(|count| *count <= READS_PER_LEVEL),
+        reads.iter().zip(1..).all(|(count, level)| *count <= READS_PER_NESTED_LEVEL * level),
         "reads per level: {reads:?}"
     );
+}
+
+/// Each level tests its own field and the innermost value reads all of them,
+/// so no two paths have equal assumptions and the sets multiply with the
+/// depth. The bound on nested cases must stop that growth on a longer chain.
+#[test]
+fn nested_cases_on_independent_conditions_stop_multiplying_at_the_bound() {
+    use crate::interrupt::{WorkCounters, WorkKind};
+    let (types, item) = temporal_types();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let nullable = types["Number"].union(&types["Null"]).unwrap();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut put = |cells: &mut Cells, formula: CellFormula| {
+        let value = evaluate(&mut e, &formula, cells);
+        insert(cells, formula, value)
+    };
+    let fields = (0..NESTED_CASES + 4)
+        .map(|i| super::application::field(&mut cells, &rows, &item, &nullable, &format!("a{i}"), true, true))
+        .collect::<Vec<_>>();
+    let mut x = fields[0];
+    for field in &fields[1..] {
+        let sum = add(&x, field);
+        x = put(&mut cells, sum);
+    }
+    // Three sets per re-typed level: the outer one and one per branch.
+    let limit = 2 * 3_u64.pow(NESTED_CASES as u32);
+    let mut visited = Vec::new();
+    for field in &fields {
+        let present = put(&mut cells, CellFormula {
+            operation: Operation::Call { method: Method::IsNot, arguments: vec![] },
+            inputs: vec![CellInput::Cell(*field)],
+        });
+        let formula = CellFormula {
+            operation: Operation::Case,
+            inputs: [rows, present, x, x].into_iter().map(CellInput::Cell).collect(),
+        };
+        let work = WorkCounters::default();
+        let value = {
+            let _scope = work.enter();
+            counted(&mut Evaluator::new(&types).unwrap(), &formula, &cells).0.unwrap()
+        };
+        // Reads of saved inputs do not show this work: count the conditions
+        // assumed. Fail on the first level past the bound.
+        visited.push(work.count(WorkKind::MatchingTests));
+        assert!(visited.iter().all(|count| *count <= limit), "conditions assumed per level: {visited:?}");
+        x = insert(&mut cells, formula, value);
+    }
+    eprintln!("independent nested conditions, assumed per level: {visited:?}");
 }
 
 /// Review 8, item 4.2: cancelling a request interrupts semantic work in Rust.

@@ -141,5 +141,23 @@
    {"ID": 2, "LEVEL": null},
    {"ID": 3, "LEVEL": 5}
   ]
+ },
+ {
+  "database": "fixture",
+  "name": "NR_SPANS",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "A", "kind": "integer"},
+   {"name": "B", "kind": "integer"},
+   {"name": "OTHER", "kind": "integer"}
+  ],
+  "rows": [
+   {"ID": 1, "A": 1, "B": 2, "OTHER": 2},
+   {"ID": 2, "A": null, "B": 5, "OTHER": 1},
+   {"ID": 3, "A": 7, "B": null, "OTHER": 1},
+   {"ID": 4, "A": 9, "B": 4, "OTHER": 3},
+   {"ID": 5, "A": 3, "B": 8, "OTHER": 3},
+   {"ID": 6, "A": null, "B": null, "OTHER": 1}
+  ]
  }
 ]

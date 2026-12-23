@@ -277,15 +277,8 @@ local by_status = detail:image()
 by_status.n = Deal:count{by=detail}
 local grand = tq.tuple{level="",axis=tq.unit}
 local all_statuses = grand:image()
-all_statuses.n = Deal:count():at(tq.unit)
-local levels = tq.one_of{by_status, all_statuses}
-for _, name in ipairs{"level","axis","n"} do
-    levels[name] = levels:case{
-        {levels:is(by_status), by_status[name]},
-        {levels:is(all_statuses), all_statuses[name]},
-    }
-end
-shop.Levels = levels
+all_statuses.n = Deal:count()
+shop.Levels = tq.one_of{by_status, all_statuses}
 local counts = shop.Levels:materialized_as{
     database="dwh", table="LEVELS", refresh={mode="incremental"}}
 counts.LEVEL = shop.Levels.level

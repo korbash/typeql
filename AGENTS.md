@@ -85,6 +85,23 @@ Key rules:
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
   `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,
   `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
+- `tq.one_of{A, B}` proves its branches disjoint for name selection. Same-named
+  fields of the branches (prepared local fields, visible metrics, named tuple
+  roles) are read on the union as one function with the union of the branch
+  types; a branch without the field gives `null`. The proof also holds on a
+  subset of the union and on a reference to it. The union field and the
+  definitions it was selected from are one function, so publishing the union
+  does not make them compete. Building a union reads nothing: an ambiguous name
+  is an error only where it is read, displayed or published. An own field of a
+  local union under a name that came from a branch is a declaration error, and
+  so is a field added to a local branch after the union.
+- An expression whose domain is exactly `Unit` (an aggregate without `by`, or
+  one built only from such) means its value at `tq.unit` in a formula over
+  another receiver: one constant on every fact, the same as `f:at(tq.unit)`.
+  Totals of different sources combine: `Paid:count() / Deal:count()`.
+  It is an error in `when`, in a column equation and as a whole `by` or
+  `order_by` key. Reading `x.name` is unchanged.
+  Write `f:at(tq.unit)` when the domain of `f` only contains `Unit`.
 - `tq.String(T)` denotes strings that can be parsed as a supported target type
   such as `tq.Date`, `tq.Number`, `tq.Integer` or `tq.Time`.
   `tq.String` is the unrestricted string type. `tq.NonZeroNumber` is a separate promise.

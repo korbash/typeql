@@ -88,21 +88,23 @@ fn rejected(model: &Model, expected: &[&str]) {
 
 #[test]
 fn filter_predicate_must_be_applicable_to_the_receiver() {
-    for (body, expected) in [
-        (
-            "return Row:filter(Row.amount:sum():is(2)):with_namespace(ns)",
-            "filter predicate on Unit is not applicable to receiver domain t.Row",
-        ),
-        (
-            "local q = Row:filter(Row.amount:sum():is(2))\nq.n = Row.amount\nreturn q",
-            "filter predicate on Unit is not applicable to receiver domain t.Row",
-        ),
-        (
-            "local total = Row.amount:sum{by=Row.name}\nreturn Row:filter(total:is(2)):with_namespace(ns)",
-            "filter predicate on String is not applicable to receiver domain t.Row",
-        ),
-    ] {
-        rejected(&rows(body), &[expected]);
+    rejected(
+        &rows("local total = Row.amount:sum{by=Row.name}\nreturn Row:filter(total:is(2)):with_namespace(ns)"),
+        &["filter predicate on String is not applicable to receiver domain t.Row"],
+    );
+}
+
+#[test]
+fn a_filter_by_a_total_keeps_every_fact_or_none() {
+    // A total means its value at `tq.unit` in a filter, as in any formula.
+    for (total, expected) in [(2, json!([{"n":1}, {"n":1}])), (3, json!([]))] {
+        for condition in ["Row.amount:sum()", "Row.amount:sum():at(tq.unit)"] {
+            let model = rows(&format!(
+                "ns.Kept = Row:filter({condition}:is({total}))\nlocal v = ns.Kept:with_namespace(out)\nv.n = Row.amount\nreturn v"
+            ));
+            assert_errors(&model.rebuild(), &[]);
+            execute(&model, expected.clone());
+        }
     }
 }
 
@@ -231,7 +233,7 @@ return v
     let types = types(&model);
     assert_eq!(
         [&types["negative"], &types["total"], &types["ratio"]],
-        ["Integer", "Null", "Number"]
+        ["Integer", "Integer | Null", "Number"]
     );
     let model = rows("local v = Row:with_namespace(out)\nv.u = -tq.unit\nreturn v");
     assert_eq!(
@@ -533,14 +535,7 @@ fn comparisons_and_order_operations_are_model_type_errors() {
             "v.a = Deal.amount:row_number{order_by={Deal.amount, Deal.buyer}}",
             "order_by requires an ordered scalar type, got t.Row",
         ),
-        (
-            "v.a = Deal.amount / Deal.amount:sum()",
-            "/ operand on Unit is not applicable to receiver domain t.Deal",
-        ),
-        (
-            "v.a = Deal.amount:coalesce(Deal.amount:min())",
-            "coalesce operand on Unit is not applicable to receiver domain t.Deal",
-        ),
+
         (
             "v.a = Deal.amount:sum{by = Row.name}",
             "aggregation key must be derived from the metric source; derive the key from the aggregated dimension",
@@ -588,6 +583,26 @@ v.f = Deal:case{{Deal.flag, Deal.day}, default=tq.value(tq.Time, '2024-01-01T10:
 "#
     ));
     assert_errors(&model.rebuild(), &[]);
+}
+
+/// An aggregate without a key is defined on Unit. Beside operands on facts
+/// it is its value at `tq.unit`, not an operand on another domain.
+#[test]
+fn a_total_beside_operands_on_facts_is_its_value_at_unit() {
+    let model = rows(&format!(
+        "{DEALS}{}\nreturn v",
+        r#"
+v.share = Deal.amount / Deal.amount:sum()
+v.floor = Deal.amount:coalesce(Deal.amount:min())
+v.total = Deal.amount:sum()
+"#
+    ));
+    assert_errors(&model.rebuild(), &[]);
+    let types = types(&model);
+    assert_eq!(
+        [&types["share"], &types["floor"], &types["total"]],
+        ["Null | Number", "Number", "Null | Number"]
+    );
 }
 
 #[test]

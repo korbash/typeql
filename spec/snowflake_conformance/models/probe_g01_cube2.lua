@@ -23,8 +23,4 @@ r1.total = obs.amount:sum{by = k1}
 local k0 = tq.tuple{level = '', status = tq.unit}
 local r0 = k0:image()
 r0.total = obs.amount:sum():at(tq.unit)
-local rows = tq.one_of{r1, r0}
-rows.status = rows:case{{rows:is(r1), r1.status}, {rows:is(r0), r0.status}}
-rows.lvl = rows:case{{rows:is(r1), r1.level}, {rows:is(r0), r0.level}}
-rows.t = rows:case{{rows:is(r1), r1.total}, {rows:is(r0), r0.total}}
-return rows
+return tq.one_of{r1, r0}

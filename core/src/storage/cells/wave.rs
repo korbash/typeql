@@ -229,6 +229,10 @@ impl Wave {
                 self.store.require_cell(self.wave.current(id))
             }
 
+            fn current(&self, id: &CellId) -> CellId {
+                *self.wave.current(id)
+            }
+
             fn builtin_types(&self) -> Option<crate::temporal::Types> {
                 self.store.fetch().builtin_types()
             }

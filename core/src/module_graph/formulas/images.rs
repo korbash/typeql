@@ -189,24 +189,37 @@ impl Graph {
             if !identifier(&name) {
                 return Err("prepared field name must be an identifier".into());
             }
+            // The union took the fields of its branches when it was built. A
+            // later one would silently be null on it.
+            if matches!(&declaration.domain, DimensionInput::Address(address) if self.united.contains(address))
+            {
+                return Err(format!(
+                    "field {name} is added to a dimension already used as a tq.one_of branch; \
+                     declare the fields of a branch before the union"
+                )
+                .into());
+            }
             let definition = crate::context::with(|c| c.store.formula(&receiver))?
                 .ok_or("missing local dimension formula")?;
-            let (domain, mut fields) = prepared_descriptor(definition, |id| {
+            let formula_of = |id: &CellId| {
                 crate::context::with(|c| c.store.formula(id))?
                     .ok_or_else(|| "missing prepared dimension formula".into())
-            })?
-            .unwrap_or((receiver, Vec::new()));
+            };
+            let (domain, mut fields) =
+                prepared_descriptor(definition, formula_of)?.unwrap_or((receiver, Vec::new()));
+            // One name is one function. This also covers a field a `one_of`
+            // took from its branches: it is neither replaced nor outranked.
             if fields.iter().any(|(existing, _)| existing == &name) {
                 return Err(format!("duplicate prepared field {name}").into());
             }
             let field = complete_at(
-                CellFormula {
+                self.lift_totals(CellFormula {
                     operation: Operation::Formula { unique: false },
                     inputs: vec![
                         CellInput::Cell(domain.clone()),
                         CellInput::Cell(self.syntax_cell(formula.reference)?),
                     ],
-                },
+                })?,
                 site.location
                     .as_ref()
                     .ok_or("missing prepared field location")?,

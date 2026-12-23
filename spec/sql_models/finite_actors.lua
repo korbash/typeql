@@ -22,7 +22,7 @@ local User, user = catalog('User', tq.String, {email=tq.String}, {
 })
 local Service, service = catalog('Service', tq.String, {}, {{id='service'}})
 local Actor = tq.one_of{User,Bot}
-local AnyActor = tq.one_of{Actor,Service}
+Actor.is_bot = Actor:is(Bot)
 local OtherActor = tq.one_of{Service,Bot}
 local Deal, deal = catalog('Deal', tq.Integer, {actor_key=tq.String | nil, variant=tq.String | nil}, {
   {id=1,actor_key='human',variant='user'}, {id=2,actor_key='robot',variant='bot'},
@@ -33,9 +33,9 @@ local reference = Deal:case{
   {deal.variant:eq('user'), user.id.key[1]:inverse(deal.actor_key)},
   {deal.variant:eq('bot'), bot.id.key[1]:inverse(deal.actor_key)},
 }
-Actor.is_bot = Actor:is(Bot)
 schema:with_fields_in(derived).Actor = Actor
 Actor = schema.Actor
+local AnyActor = tq.one_of{Actor,Service}
 
 query('bots', Bot, {identifier=bot.id.key[1],kind=computed.bot_type})
 query('actors', Actor, {identifier=Actor:case{{Actor:is(User),user.id.key[1]},{Actor:is(Bot),bot.id.key[1]}},kind=Actor.bot_type})

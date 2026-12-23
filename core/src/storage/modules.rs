@@ -782,6 +782,14 @@ impl Store {
             .insert(module.into(), self.canonical_file_path(path));
     }
 
+    /// The file whose Lua code the builder executes now. A tail call leaves no
+    /// frame of it to take the access file from.
+    pub(crate) fn executing_file(&self) -> Option<String> {
+        let (module, _) = self.saved_name_context()?;
+        let files = self.rebuilding()?.module_files.borrow();
+        files.get(&module).cloned()
+    }
+
     /// A file-scope fact recorded while the builder executes a module names that
     /// module's file. Scripts have no executed module file.
     pub(crate) fn check_executing_file(&self, path: &str) -> Result<()> {

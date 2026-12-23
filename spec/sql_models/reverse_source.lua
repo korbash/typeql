@@ -123,8 +123,8 @@ local function rows(label,mode,with_copies)
     amount=current_row.units,comment=current_row.note,enabled=current_row.enabled,
   }
   local all=tq.one_of{OldEvents,current_rows}
-  -- one_of combines facts. Each common metric is an explicit case, rather
-  -- than an implicit same-name dispatch between branches.
+  -- The branches share no field names: the current rows are described by
+  -- plain expressions. Each field of the union is therefore an explicit case.
   for _,name in ipairs{'identifier',table.unpack(fields)} do
     all[name]=all:case{{all:is(OldEvents),old_event[name]},{all:is(current_rows),current_event[name]}}
   end

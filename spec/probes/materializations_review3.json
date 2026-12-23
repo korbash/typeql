@@ -266,7 +266,7 @@
    },
    {
     "name": "lifetime",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    }
   ],
@@ -2100,7 +2100,7 @@
    },
    {
     "name": "prev",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    }
   ],
@@ -2134,7 +2134,7 @@
    },
    {
     "name": "lifetime",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    },
    {

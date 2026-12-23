@@ -396,9 +396,6 @@ detail.n=e:count{by=key}
 local grand=tq.tuple{axis=tq.unit,level=''}:image()
 grand.n=e:count():at(tq.unit)
 local rows=tq.one_of{detail,grand}
-for _,name in ipairs{'axis','level','n'} do
-  rows[name]=rows:case{{rows:is(detail),detail[name]},{rows:is(grand),grand[name]}}
-end
 rows.is_unit=rows.axis:is(tq.Unit)
 return rows
 "#;

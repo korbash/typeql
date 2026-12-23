@@ -28,16 +28,6 @@ local function lcube(roles, levels, names)
   local list = {}
   for i, b in ipairs(branches) do list[i] = b.rows end
   local rows = tq.one_of(list)
-  local function project(name)
-    local cases = {}
-    for _, b in ipairs(branches) do
-      if not names[name] or b.measures[name] then cases[#cases + 1] = {rows:is(b.rows), b.rows[name]} end
-    end
-    rows[name] = rows:case(cases)
-  end
-  for _, r in ipairs(roles) do project(r) end
-  project('level')
-  for name in pairs(names) do project(name) end
   return rows
 end
 local cnt = function(v, key) return v:count{by = key} end

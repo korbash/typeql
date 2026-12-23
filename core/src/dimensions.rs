@@ -31,16 +31,68 @@ impl Candidate {
     }
 }
 
+/// The facts a name is read on. A `one_of` receiver also brings the claim that
+/// its `branches` are pairwise disjoint.
+pub(crate) struct Receiver<'a> {
+    pub(crate) domain: &'a Domain,
+    pub(crate) branches: &'a [Domain],
+}
+
+impl Receiver<'_> {
+    /// The branches that can hold a fact of `domain`. When some branches
+    /// cover the domain, the claim excludes every other.
+    fn reached(&self, domain: &Domain) -> Result<Vec<bool>, crate::CoreError> {
+        for (index, branch) in self.branches.iter().enumerate() {
+            if branch.covers(domain)? {
+                return Ok((0..self.branches.len()).map(|other| other == index).collect());
+            }
+        }
+        let mut reached = self
+            .branches
+            .iter()
+            .map(|branch| Ok(!branch.disjoint(domain)?))
+            .collect::<Result<Vec<_>, crate::CoreError>>()?;
+        // A nested union is covered by its own branches only.
+        for index in 0..reached.len() {
+            let rest = self
+                .branches
+                .iter()
+                .zip(&reached)
+                .enumerate()
+                .filter(|(other, (_, kept))| *other != index && **kept)
+                .map(|(_, (branch, _))| branch)
+                .collect::<Vec<_>>();
+            if reached[index] && !rest.is_empty() && Domain::union(&rest)?.covers(domain)? {
+                reached[index] = false;
+            }
+        }
+        Ok(reached)
+    }
+
+    /// Whether no fact of the receiver can belong to both domains.
+    fn separates(&self, a: &Domain, b: &Domain) -> Result<bool, crate::CoreError> {
+        if a.disjoint(b)? {
+            return Ok(true);
+        }
+        if self.branches.is_empty() {
+            return Ok(false);
+        }
+        let (a, b) = (self.reached(a)?, self.reached(b)?);
+        Ok(!a.iter().zip(&b).any(|(a, b)| *a && *b))
+    }
+}
+
 /// Definitions whose domains are provably disjoint from the receiver do not
-/// apply. One remaining function is the answer. Several with pairwise
-/// provably disjoint domains are one function on the union of the domains,
-/// whichever namespaces they came from. Anything else is ambiguous: coverage
-/// and nesting give no priority.
+/// apply. One remaining function is the answer. Several whose domains are
+/// pairwise provably disjoint on the receiver are one function on the union
+/// of the domains, whichever namespaces they came from. Anything else is
+/// ambiguous: coverage and nesting give no priority.
 fn selected_candidates(
     mut ordered: Vec<&Declaration>,
-    receiver: &Domain,
+    claim: &Receiver,
     domains: &HashMap<usize, &Domain>,
 ) -> Result<RankedEntry, crate::CoreError> {
+    let receiver = claim.domain;
     // Aliases of one object are that object; keep the original.
     ordered.sort_by_key(|declaration| !declaration.canonical);
     let mut seen = HashSet::new();
@@ -70,7 +122,7 @@ fn selected_candidates(
             *carriers = representatives(carriers, receiver, domains)?;
         }
     }
-    if functions.len() > 1 && !pairwise_disjoint(&functions, domains)? {
+    if functions.len() > 1 && !pairwise_disjoint(&functions, claim, domains)? {
         return Ok(RankedEntry {
             best: functions
                 .iter()
@@ -148,9 +200,11 @@ fn representatives<'a>(
     Ok(widest)
 }
 
-/// Whether no fact can belong to the domains of two different functions.
+/// Whether no fact of the receiver can belong to the domains of two different
+/// functions.
 fn pairwise_disjoint(
     functions: &[Vec<&Declaration>],
+    receiver: &Receiver,
     domains: &HashMap<usize, &Domain>,
 ) -> Result<bool, crate::CoreError> {
     // Independent roots are by far the most common large family.
@@ -165,7 +219,7 @@ fn pairwise_disjoint(
     for (index, function) in functions.iter().enumerate() {
         for other in functions[..index].iter().flatten() {
             for carrier in function {
-                if !domains[&carrier.id].disjoint(domains[&other.id])? {
+                if !receiver.separates(domains[&carrier.id], domains[&other.id])? {
                     return Ok(false);
                 }
             }
@@ -206,7 +260,7 @@ pub(crate) fn resolve_exact(
     mode: RankMode,
     wanted: Option<&str>,
     declarations: &[Declaration],
-    receiver: &Domain,
+    receiver: &Receiver,
     domains: &[Domain],
 ) -> Result<Ranking, crate::CoreError> {
     let domains = declarations
@@ -267,6 +321,14 @@ mod tests {
         declarations: &[(Domain, Option<&FamilyFunction>)],
         receiver: &Domain,
     ) -> (Vec<Vec<usize>>, bool) {
+        pick_in(declarations, receiver, &[])
+    }
+
+    fn pick_in(
+        declarations: &[(Domain, Option<&FamilyFunction>)],
+        receiver: &Domain,
+        branches: &[Domain],
+    ) -> (Vec<Vec<usize>>, bool) {
         let (domains, families): (Vec<_>, Vec<_>) = declarations.iter().cloned().unzip();
         let declarations = families
             .into_iter()
@@ -283,7 +345,7 @@ mod tests {
             RankMode::Resolve,
             Some("name"),
             &declarations,
-            receiver,
+            &Receiver { domain: receiver, branches },
             &domains,
         )
         .unwrap() else {
@@ -316,6 +378,7 @@ mod tests {
         .collect::<Vec<_>>();
         let receiver = Domain::typed(Type::builtin(BuiltinKind::Unit));
         let domains = vec![receiver.clone(); declarations.len()];
+        let receiver = Receiver { domain: &receiver, branches: &[] };
         let rank =
             |mode, name| resolve_exact(mode, name, &declarations, &receiver, &domains).unwrap();
         let ranking = rank(RankMode::Interface, None);
@@ -357,6 +420,46 @@ mod tests {
         }
         let (best, _) = pick(&[on(&user), on(&vip), on(&bot)], &both);
         assert_eq!(best, [vec![0], vec![1], vec![2]]);
+    }
+
+    #[test]
+    fn a_one_of_receiver_separates_definitions_of_different_branches() {
+        let user = root("User");
+        let (vip, staff) = (
+            Type::subset(key("Vip"), user.clone()),
+            Type::subset(key("Staff"), user.clone()),
+        );
+        let on = |dtype: &Type| (Domain::typed(dtype.clone()), None);
+        let both = union(&[&vip, &staff]);
+        let branches = [Domain::typed(vip.clone()), Domain::typed(staff.clone())];
+
+        // Two subsets of one root may share a user: the plain union is ambiguous.
+        let (best, _) = pick(&[on(&vip), on(&staff)], &both);
+        assert_eq!(best, [vec![0], vec![1]]);
+        // The declared claim makes them one function on the union.
+        assert_eq!(
+            pick_in(&[on(&vip), on(&staff)], &both, &branches),
+            (vec![vec![0, 1]], true)
+        );
+        // A definition reaching both branches still competes with each of them.
+        let (best, _) = pick_in(&[on(&user), on(&staff)], &both, &branches);
+        assert_eq!(best, [vec![0], vec![1]]);
+
+        // A definition on a nested union reaches the branches that cover it
+        // and no other: it is one function with the field of a third branch.
+        let guest = Type::subset(key("Guest"), user.clone());
+        let all = union(&[&vip, &staff, &guest]);
+        let leaves = [
+            Domain::typed(vip.clone()),
+            Domain::typed(staff.clone()),
+            Domain::typed(guest.clone()),
+        ];
+        assert_eq!(
+            pick_in(&[(both.clone(), None), on(&guest)], &all, &leaves),
+            (vec![vec![0, 1]], true)
+        );
+        let (best, _) = pick_in(&[(both.clone(), None), on(&staff)], &all, &leaves);
+        assert_eq!(best, [vec![0], vec![1]]);
     }
 
     #[test]

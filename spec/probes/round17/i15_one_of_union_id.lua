@@ -7,6 +7,4 @@ local k0 = tq.tuple{k = f.target.value:literal("x", tq.String), z = f.target.ide
 local b = k0:image()
 b.cnt = f.Target:count{by = k0}
 local rows = tq.one_of{a, b}
-rows.k = rows:case{{rows:is(a), a.k}, {rows:is(b), b.k}}
-rows.cnt = rows:case{{rows:is(a), a.cnt}, {rows:is(b), b.cnt}}
 return rows

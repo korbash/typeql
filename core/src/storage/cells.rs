@@ -296,6 +296,13 @@ pub(crate) trait ReadCells {
         None
     }
 
+    /// The address a cell has now. While a wave runs, a formula that is not
+    /// yet rebuilt still names the replaced addresses of its inputs. Compare
+    /// two cells found on different paths by this address.
+    fn current(&self, id: &CellId) -> CellId {
+        *id
+    }
+
     fn read(&mut self, id: &CellId) -> Result<(Formula, CellResult)> {
         let cell = self.cell(id)?;
         Ok((cell.formula.clone(), cell.result.clone()))
@@ -319,6 +326,10 @@ impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
 
     fn source_cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
         (**self).source_cell(id)
+    }
+
+    fn current(&self, id: &CellId) -> CellId {
+        (**self).current(id)
     }
 }
 

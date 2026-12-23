@@ -27,8 +27,4 @@ end
 local a = lvl(obs.status, obs.at:to_day(), 'sd')
 local b = lvl(obs.status, tq.unit, 's')
 local c = lvl(tq.unit, obs.at:to_day(), 'd')
-local rows = tq.one_of{a, b, c}
-for _, f in ipairs{'status', 'day', 'level', 'n', 'total'} do
-  rows[f] = rows:case{{rows:is(a), a[f]}, {rows:is(b), b[f]}, {rows:is(c), c[f]}}
-end
-return rows
+return tq.one_of{a, b, c}

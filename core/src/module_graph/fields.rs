@@ -139,7 +139,7 @@ impl Graph {
                 None,
                 |graph, _, domain| {
                     let body = graph.syntax_cell(formula.formula.reference)?;
-                    Ok(CellFormula {
+                    graph.lift_totals(CellFormula {
                         operation: Operation::Formula { unique: false },
                         inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
                     })

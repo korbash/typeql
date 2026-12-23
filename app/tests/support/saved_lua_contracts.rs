@@ -397,8 +397,11 @@ fn membership_filter_shows_five_inherited_and_two_chosen_bindings() {
     assert_seven_bot_columns("User:filter(User:is(Bot))");
 }
 
+/// A membership test narrows the filtered set's type the same way when it
+/// is read through a published name or as a true conjunct (semantics §3.2,
+/// rules 4 and 5).
 #[test]
-fn saved_filters_with_published_or_conjoined_predicates_keep_the_broad_type() {
+fn saved_filters_with_published_or_conjoined_predicates_narrow_like_the_direct_test() {
     let source = r#"
 
 local ns=tq.use('filter_types')
@@ -429,6 +432,6 @@ return ns.Alias
     };
     assert_ne!(set_type("Bot"), set_type("User"));
     assert_eq!(set_type("Direct"), set_type("Bot"));
-    assert_eq!(set_type("Alias"), set_type("User"));
-    assert_eq!(set_type("Conjoined"), set_type("User"));
+    assert_eq!(set_type("Alias"), set_type("Bot"));
+    assert_eq!(set_type("Conjoined"), set_type("Bot"));
 }

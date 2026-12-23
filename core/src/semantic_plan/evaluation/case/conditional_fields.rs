@@ -123,8 +123,9 @@ impl Evaluator {
         let null = self.builtins.require("Null")?.clone();
         let integer = self.builtins.require("Integer")?.clone();
         let mut selected = Decision::Proved;
-        let residual = self.for_each_test(predicate, true, fetch, |test| {
-            if selected != Decision::Disproved {
+        // The operand of a true `not_` is decided through the `not_` itself.
+        let residual = self.for_each_test(predicate, Outcome::True, fetch, |test, outcome| {
+            if outcome == Outcome::True && selected != Decision::Disproved {
                 selected = selected.and(test.selected_under(&known, &null, &integer)?);
             }
             Ok(())
