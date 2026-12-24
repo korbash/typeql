@@ -47,11 +47,10 @@ const JOINS: &str = "
 
 fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce(&Run)) {
     let c = Case::new(&(USERS.to_owned() + output));
+    c.format("USERS", 1, &[("MANAGER_ID", "INTEGER", "manager_id"), ("COUNTRY", "TEXT", "country")]);
     c.raw
         .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER NOT NULL;
-         ALTER TABLE USERS ADD COLUMN COUNTRY TEXT;
-         INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY) VALUES
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY) VALUES
            (1,1,2,'a'),   (1,2,3,'b'),
            (1,3,3,'red'), (1,4,4,'blue'),
            (1,5,1,'c'),   (1,6,4,'d');",
@@ -77,7 +76,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // 5 -> 1 -> 2 -> 3 -> 3. Neither 1 nor 5 points directly to 3.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (2,3,3,'blue');",
         )
         .unwrap();
@@ -85,7 +84,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // Move the intermediate reference and change its new target together.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (3,2,4,'b'), (3,4,4,'green');",
         )
         .unwrap();
@@ -93,7 +92,7 @@ fn exercise(output: &str, columns: &str, oracle: &str, first_change: impl FnOnce
     // A real NULL updates an existing slot and drops a scalar group.
     c.raw
         .execute_batch(
-            "INSERT INTO USERS(_batch_id,ID,MANAGER_ID,COUNTRY)
+            "INSERT INTO USERS_V1(_batch_id,ID,MANAGER_ID,COUNTRY)
          VALUES (4,4,4,NULL);",
         )
         .unwrap();

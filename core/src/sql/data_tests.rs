@@ -204,7 +204,7 @@ impl TestRows<'_, '_> {
         let mut conditions = Vec::with_capacity(relation.conditions.len());
         for predicate in self.rewrite(relation.equations.iter(), &relation.conditions)? {
             let Some(predicate) = predicate else {
-                if !relation.representation.row_inverse.is_empty() {
+                if !relation.representation.row_conditions().is_empty() {
                     return Err(crate::CoreError::UnavailableReference(
                         "условие with_inverse нельзя вычислить по колонкам этой таблицы".into(),
                     ));

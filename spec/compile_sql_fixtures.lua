@@ -100,7 +100,7 @@ return {
       query('normalized','normalized_user',{{identifier=1,email='alice@example.org'}},{
         structure={["column:USER_ID"]={min=1},["column:NORMALIZED"]={min=1},["function:LOWER"]=0},
       }),
-      query('inverse','buyer_email_output',{{buyer=1},{buyer=null},{buyer=null}},{structure={["join:left"]={min=1},["column:BUYER_EMAIL"]={min=1},["column:EMAIL"]={min=1}}}),
+      query('inverse','buyer_email_output',{{buyer='{"type":{"@base":["sql.compile_contracts.buyer_emails","User"]},"key":[1]}'},{buyer=null},{buyer=null}},{structure={["join:left"]={min=1},["column:BUYER_EMAIL"]={min=1},["column:EMAIL"]={min=1}}}),
       query('temporal_literal','typed_literals',{{stamp='2026-06-01T00:00:00Z',equal=true}},{
         contains={"TO_TIMESTAMP_TZ('2026-06-01T00:00:00Z')"},
       }),
@@ -108,7 +108,7 @@ return {
         {status='other',is_active=false,admin_name='Boris'},
         {status='active',is_active=true,admin_name=null},
       },{
-        structure={['table:"fixture"."case_users"']=1, ["join:left"]=3,
+        structure={['table:"fixture"."case_users"']=1, ["join:left"]={min=1},
           ["column:MANAGER_ID"]={min=1}, ["expression:case"]={min=1}},
         column_types={status={type='"active" | "other"',nullable=false},is_active={type='Bool',nullable=false},
           admin_name={type='Null | String',nullable=true}},

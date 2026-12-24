@@ -10,7 +10,7 @@ export TYPEQL_REFRESH_RAW="$work/raw.sqlite" TYPEQL_REFRESH_DELIVERY=coordinated
 export TYPEQL_SUITE_TOKEN=typeql-isolated-http-fixture-only-0001
 unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_REFRESH_SQLITE TYPEQL_REFRESH_SCOPE \
     TYPEQL_REFRESH_BATCHES TYPEQL_REFRESH_FAIL \
-    TYPEQL_REFRESH_PAUSED_AT TYPEQL_REFRESH_SCHEMA_APPROVALS
+    TYPEQL_REFRESH_PAUSED_AT
 state=$work/state
 config=$work/config.json
 source_dir=$work/project
@@ -64,17 +64,9 @@ jq -n --arg main "$main" --arg state "$state" --arg sdk "$sdk" '{
     listen:"127.0.0.1:0",loaders:[{token_env:"TYPEQL_SUITE_TOKEN",sources:["raw.USERS"]}]
 }' >"$config"
 sqlite3 -bail "$TYPEQL_REFRESH_RAW" <<'SQL'
-CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns,
-                      PRIMARY KEY(source,schema_version));
-CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
-CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
-CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,NAME TEXT NOT NULL);
-WITH versions(v,t) AS (VALUES(0,'USERS_DELETED'),(1,'USERS_V1'))
-INSERT INTO SCHEMAS SELECT 'raw.USERS',10+v,v,t,
-    json_group_object(name,json_object('type',type,'nullable',json('false'))),
-    json_group_object(name,name) FILTER (WHERE name NOT IN ('revision','_batch_id'))
-FROM versions,pragma_table_info(t) GROUP BY v,t;
-INSERT INTO USERS_V1 VALUES(1,91,1,'A'),(2,91,2,'B'),(3,91,3,'C'),(4,91,3,'D'),(5,91,5,'E');
+CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,PRIMARY KEY(source,batch_id));
+CREATE TABLE USERS(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,version INTEGER NOT NULL,params JSON);
+INSERT INTO USERS VALUES(1,91,1,1,'{"name":"A"}'),(2,91,2,1,'{"name":"B"}'),(3,91,3,1,'{"name":"C"}'),(4,91,3,1,'{"name":"D"}'),(5,91,5,1,'{"name":"E"}');
 SQL
 "$server" --config "$config" --init
 "$server" --config "$config" --attest main1 "$source_dir" >"$main"
@@ -115,9 +107,7 @@ post() {
     local key=$1 batch=$2 code=$3
     shift 3
     jq -nc --argjson n "$batch" '{
-        source:"raw.USERS",generation:"initial",batch_id:$n,
-
-        parts:[{version:0,schema_version:10,expected_rows:0},{version:1,schema_version:11,expected_rows:1}]
+        source:"raw.USERS",generation:"initial",batch_id:$n,rows:1
     }' >"$work/$key.request"
     http "$key" "$code" /api/v1/batches/publish --json "@$work/$key.request" "$@"
 }
@@ -185,7 +175,7 @@ poll fifth blocked 1 202
 jq -e '.status=="queued"' "$work/blocked.json" >/dev/null
 position 3
 [[ $(sqlite3 -readonly "$TYPEQL_REFRESH_RAW" 'SELECT max(batch_id) FROM BATCHES') == 3 ]]
-sqlite3 -bail "$TYPEQL_REFRESH_RAW" 'UPDATE USERS_V1 SET revision=4 WHERE _batch_id=4'
+sqlite3 -bail "$TYPEQL_REFRESH_RAW" 'UPDATE USERS SET revision=4 WHERE _batch_id=4'
 enqueue fourth 4
 [[ $(jq -r .operation_id "$work/bad.json") != "$(jq -r .operation_id "$work/fourth.json")" ]]
 poll fourth done4 20 200 & fourth_pid=$!

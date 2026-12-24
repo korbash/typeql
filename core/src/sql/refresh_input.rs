@@ -13,11 +13,13 @@ use crate::storage::{bindings::Representation, Store};
 use typeql_protocol::refresh::{Batch, Definition, Job, JobRole, Stage};
 
 mod checks;
+mod decoder;
 mod history;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use history::{history_ingest, validate_history};
+pub(super) use history::decoded_prefix;
+pub(crate) use history::{history_ingest, history_view, validate_history};
 struct Field<'a> {
     name: &'a str,
     slot: String,

@@ -19,11 +19,11 @@ history.User = tq.one_of{V, family("deleted")}
 local U = history.User
 local t = U:materialized_as {database="dwh", table="USER_HISTORY",
     changes = {input = {database = "raw", table = "USERS"}}}
-t.id=U.id
+t.id=U.key.id.key[1]
 t.revision=U.revision
 t.VERSION=U.version
 t.GENERATION=U.batch.generation
-t.BATCH_ID=U.batch.id
+t.BATCH_ID=U.batch.batch_id
 t.NAME=U.name
 dwh.USER_HISTORY=t
 local other=tq.history{id=tq.Integer,revision=tq.Integer}
@@ -33,11 +33,11 @@ history.Item=tq.one_of{W,other("deleted")}
 local I=history.Item
 local item=I:materialized_as {database="dwh",table="ITEM_HISTORY",
     changes={input={database="raw",table="ITEMS"}}}
-item.id=I.id
+item.id=I.key.id.key[1]
 item.revision=I.revision
 item.VERSION=I.version
 item.GENERATION=I.batch.generation
-item.BATCH_ID=I.batch.id
+item.BATCH_ID=I.batch.batch_id
 item.LABEL=I.label
 dwh.ITEM_HISTORY=item
 "#;
@@ -63,7 +63,6 @@ fn http_publication() {
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env_remove("TYPEQL_REFRESH_PAUSED_AT")
-            .env_remove("TYPEQL_REFRESH_SCHEMA_APPROVALS")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .status()
             .unwrap();
@@ -121,21 +120,11 @@ fn http_publication() {
     let journal = server::start(&config).unwrap();
     let db = Connection::open(root.join("raw.sqlite")).unwrap();
     db.execute_batch(r#"
-        CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
-        CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns);
-        CREATE TABLE GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        CREATE TABLE LIVE(NAME TEXT NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        INSERT INTO SCHEMAS VALUES('raw.USERS',10,0,'GONE',
-          '{"_batch_id":{"type":"INTEGER","nullable":false},"revision":{"type":"INTEGER","nullable":false},"id":{"type":"INTEGER","nullable":false}}',
-          '{"id":"id"}');
-        INSERT INTO SCHEMAS SELECT source,11,1,'LIVE',
-          json_set(layout,'$.NAME',json('{"type":"TEXT","nullable":false}')),'{"id":"id","NAME":"NAME"}' FROM SCHEMAS;
-        CREATE TABLE ITEM_GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        CREATE TABLE ITEM_LIVE(LABEL TEXT NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        INSERT INTO SCHEMAS SELECT 'raw.ITEMS',schema_version,version,'ITEM_'||input_table,
-            replace(layout,'NAME','LABEL'),replace(columns,'NAME','LABEL') FROM SCHEMAS;
-        INSERT INTO ITEM_LIVE VALUES('book',1,5,10);
-        INSERT INTO LIVE VALUES('Alice',1,5,10),('Bob',2,9,10),('conflict',3,9,10);
+        CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,PRIMARY KEY(source,batch_id));
+        CREATE TABLE USERS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL, version INTEGER NOT NULL, params JSON);
+        CREATE TABLE ITEMS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL, version INTEGER NOT NULL, params JSON);
+        INSERT INTO ITEMS VALUES(1,10,5,1,'{"label":"book"}');
+        INSERT INTO USERS VALUES(1,10,5,1,'{"name":"Alice"}'),(2,10,9,1,'{"name":"Bob"}'),(3,10,9,1,'{"name":"conflict"}');
     "#).unwrap();
     // Hold the real publisher inside the journal transaction, before the
     // raw transaction, until the HTTP client has submitted the next batch.
@@ -208,20 +197,17 @@ fn http_publication() {
         assert_eq!(status, code, "{body} returned {result}");
         result
     };
-    let deleted = json!({"version":0,"schema_version":10,"expected_rows":0});
-    let live = json!({"version":1,"schema_version":11,"expected_rows":1});
-    let mut request = json!({"source":"raw.USERS","generation":"initial","batch_id":1,
-        "parts":[deleted,live]});
+    let mut request =
+        json!({"source":"raw.USERS","generation":"initial","batch_id":1,"rows":1});
     let mut wrong = request.clone();
     wrong["source"] = json!("raw.DEALS");
     send(&wrong, 403);
     wrong["sql"] = json!("invalid");
     send(&wrong, 400);
     wrong = request.clone();
-    wrong["parts"] = json!([deleted]);
+    wrong["rows"] = json!(0);
     let mut next = request.clone();
     next["batch_id"] = json!(2);
-    next["parts"] = json!([live]);
     let gap = send(&next, 409);
     assert_eq!(gap["reason"], "predecessor_not_accepted");
     assert_eq!(gap["predecessor_batch_id"], 1);
@@ -242,8 +228,6 @@ fn http_publication() {
         a
     });
     assert_eq!(saved["rows"], 1);
-    assert!(saved.get("parts").is_none());
-    assert_eq!(saved["content_hash"].as_str().unwrap().len(), 64);
     let first = request.clone();
     server::deploy::with_paused_publication(&journal, || {
         assert_eq!(send(&first, 200), saved);
@@ -258,7 +242,6 @@ fn http_publication() {
     invalid["unexpected"] = json!(true);
     send(&invalid, 400);
     request["batch_id"] = json!(2);
-    request["parts"] = json!([live]);
     send(&request, 409);
     journal
         .switch(None, &build, |tx| {
@@ -362,12 +345,12 @@ fn http_publication() {
         assert!(error.contains(witness), "{error}");
     }
     db.execute_batch(
-        "UPDATE LIVE SET NAME='old',revision=2 WHERE _batch_id=3;
-      INSERT INTO GONE VALUES(3,10,10);",
+        "UPDATE USERS SET revision=2 WHERE _batch_id=3;
+      INSERT INTO USERS VALUES(3,10,10,-1,NULL);",
     )
     .unwrap();
     send(&request, 422);
-    request["parts"] = json!([{"version":0,"schema_version":10,"expected_rows":1},live]);
+    request["rows"] = json!(2);
     send(&request, 200);
     request["breaking"] = json!(true);
     send(&request, 409);
@@ -383,17 +366,19 @@ fn http_publication() {
         3
     );
     // Equal and conflicting repeats against accepted history both fail.
-    db.execute_batch("INSERT INTO LIVE VALUES('resurrection',4,10,10)")
+    db.execute_batch(r#"INSERT INTO USERS VALUES(4,10,10,1,'{"name":"resurrection"}')"#)
         .unwrap();
     request["breaking"] = json!(false);
     request["batch_id"] = json!(4);
-    request["parts"] = json!([live]);
+    request["rows"] = json!(1);
     send(&request, 422);
-    db.execute_batch("UPDATE LIVE SET NAME='Bob',revision=9 WHERE _batch_id=4")
+    db.execute_batch(
+        r#"UPDATE USERS SET params='{"name":"Bob"}',revision=9 WHERE _batch_id=4"#,
+    )
         .unwrap();
     let repeat = send(&request, 422);
     assert_eq!(repeat["violations"][0]["revision"], 9);
-    db.execute_batch("UPDATE LIVE SET revision=11 WHERE _batch_id=4")
+    db.execute_batch("UPDATE USERS SET revision=11 WHERE _batch_id=4")
         .unwrap();
     send(&request, 200);
     assert_eq!(
@@ -409,13 +394,26 @@ fn http_publication() {
     );
 
     request["batch_id"] = json!(5);
-    request["parts"] = json!([{"version":0,"schema_version":10,"expected_rows":2}]);
-    db.execute_batch("INSERT INTO GONE VALUES(5,10,12),(5,10,12)")
+    request["rows"] = json!(2);
+    // The error names the row and the first path that does not fit.
+    db.execute_batch(
+        r#"INSERT INTO USERS VALUES(5,10,12,-1,NULL),(5,10,13,1,'{"name":7}')"#,
+    )
+    .unwrap();
+    let misfit = send(&request, 422);
+    let violation = &misfit["violations"][0];
+    assert_eq!(violation["id"], json!([10]));
+    assert_eq!(violation["revision"], 13);
+    assert_eq!(violation["version"], 1);
+    assert_eq!(violation["path"], "name");
+    db.execute_batch(
+        "UPDATE USERS SET version=-1,revision=12,params=NULL WHERE revision=13",
+    )
         .unwrap();
     send(&request, 422);
-    db.execute_batch("DELETE FROM GONE WHERE rowid=(SELECT max(rowid) FROM GONE)")
+    db.execute_batch("DELETE FROM USERS WHERE rowid=(SELECT max(rowid) FROM USERS)")
         .unwrap();
-    request["parts"][0]["expected_rows"] = json!(1);
+    request["rows"] = json!(1);
     send(&request, 200);
     server.abort();
     drop(rt);

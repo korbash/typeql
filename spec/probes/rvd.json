@@ -1509,9 +1509,9 @@
         "inline:4d28d5e12940": 1,
         "inline:bbed03daca4d": 1
       },
-      "joins": 4,
+      "joins": 5,
       "grouping_sets": 0,
-      "aggregations": 4,
+      "aggregations": 3,
       "windows": 0
     }
   },
@@ -1582,9 +1582,9 @@
         "inline:6d47a92f81ee": 1,
         "inline:d6db39525caf": 1
       },
-      "joins": 3,
+      "joins": 4,
       "grouping_sets": 0,
-      "aggregations": 4,
+      "aggregations": 3,
       "windows": 0
     }
   },

@@ -1,4 +1,4 @@
-//! Portable content_hash v2: hash typed cells in bytewise field-name
+//! Fingerprint the rows of a table: hash typed cells in bytewise field-name
 //! order, then rows, then groups of 4096 sorted row digests, then the
 //! ordered group digests. All digests are 64 lowercase ASCII characters.
 //! Fixed-width inner hashes frame variable-length values (including NUL).
@@ -8,7 +8,7 @@ use super::*;
 
 fn cell(name: &str, ty: &str) -> Result<String> {
     let c = quote(name);
-    // Hash the carrier shared with SQLite. Use explicit formats, never
+    // Use explicit formats, never
     // session display settings or a floating-point epoch conversion.
     let (tag, value) = match ty {
         "DATE" => ("TEXT", format!("TO_VARCHAR({c}, 'YYYY-MM-DD')")),
@@ -57,85 +57,18 @@ fn row(layout: &Layout) -> Result<String> {
 }
 
 pub(in super::super) fn digest_sql(relation: &str, layout: &Layout) -> Result<String> {
-    digest(relation, layout, false)
-}
-
-pub(super) fn digest(relation: &str, layout: &Layout, by_batch: bool) -> Result<String> {
-    let (key, column, partition, group) = if by_batch {
-        (
-            r#""_batch_id" AS b, "#,
-            "b, ",
-            "PARTITION BY b ",
-            " GROUP BY b",
-        )
-    } else {
-        ("", "", "", "")
-    };
     Ok(format!(
-        "SELECT {column}COALESCE(SUM(k),0) AS N,
+        "SELECT COALESCE(SUM(k),0) AS N,
                 LOWER(SHA2(COALESCE(LISTAGG(chunk_hash,'') WITHIN GROUP (ORDER BY idx),''),256)) AS DIGEST
            FROM (
-             SELECT {column}idx, COUNT(*) AS k,
+             SELECT idx, COUNT(*) AS k,
                     LOWER(SHA2(LISTAGG(h,'') WITHIN GROUP (ORDER BY h),256)) AS chunk_hash
                FROM (
-                 SELECT {column}h, FLOOR((ROW_NUMBER() OVER ({partition}ORDER BY h)-1)/4096) AS idx
-                   FROM (SELECT {key}{} AS h FROM {relation})
-               ) GROUP BY {column}idx
-           ){group}", row(layout)?
+                 SELECT h, FLOOR((ROW_NUMBER() OVER (ORDER BY h)-1)/4096) AS idx
+                   FROM (SELECT {} AS h FROM {relation})
+               ) GROUP BY idx
+           )", row(layout)?
     ))
-}
-
-#[cfg(test)]
-fn verify_rows(
-    address: &Address,
-    mut expected: BTreeMap<u64, &HistoryPart>,
-    rows: Vec<Row>,
-) -> Result<()> {
-    for row in rows {
-        let id = required(&row, 0)?.parse::<u64>()?;
-        let part = expected
-            .remove(&id)
-            .ok_or_else(|| format!("batch {id}: undeclared part in {}", table(address)))?;
-        if part.rows != required(&row, 1)?.parse::<u64>()?
-            || part.content_hash.as_deref() != Some(required(&row, 2)?)
-        {
-            return Err(format!(
-                "batch {id} version {}: rows or content_hash mismatch",
-                part.version
-            )
-            .into());
-        }
-    }
-    // GROUP BY has no row for an explicitly empty part.
-    for (id, part) in expected {
-        if part.rows != 0
-            || part.content_hash.as_deref()
-                != Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-        {
-            return Err(format!(
-                "batch {id} version {}: missing part or invalid empty digest",
-                part.version
-            )
-            .into());
-        }
-    }
-
-    Ok(())
-}
-
-/// Compute the manifest fields for a fixture in the current Snowflake schema.
-/// The table is one identifier. The layout is the supplier's SCHEMAS JSON.
-pub fn fixture_hash_sql(
-    table: &str,
-    batch: u64,
-    layout: &str,
-) -> std::result::Result<String, String> {
-    let layout = parse_layout(layout).map_err(|e| e.to_string())?;
-    digest_sql(
-        &format!(r#"{} WHERE "_batch_id"={batch}"#, quote(table)),
-        &layout,
-    )
-    .map_err(|e| e.to_string())
 }
 
 pub(in super::super) fn table_fingerprint(db: &Db, address: &Address) -> Result<String> {
@@ -152,34 +85,43 @@ pub(in super::super) fn table_fingerprint(db: &Db, address: &Address) -> Result<
 mod tests {
     use super::*;
 
+    fn columns(fields: &[(&str, &str)]) -> Layout {
+        fields
+            .iter()
+            .map(|(name, ty)| {
+                let ty = ty.to_string();
+                (name.to_string(), InputColumn { ty, nullable: true })
+            })
+            .collect()
+    }
+
     #[test]
     fn documents_do_not_affect_scalar_digests_or_multiplicity() {
-        let scalar = r#"{"id":{"type":"NUMBER","nullable":false}}"#;
-        let mixed = r#"{"id":{"type":"NUMBER","nullable":false},
-            "DOC":{"type":"VARIANT","nullable":true},
-            "X":{"type":"OBJECT","nullable":true},
-            "Y":{"type":"ARRAY","nullable":true}}"#;
+        let scalar = columns(&[("id", "NUMBER(38,0)")]);
+        let mixed = columns(&[
+            ("id", "NUMBER(38,0)"),
+            ("DOC", "VARIANT"),
+            ("X", "OBJECT"),
+            ("Y", "ARRAY"),
+        ]);
         assert_eq!(
-            fixture_hash_sql("T", 1, scalar).unwrap(),
-            fixture_hash_sql("T", 1, mixed).unwrap()
+            digest_sql("T", &scalar).unwrap(),
+            digest_sql("T", &mixed).unwrap()
         );
-        let docs = parse_layout(r#"{"D":{"type":"VARIANT","nullable":true}}"#).unwrap();
-        assert_eq!(row(&docs).unwrap(), "LOWER(SHA2('', 256))");
+        assert_eq!(row(&columns(&[("D", "VARIANT")])).unwrap(), "LOWER(SHA2('', 256))");
     }
 
     #[test]
     fn sorted_cells_preserve_precision_and_nulls() {
-        let q = fixture_hash_sql(
-            "A\"B",
-            2,
-            r#"{
-            "Z":{"type":"TIMESTAMP_TZ(9)","nullable":false},
-            "M":{"type":"DECFLOAT","nullable":true},
-            "A":{"type":"NUMBER(38,0)","nullable":false}
-        }"#,
+        let q = digest_sql(
+            "T",
+            &columns(&[
+                ("Z", "TIMESTAMP_TZ"),
+                ("M", "DECFLOAT"),
+                ("A", "NUMBER(38,0)"),
+            ]),
         )
         .unwrap();
-        assert!(q.contains(r#"FROM "A""B" WHERE "_batch_id"=2"#));
         assert!(q.contains(r#"CONVERT_TIMEZONE('UTC', "Z")"#));
         assert!(q.contains(r#"YYYY-MM-DD"T"HH24:MI:SS.FF9"Z""#));
         assert!(q.contains(r#"TO_VARCHAR("M")"#));
@@ -195,15 +137,14 @@ mod tests {
         assert!(cell("A", "BOOLEAN")
             .unwrap()
             .contains(r#"CASE WHEN "A" THEN '1' WHEN NOT "A" THEN '0' END"#));
-        let q = fixture_hash_sql(
+        let q = digest_sql(
             "V",
-            7,
-            r#"{
-            "_batch_id":{"type":"NUMBER(38,0)","nullable":false},
-            "id":{"type":"NUMBER(38,0)","nullable":false},
-            "revision":{"type":"NUMBER(38,0)","nullable":false},
-            "NOTE":{"type":"VARCHAR","nullable":true}
-        }"#,
+            &columns(&[
+                ("_batch_id", "NUMBER(38,0)"),
+                ("id", "NUMBER(38,0)"),
+                ("revision", "NUMBER(38,0)"),
+                ("NOTE", "VARCHAR"),
+            ]),
         )
         .unwrap();
         assert_eq!(q.matches("'INTEGER:'").count(), 3);
@@ -211,36 +152,5 @@ mod tests {
         assert!(q.contains(r#"SHA2("NOTE", 256)"#));
         assert!(q.contains("ROW_NUMBER() OVER (ORDER BY h)-1)/4096"));
         assert!(q.contains("LISTAGG(chunk_hash,'') WITHIN GROUP (ORDER BY idx)"));
-    }
-
-    #[test]
-    fn verify_empty_nonempty_and_undeclared_parts() {
-        let address = Address {
-            database: "raw".into(),
-            table: "T".into(),
-        };
-        let empty = HistoryPart {
-            version: 1,
-            schema_version: 1,
-            rows: 0,
-            content_hash: Some(
-                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
-            ),
-        };
-        let full = HistoryPart {
-            version: 1,
-            schema_version: 1,
-            rows: 2,
-            content_hash: Some("a".repeat(64)),
-        };
-        let verify = |rows| verify_rows(&address, BTreeMap::from([(1, &empty), (2, &full)]), rows);
-        let row = |id: &str, n: &str, h: &str| {
-            vec![Some(id.to_owned()), Some(n.to_owned()), Some(h.repeat(64))]
-        };
-        verify(vec![row("2", "2", "a")]).unwrap();
-        assert!(verify(vec![]).is_err());
-        assert!(verify(vec![row("2", "2", "b")]).is_err());
-        assert!(verify(vec![row("2", "1", "a")]).is_err());
-        assert!(verify(vec![row("2", "2", "a"), row("3", "2", "a")]).is_err());
     }
 }

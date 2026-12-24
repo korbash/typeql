@@ -70,7 +70,7 @@ pub(super) fn replay(db: &Db, plan: &RefreshPlan) -> Result<Option<RefreshReceip
 }
 
 pub(super) fn publish(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<RefreshReceipt> {
-    // Committed retries do not need the registry, approvals, or current head.
+    // Committed retries do not need the registry or the current head.
     if let Some(receipt) = replay(db, plan)? {
         return Ok(receipt);
     }
@@ -164,10 +164,8 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
     check_plan(db, plan, Some(bound))?;
     let started = db.now_ms()?;
     let current = inputs::discover(db, plan, bound.now)?;
-    if current != *bound
-        || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
-    {
-        return Err("stale: Snowflake inputs, approvals or predecessor changed".into());
+    if current != *bound {
+        return Err("stale: Snowflake inputs or predecessor changed".into());
     }
     plan.check_freshness(started / 1000)?;
     let publication = next_position(plan, bound)?;
@@ -191,14 +189,6 @@ fn prepare(db: &Db, plan: &RefreshPlan, guard: &Guard) -> Result<String> {
         ),
         None => format!("SELECT COUNT(*)=0 {at_target}"),
     });
-    if let Some(history) = &bound.history {
-        for id in &history.confirmations {
-            p.require(format!(
-                "SELECT COUNT(*)=1 FROM _TQ_APPROVALS WHERE ID={}",
-                lit(id)
-            ));
-        }
-    }
     if d.history.is_some() {
         return history_transaction(db, plan, started, p, Some(&registry::drafts(db)));
     }
@@ -225,13 +215,6 @@ pub(super) fn history_transaction(
         .discovery
         .as_ref()
         .ok_or("missing history cut")?;
-    if bound
-        .history
-        .as_ref()
-        .is_none_or(|r| r.trusted != db.trusted)
-    {
-        return Err("history evidence does not match the Snowflake loader mode".into());
-    }
     let publication = next_position(plan, bound)?;
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
@@ -252,15 +235,17 @@ pub(super) fn history_transaction(
     let mut total = 0u64;
     for job in &plan.jobs {
         match job.role {
-            JobRole::Check | JobRole::PairCandidates | JobRole::PairCheck(_) => values.push(0),
-            JobRole::Patch { batch: Some(id) } => {
+            JobRole::Check | JobRole::PairCheck(_) => values.push(0),
+            JobRole::Decode { batch: id } | JobRole::Patch { batch: Some(id) } => {
                 let b = bound.intervals[0]
                     .batches
                     .iter()
                     .find(|b| b.batch_id == id)
-                    .ok_or("invalid batch patch")?;
+                    .ok_or("unknown batch of a history job")?;
                 values.push(b.rows);
-                total = total.checked_add(b.rows).ok_or("delivery overflow")?;
+                if matches!(job.role, JobRole::Patch { .. }) {
+                    total = total.checked_add(b.rows).ok_or("delivery overflow")?;
+                }
             }
             _ => return Err("unexpected history job".into()),
         }
@@ -284,36 +269,29 @@ fn register_batches(
     bound: &Discovery,
     drafts: Option<&Address>,
 ) -> Result<()> {
-    let history = bound.history.as_ref().ok_or("missing history input")?;
     let registry = table(&db.registry);
     let source = lit(&bound.intervals[0].to.address.scan());
-    for batch in &history.batches {
+    for batch in &bound.intervals[0].batches {
         let id = batch.batch_id;
         let instant =
             u128::from(batch.published_at) * 1_000_000_000 + u128::from(batch.published_at_nanos);
-        let rows = batch.parts.iter().map(|p| p.rows).sum::<u64>();
+        let rows = batch.rows;
         let breaking = batch.breaking;
-        if db.trusted {
-            p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS") SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows}"#));
-            p.affected(1);
-            continue;
-        }
-        let hash = lit(&batch.content_hash()?);
         // Hold the shared draft registry only for the final publication.
         // Consume exactly the header whose immutable input we just checked.
         // A changed, missing or duplicated draft rolls back the whole block.
-        if let Some(drafts) = drafts {
+        if let Some(drafts) = drafts.filter(|_| !db.trusted) {
             let drafts = table(drafts);
             let key = format!("SOURCE={source} AND BATCH_ID={id}");
             p.dml(format!(
                 r#"DELETE FROM {drafts} WHERE {key}
                 AND BREAKING={breaking} AND DATE_PART(EPOCH_NANOSECOND, PUBLISHED_AT)={instant}
-                AND "ROWS"={rows} AND CONTENT_HASH={hash}
+                AND "ROWS"={rows}
                 AND (SELECT COUNT(*) FROM {drafts} WHERE {key})=1"#
             ));
             p.dml("IF (COALESCE(SQLROWCOUNT, 0) <> 1) THEN ROLLBACK; RETURN 'stale: stage=registry reason=draft_changed'; END IF");
         }
-        p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS",CONTENT_HASH) SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows},{hash}"#));
+        p.dml(format!(r#"INSERT INTO {registry} (SOURCE,BATCH_ID,BREAKING,PUBLISHED_AT,"ROWS") SELECT {source},{id},{breaking},TO_TIMESTAMP_TZ({instant},9),{rows}"#));
         p.affected(1);
     }
     Ok(())

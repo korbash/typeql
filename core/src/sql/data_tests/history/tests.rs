@@ -234,7 +234,7 @@ fn scoped_latest_selection_preserves_missing_and_repeated_current_rows() -> Resu
 
 #[test]
 fn catalog_includes_empty_batches_and_exact_publication_instants() -> Result<()> {
-    use typeql_protocol::refresh::{HistoryBatch, BATCHES_SUFFIX};
+    use typeql_protocol::refresh::{Address, Batch, BATCHES_SUFFIX};
     relation::with_interning(|| {
         let db = Connection::open_in_memory().unwrap();
         let catalog = format!("archive{BATCHES_SUFFIX}");
@@ -244,13 +244,11 @@ fn catalog_includes_empty_batches_and_exact_publication_instants() -> Result<()>
                 ('G',2,'1970-01-01T00:00:02.000000001Z',1);"
         ))
         .unwrap();
-        let batches = [1, 2].map(|id| HistoryBatch {
-            batch_id: id,
-            breaking: id == 2,
-            published_at: id,
-            published_at_nanos: 1,
-            parts: vec![],
-        });
+        let source = Address {
+            database: "raw".into(),
+            table: "deals".into(),
+        };
+        let batches = [1, 2].map(|id| Batch::registered(&source, id, id == 2, id, 1, 0));
         let mut ctes = vec![];
         let bad = catalog_mismatches(
             &mut ctes,

@@ -586,6 +586,134 @@ fn first_result_domain(mut value: CellId, fetch: &mut dyn ReadCells) -> Result<O
     }
 }
 
+/// The components of the flat key a reference stores, in key order. Any other
+/// value is its own only component.
+pub(crate) fn reference_leaves<
+    T: crate::semantic_plan::evaluation::identity::IdentityProjection,
+>(
+    context: &mut T,
+    value: CellId,
+) -> Result<Vec<CellId>> {
+    let Some(target) = reference(value, context)? else {
+        return Ok(vec![value]);
+    };
+    let owner = unfiltered(target.cell, context)?;
+    let mut project = |role| {
+        let key = context.complete(field(owner, role))?;
+        context.apply_id_key(value, key)
+    };
+    let id = project("id")?;
+    let revision = if matches!(target.kind, Kind::Current | Kind::Identity | Kind::Known) {
+        None
+    } else {
+        Some(project("revision")?)
+    };
+    let mut parts = Vec::new();
+    if !target.id.is_unit_carrier() {
+        context.key_leaves(id, &target.id, &mut parts)?;
+    }
+    parts.extend(revision);
+    Ok(parts)
+}
+
+/// The two components of the key of the delivery of a state.
+pub(crate) fn batch_leaves<
+    T: crate::semantic_plan::evaluation::identity::IdentityProjection,
+>(
+    context: &mut T,
+    batch: CellId,
+    declaration: CellId,
+) -> Result<Vec<CellId>> {
+    let owner = context.complete(recipe(Operation::HistoryBatch, [declaration]))?;
+    ["generation", "id"]
+        .into_iter()
+        .map(|role| {
+            let key = context.complete(field(owner, role))?;
+            context.apply_id_key(batch, key)
+        })
+        .collect()
+}
+
+/// The target whose key a reference carries.
+fn keyed_reference(value: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    match reference_targets(value, fetch)? {
+        Some(targets) => common_key(targets, fetch),
+        None => Ok(None),
+    }
+}
+
+/// The set whose key projection serves every one of `targets`. Branches may
+/// promise different sets of one history family (a live profile in one format,
+/// any known key in another): all of them share one carrier, so the widest set
+/// covers every branch. States also carry a revision and mix only with states
+/// of the same history.
+fn common_key(targets: BTreeMap<CellId, Domain>, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let width = |target: &Domain| match target.kind {
+        Kind::Known => Some(2),
+        Kind::Identity => Some(1),
+        Kind::Current => Some(0),
+        _ => None,
+    };
+    let mut widest: Option<Domain> = None;
+    for target in targets.into_values() {
+        let Some(held) = &widest else {
+            widest = Some(target);
+            continue;
+        };
+        let owner = unfiltered(target.cell, fetch)?;
+        if unfiltered(held.cell, fetch)? == owner {
+            if target.cell == owner {
+                widest = Some(target);
+            }
+            continue;
+        }
+        if held.family != target.family || width(held).is_none() || width(&target).is_none() {
+            return Ok(None);
+        }
+        if width(held) < width(&target) {
+            widest = Some(target);
+        }
+    }
+    Ok(widest)
+}
+
+/// The history sets joined by a dimension, beneath its filters. A computed
+/// reference `metric:inverse(value)` finds a fact of the set that the metric
+/// reads, the first receiver of its path.
+fn joined_domain(value: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    let value = unwrapped(value, fetch)?;
+    let mut set = value;
+    loop {
+        crate::interrupt::charge(1)?;
+        let cell = fetch.cell(&set)?;
+        if matches!(cell.result.r#type, StaticType::Set(_)) {
+            break;
+        }
+        set = match &cell.formula.operation {
+            _ if set != value => match input(&cell.formula) {
+                Ok(next) => next,
+                Err(_) => return Ok(None),
+            },
+            Operation::Call { method: Method::Inverse, .. } => input(&cell.formula)?,
+            Operation::Member(member) if !member.projection => {
+                let Some((_, field)) = member_inputs(&cell.formula, fetch)? else {
+                    return Ok(None);
+                };
+                return joined_domain(field, fetch);
+            }
+            Operation::Formula { .. } => match cell.formula.inputs.get(1) {
+                Some(CellInput::Cell(body)) => return joined_domain(*body, fetch),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+    }
+    match set_targets(unfiltered(set, fetch)?, fetch)? {
+        Some(targets) => common_key(targets, fetch),
+        None => Ok(None),
+    }
+}
+
 /// Lower a history's flat key to its existing structural metrics. Never look
 /// up a current row just to recover the key already carried by a state.
 /// The caller wraps scalar or empty keys in their canonical tuple layout.
@@ -602,18 +730,15 @@ pub(crate) fn history_key_metric<
         }
         if role == "batch" {
             let d = domain(owner, context)?.ok_or("missing history batch owner")?;
-            let batch = context.complete(recipe(Operation::HistoryBatch, [d.declaration]))?;
-            let mut parts = Vec::new();
-            for role in ["generation", "id"] {
-                let key = context.complete(field(batch, role))?;
-                parts.push(context.apply_id_key(value, key)?);
-            }
+            let parts = batch_leaves(context, value, d.declaration)?;
             return context.key_tuple(parts, value).map(Some);
         }
     }
     let target = if let Some(target) = reference_domain(value, context)? {
         target
-    } else if let Some(target) = reference(value, context)? {
+    } else if let Some(target) = keyed_reference(value, context)? {
+        target
+    } else if let Some(target) = joined_domain(value, context)? {
         target
     } else if let Some(target) = first_result_domain(value, context)? {
         target
@@ -704,6 +829,14 @@ pub(crate) fn total_key_image(
         return Ok(false);
     }
     Ok(key_image_type(*key, fetch)?.as_ref() == Some(dtype))
+}
+
+/// The image of every key of a history, including deleted objects.
+pub(crate) fn complete_key_image(source: &ResolvedSource, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let source::Kind::Image { key: Expr::Input(key), .. } = source.kind() else {
+        return Ok(false);
+    };
+    Ok(image_history(*key, fetch)?.is_some_and(|domain| domain.kind == Kind::History))
 }
 
 pub(crate) fn source_history(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
@@ -828,6 +961,39 @@ pub(crate) fn reference(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Optio
     Ok(if targets.len() == 1 { targets.into_values().next() } else { None })
 }
 
+/// The history sets joined by a set expression. `None` when some part is
+/// neither such a set nor `nil`.
+fn set_targets(set: CellId, fetch: &mut dyn ReadCells) -> Result<Option<BTreeMap<CellId, Domain>>> {
+    let mut todo = vec![set];
+    let mut seen = BTreeSet::new();
+    let mut targets = BTreeMap::new();
+    while let Some(item) = todo.pop() {
+        let item = unwrapped(item, fetch)?;
+        if !seen.insert(item) {
+            continue;
+        }
+        let candidate = fetch.cell(&item)?;
+        if matches!(
+            candidate.formula.operation,
+            Operation::SetExpression {
+                operator: crate::lua_boundary::SetOperator::PublicUnion,
+                ..
+            } | Operation::OneOf
+                | Operation::Set(crate::storage::cell_operation::SetRecipe::Node(
+                    crate::sets::Node::Union { .. }
+                ))
+        ) {
+            todo.extend(cells(&candidate.formula));
+        } else if let Some(found) = reference_domain(item, fetch)? {
+            targets.insert(found.cell, found);
+        } else if !matches!(&candidate.result.r#type, StaticType::Set(t) if *t == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(targets))
+}
+
 pub(crate) fn reference_targets(cell: CellId, fetch: &mut dyn ReadCells) -> Result<Option<BTreeMap<CellId, Domain>>> {
     let cell = unwrapped(cell, fetch)?;
     let node = fetch.cell(&cell)?;
@@ -836,34 +1002,7 @@ pub(crate) fn reference_targets(cell: CellId, fetch: &mut dyn ReadCells) -> Resu
             let Some(returns) = node.formula.source_declared_type() else {
                 return Ok(None);
             };
-            let mut todo = vec![returns];
-            let mut seen = BTreeSet::new();
-            let mut targets = BTreeMap::new();
-            while let Some(item) = todo.pop() {
-                let item = unwrapped(item, fetch)?;
-                if !seen.insert(item) {
-                    continue;
-                }
-                let candidate = fetch.cell(&item)?;
-                if matches!(
-                    candidate.formula.operation,
-                    Operation::SetExpression {
-                        operator: crate::lua_boundary::SetOperator::PublicUnion,
-                        ..
-                    } | Operation::OneOf
-                        | Operation::Set(crate::storage::cell_operation::SetRecipe::Node(
-                            crate::sets::Node::Union { .. }
-                        ))
-                ) {
-                    todo.extend(cells(&candidate.formula));
-                } else if let Some(found) = reference_domain(item, fetch)? {
-                    targets.insert(found.cell, found);
-                } else if !matches!(&candidate.result.r#type, StaticType::Set(t) if *t == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
-                {
-                    return Ok(None);
-                }
-            }
-            Ok(Some(targets))
+            set_targets(returns, fetch)
         }
         Operation::HistoryProjection(name) => {
             let Some(d) = domain(input(&node.formula)?, fetch)? else {
@@ -887,39 +1026,65 @@ pub(crate) fn reference_targets(cell: CellId, fetch: &mut dyn ReadCells) -> Resu
             };
             reference_targets(field, fetch)
         }
+        // A published formula is its body on the declaration domain.
+        Operation::Formula { .. } => match node.formula.inputs.get(1) {
+            Some(CellInput::Cell(body)) => reference_targets(*body, fetch),
+            _ => Ok(None),
+        },
+        // A union reads the field of each branch.
+        Operation::PiecewiseMember(member) if !member.projection => {
+            let inputs = crate::semantic_plan::subject::member_cells(&node.formula, fetch)?;
+            let mut targets = BTreeMap::new();
+            for field in inputs.into_iter().skip(1) {
+                let Some(next) = reference_targets(field, fetch)? else {
+                    return Ok(None);
+                };
+                targets.extend(next);
+            }
+            Ok((!targets.is_empty()).then_some(targets))
+        }
         _ => Ok(None),
     }
 }
 
-/// A secondary reader can recover a declared Known reference from its own
-/// family's key. This does not make the reader a source of evidence. A raw
-/// number, an inverse and a current or filtered population are not Known.
+impl Domain {
+    /// A declared reference to these sets is given by its key alone: Known
+    /// needs no profile, and a declared key image promises one. Neither needs
+    /// a row of the target to be decoded.
+    fn carries_key(&self) -> bool {
+        matches!(self.kind, Kind::Known | Kind::Identity)
+    }
+}
+
+/// A secondary reader can recover a declared reference to such a set from its
+/// own family's key. This does not make the reader a source of evidence. A raw
+/// number, an inverse and a current or filtered population do not qualify.
 pub(crate) fn declared_known_key(field: CellId, key: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
     let field = unwrapped(field, fetch)?;
     if !matches!(fetch.cell(&field)?.formula.operation, Operation::SourceField { .. }) {
         return Ok(false);
     }
     let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
-    if owner.kind != Kind::Known || path != ["id"] {
+    if !owner.carries_key() || path != ["id"] {
         return Ok(false);
     }
-    let Some(target) = reference(field, fetch)? else { return Ok(false) };
-    Ok(target.kind == Kind::Known && target.family == owner.family
+    let Some(target) = keyed_reference(field, fetch)? else { return Ok(false) };
+    Ok(target.kind == owner.kind && target.family == owner.family
         && target.cell == unfiltered(target.cell, fetch)?)
 }
 
-/// Only a primary reference contributes evidence to the population.
+/// A primary reference is stored by its key.
 pub(crate) fn witness(field: CellId, key: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
     let Some((owner, path)) = projection(key, fetch)? else { return Ok(false) };
-    if owner.kind != Kind::Known || path != ["id"] {
+    if !owner.carries_key() || path != ["id"] {
         return Ok(false);
     }
     let Some((source, field_path)) = projection(field, fetch)? else { return Ok(false) };
     if field_path.len() != 1 || !source.branches.values().any(|b| b.contains_key(&field_path[0])) {
         return Ok(false);
     }
-    Ok(reference(field, fetch)?.is_some_and(|target|
-        target.kind == Kind::Known && target.family == owner.family))
+    Ok(keyed_reference(field, fetch)?.is_some_and(|target|
+        target.kind == owner.kind && target.family == owner.family))
 }
 
 /// The key of a discriminated primary link is witnessed only on its

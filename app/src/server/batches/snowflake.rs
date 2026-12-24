@@ -14,14 +14,13 @@ use std::collections::BTreeMap;
 use typeql_protocol::refresh::{
     fingerprint,
     publish::{PublishReply, PublishRequest, Violation},
-    HistoryBatch, HistoryPart, RefreshPlan, RefreshRequest, SchemaProfile,
+    Batch, RefreshPlan, RefreshRequest, SchemaProfile,
 };
 
 #[cfg(test)]
 mod tests;
 
-const INVALID: &str = "invalid delivery, content or format";
-const APPROVAL: &str = "schema change requires approval";
+const INVALID: &str = "invalid delivery or content";
 
 fn identifier(id: &str) -> bool {
     !id.is_empty()
@@ -151,11 +150,6 @@ fn plan(
     if plan.plan_id != input.plan_id || plan.definition.input.as_ref() != Some(&input.address) {
         return Err("server: proposal differs from the attested input".into());
     }
-    let proof = plan
-        .definition
-        .view
-        .then(|| crate::server::snowflake::view_proof(config, release, &plan))
-        .transpose()?;
     Ok(Proposal {
         checks: crate::server::snowflake::downstream_checks(
             config,
@@ -163,75 +157,36 @@ fn plan(
             &plan.definition.address,
         )?,
         plan,
-        jobs: Box::new(move |preview, generation, registry| {
-            if let Some(proof) = proof {
-                proof.accepts(registry)?;
-            }
-            model.history_delivery(preview, generation, registry)
+        jobs: Box::new(move |preview, generation, batch| {
+            model.history_delivery(preview, generation, batch)
         }),
     })
 }
 
-/// Rows are expectations; time and hashes are the adapter's outputs.
-fn batch(request: &PublishRequest) -> HistoryBatch {
-    HistoryBatch {
-        batch_id: request.batch_id,
-        breaking: request.breaking,
-        published_at: 0,
-        published_at_nanos: 0,
-        parts: request
-            .parts
-            .iter()
-            .map(|part| HistoryPart {
-                version: part.version,
-                schema_version: part.schema_version,
-                rows: part.expected_rows,
-                content_hash: None,
-            })
-            .collect(),
-    }
-}
-
-fn instant(batch: &HistoryBatch) -> Option<String> {
+fn instant(batch: &Batch) -> Option<String> {
     let seconds = i64::try_from(batch.published_at).ok()?;
     chrono::DateTime::from_timestamp(seconds, batch.published_at_nanos)
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
 }
 
-/// Only the sender’s own pair metadata and schema approvals are public.
+/// Only the sender’s own pair metadata is public.
 pub(crate) fn reply(
     request: &PublishRequest,
-    trusted: bool,
-    outcome: std::result::Result<HistoryBatch, PublishError>,
+    outcome: std::result::Result<Batch, PublishError>,
 ) -> PublishReply {
-    let refusal = |error: &str, transition: Option<String>| Violation {
-        error: error.into(),
-        transition,
-        ..Default::default()
-    };
     match outcome {
         Ok(batch) => match instant(&batch) {
-            Some(at) if trusted => request
-                .published_trusted(&batch, at)
-                .unwrap_or(PublishReply::Conflict),
             Some(at) => request
                 .published(&batch, at)
                 .unwrap_or(PublishReply::Conflict),
             None => PublishReply::Unavailable,
         },
         Err(PublishError::Conflict) => PublishReply::Conflict,
-        Err(PublishError::RepeatedPair(pair)) => request.rejected(*pair),
-        Err(PublishError::Rejected) => request.rejected(refusal(INVALID, None)),
-        Err(PublishError::ApprovalRequired(ids)) => PublishReply::Rejected {
-            reason: typeql_protocol::refresh::publish::PublishReason::Rejected,
-            source: request.source.clone(),
-            generation: request.generation.clone(),
-            batch_id: request.batch_id,
-            violations: ids
-                .into_iter()
-                .map(|id| refusal(APPROVAL, Some(id)))
-                .collect(),
-        },
+        Err(PublishError::Row(row)) => request.rejected(*row),
+        Err(PublishError::Rejected) => request.rejected(Violation {
+            error: INVALID.into(),
+            ..Default::default()
+        }),
         Err(PublishError::PredecessorNotAccepted) => request.missing_predecessor(),
         Err(PublishError::Unresolved(seconds)) => {
             // This submission reached SQL. Only later, blocked calls can
@@ -257,7 +212,7 @@ pub(super) fn respond(
     submit: impl FnOnce(
         &Request<'_>,
         &mut dyn FnMut(u64, &Input, &Status) -> Result<Proposal>,
-    ) -> std::result::Result<HistoryBatch, PublishError>,
+    ) -> std::result::Result<Batch, PublishError>,
 ) -> PublishReply {
     if config.profile != SchemaProfile::Snowflake {
         return PublishReply::Unavailable;
@@ -273,12 +228,9 @@ pub(super) fn respond(
     {
         return PublishReply::Conflict;
     }
-    let batch = batch(request);
     let delivery = Request {
         project: &config.project,
-        source: &request.source,
-        generation: &request.generation,
-        batch: &batch,
+        delivery: request,
     };
     let mut planner = |revision, input: &Input, status: &Status| {
         if input.address.scan() != request.source || input.generation != request.generation {
@@ -287,10 +239,5 @@ pub(super) fn respond(
         let state = load(config, revision, status)?;
         plan(config, resolve, &state, revision, input)
     };
-    let trusted = config
-        .snowflake
-        .as_ref()
-        .and_then(|v| v.first())
-        .is_some_and(|l| l.slot().is_some());
-    reply(request, trusted, submit(&delivery, &mut planner))
+    reply(request, submit(&delivery, &mut planner))
 }

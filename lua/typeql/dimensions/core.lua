@@ -95,8 +95,7 @@ end,'materialized_as')
 ---@field table string
 
 ---@class TypeQLChanges
----@field input TypeQLTableAddress One supplier of all state branches, including deletions.
----@field on_schema_change? 'compatible'|'stop' Check each branch for compatibility. 'stop' also requires confirmation of each change.
+---@field input TypeQLTableAddress One table with the documents of all state branches, including deletions.
 
 ---@class TypeQLDocumentKeys
 ---@field keys table<string, string> Logical role paths mapped to physical JSON key identifiers.
@@ -105,7 +104,7 @@ end,'materialized_as')
 ---@field storage? 'text'|'variant' Only on unmanaged tables.
 
 ---@class TypeQLHistoryInput : TypeQLChanges
----@field json? table<string, TypeQLDocumentKeys> Object keys by physical input column.
+---@field json? {params: TypeQLDocumentKeys} Document keys that differ from the field names.
 
 ---@class TypeQLRefresh
 ---@field mode 'full'|'incremental'
@@ -124,7 +123,7 @@ end,'materialized_as')
 function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end
----Bind one versioned input. No output table is requested.
+---Bind one input of the fixed format. Only its key columns need equations. No output table is requested.
 ---@param contract TypeQLHistoryInput
 function methods.changes(receiver,site,_,contract)
   return materialized_as(receiver,{changes=contract,view=true},site)

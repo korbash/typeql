@@ -96,7 +96,7 @@ fn inverse(
         }
         HistoryScope::Delivery(branches) => {
             let nullable = branches
-                .get(&(version as u64))
+                .get(&version)
                 .ok_or("missing branch for unique metric")?;
             delivery::inverse_rows(&mut ctes, sql, archive, &columns, &tag, version, nullable)
         }

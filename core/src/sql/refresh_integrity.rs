@@ -80,7 +80,7 @@ pub(crate) fn readers(
 
 pub(crate) enum HistoryScope<'a> {
     Archive(&'a mut BTreeSet<String>),
-    Delivery(&'a std::collections::BTreeMap<u64, std::collections::BTreeMap<String, bool>>),
+    Delivery(&'a std::collections::BTreeMap<i64, std::collections::BTreeMap<String, bool>>),
 }
 
 fn address(rep: &Representation) -> Result<Address> {

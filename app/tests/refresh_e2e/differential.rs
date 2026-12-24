@@ -66,13 +66,7 @@ const ORACLE: &str = "
 fn replay(seed: u64, delayed: bool) {
     const USERS: u64 = 20;
     let c = Case::new(MODEL);
-    c.raw
-        .execute_batch(
-            "ALTER TABLE USERS ADD COLUMN MENTOR_ID INTEGER NOT NULL;
-             ALTER TABLE USERS ADD COLUMN SPONSOR_ID INTEGER NOT NULL;
-             ALTER TABLE USERS ADD COLUMN SCORE INTEGER;",
-        )
-        .unwrap();
+    c.format("USERS", 1, &[("MENTOR_ID", "INTEGER", "mentor_id"), ("SPONSOR_ID", "INTEGER", "sponsor_id"), ("SCORE", "INTEGER", "score")]);
     let mut state = seed;
     let mut draw = |limit: u64| {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -94,7 +88,7 @@ fn replay(seed: u64, delayed: bool) {
             let sponsor = 1 + draw(USERS);
             let score = [None, Some(-2), Some(0), Some(3)][draw(4) as usize];
             tx.execute(
-                "INSERT INTO USERS(_batch_id,ID,MENTOR_ID,SPONSOR_ID,SCORE)
+                "INSERT INTO USERS_V1(_batch_id,ID,MENTOR_ID,SPONSOR_ID,SCORE)
                  VALUES(?,?,?,?,?)",
                 params![step, id, mentor, sponsor, score],
             )

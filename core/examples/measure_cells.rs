@@ -113,6 +113,16 @@ fn formulas(module: usize, edited: bool) -> String {
     source + "return true\n"
 }
 
+/// Length of the type block, the first element of the pair after the depth
+/// and the hash. The rest of the row is the value.
+fn signature_bytes(row: &[u8]) -> Option<usize> {
+    use serde::Deserialize;
+    let pair = row.get(4 + 32 + 1..)?;
+    let mut rest = pair;
+    serde::de::IgnoredAny::deserialize(&mut rmp_serde::Deserializer::new(&mut rest)).ok()?;
+    Some(pair.len() - rest.len())
+}
+
 /// Payload bytes by table. `blocks` counts equal result rows and shows how
 /// much a shared block table could save.
 fn tables(path: &Path) -> Result<Value> {
@@ -132,10 +142,12 @@ fn tables(path: &Path) -> Result<Value> {
     }
     let results = read.open_table(TableDefinition::<&[u8; 32], &[u8]>::new("cells.results"))?;
     let mut lengths = Vec::new();
+    let mut signatures = 0;
     let mut distinct = HashMap::<Vec<u8>, usize>::new();
     for row in results.iter()? {
         let (_, value) = row?;
         lengths.push(value.value().len());
+        signatures += signature_bytes(value.value()).unwrap_or(0);
         *distinct.entry(value.value().to_vec()).or_default() += 1;
     }
     lengths.sort_unstable();
@@ -144,6 +156,7 @@ fn tables(path: &Path) -> Result<Value> {
         "file_bytes": fs::metadata(path)?.len(),
         "tables": sizes,
         "result_row_bytes": {"p50": at(50), "p90": at(90), "p99": at(99), "max": at(100)},
+        "signature_bytes": signatures,
         "distinct_result_rows": distinct.len(),
     }))
 }

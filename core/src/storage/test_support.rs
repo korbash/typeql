@@ -72,7 +72,7 @@ pub(crate) fn roundtrip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -
 
 impl Store {
     /// What evaluating the table cell would prove, from the fixture's cells.
-    fn fixture_row_key(&self, table: &super::bindings::Representation) -> Result<super::bindings::KeyProof> {
+    fn fixture_row_key(&self, table: &super::bindings::Representation) -> Result<crate::table_key::KeyProof> {
         use super::bindings::{self, Storage};
         let members = bindings::key_columns(
             &bindings::columns(self, &table.selection.cell(self)?)?,
@@ -93,7 +93,7 @@ impl Store {
         let key = bindings::infer_row_key(
             name, &domain_cell, &domain, singleton, &members, explicit, &mut self.fetch(),
         )?;
-        Ok(bindings::KeyProof::of(&key))
+        Ok(crate::table_key::KeyProof::of(&key))
     }
 
     /// Publish a fixture contract the way the graph does: as the cell that

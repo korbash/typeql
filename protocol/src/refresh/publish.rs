@@ -1,6 +1,6 @@
-//! Loader HTTP v1. The server derives physical addresses, hashes, proof of
+//! Loader HTTP v1. The server derives physical addresses, proof of
 //! validation and publication time. None of those are loader-supplied.
-use super::HistoryBatch;
+use super::Batch;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -11,15 +11,8 @@ pub struct PublishRequest {
     pub batch_id: u64,
     #[serde(default)]
     pub breaking: bool,
-    pub parts: Vec<RequestedPart>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestedPart {
-    pub version: u64,
-    pub schema_version: u64,
-    pub expected_rows: u64,
+    /// Rows of the input table with this batch number, possibly none.
+    pub rows: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -32,8 +25,6 @@ pub enum PublishReply {
         breaking: bool,
         rows: u64,
         published_at: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        content_hash: Option<String>,
     },
     PredecessorNotAccepted {
         reason: PublishReason,
@@ -69,15 +60,14 @@ pub enum PublishReply {
 pub struct Violation {
     pub error: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<u64>,
+    pub version: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<Vec<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<serde_json::Value>,
+    /// The first column or document path that does not fit the declarations.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub column: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transition: Option<String>,
+    pub path: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -116,13 +106,7 @@ impl PublishRequest {
     pub fn parse(body: &[u8]) -> Option<Self> {
         let request: Self = serde_json::from_slice(body).ok()?;
         let shape: serde_json::Value = serde_json::from_slice(body).ok()?;
-        (shape
-            .get("parts")?
-            .as_array()?
-            .iter()
-            .all(|p| p.is_object())
-            && request.valid())
-        .then_some(request)
+        (shape.is_object() && request.valid()).then_some(request)
     }
 
     pub fn valid(&self) -> bool {
@@ -131,18 +115,7 @@ impl PublishRequest {
             .iter()
             .all(|s| !s.trim().is_empty() && !s.contains(char::is_control))
             && positive.contains(&self.batch_id)
-            && !self.parts.is_empty()
-            && self.parts.windows(2).all(|p| p[0].version < p[1].version)
-            && self.parts.iter().all(|p| {
-                p.version <= i64::MAX as u64
-                    && positive.contains(&p.schema_version)
-                    && p.expected_rows <= i64::MAX as u64
-            })
-            && self
-                .parts
-                .iter()
-                .try_fold(0u64, |sum, p| sum.checked_add(p.expected_rows))
-                .is_some()
+            && self.rows <= i64::MAX as u64
     }
 
     pub fn rejected(&self, violation: Violation) -> PublishReply {
@@ -156,55 +129,22 @@ impl PublishRequest {
     }
 
     /// The replay path and the initial acknowledgement must agree on every
-    /// request field, including row counts for explicitly empty parts.
-    pub fn published(
-        &self,
-        batch: &HistoryBatch,
-        published_at: String,
-    ) -> Result<PublishReply, String> {
-        self.confirm(batch, published_at, false)
-    }
-
-    pub fn published_trusted(
-        &self,
-        batch: &HistoryBatch,
-        published_at: String,
-    ) -> Result<PublishReply, String> {
-        self.confirm(batch, published_at, true)
-    }
-
-    fn confirm(
-        &self,
-        batch: &HistoryBatch,
-        published_at: String,
-        trusted: bool,
-    ) -> Result<PublishReply, String> {
+    /// request field, including the row count of an empty batch.
+    pub fn published(&self, batch: &Batch, published_at: String) -> Result<PublishReply, String> {
         if !self.valid()
             || self.batch_id != batch.batch_id
             || self.breaking != batch.breaking
-            || !self
-                .parts
-                .iter()
-                .map(|p| (p.version, p.schema_version, p.expected_rows))
-                .eq(batch
-                    .parts
-                    .iter()
-                    .map(|p| (p.version, p.schema_version, p.rows)))
+            || self.rows != batch.rows
         {
-            return Err("batch manifest differs from the publication request".into());
+            return Err("registered batch differs from the publication request".into());
         }
         Ok(PublishReply::Published {
             source: self.source.clone(),
             generation: self.generation.clone(),
             batch_id: batch.batch_id,
             breaking: batch.breaking,
-            rows: batch.manifest_rows(trusted)?,
+            rows: batch.rows,
             published_at,
-            content_hash: if trusted {
-                None
-            } else {
-                Some(batch.content_hash()?)
-            },
         })
     }
 }
@@ -213,21 +153,18 @@ impl PublishRequest {
 mod tests {
     use super::*;
     #[test]
-    fn only_named_json_and_strictly_increasing_parts() {
-        let input = r#"{"source":"raw.USERS","generation":"initial","batch_id":42,"parts":[{"version":0,"schema_version":2,"expected_rows":1},{"version":1,"schema_version":3,"expected_rows":1532}]}"#;
+    fn only_named_json_with_a_plain_row_count() {
+        let input =
+            r#"{"source":"raw.USERS","generation":"initial","batch_id":42,"rows":1532}"#;
         let request = PublishRequest::parse(input.as_bytes()).unwrap();
         assert!(!request.breaking);
         for (from, to) in [
             (r#""source""#, r#""sql":"select 1","source""#),
             (r#""source""#, r#""source":"foo","source""#),
-            (r#""version":1"#, r#""version":0"#),
-            (r#""version":0"#, r#""version":2"#),
-            (r#""schema_version":2"#, r#""schema_version":0"#),
-            (r#""version":0"#, r#""version":0,"table":"LIVE""#),
-            (
-                r#"{"version":0,"schema_version":2,"expected_rows":1}"#,
-                "[0,2,1]",
-            ),
+            (r#""batch_id":42"#, r#""batch_id":0"#),
+            (r#""rows":1532"#, r#""rows":1532,"table":"LIVE""#),
+            (r#","rows":1532"#, ""),
+            (input, r#"["raw.USERS","initial",42,false,1532]"#),
             ("1532", "1.5"),
             ("1532", "-1"),
             ("1532", "null"),
@@ -248,9 +185,9 @@ pub struct PairConflict {
     pub new_id: Vec<serde_json::Value>,
     pub new_revision: serde_json::Value,
     pub old_batch: u64,
-    pub old_version: u64,
+    pub old_version: i64,
     pub new_batch: u64,
-    pub new_version: u64,
+    pub new_version: i64,
 }
 impl PairConflict {
     pub fn violation(self) -> Violation {

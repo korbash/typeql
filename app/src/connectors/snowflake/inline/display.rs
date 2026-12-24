@@ -91,7 +91,8 @@ impl Routes {
         // plans still use local declarations. Never cross the two inventories.
         let mut selected = BTreeMap::new();
         let used: BTreeSet<_> = reads.iter().map(|r| r.scan.as_str()).collect();
-        let mut legacy = false;
+        let mut nested = false;
+        let mut formulas = false;
         for b in bindings {
             let a = if pinned { &b.physical } else { &b.address };
             let scan = a.scan();
@@ -100,7 +101,10 @@ impl Routes {
             }
             let mapping = if b.managed {
                 let m = self.checked_mapping(b, pinned)?;
-                legacy |= m.view.as_ref().is_some_and(|v| v.recipe.query.is_some());
+                if let Some(v) = &m.view {
+                    nested = true;
+                    formulas |= v.recipe.definition.input.is_none();
+                }
                 Some(m)
             } else {
                 let key =
@@ -117,7 +121,7 @@ impl Routes {
             }
         }
         // Old stored formulas have no typed inventory of their own.
-        if legacy {
+        if formulas {
             for b in bindings.iter().filter(|b| b.managed) {
                 self.checked_mapping(b, pinned)?;
             }
@@ -162,7 +166,7 @@ impl Routes {
             cursor = read.end;
         }
         append(&mut out, &sql[cursor..])?;
-        if legacy {
+        if nested {
             super::scope::isolate(out)
         } else {
             Ok(out)

@@ -11,7 +11,7 @@
 числа результатов и медиан нужен `jq`.
 
 ```sh
-unset TYPEQL_STORE_FILE TYPEQL_REFRESH_SCHEMA_APPROVALS
+unset TYPEQL_STORE_FILE
 cargo build --locked --manifest-path app/Cargo.toml --release \
   --bin typeql-lsp --example refresh_sqlite --example measure_refresh
 app/target/release/examples/measure_refresh >app/target/measure-refresh.jsonl

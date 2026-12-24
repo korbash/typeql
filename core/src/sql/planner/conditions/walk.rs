@@ -923,7 +923,7 @@ impl Walk<'_> {
                         _ => {
                             self.demand_on_subset(receiver, function)?;
                             let resolved = crate::semantic_plan::source::for_cell(function, fetch!(self))?;
-                            if resolved.nominal_domain().is_some_and(super::super::history::known) {
+                            if super::super::history::carries_key(&resolved, fetch!(self))? {
                                 // A typed receiver binds the key. Its domain input
                                 // can be a payload-free signature for a cyclic field.
                                 let key = resolved.address().to_owned();
@@ -961,8 +961,10 @@ impl Walk<'_> {
                 // receiver, including an image of primary references.
                 // Its key signature is not another enumeration.
                 if matches!(&formula.operation, Operation::HistoryProjection(role) if role == "id")
-                    && crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?
-                        .nominal_domain().is_some_and(super::super::history::known)
+                    && {
+                        let source = crate::semantic_plan::source::for_cell(&formula.id()?, fetch!(self))?;
+                        super::super::history::carries_key(&source, fetch!(self))?
+                    }
                 {
                     return Ok(());
                 }

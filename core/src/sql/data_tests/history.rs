@@ -150,7 +150,7 @@ fn image(
 fn catalog_mismatches<'a>(
     ctes: &mut Ctes,
     owner: String,
-    batches: impl Iterator<Item = (&'a str, &'a typeql_protocol::refresh::HistoryBatch)>,
+    batches: impl Iterator<Item = (&'a str, &'a typeql_protocol::refresh::Batch)>,
 ) -> Result<Query> {
     let mut expected = Vec::new();
     for (generation, batch) in batches {

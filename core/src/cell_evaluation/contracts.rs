@@ -299,7 +299,12 @@ pub(super) fn representation(
     if !fill.unmanaged() && json.values().any(|format| format.storage().is_some()) {
         return Err("materialized_as json storage is for read-only bindings, writers determine the format".into());
     }
-    for (column, format) in json {
+    // The document of an input table has no column of its own here. Its keys
+    // are checked together with the branches of the history.
+    let document = |column: &str| {
+        storage.direct_input() && column == typeql_protocol::refresh::PARAMS_COLUMN
+    };
+    for (column, format) in json.iter().filter(|(column, _)| !document(column)) {
         let dtype = types.get(column)
             .ok_or_else(|| format!("materialized_as json: missing product column {column}"))?;
         crate::scalar::validate_document_keys(dtype, Some(format))
@@ -422,8 +427,15 @@ pub(super) fn representation(
             fetch,
         )?;
     }
+    let order = inputs[4.min(inputs.len())..]
+        .iter()
+        .map(|branch| match branch {
+            crate::storage::CellInput::Cell(cell) => Ok(*cell),
+            _ => Err(crate::CoreError::Internal("unresolved table condition".into())),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let history_key =
-        crate::storage::bindings::history::validate(domain_cell, members, &slots, fill, fetch)?;
+        crate::storage::bindings::history::validate(domain_cell, members, &slots, fill, storage.direct_input(), json, &order, fetch)?;
     // The row key is inferred from the slots that are one column; an
     // explicit key may name any column of `t:row` (semantics §5.4).
     let members =

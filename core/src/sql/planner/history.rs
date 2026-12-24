@@ -17,7 +17,7 @@ use std::sync::Arc;
 mod graph;
 #[cfg(test)]
 mod tests;
-pub(super) use graph::{can_compute, current, derived, evidence, inputs, known};
+pub(super) use graph::{can_compute, current, derived, evidence, inputs, carries_key};
 
 /// A projection has no new physical columns. Its values are evaluated on
 /// the selected state, so unused fields do not introduce reads or joins.
@@ -197,7 +197,7 @@ impl Planner<'_> {
         let [role] = path.as_slice() else { return Ok(value) };
         if domain.kind != Kind::History || crate::history::structural_role(role)
             || !crate::history::reference_targets(field, self.fetch())?
-                .is_some_and(|targets| targets.values().any(|d| d.kind == Kind::Known))
+                .is_some_and(|targets| targets.values().any(|d| matches!(d.kind, Kind::Known | Kind::Identity)))
         {
             return Ok(value);
         }

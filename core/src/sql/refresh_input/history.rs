@@ -1,8 +1,10 @@
-//! A delivery contains an unordered bag of immutable states across *all*
-//! of its parts. No revision, including a tombstone, overwrites another.
+//! A delivery contains an unordered bag of immutable states. No revision,
+//! including a tombstone, overwrites another.
 use super::checks::{count, violation};
+use super::decoder::{Decoder, Rows};
 use super::*;
-use typeql_protocol::refresh::{Address, HistoryContract, PairScope};
+use crate::{model::DocumentStorage, statistics::HistoryInput};
+use typeql_protocol::refresh::{Address, HistoryContract, PairScope, SchemaProfile, BATCH_COLUMN, DELETED, LABEL_COLUMN, MISFIT, PROBLEM_COLUMN};
 
 pub(crate) fn history_ingest(
     schema: &Schema<'_>,
@@ -19,8 +21,79 @@ pub(crate) fn history_ingest(
         .as_ref()
         .ok_or("missing published history contract")?;
     relation::with_interning(|| {
-        History::new(schema, layout)?.ingest(batch, generation, &definition.address)
+        let history = History::new(schema, layout)?;
+        let mut jobs = vec![history.decode(batch, generation)?];
+        jobs.extend(history.accept(batch, generation, &definition.address)?);
+        Ok(jobs)
     })
+}
+
+/// The input table read as the history itself. Its rows were accepted by the
+/// same decoder, so a row without a branch cannot occur under this contract.
+pub(crate) fn history_view(schema: &Schema<'_>, generation: &str) -> Result<String> {
+    let layout = schema
+        .source
+        .as_ref()
+        .and_then(|s| s.definition.history.as_ref())
+        .ok_or("missing published history contract")?;
+    relation::with_interning(|| {
+        let input = schema.contract.input.scan();
+        let mut ctes = Vec::new();
+        let query = Decoder::new(schema, layout, input, DocumentStorage::Variant)?.rows(
+            &mut ctes,
+            "",
+            Rows::Accepted,
+            generation,
+        )?;
+        Ok(relation::print_for(&ctes, &query, schema.dialect)?)
+    })
+}
+
+/// Every delivery of one supplier up to its position, decoded again for an
+/// audit of the accepted copy.
+pub(in crate::sql) fn decoded_prefix(
+    ctes: &mut Vec<(String, Query)>,
+    prefix: &str,
+    store: &Store,
+    table: &TestRelation<'_>,
+    definition: &Definition,
+    fields: &[(String, P)],
+    input: &HistoryInput,
+) -> Result<Query> {
+    let source = &input.source;
+    let layout = definition
+        .history
+        .as_ref()
+        .ok_or("missing published history contract")?;
+    let columns = fields
+        .iter()
+        .map(|(name, carrier)| Column {
+            name: name.clone(),
+            nullable: !definition.key.contains(name),
+            physical_type: Some(*carrier),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    // The summary queries are printed by their caller.
+    let schema = Schema::for_source(
+        store,
+        table.binding,
+        table.representation,
+        definition,
+        &columns,
+        "snowflake",
+    )?;
+    // The server fixture runs this SQL over a SQLite input.
+    let params = match input.profile {
+        SchemaProfile::Snowflake => DocumentStorage::Variant,
+        SchemaProfile::Sqlite => DocumentStorage::Text,
+    };
+    Decoder::new(&schema, layout, source.address.scan(), params)?.rows(
+        ctes,
+        prefix,
+        Rows::Prefix(source.version),
+        &source.generation,
+    )
 }
 
 /// Re-check the entire staged archive after changing a definition.
@@ -84,6 +157,18 @@ impl<'s, 'a> History<'s, 'a> {
         let mut output = Vec::new();
         let mut problems = Vec::new();
         if let Some((batch, generation)) = delivery {
+            // Name the path before the checks of a state: a row without a
+            // branch has no state, and all of its payload slots are NULL.
+            let problem = col("d", "problem", P::Text);
+            output.extend([
+                Sql::text(schema.contract.input.scan()).aliased("source"),
+                col("d", "label", P::Int),
+                problem.clone().aliased("path"),
+            ]);
+            problems.push((
+                exists(problem),
+                Sql::text(MISFIT),
+            ));
             let id = col("d", "batch", P::Int);
             let expected = Sql::int(batch.batch_id);
             output.push(id.clone());
@@ -132,8 +217,8 @@ impl<'s, 'a> History<'s, 'a> {
         Ok(violation(read(rows, "d", output), problems))
     }
 
-    // The pair is the complete key. Keep two branch witnesses (0 = Deleted)
-    // even when identical rows occur in a single part.
+    // The pair is the complete key. Keep two branch witnesses even when
+    // identical rows occur in a single delivery.
     fn repeated(&self, batch: &Batch) -> Result<(Query, Query)> {
         let version = self.version("d")?;
         let mut fields = self
@@ -193,7 +278,10 @@ impl<'s, 'a> History<'s, 'a> {
     fn version(&self, alias: &str) -> Result<Sql> {
         Ok(Sql::native(
             NativeOp::Coalesce,
-            [self.field(&self.layout.version)?.read(alias), Sql::int(0)],
+            [
+                self.field(&self.layout.version)?.read(alias),
+                Sql::int(DELETED),
+            ],
         ))
     }
 
@@ -206,7 +294,7 @@ impl<'s, 'a> History<'s, 'a> {
             col("p", &h.batch_id, P::Int).aliased("old_batch"),
             Sql::native(
                 NativeOp::Coalesce,
-                [col("p", &h.version, P::Int), Sql::int(0)],
+                [col("p", &h.version, P::Int), Sql::int(DELETED)],
             )
             .aliased("old_version"),
             self.field(&h.batch_id)?.read("d").aliased("new_batch"),
@@ -239,13 +327,36 @@ impl<'s, 'a> History<'s, 'a> {
         read("delivery", "d", output).query()
     }
 
-    fn ingest(&self, batch: &Batch, generation: &str, address: &Address) -> Result<Vec<Job>> {
+    /// The adapter keeps this result as the delivery that later jobs read.
+    fn decode(&self, batch: &Batch, generation: &str) -> Result<Job> {
+        let mut ctes = Vec::new();
+        let input = self.schema.contract.input.scan();
+        let query = Decoder::new(self.schema, self.layout, input, DocumentStorage::Variant)?.rows(
+            &mut ctes,
+            "",
+            Rows::Batch(batch.batch_id),
+            generation,
+        )?;
+        Ok(Job {
+            id: format!("batch_{}_decode", batch.batch_id),
+            role: JobRole::Decode {
+                batch: batch.batch_id,
+            },
+            sql: relation::print_for(&ctes, &query, self.schema.dialect)?,
+        })
+    }
+
+    fn accept(&self, batch: &Batch, generation: &str, address: &Address) -> Result<Vec<Job>> {
         let dialect = self.schema.dialect;
         let raw = self
             .schema
             .scan(
                 dialect.stage(Stage::Delivery(batch.batch_id)),
-                vec![col("r", "_batch_id", P::Int).aliased("batch")],
+                vec![
+                    col("r", BATCH_COLUMN, P::Int).aliased("batch"),
+                    col("r", PROBLEM_COLUMN, P::Text).aliased("problem"),
+                    col("r", LABEL_COLUMN, P::Int).aliased("label"),
+                ],
             )
             .query();
         let mut jobs = Vec::new();
@@ -269,6 +380,7 @@ impl<'s, 'a> History<'s, 'a> {
                 "counts",
                 "c",
                 vec![
+                    Sql::text(self.schema.contract.input.scan()).aliased("source"),
                     actual.clone().aliased("actual"),
                     expected.clone().aliased("expected"),
                 ],

@@ -24,7 +24,7 @@ fn family_key_and_revision_are_bound_to_the_source() {
         |d| d.history.as_mut().unwrap().version = "missing".into(),
         |d| d.history.as_mut().unwrap().branch_formulas.clear(),
         |d| {
-            d.history.as_mut().unwrap().branches.remove(&0);
+            d.history.as_mut().unwrap().branches.remove(&DELETED);
         },
         |d| {
             d.history
@@ -45,7 +45,8 @@ fn family_key_and_revision_are_bound_to_the_source() {
 }
 #[test]
 fn added_source_copies_require_a_pinned_unchanged_equation() {
-    let (mut plan, _) = continued(vec![(batch(2, vec![part(1, 10, 1)]), 1)]);
+    let (mut plan, _) = continued(vec![(batch(2, 1), 1)]);
+    check_retained(&mut plan);
     let mut copy = plan.definition.slots[0].clone();
     copy.name = "SECOND_ID".into();
     plan.definition.slots.push(copy);
@@ -160,7 +161,7 @@ fn verify_and_ingest_cannot_replace_or_acquire_a_family() {
         bad.seal();
         assert!(bad.validate().is_err());
     }
-    let (mut plan, _) = continued(vec![(batch(2, vec![part(1, 10, 1)]), 1)]);
+    let (mut plan, _) = continued(vec![(batch(2, 1), 1)]);
     plan.request
         .discovery
         .as_mut()

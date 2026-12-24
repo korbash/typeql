@@ -96,7 +96,7 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
                 formula: name.into(),
             })
             .collect();
-            let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
+            let branches = BTreeMap::from([(typeql_protocol::refresh::DELETED, BTreeMap::new()), (1, BTreeMap::new())]);
             def.history = Some(typeql_protocol::refresh::HistoryContract {
                 identity: "items".into(),
                 key: vec!["id".into()],
@@ -105,7 +105,8 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
                 generation: "GEN".into(),
                 batch_id: "BATCH".into(),
                 branches,
-                branch_formulas: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+                branch_formulas: BTreeMap::from([(typeql_protocol::refresh::DELETED, BTreeMap::new()), (1, BTreeMap::new())]),
+                decoding: "in declaration order".into(),
             });
         }
         manifest.bindings.push(ReadBinding {
@@ -186,7 +187,6 @@ fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
                 .as_ref()
                 .map(|_| typeql_protocol::refresh::HistoryEvidence {
                     version: d.protocol_version(),
-                    latest: BTreeMap::new(),
                     digest: fingerprint(&(generation, batch)),
                 }),
         });

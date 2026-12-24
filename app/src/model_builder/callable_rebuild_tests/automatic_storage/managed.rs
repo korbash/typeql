@@ -70,18 +70,6 @@ fn invalid_options_never_publish_equations() {
         ),
         ("changes={input={junk=1}}", "changes.input option junk"),
         ("changes={junk=1}", "changes option junk"),
-        (
-            "on_schema_change='stop'",
-            "materialized_as option on_schema_change",
-        ),
-        (
-            "refresh={mode='full',on_schema_change='stop'}",
-            "refresh option on_schema_change",
-        ),
-        (
-            "changes={input={database='raw',table='T',on_schema_change='stop'}}",
-            "changes.input option on_schema_change",
-        ),
         ("refresh={junk=1}", "refresh option junk"),
         ("refresh={}", "refresh.mode"),
         ("refresh={mode='auto'}", "refresh.mode"),
@@ -115,11 +103,7 @@ fn invalid_options_never_publish_equations() {
     );
     for (options, expected) in [
         ("allow_delete=true", "changes option allow_delete"),
-        ("on_schema_change='ignore'", "changes.on_schema_change"),
-        ("on_schema_change='Stop'", "changes.on_schema_change"),
-        ("on_schema_change=false", "changes.on_schema_change"),
-        ("on_schema_change=1", "changes.on_schema_change"),
-        ("on_schema_change={}", "changes.on_schema_change"),
+        ("unknown='stop'", "changes option unknown"),
         ("mutable={}", "changes option mutable"),
     ] {
         rejected_table(

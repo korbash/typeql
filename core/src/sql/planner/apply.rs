@@ -411,7 +411,7 @@ impl Planner<'_> {
         // bases) has no rows to find the fact in: the function reads the fact
         // itself, and its parts find their own rows.
         if self.attempt.recovery(population)?.is_none() {
-            if source.nominal_domain().is_some_and(super::history::known) {
+            if super::history::carries_key(&source, self.fetch())? {
                 // A typed fact already belongs to Known. Only enumeration
                 // (including an arbitrary inverse) needs incoming histories.
                 let held = self.bind_fact(rows, population, fact.clone());

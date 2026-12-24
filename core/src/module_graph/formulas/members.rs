@@ -126,6 +126,42 @@ impl Graph {
         GraphProjection.projection(key, "1".into()).map(Some)
     }
 
+    /// The metrics that the columns of an input table hold besides its key.
+    /// The input format binds them (docs/history-input.md §2), so they are
+    /// named by their place in the format and follow the current branches.
+    pub(in crate::module_graph) fn input_slots(
+        history: &crate::history::Domain,
+    ) -> Result<Vec<(String, CellId)>> {
+        use crate::history;
+        let mut slots = Vec::new();
+        for role in ["revision", "version"] {
+            slots.push((role.into(), complete(history.projection(role))?));
+        }
+        let batch = complete(history.projection("batch"))?;
+        let mut leaves =
+            history::batch_leaves(&mut GraphProjection, batch, history.declaration)?;
+        let fields = history
+            .branches
+            .values()
+            .flat_map(|fields| fields.keys())
+            .collect::<std::collections::BTreeSet<_>>();
+        for field in fields {
+            let field = complete(history.projection(field))?;
+            leaves.extend(history::reference_leaves(&mut GraphProjection, field)?);
+        }
+        for leaf in leaves {
+            let (_, path) = history::projection(leaf, &mut GraphProjection)?
+                .ok_or("missing projection of an input field")?;
+            let name = if path[0] == "batch" {
+                path.join(".")
+            } else {
+                format!("params.{}", path.join("."))
+            };
+            slots.push((name, leaf));
+        }
+        Ok(slots)
+    }
+
     pub(in crate::module_graph) fn key_position(
         receiver: CellId,
         index: usize,

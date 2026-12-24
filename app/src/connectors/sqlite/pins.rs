@@ -15,7 +15,7 @@ pub(super) fn discover_on(
     plan: &RefreshPlan,
     settings: &Settings,
     time: u64,
-    draft: Option<&discovery::states::Draft>,
+    draft: Option<&Batch>,
 ) -> Result<Discovery> {
     let d = &plan.definition;
     let (_, previous) = storage::owned_head(db, &d.address, &settings.scope)?.unzip();
@@ -63,7 +63,6 @@ pub(super) fn discover_on(
     }
     let mut intervals = Vec::new();
 
-    let mut history = None;
     let mut aliases = BTreeSet::new();
     let mut missing = false;
     for a in &plan.reads {
@@ -72,10 +71,7 @@ pub(super) fn discover_on(
             .and_then(|r| r.positions.iter().find(|p| &p.address == a))
             .cloned();
         if d.input.as_ref() == Some(a) {
-            let raw = raw(db, plan, settings, a, from, time, previous.as_ref(), draft)?;
-            intervals.push(raw.interval);
-
-            history = raw.history;
+            intervals.push(raw(db, plan, settings, a, from, time, draft)?);
             continue;
         }
         let name = a.table.to_ascii_lowercase();
@@ -182,7 +178,7 @@ pub(super) fn discover_on(
         }
         _ => pin,
     };
-    let mut discovery = Discovery {
+    Ok(Discovery {
         version: plan.version,
         plan_id: plan.plan_id.clone(),
         scope: settings.scope.clone(),
@@ -196,13 +192,7 @@ pub(super) fn discover_on(
         now: time,
         previous,
         intervals,
-        history,
-    };
-    schema_approvals::bind(settings, plan, &mut discovery)?;
-    if let Some(registry) = &discovery.history {
-        discovery.pin = fingerprint(&(&discovery.pin, registry));
-    }
-    Ok(discovery)
+    })
 }
 
 // A read transaction on the supplier's rollback-journal file blocks commit.
@@ -232,12 +222,6 @@ fn transition_pin(
     }
 }
 
-struct Raw {
-    interval: Interval,
-
-    history: Option<HistoryRegistry>,
-}
-
 fn raw(
     db: &Connection,
     plan: &RefreshPlan,
@@ -245,12 +229,10 @@ fn raw(
     address: &Address,
     from: Option<Position>,
     time: u64,
-    previous: Option<&RefreshReceipt>,
-    draft: Option<&discovery::states::Draft>,
-) -> Result<Raw> {
+    draft: Option<&Batch>,
+) -> Result<Interval> {
     let generation = fingerprint(address);
-    // The logical stream owns numbering and immutability across physical
-    // formats. Only the consumed lower bound belongs to a particular target.
+    // The input owns numbering and immutability. Only the consumed lower bound belongs to a particular target.
     let lower = from.as_ref().map_or(0, |p| p.version);
     if from.as_ref().is_some_and(|p| p.generation != generation) {
         return Err("refresh: accepted batch history unavailable".into());
@@ -266,31 +248,24 @@ fn raw(
         after: lower,
         through,
     };
-    let latest = previous
-        .filter(|r| r.definition.input.as_ref() == Some(address))
-        .and_then(|r| r.history.as_ref())
-        .map(|e| e.latest.clone())
-        .unwrap_or_default();
     let prefix = discovery::states::discover(
         db,
         &settings.registry,
         &plan.definition,
         window,
-        latest,
         draft.map_or(
             discovery::states::Input::Standalone,
             discovery::states::Input::Http,
         ),
     )?;
-    let batches = prefix.registry.summaries(address)?;
-    let history = Some(prefix.registry);
+    let batches = prefix.batches;
     let (published_at, nanos) = (prefix.published_at, prefix.published_at_nanos);
     let to = Position {
         address: address.clone(),
         generation,
         version: batches.last().map_or(lower, |b| b.batch_id),
     };
-    let interval = Interval {
+    Ok(Interval {
         from,
         to,
         volume: None,
@@ -305,8 +280,7 @@ fn raw(
             .checked_sub(published_at)
             .filter(|seconds| *seconds != 0 || nanos == 0),
         batches,
-    };
-    Ok(Raw { interval, history })
+    })
 }
 
 // A downstream target can lag several versions behind its ancestors. Read

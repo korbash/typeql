@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const VERSION: u32 = 1;
-/// Immutable state deliveries use a separate wire version, including their
-/// schema fingerprints and unordered, typed content hashes.
-pub const HISTORY_VERSION: u32 = 5;
+/// Immutable state deliveries use a separate wire version.
+pub const HISTORY_VERSION: u32 = 6;
 
 /// Call with deterministic inputs (ordered collections, stable field order).
 pub fn fingerprint(value: &impl Serialize) -> String {
@@ -131,14 +130,14 @@ mod address;
 mod history;
 pub mod publish;
 pub use address::Address;
-pub use history::{
-    HistoryBatch, HistoryContract, HistoryEvidence, HistoryPart, HistoryRegistry, HistorySchema,
+pub use history::{HistoryContract, HistoryEvidence};
+mod input;
+pub use input::{
+    InputColumn, BATCH_COLUMN, DELETED, ERROR, LABEL_COLUMN, MISFIT, PARAMS_COLUMN, PROBLEM_COLUMN,
+    REVISION_COLUMN, VERSION_COLUMN,
 };
-mod schema;
-pub use schema::{
-    SchemaChange, SchemaColumn, SchemaDecision, SchemaPolicy, SchemaProfile, SchemaRef,
-    BATCHES_SUFFIX,
-};
+mod profile;
+pub use profile::{SchemaProfile, BATCHES_SUFFIX};
 mod stage;
 pub use stage::Stage;
 
@@ -187,11 +186,8 @@ pub struct Definition {
     /// Fingerprints of literal catalogues used by this definition.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub catalogs: std::collections::BTreeMap<String, String>,
-    /// Stable source name for ingestion, independent of delivery formats.
+    /// The one input table of a history, of the fixed shape.
     pub input: Option<Address>,
-    /// Admission of future formats is independent of row transition rules.
-    #[serde(default, skip_serializing_if = "SchemaPolicy::is_compatible")]
-    pub on_schema_change: SchemaPolicy,
     /// State histories have immutable revisions and no operation stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryContract>,
@@ -300,8 +296,6 @@ pub struct Discovery {
     pub now: u64,
     pub previous: Option<RefreshReceipt>,
     pub intervals: Vec<Interval>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<HistoryRegistry>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -419,9 +413,6 @@ pub struct RefreshPlan {
     pub order_independent: bool,
     pub compiler: String,
     pub migration: Migration,
-    /// Decisions in delivery order for this exact pinned prefix.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub schema_changes: Vec<SchemaChange>,
     pub schedule: Option<Schedule>,
     pub mode: Mode,
     pub action: Action,
@@ -462,17 +453,17 @@ pub enum PairScope {
     Delivery,
     /// Equality on both key components across all accepted generations.
     Archive,
-    // These two scopes remain decodable for archived receipts.
-    Maximum,
-    Earlier,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobRole {
+    /// The typed rows of one batch, decoded from its documents. The executor
+    /// stores the result as `Stage::Delivery(batch)` for the jobs after it.
+    Decode {
+        batch: u64,
+    },
     Check,
-    /// Batch keys at or below their accepted maximum. Empty skips both lookups.
-    PairCandidates,
     PairCheck(PairScope),
     Candidates {
         slot: Option<String>,
@@ -487,13 +478,6 @@ impl JobRole {
     pub const PAIR_CHECKS: [Self; 2] = [
         Self::PairCheck(PairScope::Delivery),
         Self::PairCheck(PairScope::Archive),
-    ];
-
-    pub(crate) const LEGACY_PAIR_CHECKS: [Self; 4] = [
-        Self::PairCheck(PairScope::Delivery),
-        Self::PairCandidates,
-        Self::PairCheck(PairScope::Maximum),
-        Self::PairCheck(PairScope::Earlier),
     ];
 }
 

@@ -1,7 +1,7 @@
 //! Commit each journal delta. Reconcile the entire database only during an audit.
 use super::*;
 
-type Layout = BTreeMap<String, SchemaColumn>;
+type Layout = BTreeMap<String, InputColumn>;
 
 pub(super) fn companion(a: &Address, suffix: &str) -> Address {
     Address {
@@ -47,7 +47,7 @@ fn scalar(db: &Db, sql: &str) -> Result<String> {
     Err("refresh: expected a single Snowflake aggregate".into())
 }
 
-pub(in super::super) fn layouts(d: &Definition, trusted: bool) -> Result<Vec<(Address, Layout)>> {
+pub(in super::super) fn layouts(d: &Definition) -> Result<Vec<(Address, Layout)>> {
     let mut tables = vec![(d.address.clone(), derived::layout(d)?)];
     if !d.view {
         tables.push((
@@ -62,14 +62,12 @@ pub(in super::super) fn layouts(d: &Definition, trusted: bool) -> Result<Vec<(Ad
             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
             ("BREAKING", "BOOLEAN"),
             ("ROWS", "NUMBER(38,0)"),
-            ("CONTENT_HASH", "VARCHAR"),
         ]
         .into_iter()
-        .filter(|(name, _)| !trusted || *name != "CONTENT_HASH")
         .map(|(name, ty)| {
             (
                 name.to_owned(),
-                SchemaColumn {
+                InputColumn {
                     ty: ty.to_owned(),
                     nullable: false,
                 },
@@ -116,8 +114,8 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
             return Ok(());
         }
     }
-    let old = saved.map(|d| layouts(d, db.trusted)).transpose()?;
-    for (a, expected) in layouts(d, db.trusted)? {
+    let old = saved.map(layouts).transpose()?;
+    for (a, expected) in layouts(d)? {
         let mut actual = registry::schema(db, &a)?;
         if d.view {
             if !db.trusted || db.named_slot().is_none() {
@@ -131,15 +129,6 @@ pub(super) fn verify_layout(db: &Db, plan: &RefreshPlan, saved: Option<&Definiti
                     column.nullable = slot.nullable;
                 }
             }
-        }
-        if db.trusted
-            && d.history.is_some()
-            && a == d.address.batches()
-            && actual
-                .get("CONTENT_HASH")
-                .is_some_and(|c| c.ty == "VARCHAR" && c.nullable)
-        {
-            actual.remove("CONTENT_HASH");
         }
         if actual != expected {
             return Err(format!("refresh: unexpected Snowflake layout for {}", a.table).into());
@@ -204,30 +193,24 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
     if d.history.is_some() {
         let catalog = table(&companion(&d.address, "__typeql_batches"));
         if let Some(routes) = db.inline.as_ref().filter(|_| d.view) {
-            // Check the small membership index against immutable receipts,
-            // including zero-row parts and duplicate or unexpected mappings.
+            // Check the small membership index against immutable receipts.
             let source = lit(&d.input.as_ref().ok_or("missing history input")?.scan());
-            let mut parts = vec![];
+            let mut accepted = vec![];
             for run in &archive.writes {
-                for batch in &run
-                    .bound()?
-                    .history
-                    .as_ref()
-                    .ok_or("missing recorded delivery")?
-                    .batches
-                {
-                    for part in &batch.parts {
-                        parts.push((batch.batch_id, part.schema_version));
-                    }
+                for interval in &run.bound()?.intervals {
+                    accepted.extend(interval.batches.iter().map(|b| b.batch_id));
                 }
             }
-            parts.sort_unstable();
-            let rows=db.query(&format!("SELECT BATCH_ID,SCHEMA_VERSION FROM {} WHERE SOURCE={source} ORDER BY BATCH_ID,SCHEMA_VERSION",routes.parts()?))?;
-            if !rows.into_iter().eq(parts
+            accepted.sort_unstable();
+            let rows = db.query(&format!(
+                "SELECT BATCH_ID FROM {} WHERE SOURCE={source} ORDER BY BATCH_ID",
+                routes.accepted()?
+            ))?;
+            if !rows
                 .into_iter()
-                .map(|(b, s)| vec![Some(b.to_string()), Some(s.to_string())]))
+                .eq(accepted.into_iter().map(|id| vec![Some(id.to_string())]))
             {
-                return Err("refresh: changed Snowflake part membership".into());
+                return Err("refresh: changed list of accepted Snowflake batches".into());
             }
         }
         // A release audit compares all confirmed headers in one read per
@@ -268,18 +251,7 @@ fn verify_contents(db: &Db, d: &Definition, saved: Option<&Archive>) -> Result<(
                     }
                     continue;
                 }
-                let digest = if db.trusted {
-                    String::new()
-                } else {
-                    let delivery = run
-                        .bound()?
-                        .history
-                        .as_ref()
-                        .and_then(|r| r.batches.iter().find(|b| b.batch_id == batch.batch_id))
-                        .ok_or("missing recorded delivery")?;
-                    format!(" AND CONTENT_HASH={}", lit(&delivery.content_hash()?))
-                };
-                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={}{digest} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&input.to.generation),batch.batch_id,batch.breaking);
+                let sql=format!("SELECT COUNT(*) FROM {catalog} WHERE \"ROWS\"={} AND GENERATION={} AND BATCH_ID={} AND PUBLISHED_AT=TO_TIMESTAMP_TZ({at},9) AND BREAKING={}",batch.rows,lit(&input.to.generation),batch.batch_id,batch.breaking);
                 if scalar(db, &sql)? != "1" {
                     return Err("refresh: changed Snowflake batch reference".into());
                 }

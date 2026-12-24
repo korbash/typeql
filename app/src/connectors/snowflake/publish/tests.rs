@@ -3,14 +3,17 @@
 use super::*;
 use db::Rows;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 mod trusted;
 
-const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const INT: &str = "NUMBER(38,0)";
 const SOURCE: &str = "raw.S";
 const PROJECT: &str = "fixture";
+
+/// The digest of the state in an archived run.
+const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn row(values: &[&str]) -> Vec<Option<String>> {
     values.iter().map(|s| Some(s.to_string())).collect()
@@ -23,7 +26,7 @@ fn columns(fields: &[(&str, &str)]) -> Rows {
         .collect()
 }
 
-fn layout(fields: &BTreeMap<String, SchemaColumn>) -> Rows {
+fn layout(fields: &BTreeMap<String, InputColumn>) -> Rows {
     fields
         .iter()
         .map(|(name, c)| row(&[name, &c.ty, "COLUMN", if c.nullable { "Y" } else { "N" }]))
@@ -38,7 +41,6 @@ fn proposal() -> RefreshPlan {
         table: "S".into(),
     });
     d.mode = Mode::Ingest;
-    d.on_schema_change = SchemaPolicy::Stop;
     d.key = vec!["id".into(), "revision".into()];
     d.slots = [
         ("id", "int", false),
@@ -54,7 +56,7 @@ fn proposal() -> RefreshPlan {
         formula: name.into(),
     })
     .to_vec();
-    let branches = BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]);
+    let branches = BTreeMap::from([(DELETED, BTreeMap::new()), (1, BTreeMap::new())]);
     d.history = Some(HistoryContract {
         identity: "family".into(),
         key: vec!["id".into()],
@@ -63,7 +65,8 @@ fn proposal() -> RefreshPlan {
         generation: "G".into(),
         version: "V".into(),
         branches,
-        branch_formulas: [(0, BTreeMap::new()), (1, BTreeMap::new())].into(),
+        branch_formulas: [(DELETED, BTreeMap::new()), (1, BTreeMap::new())].into(),
+        decoding: "in declaration order".into(),
     });
     plan.version = HISTORY_VERSION;
     plan.mode = Mode::Ingest;
@@ -83,17 +86,17 @@ fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<P
     Ok(Proposal {
         checks: vec![],
         plan,
-        jobs: Box::new(|_, _, registry| {
-            let [batch] = registry.batches.as_slice() else {
-                panic!("only the new delivery should be compiled")
-            };
+        jobs: Box::new(|_, _, batch| {
             let id = batch.batch_id;
             Ok(HistoryDelivery {
-                jobs: [Job {
-                    id: format!("check-{id}"),
-                    role: JobRole::Check,
-                    sql: format!("SELECT {id} AS checked WHERE FALSE"),
-                }]
+                jobs: [
+                    decode_job(id),
+                    Job {
+                        id: format!("check-{id}"),
+                        role: JobRole::Check,
+                        sql: format!("SELECT {id} AS checked WHERE FALSE"),
+                    },
+                ]
                 .into_iter()
                 .chain(pair_jobs(id))
                 .chain([Job {
@@ -105,6 +108,14 @@ fn bind(_revision: u64, input: &Input, status: &Status) -> std::result::Result<P
             })
         }),
     })
+}
+
+fn decode_job(id: u64) -> Job {
+    Job {
+        id: format!("decode-{id}"),
+        role: JobRole::Decode { batch: id },
+        sql: format!(r#"SELECT * FROM "raw"."S" WHERE "_batch_id" = {id}"#),
+    }
 }
 
 fn pair_jobs(id: u64) -> impl Iterator<Item = Job> {
@@ -125,73 +136,41 @@ fn record() -> Confirmation {
         plan_id: plan.plan_id,
         target: plan.request.target,
     };
-    let batch = HistoryBatch {
-        batch_id: 1,
-
-        breaking: false,
-        published_at: 20,
-        published_at_nanos: 123_000_000,
-        parts: [0, 1]
-            .map(|version| HistoryPart {
-                version,
-                schema_version: 10 + version,
-                rows: 0,
-                content_hash: Some(EMPTY.into()),
-            })
-            .to_vec(),
-    };
-    let formats = [0, 1]
-        .into_iter()
-        .map(|version| {
-            (
-                10 + version,
-                HistorySchema {
-                    version,
-                    address: Address {
-                        database: "raw".into(),
-                        table: format!("T{version}"),
-                    },
-                    columns: [("id".into(), "id".into())].into(),
-                    layout: ["_batch_id", "id", "revision"]
-                        .map(|name| {
-                            (
-                                name.into(),
-                                SchemaColumn {
-                                    ty: INT.into(),
-                                    nullable: false,
-                                },
-                            )
-                        })
-                        .into(),
-                },
-            )
-        })
-        .collect();
-    let record = Confirmation {
+    Confirmation {
+        batch: batch(1, 0),
         input,
-        batch,
-        formats,
-    };
-    record
+    }
 }
 
-fn request(batch: &HistoryBatch) -> Request<'_> {
-    static GENERATION: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| record().input.generation);
+fn batch(id: u64, rows: u64) -> Batch {
+    let input = proposal().definition.input.unwrap();
+    Batch::registered(&input, id, false, 20, 123_000_000, rows)
+}
+
+fn wire(batch: &Batch) -> PublishRequest {
+    PublishRequest {
+        source: SOURCE.into(),
+        generation: record().input.generation,
+        batch_id: batch.batch_id,
+        breaking: batch.breaking,
+        rows: batch.rows,
+    }
+}
+
+fn request(delivery: &PublishRequest) -> Request<'_> {
     Request {
         project: PROJECT,
-        source: SOURCE,
-        generation: &GENERATION,
-        batch,
+        delivery,
     }
 }
 
 #[test]
 fn pair_checks_return_only_the_key_and_both_deliveries() {
     let batch = record().batch;
-    let req = request(&batch);
-    let sample = serde_json::json!({"pair_conflict":1,"source":SOURCE,"new_id":[17],"new_revision":21,"old_batch":3,"old_version":0,"new_batch":batch.batch_id,"new_version":2,"amount":"private"});
-    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {sample}"), 1)
+    let wire = wire(&batch);
+    let req = request(&wire);
+    let sample = serde_json::json!({"pair_conflict":1,"source":SOURCE,"new_id":[17],"new_revision":21,"old_batch":3,"old_version":-1,"new_batch":batch.batch_id,"new_version":2,"amount":"private"});
+    let PublishError::Row(v) = check_error(&req, &format!("check: pair {sample}"), 1)
     else {
         panic!("missing pair conflict")
     };
@@ -204,14 +183,14 @@ fn pair_checks_return_only_the_key_and_both_deliveries() {
     let long = "buyer".repeat(300);
     aliased["source"] = "physical.TABLE".into();
     aliased["new_id"] = serde_json::json!([long, 12, false]);
-    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}"), 3)
+    let PublishError::Row(v) = check_error(&req, &format!("check: pair {aliased}"), 3)
     else {
         panic!("lost long witness")
     };
     assert_eq!(v.id, Some(vec![long.into(), 12.into(), false.into()]));
-    assert!(v.error.contains(req.source));
+    assert!(v.error.contains(SOURCE));
     aliased["new_id"] = serde_json::json!([]);
-    let PublishError::RepeatedPair(v) = check_error(&req, &format!("check: pair {aliased}"), 0)
+    let PublishError::Row(v) = check_error(&req, &format!("check: pair {aliased}"), 0)
     else {
         panic!("lost Unit witness")
     };
@@ -240,6 +219,32 @@ fn pair_checks_return_only_the_key_and_both_deliveries() {
     ));
 }
 
+#[test]
+fn an_undecoded_row_is_named_without_its_document() {
+    let wire = wire(&record().batch);
+    let req = request(&wire);
+    let row = serde_json::json!({"error": MISFIT, "id": [17], "revision": 21,
+        "version": 9, "path": "buyer"});
+    let refuse = |row: &serde_json::Value| check_error(&req, &format!("check: row {row}"), 1);
+    let PublishError::Row(v) = refuse(&row) else {
+        panic!("lost the wrong path")
+    };
+    assert_eq!(
+        (v.id, v.revision, v.version, v.path.as_deref()),
+        (Some(vec![17.into()]), Some(21.into()), Some(9), Some("buyer"))
+    );
+    for (field, value) in [
+        ("id", serde_json::json!([])),
+        ("id", serde_json::json!([{"amount": "private"}])),
+        ("revision", serde_json::json!(null)),
+        ("params", serde_json::json!({"amount": "private"})),
+    ] {
+        let mut wrong = row.clone();
+        wrong[field] = value;
+        assert_eq!(refuse(&wrong), PublishError::Rejected, "{field}");
+    }
+}
+
 fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
     let (base, mut receipt) = inputs::tests::publication();
     let mut discovery = base.request.discovery.unwrap();
@@ -248,12 +253,6 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
     discovery.version = plan.version;
     discovery.now = record.batch.published_at;
     receipt.completed_at = discovery.now;
-    let registry = HistoryRegistry {
-        trusted: record.batch.parts.iter().all(|p| p.content_hash.is_none()),
-        formats: record.formats.clone(),
-        batches: vec![record.batch.clone()],
-        ..Default::default()
-    };
     let address = record.input.address.clone();
     let to = Position {
         generation: record.input.generation.clone(),
@@ -270,11 +269,11 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
         ancestors: vec![],
         breaking: false,
         publications: vec![],
-        batches: registry.summaries(&address)?,
+        batches: vec![record.batch.clone()],
     });
-    discovery.history = Some(registry);
     plan.request.discovery = Some(discovery);
     plan.jobs = vec![
+        decode_job(1),
         Job {
             id: "check".into(),
             role: JobRole::Check,
@@ -286,7 +285,7 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
             sql: "SELECT 1".into(),
         },
     ];
-    plan.jobs.splice(1..1, pair_jobs(1));
+    plan.jobs.splice(2..2, pair_jobs(1));
     receipt.results.splice(
         0..0,
         pair_jobs(1).map(|job| JobResult {
@@ -301,13 +300,13 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
     receipt.definition = plan.definition.clone();
     receipt.positions.push(to);
     receipt.history = plan.history_evidence()?;
-    receipt.results.insert(
-        0,
-        JobResult {
-            id: "check".into(),
+    receipt.results.splice(
+        0..0,
+        [decode_job(1).id, "check".into()].map(|id| JobResult {
+            id,
             rows: 0,
             duration_us: None,
-        },
+        }),
     );
     plan.accept(&receipt)?;
     Ok(row(&[
@@ -320,24 +319,22 @@ fn previous_run(record: &Confirmation) -> Result<Vec<Option<String>>> {
         &serde_json::to_string(&plan)?,
         &serde_json::to_string(&receipt)?,
         "1",
-        EMPTY,
+        DIGEST,
     ]))
 }
 
 #[derive(Default)]
 struct Fixture {
     revision: Cell<u64>,
-    offered: Cell<bool>,
-    approved: Cell<bool>,
     lookups: RefCell<Vec<String>>,
     committed: Cell<bool>,
     second: Cell<bool>,
     readbacks: Cell<usize>,
     unknown: Cell<bool>,
-    corrupt: Cell<bool>,
     wrong_receipt_generation: Cell<bool>,
     unguarded: Cell<bool>,
-    extra_part: Cell<bool>,
+    /// Rows of the input table beyond the announced ones.
+    extra_rows: Cell<bool>,
     reject: Cell<bool>,
     writes: RefCell<Vec<String>>,
 }
@@ -359,7 +356,7 @@ impl Fixture {
             active.contract = "new release".into();
         }
         if self.second.get() {
-            record.batch.batch_id = 2;
+            record.batch = batch(2, 0);
             record.input = active.clone();
         }
         let state = serde_json::to_string(&state::State {
@@ -415,36 +412,17 @@ impl Fixture {
                                 "false",
                                 "20123000000",
                                 "0",
-                                EMPTY,
                             ])]
                         } else {
                             vec![]
                         },
                     );
                 }
-                if sql.starts_with("SELECT b.SOURCE,b.BATCH_ID") {
-                    assert!(sql.contains("SCHEMA_VERSION IN (12) GROUP BY SCHEMA_VERSION"));
-                    return Ok(vec![]);
-                }
-                if sql.starts_with("SELECT ID FROM _TQ_APPROVALS") {
-                    return Ok(if s.approved.get() {
-                        vec![row(&[sql.split('\'').nth(1).unwrap()])]
-                    } else {
-                        vec![]
-                    });
-                }
-                if sql.starts_with("SELECT STAMP_MS FROM _TQ_OFFERS") {
-                    return Ok(if s.offered.get() {
-                        vec![row(&["20123"])]
-                    } else {
-                        vec![]
-                    });
-                }
                 if sql.starts_with("SELECT BODY FROM _TQ_BATCH_LOG") {
                     s.readbacks.set(s.readbacks.get() + 1);
                     let mut saved = record.clone();
                     if s.second.get() {
-                        saved.batch.batch_id = 2;
+                        saved.batch = batch(2, 0);
                         saved.input.bootstrap = false;
                         saved.input.contract = "new release".into();
                     }
@@ -456,26 +434,17 @@ impl Fixture {
                 }
                 if sql.starts_with("DESCRIBE TABLE ") {
                     return Ok(match sql.rsplit('.').next().unwrap().trim_matches('"') {
-                        "BATCHES" => {
-                            let mut header = columns(&[
-                                ("SOURCE", "VARCHAR"),
-                                ("BATCH_ID", INT),
-                                ("BREAKING", "BOOLEAN"),
-                                ("PUBLISHED_AT", "TIMESTAMP_TZ"),
-                                ("ROWS", INT),
+                        "BATCHES" => columns(registry::BATCHES),
+                        "S" => {
+                            let mut input = columns(&[
+                                ("_batch_id", INT),
+                                ("id", INT),
+                                ("revision", INT),
+                                ("version", INT),
                             ]);
-                            header.push(row(&["CONTENT_HASH", "VARCHAR", "COLUMN", "Y"]));
-                            header
+                            input.push(row(&["params", "VARIANT", "COLUMN", "Y"]));
+                            input
                         }
-                        "SCHEMAS" => columns(&[
-                            ("SOURCE", "VARCHAR"),
-                            ("VERSION", INT),
-                            ("SCHEMA_VERSION", INT),
-                            ("INPUT_TABLE", "VARCHAR"),
-                            ("LAYOUT", "VARCHAR"),
-                            ("COLUMNS", "VARCHAR"),
-                        ]),
-                        "T0" | "T1" | "T12" => layout(&record.formats[&10].layout),
                         "Sales" => layout(&derived::layout(&plan.definition)?),
                         "Sales_CHANGES" => layout(&derived::journal_layout(&plan.definition)?),
                         "Sales__typeql_batches" => columns(&[
@@ -484,84 +453,20 @@ impl Fixture {
                             ("PUBLISHED_AT", "TIMESTAMP_TZ"),
                             ("BREAKING", "BOOLEAN"),
                             ("ROWS", INT),
-                            ("CONTENT_HASH", "VARCHAR"),
                         ]),
                         _ => panic!("{sql}"),
                     });
                 }
-                if sql.starts_with("WITH registered") {
-                    let schema = serde_json::json!({
-                        "id":{"type":INT,"nullable":false},"revision":{"type":INT,"nullable":false},
-                        "_batch_id":{"type":INT,"nullable":false}
-                    });
-                    return Ok([0, 1]
-                        .into_iter()
-                        .filter(|&v| {
-                            !sql.contains("s.SCHEMA_VERSION IN (")
-                                || sql.contains(&format!("IN ({})", v + 10))
-                                || sql.contains("IN (10,11)")
-                                || (v == 1 && sql.contains("IN (12)"))
-                        })
-                        .map(|v| {
-                            row(&[
-                                &(if sql.contains("IN (12)") { 12 } else { v + 10 }).to_string(),
-                                &v.to_string(),
-                                &if sql.contains("IN (12)") {
-                                    "T12".into()
-                                } else {
-                                    format!("T{v}")
-                                },
-                                &schema.to_string(),
-                                r#"{"id":"id"}"#,
-                                "0",
-                            ])
-                        })
-                        .collect());
-                }
                 if sql.starts_with("SELECT 1 FROM") {
-                    return Ok(if sql.contains("BATCHES") {
-                        if s.committed.get() {
-                            vec![row(&["1"])]
-                        } else {
-                            vec![]
-                        }
-                    } else if s.extra_part.get() {
+                    assert!(sql.contains("BATCHES"));
+                    return Ok(if s.committed.get() {
                         vec![row(&["1"])]
                     } else {
                         vec![]
                     });
                 }
-                if sql.starts_with("SELECT INPUT_TABLE") {
-                    return Ok(vec![row(&["T0"]), row(&["T1"]), row(&["unused"])]);
-                }
-                if sql.starts_with("SELECT 0 AS PART_INDEX") {
-                    let mut rows = vec![];
-                    for (n, item) in sql.split(" AS PART_INDEX,").skip(1).enumerate() {
-                        let (count, digest) = if item.trim_start().starts_with("COUNT(") {
-                            (if s.extra_part.get() { "1" } else { "0" }, "")
-                        } else {
-                            (
-                                "0",
-                                if s.corrupt.get() {
-                                    "substitution"
-                                } else {
-                                    EMPTY
-                                },
-                            )
-                        };
-                        rows.push(row(&[&n.to_string(), count, digest]));
-                    }
-                    return Ok(rows);
-                }
-                if sql.starts_with("SELECT COALESCE(SUM") {
-                    return Ok(vec![row(&[
-                        "0",
-                        if s.corrupt.get() {
-                            "substitution"
-                        } else {
-                            EMPTY
-                        },
-                    ])]);
+                if sql.starts_with(r#"SELECT COUNT(*) FROM "raw"."S" WHERE "_batch_id"="#) {
+                    return Ok(vec![row(&[if s.extra_rows.get() { "1" } else { "0" }])]);
                 }
                 if s.committed.get() && sql.starts_with("SELECT") && sql.contains("FROM _TQ_RUNS") {
                     return Ok(vec![previous_run(&record)?]);
@@ -583,10 +488,6 @@ impl Fixture {
                     if s.unknown.get() {
                         return Err("lost request".into());
                     }
-                    if sql.contains("INSERT INTO _TQ_OFFERS") {
-                        s.offered.set(true);
-                        return Ok(vec![row(&["committed"])]);
-                    }
                     if s.reject.get() {
                         return Ok(vec![row(&["check: invalid state"])]);
                     }
@@ -598,74 +499,6 @@ impl Fixture {
                 panic!("unexpected SQL {sql}")
             }),
         )
-    }
-}
-
-#[test]
-fn standalone_draft_mismatches_survive_response_filtering_without_exposing_digests() {
-    // An empty first delivery and a second one spread across two formats.
-    let mut batch = record().batch;
-    batch.batch_id = 2;
-    for (part, (count, digit)) in batch.parts.iter_mut().zip([(2, "a"), (3, "b")]) {
-        part.rows = count;
-        part.content_hash = Some(digit.repeat(64));
-    }
-    let correct = batch.content_hash().unwrap();
-    for (count, digest, failure) in [
-        ("4", correct.clone(), Some("check: batch 2 rows mismatch")),
-        (
-            "5",
-            "f".repeat(64),
-            Some("check: batch 2 content_hash mismatch"),
-        ),
-        ("5", correct.clone(), None),
-    ] {
-        let f = Rc::new(Fixture::default());
-        let base = f.db();
-        let db = Db::mock(
-            base.scope.clone(),
-            Box::new(move |sql| {
-                assert!(
-                    sql.starts_with("SELECT ")
-                        || sql.starts_with("DESCRIBE ")
-                        || sql.starts_with("WITH ")
-                );
-                if sql.starts_with("SELECT COALESCE(MAX(BATCH_ID)") {
-                    return Ok(vec![row(&["0"])]);
-                }
-                if sql.starts_with("SELECT SOURCE,BATCH_ID") {
-                    assert!(sql.contains("_TQ_DRAFTS"));
-                    return Ok(vec![
-                        row(&[SOURCE, "1", "false", "10000000000", "0", EMPTY]),
-                        row(&[SOURCE, "2", "false", "20000000000", count, &digest]),
-                    ]);
-                }
-                if sql.starts_with("SELECT b, COALESCE(SUM") {
-                    assert!(sql.contains(r#""_batch_id" <= 2"#));
-                    let (n, hex) = if sql.contains(r#""T0""#) {
-                        ("2", "a")
-                    } else {
-                        ("3", "b")
-                    };
-                    return Ok(vec![row(&["2", n, &hex.repeat(64)])]);
-                }
-                base.query(sql)
-            }),
-        );
-        let reply =
-            super::super::response(super::super::run(db, AdapterRequest::Discover(proposal())))
-                .unwrap();
-        match (failure, reply) {
-            (Some(expected), AdapterResponse::Error(message)) => assert_eq!(message, expected),
-            (None, AdapterResponse::Discovered(cut)) => {
-                let batches = cut.history.unwrap().batches;
-                assert_eq!(batches.len(), 2);
-                assert_eq!(batches[1].content_hash().unwrap(), correct);
-            }
-            _ => panic!("unexpected discovery result"),
-        }
-        assert!(f.writes.borrow().is_empty());
-        assert!(!f.committed.get());
     }
 }
 
@@ -697,7 +530,7 @@ fn standalone_history_seals_the_journal_before_consuming_a_draft() {
             r#"DELETE FROM "raw"."_TQ_DRAFTS" WHERE SOURCE='raw.S' AND BATCH_ID=1"#,
             "BREAKING=false",
             "EPOCH_NANOSECOND",
-            r#""ROWS"=0 AND CONTENT_HASH="#,
+            r#""ROWS"=0"#,
             r#"SELECT COUNT(*) FROM "raw"."_TQ_DRAFTS""#,
             "SQLROWCOUNT, 0) <> 1",
             "ROLLBACK; RETURN 'stale: stage=registry reason=draft_changed'",
@@ -716,23 +549,20 @@ fn standalone_history_seals_the_journal_before_consuming_a_draft() {
 }
 
 #[test]
-fn trusted_discovery_uses_the_confirmed_header_and_keeps_empty_parts() {
-    // Even a completely empty delivery names its branches. A pending
-    // batch in a carrier must never extend the published prefix.
+fn trusted_discovery_uses_the_confirmed_header_even_of_an_empty_batch() {
+    // Pending rows of the input must never extend the published prefix.
     for missing in [false, true] {
         let base = Rc::new(Fixture::default()).db();
         let mut db = Db::mock(
             base.scope.clone(),
             Box::new(move |sql| {
                 assert!(!sql.contains("_TQ_DRAFTS") && !sql.contains("_TQ_GUARDS"));
-                assert!(!sql.contains(" AS DIGEST") && !sql.contains("PART_INDEX"));
                 if sql.starts_with("SELECT COALESCE(MAX(BATCH_ID)") {
                     return Ok(vec![row(&["1"])]);
                 }
                 if sql.starts_with("SELECT SOURCE,BATCH_ID") {
                     assert!(sql.contains(r#"FROM "DB"."raw"."BATCHES""#));
                     assert!(sql.contains("BATCH_ID<=1"));
-                    assert!(!sql.contains("CONTENT_HASH"));
                     return Ok(vec![row(&[SOURCE, "1", "false", "20123000000", "0"])]);
                 }
                 if sql.starts_with("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG") {
@@ -754,20 +584,16 @@ fn trusted_discovery_uses_the_confirmed_header_and_keeps_empty_parts() {
         if missing {
             assert!(observed.is_err());
         } else {
-            let (interval, history) = observed.unwrap();
+            let interval = observed.unwrap();
             assert_eq!(interval.to.version, 1);
-            let mut expected = record().batch;
-            expected.trust_counts();
-            assert!(history.trusted);
-            assert_eq!(history.batches, [expected]);
+            assert_eq!(interval.batches, [record().batch]);
         }
     }
 }
 
 #[test]
 fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
-    let mut source = record();
-    source.batch.trust_counts();
+    let source = record();
     let row = previous_run(&source).unwrap();
     let head: RefreshReceipt = serde_json::from_str(row[7].as_deref().unwrap()).unwrap();
     let db = Rc::new(Fixture::default()).db();
@@ -801,8 +627,7 @@ fn trusted_opening_checks_the_last_batch_under_the_same_fence() {
 
 #[test]
 fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() -> Result<()> {
-    let mut source = record();
-    source.batch.trust_counts();
+    let source = record();
     let row = previous_run(&source)?;
     let receipt: RefreshReceipt = serde_json::from_str(row[7].as_deref().unwrap())?;
     for unit in [false, true] {
@@ -811,21 +636,6 @@ fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() 
         d.slots.retain(|s| s.name != "id");
         let h = d.history.as_mut().unwrap();
         h.key.clear();
-        let registry = plan
-            .request
-            .discovery
-            .as_mut()
-            .unwrap()
-            .history
-            .as_mut()
-            .unwrap();
-        let mut next = registry.batches[0].clone();
-        next.batch_id += 1;
-        registry.batches.push(next);
-        for schema in registry.formats.values_mut() {
-            schema.columns.clear();
-            schema.layout.remove("id");
-        }
         if !unit {
             for (name, ty) in [("ZONE", "text"), ("AT", "timestamp"), ("N", "decimal")] {
                 h.key.push(name.into());
@@ -835,23 +645,13 @@ fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() 
                     nullable: false,
                     formula: name.into(),
                 });
-                for schema in registry.formats.values_mut() {
-                    schema.columns.insert(name.into(), name.into());
-                    schema.layout.insert(
-                        name.into(),
-                        SchemaColumn {
-                            ty: SchemaProfile::snowflake_type(ty).unwrap().into(),
-                            nullable: false,
-                        },
-                    );
-                }
             }
         }
         d.key = h.key.clone();
         d.key.push(h.revision.clone());
-        for schema in registry.formats.values() {
-            d.validate_history_schema(schema, SchemaProfile::Snowflake)?;
-        }
+        let interval = &mut plan.request.discovery.as_mut().unwrap().intervals[0];
+        interval.batches.push(batch(2, 0));
+        plan.jobs.insert(0, decode_job(2));
         let version = d.slots.iter().find(|s| s.name == "V").unwrap().clone();
         plan.check_reads.push((d.address.clone(), vec![version]));
         for view in [false, true] {
@@ -875,7 +675,9 @@ fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() 
             assert!(sql.contains(over), "{sql}");
             assert!(sql.contains(id), "{sql}");
             assert_eq!(sql.contains(group), view, "{sql}");
-            assert!(!sql.contains(r#""id""#), "{sql}");
+            // The key column of another history. A rejected row still names
+            // its own key as "id".
+            assert!(!sql.replace(r#"AS "id""#, "").contains(r#""id""#), "{sql}");
         }
     }
     Ok(())
@@ -883,11 +685,11 @@ fn multi_batch_and_stored_history_use_all_key_roles_or_only_revision_for_unit() 
 
 #[test]
 fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
-    let mut source = record();
-    source.batch.trust_counts();
+    let source = record();
     let row = previous_run(&source).unwrap();
     let mut plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
     plan.definition.view = true;
+    plan.view_query = Some("SELECT 1".into());
     plan.seal();
     let mut db = Rc::new(Fixture::default()).db();
     assert!(check_plan(&db, &plan, None).is_err());
@@ -904,13 +706,7 @@ fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
     append(&mut p, &source).unwrap();
     let sql = fixture::unescape(&execute::history_transaction(&db, &plan, 20123, p, None).unwrap());
     assert!(!sql.contains("CREATE TEMPORARY TABLE") && !sql.contains("Sales_CHANGES"));
-    for token in [
-        "SHA2(",
-        "LISTAGG(",
-        "CONTENT_HASH",
-        "content_hash",
-        "_TQ_GUARDS",
-    ] {
+    for token in ["SHA2(", "LISTAGG(", "_TQ_GUARDS"] {
         assert!(!sql.contains(token), "{token}");
     }
     assert!(!sql.contains(&format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales")));
@@ -932,8 +728,7 @@ fn virtual_delivery_has_no_payload_writes_and_checks_after_visibility() {
 
 #[test]
 fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
-    let mut source = record();
-    source.batch.trust_counts();
+    let source = record();
     let row = previous_run(&source).unwrap();
     let plan: RefreshPlan = serde_json::from_str(row[6].as_deref().unwrap()).unwrap();
     let mut db = Rc::new(Fixture::default()).db();
@@ -959,7 +754,7 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
         &initial,
         &[
             "BEGIN TRANSACTION;",
-            "FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1",
+            "FROM \"raw\".\"S\" WHERE \"_batch_id\" = 1",
             &format!("INSERT INTO \"DB\".\"CONTROL\".\"TQ_{id}__Sales_CHANGES\""),
             "tq_state_hash IS NOT NULL",
             "UPDATE _TQ_FENCE",
@@ -971,11 +766,10 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
             "COMMIT;",
         ],
     );
-    assert_eq!(initial.matches("FROM \"raw\".\"T0\" WHERE").count(), 1);
     let rebuilt = block(false);
     for sql in [&initial, &rebuilt] {
         assert_eq!(
-            sql.matches("FROM \"raw\".\"T0\" WHERE \"_batch_id\" = 1")
+            sql.matches("FROM \"raw\".\"S\" WHERE \"_batch_id\" = 1")
                 .count(),
             1
         );
@@ -983,24 +777,11 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
         assert!(
             sql.find("tq_state_hash IS NOT NULL").unwrap() < sql.find("UPDATE _TQ_FENCE").unwrap()
         );
-        assert!(!sql.contains("_tq_part_"));
-        assert!(!sql.contains("CONTENT_HASH") && !sql.contains("content_hash"));
-        assert!(!sql.contains("DIGEST = "));
         assert!(!sql.contains("_TQ_GUARDS"));
     }
+    let wire = wire(&source.batch);
     assert_eq!(
-        replay(
-            &db,
-            &Request {
-                project: PROJECT,
-                source: &source.input.address.scan(),
-                generation: &source.input.generation,
-                batch: &source.batch
-            },
-            &source,
-            None
-        )
-        .unwrap(),
+        replay(&db, &request(&wire), source.clone(), None).unwrap(),
         source.batch
     );
     assert!(!rebuilt.contains("INSERT INTO \"DB\".\"raw\".\"BATCHES\""));
@@ -1012,13 +793,8 @@ fn trusted_first_delivery_and_rebuild_use_the_confirmed_carrier_directly() {
 fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
     let f = Rc::new(Fixture::default());
     let original = record();
-    let mut batch = original.batch.clone();
-    batch.published_at = 0;
-    batch.published_at_nanos = 0;
-    for part in &mut batch.parts {
-        part.content_hash = None;
-    }
-    let req = request(&batch);
+    let wire = wire(&original.batch);
+    let req = request(&wire);
     assert_eq!(run(&mut f.db(), &req, bind).unwrap(), original.batch);
     assert_eq!(
         run(&mut f.db(), &req, |_, _, _| panic!("retry must not replan")).unwrap(),
@@ -1038,7 +814,8 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
         "SELECT COUNT(*)=0",
         "INSERT INTO _TQ_BATCH_LOG",
         "SQLROWCOUNT, 0) <> 1",
-        "AS DIGEST",
+        r#"FROM "raw"."S" WHERE "_batch_id" = 1"#,
+        "check: row ",
         "AS checked",
         "AS patched",
         "tq_state_hash := (SELECT DIGEST FROM",
@@ -1068,7 +845,7 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
         Some(&PublishError::Conflict)
     );
     f.wrong_receipt_generation.set(false);
-    f.corrupt.set(true);
+    f.extra_rows.set(true);
     assert_eq!(
         run(&mut f.db(), &req, bind)
             .unwrap_err()
@@ -1081,7 +858,8 @@ fn guarded_commit_and_lost_response_recover_exact_result_without_planning() {
 fn an_immediate_replay_rechecks_only_the_original_receipt_after_a_refresh() {
     let f = Rc::new(Fixture::default());
     let saved = record();
-    let req = request(&saved.batch);
+    let wire = wire(&saved.batch);
+    let req = request(&wire);
     assert_eq!(run(&mut f.db(), &req, bind).unwrap(), saved.batch);
     assert_eq!(f.readbacks.get(), 1);
     f.revision.set(2);
@@ -1092,10 +870,10 @@ fn an_immediate_replay_rechecks_only_the_original_receipt_after_a_refresh() {
 }
 
 #[test]
-fn an_undeclared_physical_part_rejects_a_draft_and_conflicts_on_replay() {
+fn an_unannounced_row_rejects_a_draft_and_conflicts_on_replay() {
     let f = Rc::new(Fixture::default());
-    f.extra_part.set(true);
-    let b = record().batch;
+    f.extra_rows.set(true);
+    let b = wire(&record().batch);
     for (published, expected) in [
         (false, PublishError::Rejected),
         (true, PublishError::Conflict),
@@ -1109,11 +887,11 @@ fn an_undeclared_physical_part_rejects_a_draft_and_conflicts_on_replay() {
 
 #[test]
 fn a_check_failure_never_commits() {
-    let req = record();
+    let wire = wire(&record().batch);
     let f = Rc::new(Fixture::default());
     f.reject.set(true);
     assert_eq!(
-        run(&mut f.db(), &request(&req.batch), bind)
+        run(&mut f.db(), &request(&wire), bind)
             .unwrap_err()
             .downcast_ref::<PublishError>(),
         Some(&PublishError::Rejected)
@@ -1124,7 +902,8 @@ fn a_check_failure_never_commits() {
 #[test]
 fn repeated_pairs_only_expose_delivery_witnesses() {
     let saved = record();
-    let req = request(&saved.batch);
+    let wire = wire(&saved.batch);
+    let req = request(&wire);
     for data in ["incomplete", "{}", "{\"new_id\":17,\"new_revision\":8}"] {
         assert!(matches!(
             check_error(&req, &format!("check: pair {data}"), 1),
@@ -1136,7 +915,7 @@ fn repeated_pairs_only_expose_delivery_witnesses() {
 #[test]
 fn protocols_guard_batch_counts_and_bound_model_are_mandatory() {
     let f = Rc::new(Fixture::default());
-    let mut b = record().batch;
+    let mut b = wire(&record().batch);
     let mut db = f.db();
     db.serialized = false;
     assert!(run(&mut db, &request(&b), bind).is_err());
@@ -1157,7 +936,7 @@ fn protocols_guard_batch_counts_and_bound_model_are_mandatory() {
     b.batch_id = 2;
     assert!(run(&mut f.db(), &request(&b), bind).is_err());
     b.batch_id = 1;
-    b.parts[0].rows = 1;
+    b.rows = 1;
     assert!(run(&mut f.db(), &request(&b), bind).is_err());
     assert!(f.writes.borrow().is_empty());
 }
@@ -1188,7 +967,7 @@ mod live;
 fn the_planner_resolves_the_pinned_build_once_at_the_writer_revision() {
     let f = Rc::new(Fixture::default());
     f.revision.set(107);
-    let b = record().batch;
+    let b = wire(&record().batch);
     let mut calls = Vec::new();
     run(&mut f.db(), &request(&b), |revision, input, cut| {
         calls.push(revision);
@@ -1202,7 +981,7 @@ fn the_planner_resolves_the_pinned_build_once_at_the_writer_revision() {
 fn a_reassigned_queue_attempt_is_fenced_before_refusal_and_before_data_dml() {
     let f = Rc::new(Fixture::default());
     let id = "c".repeat(32);
-    let b = record().batch;
+    let b = wire(&record().batch);
     let req = request(&b);
     f.reject.set(true);
     let rejected = run_claimed(&mut f.db(), &req, bind, &id, "current").unwrap_err();
@@ -1232,73 +1011,19 @@ fn a_reassigned_queue_attempt_is_fenced_before_refusal_and_before_data_dml() {
 }
 
 #[test]
-fn branch_approval_is_reused_only_on_the_same_verified_delivery() {
-    let f = Rc::new(Fixture::default());
-    f.committed.set(true);
-    let mut next = record().batch;
-    next.batch_id = 2;
-
-    next.parts.remove(0);
-    next.parts[0].schema_version = 12;
-    let req = request(&next);
-    let offered = || {
-        let refusal = run(&mut f.db(), &req, bind).unwrap_err();
-        let Some(PublishError::ApprovalRequired(ids)) = refusal.downcast_ref::<PublishError>()
-        else {
-            panic!("expected approval, got {refusal}")
-        };
-        assert_eq!(ids.len(), 1);
-        ids[0].clone()
-    };
-    let id = offered();
-    assert!(f.offered.get());
-    assert_eq!(offered(), id);
-    assert_eq!(f.writes.borrow().len(), 1);
-    assert!(!f.writes.borrow()[0].contains("INSERT INTO _TQ_BATCH_LOG"));
-    f.approved.set(true);
-    f.reject.set(true);
-    // Confirmation passes the policy, but does not bypass the data checks.
-    let refusal = run(&mut f.db(), &req, bind).unwrap_err();
-    assert_eq!(
-        refusal.downcast_ref::<PublishError>(),
-        Some(&PublishError::Rejected),
-        "{refusal}"
-    );
-    let writes = f.writes.borrow();
-    assert_eq!(writes.len(), 2);
-    assert!(writes[1].contains("FROM _TQ_APPROVALS WHERE ID="));
-    assert!(writes[1].contains(&id));
-}
-
-#[test]
 fn uncertain_statement_closes_only_its_family_until_the_server_deadline() {
     use crate::server::batches::Families;
-    use typeql_protocol::refresh::publish::{PublishReply, PublishRequest, RequestedPart};
+    use typeql_protocol::refresh::publish::PublishReply;
     for committed in [false, true] {
         let f = Rc::new(Fixture::default());
-        let batch = record().batch;
-        let req = request(&batch);
-        let wire = PublishRequest {
-            source: SOURCE.into(),
-            generation: req.generation.into(),
-            batch_id: 1,
-            breaking: false,
-            parts: batch
-                .parts
-                .iter()
-                .map(|p| RequestedPart {
-                    version: p.version,
-                    schema_version: p.schema_version,
-                    expected_rows: p.rows,
-                })
-                .collect(),
-        };
+        let wire = wire(&record().batch);
+        let req = request(&wire);
         let families = Families::default();
         let send = || {
             families.run(&wire, || {
                 let result = run(&mut f.db(), &req, bind)
                     .map_err(|e| *e.downcast::<PublishError>().unwrap());
-                crate::server::batches::snowflake::reply(&wire, false, result)
+                crate::server::batches::snowflake::reply(&wire, result)
             })
         };
         // The SQL API has lost the response before the manifest is visible.
@@ -1339,11 +1064,11 @@ fn uncertain_statement_closes_only_its_family_until_the_server_deadline() {
 #[test]
 fn an_unaccepted_predecessor_skips_compilation_and_draft_checks() {
     let f = Rc::new(Fixture::default());
-    let first = record().batch;
-    let mut next = first.clone();
-    next.batch_id = 2;
+    let [first, next] = [1, 2].map(|id| batch(id, 0));
+    let wires = [wire(&first), wire(&next)];
+    let [early, late] = wires.each_ref().map(request);
     let gap = || {
-        let e = run(&mut f.db(), &request(&next), |_, _, _| {
+        let e = run(&mut f.db(), &late, |_, _, _| {
             panic!("examined a future batch")
         })
         .unwrap_err();
@@ -1355,11 +1080,11 @@ fn an_unaccepted_predecessor_skips_compilation_and_draft_checks() {
     gap();
     assert!(f.writes.borrow().is_empty());
     f.reject.set(true);
-    assert!(run(&mut f.db(), &request(&first), bind).is_err());
+    assert!(run(&mut f.db(), &early, bind).is_err());
     gap();
     assert_eq!(f.writes.borrow().len(), 1);
     f.reject.set(false);
-    assert_eq!(run(&mut f.db(), &request(&first), bind).unwrap(), first);
-    assert_eq!(run(&mut f.db(), &request(&next), bind).unwrap(), next);
+    assert_eq!(run(&mut f.db(), &early, bind).unwrap(), first);
+    assert_eq!(run(&mut f.db(), &late, bind).unwrap(), next);
     assert!(f.second.get());
 }

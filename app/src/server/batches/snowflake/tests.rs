@@ -11,18 +11,18 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use typeql_protocol::refresh::{Address, HistoryRegistry, HistorySchema, SchemaColumn};
+use typeql_protocol::refresh::Address;
 
 const REV: u64 = 17;
-const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-
 fn generation() -> String {
-    fingerprint(&Address {
+    fingerprint(&users())
+}
+
+fn users() -> Address {
+    Address {
         database: "raw".into(),
         table: "USERS".into(),
-    })
+    }
 }
 
 fn no_bindings(_: &Config, _: u64, _: &Status) -> Result<Bindings> {
@@ -41,10 +41,7 @@ fn configured(profile: &str) -> Config {
 
 fn loader_body(source: &str, generation: &str) -> Value {
     json!({
-        "source": source, "generation": generation, "batch_id": 1, "parts": [
-            {"version": 0, "schema_version": 10, "expected_rows": 0},
-            {"version": 1, "schema_version": 11, "expected_rows": 2}
-        ]
+        "source": source, "generation": generation, "batch_id": 1, "rows": 2
     })
 }
 
@@ -58,15 +55,10 @@ fn unused(_: &Config, _: &Build) -> Result<Arc<ModelBuilder>> {
     panic!("no model may be resolved here")
 }
 
-/// The adapter's read-back: server time and hashes, the expected rows.
-fn receipt(delivery: &Request<'_>) -> HistoryBatch {
-    let mut batch = delivery.batch.clone();
-    batch.published_at = 20;
-    batch.published_at_nanos = 123_000_000;
-    for part in &mut batch.parts {
-        part.content_hash = Some(if part.rows == 0 { EMPTY } else { DIGEST }.into());
-    }
-    batch
+/// The registry row that the adapter reads back, with the server's time.
+fn receipt(delivery: &Request<'_>) -> Batch {
+    let d = delivery.delivery;
+    Batch::registered(&users(), d.batch_id, d.breaking, 20, 123_000_000, d.rows)
 }
 
 fn outcome(reply: &PublishReply) -> (u16, Value) {
@@ -74,30 +66,7 @@ fn outcome(reply: &PublishReply) -> (u16, Value) {
 }
 
 #[test]
-fn trusted_published_reply_omits_hash_and_uses_the_same_request_checks() {
-    let request = loader_request("raw.USERS", &generation());
-    let mut batch = batch(&request);
-    batch.published_at = 20;
-    let accepted = reply(&request, true, Ok(batch.clone()));
-    let (http, json) = outcome(&accepted);
-    assert_eq!(http, 200);
-    assert!(json.get("content_hash").is_none());
-    assert_eq!(json["rows"], 2);
-    assert_eq!(json["generation"], request.generation);
-    assert_eq!(
-        serde_json::from_value::<PublishReply>(json).unwrap(),
-        accepted
-    );
-    assert_eq!(
-        reply(&request, false, Ok(batch.clone())),
-        PublishReply::Conflict
-    );
-    batch.parts[0].rows = 1;
-    assert_eq!(reply(&request, true, Ok(batch)), PublishReply::Conflict);
-}
-
-#[test]
-fn replay_forwards_counts_and_skips_controller_and_model() {
+fn a_replay_forwards_the_request_and_skips_controller_and_model() {
     let request = loader_request("raw.USERS", &generation());
     let reply = respond(
         &configured("snowflake"),
@@ -105,40 +74,24 @@ fn replay_forwards_counts_and_skips_controller_and_model() {
         &request,
         no_bindings,
         |delivery, _| {
-            let batch = delivery.batch;
-            assert_eq!(
-                (delivery.project, delivery.source, delivery.generation),
-                ("store", "raw.USERS", request.generation.as_str())
-            );
-            assert_eq!((batch.batch_id, batch.breaking), (1, false));
-            let parts: Vec<_> = batch
-                .parts
-                .iter()
-                .map(|p| {
-                    (
-                        p.version,
-                        p.schema_version,
-                        p.rows,
-                        p.content_hash.as_deref(),
-                    )
-                })
-                .collect();
-            assert_eq!(parts, [(0, 10, 0, None), (1, 11, 2, None)]);
+            assert_eq!(delivery.project, "store");
+            assert_eq!(delivery.delivery, &request);
             Ok(receipt(delivery))
         },
     );
+    let (http, json) = outcome(&reply);
     assert_eq!(
-        outcome(&reply),
+        (http, &json),
         (
             200,
-            json!({
+            &json!({
                 "status": "published", "source": "raw.USERS", "generation": generation(),
                 "batch_id": 1, "breaking": false, "rows": 2,
-                "published_at": "1970-01-01T00:00:20.123000000Z",
-                "content_hash": "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+                "published_at": "1970-01-01T00:00:20.123000000Z"
             })
         )
     );
+    assert_eq!(serde_json::from_value::<PublishReply>(json).unwrap(), reply);
 }
 
 #[test]
@@ -190,7 +143,7 @@ fn adapter_refusals_keep_their_reasons_private() {
         json!({"status": "rejected", "reason":"rejected","source": "raw.USERS", "generation": generation(),
                "batch_id": 1, "violations": violations})
     };
-    let approval = |id: &str| json!({"error": "schema change requires approval", "transition": id});
+    let row = json!({"error": "misfit", "version": 9, "id": [17], "revision": 3, "path": "buyer"});
     for (error, expected) in [
         (PublishError::Conflict, (409, json!({"status": "conflict"}))),
         (
@@ -201,12 +154,12 @@ fn adapter_refusals_keep_their_reasons_private() {
             PublishError::Rejected,
             (
                 422,
-                rejected(json!([{"error": "invalid delivery, content or format"}])),
+                rejected(json!([{"error": INVALID}])),
             ),
         ),
         (
-            PublishError::ApprovalRequired(vec!["t1".into(), "t2".into()]),
-            (422, rejected(json!([approval("t1"), approval("t2")]))),
+            PublishError::Row(serde_json::from_value(row.clone()).unwrap()),
+            (422, rejected(json!([row]))),
         ),
     ] {
         let reply = respond(
@@ -223,11 +176,11 @@ fn adapter_refusals_keep_their_reasons_private() {
 #[test]
 fn a_receipt_that_differs_from_the_request_is_never_acknowledged() {
     let request = loader_request("raw.USERS", &generation());
-    let edits: [(fn(&mut HistoryBatch), u16); 4] = [
-        (|b: &mut HistoryBatch| b.parts[1].rows = 3, 409),
-        (|b: &mut HistoryBatch| b.breaking = true, 409),
-        (|b: &mut HistoryBatch| b.batch_id = 2, 409),
-        (|b: &mut HistoryBatch| b.published_at = u64::MAX, 503),
+    let edits: [(fn(&mut Batch), u16); 4] = [
+        (|b: &mut Batch| b.rows = 3, 409),
+        (|b: &mut Batch| b.breaking = true, 409),
+        (|b: &mut Batch| b.batch_id = 2, 409),
+        (|b: &mut Batch| b.published_at = u64::MAX, 503),
     ];
     for (edit, code) in edits {
         let reply = respond(
@@ -262,11 +215,11 @@ history.User = tq.one_of{{V, family("deleted")}}
 local U = history.User
 local t = U:materialized_as {{database="{dwh}", table="USER_HISTORY",
     changes = {{input = {{database = "{raw}", table = "USERS"}}}}}}
-t.id=U.id
+t.id=U.key.id.key[1]
 t.revision=U.revision
 t.VERSION=U.version
 t.GENERATION=U.batch.generation
-t.BATCH_ID=U.batch.id
+t.BATCH_ID=U.batch.batch_id
 t.NAME=U.name
 dwh.USER_HISTORY=t
 "#
@@ -328,47 +281,6 @@ fn snapshot(input: &Input) -> Status {
         release: None,
         fence: None,
     }
-}
-
-/// A single authenticated delivery, independent of any refresh interval.
-fn registry(input: &Input, batch: HistoryBatch) -> HistoryRegistry {
-    let mut history = HistoryRegistry {
-        batches: vec![batch],
-        ..Default::default()
-    };
-    for version in [0, 1] {
-        let mut schema = HistorySchema {
-            version,
-            address: Address {
-                database: input.address.database.clone(),
-                table: format!("INPUT_{version}"),
-            },
-            layout: ["_batch_id", "id", "revision"]
-                .map(|name| {
-                    (
-                        name.into(),
-                        SchemaColumn {
-                            ty: "NUMBER(38,0)".into(),
-                            nullable: false,
-                        },
-                    )
-                })
-                .into(),
-            columns: [("id".into(), "id".into())].into(),
-        };
-        if version == 1 {
-            schema.columns.insert("NAME".into(), "NAME".into());
-            schema.layout.insert(
-                "NAME".into(),
-                SchemaColumn {
-                    ty: "VARCHAR".into(),
-                    nullable: false,
-                },
-            );
-        }
-        history.formats.insert(10 + version, schema);
-    }
-    history
 }
 
 fn state(build: &Build, input: &Input, release: Option<&str>) -> Bindings {
@@ -463,8 +375,7 @@ fn inputs_pin_the_whole_build_and_only_a_pinned_input_supplies_plans() {
                 assert_eq!(plan.definition.input.as_ref(), Some(&pinned.address));
                 assert!(plan.request.discovery.is_none());
                 let batch = receipt(delivery);
-                let manifest = registry(pinned, batch.clone());
-                let checks = jobs(&plan, &pinned.generation, &manifest).unwrap();
+                let checks = jobs(&plan, &pinned.generation, &batch).unwrap();
                 assert!(!checks.jobs.is_empty());
                 Ok(batch)
             },

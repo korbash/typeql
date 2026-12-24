@@ -501,8 +501,9 @@ fn operator_reloads_ingest_from_the_active_archive_even_when_the_journal_did_not
     head.definition.input = Some(f.input(None).address);
     head.definition.history = Some(
         serde_json::from_value(json!({
-            "identity":"events","key":"EVENT_ID","revision":"R","version":"V","generation":"G",
-            "batch_id":"B","branches":{"0":{},"1":{}},"branch_formulas":{"0":{},"1":{}}
+            "identity":"events","key":["EVENT_ID"],"revision":"R","version":"V","generation":"G",
+            "batch_id":"B","branches":{"-1":{},"1":{}},"branch_formulas":{"-1":{},"1":{}},
+            "decoding":"in declaration order"
         }))
         .unwrap(),
     );

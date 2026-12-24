@@ -25,8 +25,11 @@ pub(super) fn append<'a>(
             continue;
         };
         if let crate::semantic_plan::subject::Term::Leaf(field) = reference.receiver {
-            if crate::history::witness(*field, reference.key, &mut store.fetch())?
-                || crate::history::declared_known_key(*field, reference.key, &mut store.fetch())?
+            // The key image of one history promises a state of its own, so
+            // this check stays. Only Known promises nothing beyond the key.
+            if crate::history::is_known_key(&reference.key, &mut store.fetch())?
+                && (crate::history::witness(*field, reference.key, &mut store.fetch())?
+                    || crate::history::declared_known_key(*field, reference.key, &mut store.fetch())?)
             {
                 // Known has no physical copy. Subtype promises and secondary
                 // readers are checked against the logical population.

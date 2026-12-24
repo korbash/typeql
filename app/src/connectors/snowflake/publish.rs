@@ -1,10 +1,9 @@
 //! Server-side Snowflake ingestion. A trusted service selects a pinned model
 //! from the stored contract. HTTP clients supply only a delivery description.
 use super::*;
-use registry::draft;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use typeql_core::refresh::HistoryDelivery;
+use typeql_protocol::refresh::publish::{PairConflict, PublishRequest, Violation};
 
 mod evidence;
 mod generation;
@@ -41,8 +40,7 @@ fn reason(error: Box<dyn std::error::Error>, fallback: &str) -> String {
 pub enum PublishError {
     Conflict,
     Rejected,
-    RepeatedPair(Box<typeql_protocol::refresh::publish::Violation>),
-    ApprovalRequired(Vec<String>),
+    Row(Box<Violation>),
     PredecessorNotAccepted,
     Unresolved(u64),
     Unavailable,
@@ -55,42 +53,20 @@ impl std::fmt::Display for PublishError {
 }
 impl std::error::Error for PublishError {}
 
-/// Batch time and hashes are outputs. Part rows are expectations on input.
+/// One delivery of a loader to the inputs of a project.
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub project: &'a str,
-    pub source: &'a str,
-    pub generation: &'a str,
-    pub batch: &'a HistoryBatch,
+    pub delivery: &'a PublishRequest,
 }
 
 impl Request<'_> {
-    fn valid(&self) -> bool {
-        let b = self.batch;
-        !self.project.trim().is_empty()
-            && !self.source.trim().is_empty()
-            && !self.generation.trim().is_empty()
-            && b.batch_id > 0
-            && !b.parts.is_empty()
-            && b.parts.iter().all(|p| p.schema_version > 0)
-            && b.parts.windows(2).all(|p| p[0].version < p[1].version)
-    }
-
-    fn matches(&self, b: &HistoryBatch) -> bool {
-        self.batch.batch_id == b.batch_id
-            && self.batch.breaking == b.breaking
-            && self.batch.parts.len() == b.parts.len()
-            && self
-                .batch
-                .parts
-                .iter()
-                .zip(&b.parts)
-                .all(|(expected, actual)| {
-                    expected.version == actual.version
-                        && expected.schema_version == actual.schema_version
-                        && expected.rows == actual.rows
-                })
+    fn matches(&self, b: &Batch) -> bool {
+        let d = self.delivery;
+        (d.batch_id, d.breaking, d.rows) == (b.batch_id, b.breaking, b.rows)
     }
 }
+
 pub(super) fn guard_sql(source: &str, generation: &str) -> String {
     format!(
         "SELECT COUNT(*)=1 AND MAX(GENERATION)={} AND MAX(PROTOCOL)='sequential-v1' FROM _TQ_GUARDS WHERE SOURCE={}",
@@ -106,38 +82,28 @@ pub struct Proposal {
     pub jobs: Box<Compile>,
 }
 
-pub type Compile = dyn FnOnce(
-    &RefreshPlan,
-    &str,
-    &HistoryRegistry,
-) -> std::result::Result<HistoryDelivery, String>;
+pub type Compile =
+    dyn FnOnce(&RefreshPlan, &str, &Batch) -> std::result::Result<HistoryDelivery, String>;
 
 fn replay(
     db: &Db,
     req: &Request,
-    saved: &Confirmation,
+    saved: Confirmation,
     expected: Option<&Confirmation>,
-) -> Result<HistoryBatch> {
-    let manifest = &saved.batch;
-    saved.verify(db, req.source, req.generation, manifest)?;
-    if expected.is_some_and(|expected| expected != saved) {
+) -> Result<Batch> {
+    saved.verify(db, &req.delivery.source, &req.delivery.generation)?;
+    if expected.is_some_and(|expected| *expected != saved) {
         return Err("server: changed publication outcome".into());
     }
-    if !req.matches(manifest) {
+    // The log and the header agree already. A trusted loader never changes
+    // accepted rows, so its retry is acknowledged without reading them.
+    let id = saved.batch.batch_id;
+    if !req.matches(&saved.batch)
+        || !db.trusted && registry::count(db, &saved.input.address, id)? != saved.batch.rows
+    {
         return Err(PublishError::Conflict.into());
     }
-    if db.trusted {
-        // draft::get already matched the header to its durable receipt.
-        // Never re-read previously accepted rows to acknowledge a retry.
-        return Ok(manifest.clone());
-    }
-    let mut measured = manifest.clone();
-    let (formats, _) =
-        draft::measure(db, &saved.input.address, &mut measured)?.ok_or(PublishError::Conflict)?;
-    if measured != *manifest || formats != saved.formats {
-        return Err(PublishError::Conflict.into());
-    }
-    Ok(measured)
+    Ok(saved.batch)
 }
 
 fn guard(db: &Db, req: &Request) -> Result<u64> {
@@ -146,14 +112,14 @@ fn guard(db: &Db, req: &Request) -> Result<u64> {
     }
     let rows = db.query(&format!(
         "SELECT GENERATION,PROTOCOL,DATE_PART(EPOCH_MILLISECOND, CURRENT_TIMESTAMP()) FROM _TQ_GUARDS WHERE SOURCE={} LIMIT 2",
-        lit(req.source)
+        lit(&req.delivery.source)
     ))?;
     let [row] = rows.as_slice() else {
         return Err("server: missing loader guard".into());
     };
     match row.as_slice() {
         [Some(generation), Some(protocol), Some(ms)] if protocol == "sequential-v1" => {
-            if generation == req.generation {
+            if *generation == req.delivery.generation {
                 Ok(ms.parse()?)
             } else {
                 Err(PublishError::Conflict.into())
@@ -178,51 +144,23 @@ fn append(p: &mut Program, record: &Confirmation) -> Result<()> {
     Ok(())
 }
 
-// Schema decisions include the exact manifest timestamp. Persist the offered
-// instant on stop so an operator can confirm the same transition on retry.
-fn offer(db: &Db, record: &mut Confirmation, stamp: u64, possible: bool) -> Result<(String, bool)> {
-    let id = fingerprint(&(&record.input, &record.batch, &record.formats));
-    let times = if possible {
-        db.query(&format!(
-            "SELECT STAMP_MS FROM _TQ_OFFERS WHERE ID={}",
-            lit(&id)
-        ))?
-    } else {
-        Vec::new()
-    };
-    let (ms, exists) = match times.as_slice() {
-        [] => (stamp, false),
-        [row] => (
-            row.first()
-                .and_then(Option::as_deref)
-                .ok_or("missing offer")?
-                .parse::<u64>()?,
-            true,
-        ),
-        _ => return Err("ambiguous pending schema change".into()),
-    };
-    record.batch.published_at = ms / 1000;
-    record.batch.published_at_nanos = ((ms % 1000) * 1_000_000) as u32;
-    Ok((id, exists))
-}
-
 fn submit(
     db: &Db,
     req: &Request,
     delivery: NewDelivery,
     proof: Option<&str>,
     planner: impl FnOnce(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
-) -> Result<HistoryBatch> {
+) -> Result<Batch> {
     let NewDelivery { rev, stamp, status } = delivery;
     let input = status
         .inputs
-        .get(req.source)
+        .get(&req.delivery.source)
         .ok_or(PublishError::Conflict)?;
-    if !input.valid(db) || input.generation != req.generation || input.address.scan() != req.source
+    if !input.valid(db) || input.generation != req.delivery.generation || input.address.scan() != req.delivery.source
     {
         return Err(PublishError::Conflict.into());
     }
-    if req.batch.batch_id > 1 && !accepted(db, req.source, req.batch.batch_id - 1)? {
+    if req.delivery.batch_id > 1 && !accepted(db, &req.delivery.source, req.delivery.batch_id - 1)? {
         return Err(PublishError::PredecessorNotAccepted.into());
     }
     let Proposal { plan, jobs, checks } = planner(rev, input, &status)?;
@@ -241,60 +179,42 @@ fn submit(
     check_plan(db, &plan, None)?;
     let previous = inputs::draft(db, &plan)?;
     let anchor = previous.as_ref().and_then(|r| r.positions.first()).cloned();
-    if anchor.as_ref().map_or(0, |p| p.version).checked_add(1) != Some(req.batch.batch_id) {
+    if anchor.as_ref().map_or(0, |p| p.version).checked_add(1) != Some(req.delivery.batch_id) {
         return Err(PublishError::Conflict.into());
     }
-    let latest = previous
-        .as_ref()
-        .and_then(|r| r.history.as_ref())
-        .map(|e| e.latest.clone())
-        .unwrap_or_default();
-    let mut batch = req.batch.clone();
-    batch.published_at = 0;
-    batch.published_at_nanos = 0;
-    let (formats, others) =
-        draft::measure(db, &input.address, &mut batch)?.ok_or(PublishError::Rejected)?;
+    let rows = registry::measure(db, &plan.definition, req.delivery.batch_id)?;
+    let batch = Batch::registered(
+        &input.address,
+        req.delivery.batch_id,
+        req.delivery.breaking,
+        stamp / 1000,
+        ((stamp % 1000) * 1_000_000) as u32,
+        rows,
+    );
     if !req.matches(&batch) {
         return Err(PublishError::Rejected.into());
     }
-    let mut record = Confirmation {
+    let record = Confirmation {
         input: input.clone(),
-        batch,
-        formats,
-    };
-    let possible = plan.definition.on_schema_change == SchemaPolicy::Stop
-        && record.batch.parts.iter().any(|p| {
-            latest
-                .get(&p.version)
-                .is_some_and(|s| s.schema_version != p.schema_version)
-        });
-    let (offer_id, offered) = offer(db, &mut record, stamp, possible)?;
-    let mut formats = draft::previous(db, &input.address, &latest)?;
-    formats.extend(record.formats.clone());
-    let registry = HistoryRegistry {
-        trusted: db.trusted,
-        previous: latest,
-        formats,
-        batches: vec![record.batch.clone()],
-        ..Default::default()
+        batch: batch.clone(),
     };
     let interval = Interval {
         from: anchor,
         to: Position {
             address: input.address.clone(),
             generation: input.generation.clone(),
-            version: record.batch.batch_id,
+            version: batch.batch_id,
         },
         volume: None,
         publications: vec![],
         definition: None,
         ancestors: vec![],
         history: true,
-        breaking: record.batch.breaking,
+        breaking: batch.breaking,
         lag: db.source_lag,
-        batches: registry.summaries(&input.address)?,
+        batches: vec![batch.clone()],
     };
-    let mut discovery = Discovery {
+    let discovery = Discovery {
         version: plan.version,
         plan_id: plan.plan_id.clone(),
         scope: db.scope.clone(),
@@ -304,45 +224,11 @@ fn submit(
             pinned_reads: true,
             consistent_inputs: true,
         },
-        pin: db.archive_pin(fingerprint(&(&registry, &previous))),
+        pin: db.archive_pin(fingerprint(&(&batch, &previous))),
         now: stamp / 1000,
         previous,
         intervals: vec![interval],
-        history: Some(registry),
     };
-    let changes = plan
-        .definition
-        .schema_changes(&discovery, "snowflake")
-        .map_err(|_| PublishError::Rejected)?;
-    let registry = discovery.history.as_mut().ok_or("missing history")?;
-    if changes
-        .iter()
-        .any(|change| change.decision == SchemaDecision::Incompatible)
-    {
-        return Err(PublishError::Rejected.into());
-    }
-    let mut pending = changes
-        .iter()
-        .filter(|change| change.decision == SchemaDecision::Stop)
-        .map(|change| change.id.clone())
-        .collect::<Vec<_>>();
-    if !pending.is_empty() {
-        let ids = pending
-            .iter()
-            .map(|id| lit(id))
-            .collect::<Vec<_>>()
-            .join(",");
-        for row in db.query(&format!("SELECT ID FROM _TQ_APPROVALS WHERE ID IN ({ids})"))? {
-            let id = row
-                .first()
-                .and_then(Option::as_ref)
-                .ok_or("missing approval")?;
-            if !pending.contains(id) || !registry.confirmations.insert(id.clone()) {
-                return Err("server: ambiguous schema approval".into());
-            }
-        }
-        pending.retain(|id| !registry.confirmations.contains(id));
-    }
     let mut p = Program::default();
     p.check_views(&checks);
     if db.trusted {
@@ -351,54 +237,20 @@ fn submit(
         p.serialize();
         p.require(format!("SELECT COUNT(*)=1 AND MAX(OWNER_ID)={} AND MAX(PARSE_JSON(BODY):revision::NUMBER)={rev} FROM _TQ_SERVER",lit(&state::owner(db,req.project))));
     } else {
-        p.require(guard_sql(req.source, req.generation));
+        p.require(guard_sql(&req.delivery.source, &req.delivery.generation));
     }
     if let Some(claim) = proof {
         p.require(claim);
     }
-    if !pending.is_empty() {
-        if !offered {
-            let at = record.batch.published_at * 1000
-                + u64::from(record.batch.published_at_nanos / 1_000_000);
-            p.dml(format!(
-                "INSERT INTO _TQ_OFFERS (ID,STAMP_MS) VALUES ({},{at})",
-                lit(&offer_id)
-            ));
-            p.affected(1);
-            db.limit_start(&mut p)?;
-            let rows = db
-                .query(&p.server_transaction()?)
-                .map_err(|_| PublishError::Unresolved(db.uncertainty_seconds()))?;
-            if rows != [vec![Some("committed".to_owned())]] {
-                return Err("schema proposal could not be pinned".into());
-            }
-        }
-        return Err(PublishError::ApprovalRequired(pending).into());
-    }
-    for id in &registry.confirmations {
-        p.require(format!(
-            "SELECT COUNT(*)=1 FROM _TQ_APPROVALS WHERE ID={}",
-            lit(id)
-        ));
-    }
-
-    let checks = jobs(&plan, &input.generation, registry)?;
+    let checks = jobs(&plan, &input.generation, &batch)?;
     if checks.jobs.is_empty() || checks.jobs.iter().any(|job| !program::one_query(&job.sql)) {
         return Err("invalid delivery jobs".into());
     }
     let mut bound = plan;
     bound.jobs = checks.jobs;
-    bound.schema_changes = bound.definition.schema_changes(&discovery, "snowflake")?;
     bound.request.discovery = Some(discovery);
     bound.seal();
     bound.validate()?;
-    for address in others.into_iter().filter(|_| !db.trusted) {
-        p.require(format!(
-            r#"NOT EXISTS (SELECT 1 FROM {} WHERE "_batch_id"={})"#,
-            table(&address),
-            record.batch.batch_id
-        ));
-    }
     append(&mut p, &record)?;
     let sql = execute::history_transaction(db, &bound, stamp, p, None)?;
     let response = db.query(&sql);
@@ -420,7 +272,7 @@ fn submit(
         }
     }
     // A missing manifest is not proof of rollback after a lost response.
-    let manifest = match draft::get(db, req.source, req.batch.batch_id) {
+    let manifest = match registry::accepted(db, &req.delivery.source, req.delivery.batch_id) {
         Ok(Some(saved)) => saved,
         _ if response.is_err() => {
             return Err(PublishError::Unresolved(db.uncertainty_seconds()).into())
@@ -430,7 +282,7 @@ fn submit(
     if manifest.batch != record.batch {
         return Err("server: another delivery occupied the same number".into());
     }
-    replay(db, req, &manifest, Some(&record))
+    replay(db, req, manifest, Some(&record))
 }
 
 fn accepted(db: &Db, source: &str, id: u64) -> Result<bool> {
@@ -454,12 +306,12 @@ fn run(
     db: &mut Db,
     req: &Request,
     planner: impl FnOnce(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
-) -> Result<HistoryBatch> {
+) -> Result<Batch> {
     guarded_run(db, req, planner, None)
 }
 
 enum Delivery {
-    Published(HistoryBatch),
+    Published(Batch),
     New(Box<NewDelivery>),
 }
 
@@ -474,26 +326,40 @@ fn inspect(db: &mut Db, req: &Request) -> Result<Delivery> {
     let status = state.ok_or("server: missing state")?;
     db.set_runs_schema(status.runs_schema.as_deref())?;
     let stamp = guard(db, req)?;
-    if let Some(original) = draft::get(db, req.source, req.batch.batch_id)? {
-        return replay(db, req, &original, None).map(Delivery::Published);
+    if let Some(original) = registry::accepted(db, &req.delivery.source, req.delivery.batch_id)? {
+        return replay(db, req, original, None).map(Delivery::Published);
     }
     Ok(Delivery::New(Box::new(NewDelivery { rev, stamp, status })))
 }
 
-// Only the two pair checks have a payload-free projection. Keep every other
-// sample private, including malformed or truncated diagnostics.
+// Undecoded rows and repeated pairs have a payload-free projection. Keep
+// every other sample private, including malformed or truncated diagnostics.
 fn check_error(req: &Request, message: &str, key_width: usize) -> PublishError {
+    let scalar = |v: &serde_json::Value| v.is_string() || v.is_number() || v.is_boolean();
+    if let Some(json) = message.strip_prefix("check: row ") {
+        return match serde_json::from_str::<Violation>(json) {
+            Ok(row)
+                if row.revision.as_ref().is_some_and(scalar)
+                    && row
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| id.len() == key_width && id.iter().all(scalar)) =>
+            {
+                PublishError::Row(Box::new(row))
+            }
+            _ => PublishError::Rejected,
+        };
+    }
     let Some(json) = message.strip_prefix("check: pair ") else {
         return PublishError::Rejected;
     };
     let Ok(mut pair) =
-        serde_json::from_str::<typeql_protocol::refresh::publish::PairConflict>(json)
+        serde_json::from_str::<PairConflict>(json)
     else {
         return PublishError::Rejected;
     };
-    let scalar = |v: &serde_json::Value| v.is_string() || v.is_number() || v.is_boolean();
     if pair.pair_conflict != 1
-        || pair.new_batch != req.batch.batch_id
+        || pair.new_batch != req.delivery.batch_id
         || pair.new_id.len() != key_width
         || !pair.new_id.iter().all(scalar)
         || !scalar(&pair.new_revision)
@@ -502,8 +368,8 @@ fn check_error(req: &Request, message: &str, key_width: usize) -> PublishError {
     }
     // The model uses a physical address. Report the external source whose
     // batch was fenced by this request, including any contextual alias.
-    pair.source = req.source.to_owned();
-    PublishError::RepeatedPair(Box::new(pair.violation()))
+    pair.source = req.delivery.source.clone();
+    PublishError::Row(Box::new(pair.violation()))
 }
 
 fn guarded_run(
@@ -511,8 +377,8 @@ fn guarded_run(
     req: &Request,
     planner: impl FnOnce(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
     proof: Option<&str>,
-) -> Result<HistoryBatch> {
-    if !req.valid() {
+) -> Result<Batch> {
+    if req.project.trim().is_empty() || !req.delivery.valid() {
         return Err(PublishError::Rejected.into());
     }
     let delivery = match inspect(db, req)? {
@@ -523,7 +389,7 @@ fn guarded_run(
 }
 
 /// Check a predecessor after an interrupted synchronous correction. A
-/// competing release or changed raw rows invalidate this observation.
+/// competing release or a changed row count invalidates this observation.
 pub(crate) fn confirmed(
     scope: &AccessScope,
     project: &str,
@@ -536,17 +402,22 @@ pub(crate) fn confirmed(
     if stored.is_none() {
         return Ok(false);
     }
-    let Some(batch) = draft::get(&db, source, batch_id)? else {
+    let Some(batch) = registry::accepted(&db, source, batch_id)? else {
         return Ok(false);
+    };
+    let delivery = PublishRequest {
+        source: source.into(),
+        generation: generation.into(),
+        batch_id,
+        breaking: batch.batch.breaking,
+        rows: batch.batch.rows,
     };
     let request = Request {
         project,
-        source,
-        generation,
-        batch: &batch.batch,
+        delivery: &delivery,
     };
     guard(&db, &request)?;
-    replay(&db, &request, &batch, None)?;
+    replay(&db, &request, batch, None)?;
     Ok(true)
 }
 
@@ -556,7 +427,7 @@ pub(crate) fn publish_claimed(
     planner: impl FnMut(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
     id: &str,
     token: &str,
-) -> std::result::Result<HistoryBatch, PublishError> {
+) -> std::result::Result<Batch, PublishError> {
     state::open(scope)
         .and_then(|mut db| run_claimed(&mut db, req, planner, id, token))
         .map_err(|e| {
@@ -572,7 +443,7 @@ fn run_claimed(
     planner: impl FnMut(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
     id: &str,
     token: &str,
-) -> Result<HistoryBatch> {
+) -> Result<Batch> {
     let proof = super::queue::proof(db, req.project, id, token)?;
     guarded_run(db, req, planner, Some(&proof))
 }
@@ -583,7 +454,7 @@ pub fn publish(
     scope: &AccessScope,
     request: &Request,
     planner: impl FnOnce(u64, &Input, &Status) -> std::result::Result<Proposal, String>,
-) -> std::result::Result<HistoryBatch, PublishError> {
+) -> std::result::Result<Batch, PublishError> {
     state::open(scope)
         .and_then(|mut db| run(&mut db, request, planner))
         .map_err(|e| {

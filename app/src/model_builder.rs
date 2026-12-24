@@ -17,7 +17,7 @@ use std::{
     thread::JoinHandle,
 };
 use typeql_core::refresh::HistoryDelivery;
-use typeql_protocol::refresh::{HistoryRegistry, RefreshPlan};
+use typeql_protocol::refresh::{Batch, RefreshPlan};
 
 fn changed_sources(
     previous: &SourceStamps,
@@ -419,9 +419,9 @@ impl ModelBuilder {
         &self,
         preview: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<Vec<typeql_protocol::refresh::Job>, String> {
-        self.history_delivery(preview, generation, registry)
+        self.history_delivery(preview, generation, batch)
             .map(|delivery| delivery.jobs)
     }
 
@@ -431,12 +431,12 @@ impl ModelBuilder {
         &self,
         preview: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<HistoryDelivery, String> {
         let request = SavedRequest::HistoryDelivery {
             preview: Box::new(preview.clone()),
             generation: generation.into(),
-            registry: Box::new(registry.clone()),
+            batch: batch.clone(),
         };
         let SavedReply::HistoryDelivery(delivery) = self.execute_saved(request, || false)? else {
             return Err("unexpected saved history delivery response".into());

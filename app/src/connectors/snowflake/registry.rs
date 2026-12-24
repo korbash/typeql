@@ -1,19 +1,23 @@
-//! Attest the supplier's immutable raw prefix. All the reads here are
-//! covered by the caller's coordination revision, including re-discovery
-//! before publication. No session state survives a protocol request.
+//! Read the supplier's registry of batches. All the reads here are covered by
+//! the caller's coordination revision, including re-discovery before
+//! publication. No session state survives a protocol request.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 mod digest;
-pub(super) mod draft;
-mod formats;
-pub use digest::fixture_hash_sql;
 pub(super) use digest::{digest_sql, table_fingerprint};
-pub(super) use formats::parse_layout;
-pub(super) use formats::{schema, unique, REGISTRIES};
 
-type Layout = BTreeMap<String, SchemaColumn>;
+type Layout = BTreeMap<String, InputColumn>;
 type Row = Vec<Option<String>>;
+
+/// The columns of BATCHES (docs/history-input.md).
+pub(super) const BATCHES: &[(&str, &str)] = &[
+    ("SOURCE", "VARCHAR"),
+    ("BATCH_ID", "NUMBER(38,0)"),
+    ("BREAKING", "BOOLEAN"),
+    ("PUBLISHED_AT", "TIMESTAMP_TZ"),
+    ("ROWS", "NUMBER(38,0)"),
+];
 
 fn required(row: &[Option<String>], index: usize) -> Result<&str> {
     row.get(index)
@@ -31,153 +35,84 @@ fn publication(text: &str) -> Result<(u64, u32)> {
     Ok(((n / 1_000_000_000) as u64, (n % 1_000_000_000) as u32))
 }
 
-fn batch(row: &Row, mut parts: Vec<HistoryPart>, trusted: bool) -> Result<HistoryBatch> {
-    let (published_at, published_at_nanos) = publication(required(row, 3)?)?;
-    parts.sort_unstable_by_key(|part| part.version);
-    let b = HistoryBatch {
-        batch_id: required(row, 1)?.parse()?,
-        breaking: required(row, 2)?.parse()?,
-        published_at,
-        published_at_nanos,
-        parts,
-    };
-    // Only the parsed batch number and fixed labels may reach the caller.
-    let rows = b
-        .parts
-        .iter()
-        .try_fold(0_u64, |n, part| n.checked_add(part.rows));
-    if rows != Some(required(row, 4)?.parse::<u64>()?) {
-        return Err(format!("check: batch {} rows mismatch", b.batch_id).into());
-    }
-    if !trusted && b.content_hash()? != required(row, 5)? {
-        return Err(format!("check: batch {} content_hash mismatch", b.batch_id).into());
-    }
-    Ok(b)
-}
-
-fn read_batches(
-    db: &Db,
-    headers: &Address,
-    input: &Address,
-    target: &Definition,
-    after: u64,
-    pinned: Option<u64>,
-) -> Result<HistoryRegistry> {
-    let name = input.scan();
-    let source = name.as_str();
-    let mut predicate = format!("SOURCE={}", lit(source));
-    if let Some(through) = pinned {
-        predicate.push_str(&format!(" AND BATCH_ID<={through}"));
-    }
-    let rows = header_rows(
-        db,
-        headers,
-        source,
-        &format!("{predicate} AND BATCH_ID>{after}"),
-    )?;
-    let through = after
-        .checked_add(rows.len().try_into()?)
-        .ok_or("batch overflow")?;
-    if through == 0 || pinned.is_some_and(|p| p != through) {
-        return Err("registry: missing or non-contiguous batch".into());
-    }
-    let mut formats = formats::load_selected(
-        db,
-        Some(&target.address),
-        &formats::schemas(db),
-        source,
+fn batch(row: &Row, input: &Address) -> Result<Batch> {
+    let (published_at, nanos) = publication(required(row, 3)?)?;
+    Ok(Batch::registered(
         input,
-        &BTreeSet::new(),
-    )?;
-    let history = target
-        .history
-        .as_ref()
-        .ok_or("registry: missing history definition")?;
-    for schema in formats.values() {
-        schema.validate_key_columns(history)?;
-    }
-    let mut parts = BTreeMap::<u64, Vec<HistoryPart>>::new();
-    if db.trusted {
-        // A GROUP BY cannot reconstruct an explicitly declared empty part.
-        // The original confirmation records every declared branch. Read
-        // no rows from a carrier until its header has been confirmed.
-        let records = db.query(&format!("SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID>{after} AND BATCH_ID<={through} ORDER BY BATCH_ID",lit(source)))?;
-        for row in records {
-            let id = required(&row, 0)?.parse::<u64>()?;
-            let saved = publish::Confirmation::read(db, required(&row, 1)?)?;
-            saved.verify(db, source, &fingerprint(input), &saved.batch)?;
-            if id != saved.batch.batch_id
-                || id <= after
-                || id > through
-                || batch(
-                    &rows[(id - after - 1) as usize],
-                    saved.batch.parts.clone(),
-                    db.trusted,
-                )? != saved.batch
-                || saved
-                    .formats
-                    .iter()
-                    .any(|(key, value)| formats.get(key) != Some(value))
-                || parts.insert(id, saved.batch.parts).is_some()
-            {
-                return Err("registry: inconsistent accepted delivery".into());
-            }
-        }
-        if parts.len() != rows.len() {
-            return Err("registry: incomplete accepted input archive".into());
-        }
-    } else {
-        for (&number, format) in &formats {
-            for row in counts(db, format, after, through)? {
-                parts
-                    .entry(required(&row, 0)?.parse()?)
-                    .or_default()
-                    .push(HistoryPart {
-                        version: format.version,
-                        schema_version: number,
-                        rows: required(&row, 1)?.parse()?,
-                        content_hash: Some(required(&row, 2)?.into()),
-                    });
-            }
-        }
-    }
-    let mut batches = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
-        let id = after + i as u64 + 1;
-        let item = batch(row, parts.remove(&id).unwrap_or_default(), db.trusted)?;
-        if item.batch_id != id {
-            return Err("registry: missing or repeated batch".into());
-        }
-        batches.push(item);
-    }
-    if batches.len() as u64 != through - after || !parts.is_empty() {
-        return Err("registry: incomplete published prefix".into());
-    }
-    let used = batches
-        .iter()
-        .flat_map(|b| b.parts.iter().map(|p| p.schema_version))
-        .collect::<BTreeSet<_>>();
-    formats.retain(|number, _| used.contains(number));
-    Ok(HistoryRegistry {
-        trusted: db.trusted,
-        formats,
-        batches,
-        ..Default::default()
-    })
+        required(row, 1)?.parse()?,
+        required(row, 2)?.parse()?,
+        published_at,
+        nanos,
+        required(row, 4)?.parse()?,
+    ))
 }
 
-fn manifest_rows(db: &Db, source: &str, predicate: &str) -> Result<Vec<Row>> {
-    header_rows(db, &db.registry, source, predicate)
+// DESCRIBE emits widths even for default declarations. Preserve narrower
+// numbers, timestamps and strings, so they cannot silently attest full width.
+fn canonical(ty: &str) -> String {
+    match ty.trim().to_ascii_uppercase().as_str() {
+        "NUMBER" | "INT" | "INTEGER" | "BIGINT" | "NUMBER(38, 0)" => "NUMBER(38,0)",
+        "TIMESTAMP_TZ(9)" => "TIMESTAMP_TZ",
+        "TIME(9)" => "TIME",
+        "VARCHAR(16777216)" | "TEXT" | "STRING" => "VARCHAR",
+        "FLOAT" | "REAL" | "DOUBLE PRECISION" => "DOUBLE",
+        "DECFLOAT(38)" => "DECFLOAT",
+        other => other,
+    }
+    .to_owned()
+}
+
+pub(super) fn schema(db: &Db, address: &Address) -> Result<Layout> {
+    let mut layout = Layout::new();
+    for row in db.query(&format!("DESCRIBE TABLE {}", table(address)))? {
+        let name = required(&row, 0)?;
+        let ty = canonical(required(&row, 1)?);
+        if required(&row, 2)? != "COLUMN" {
+            return Err("unsupported Snowflake column kind".into());
+        }
+        let nullable = match required(&row, 3)? {
+            "Y" => true,
+            "N" => false,
+            _ => return Err("invalid Snowflake column nullability".into()),
+        };
+        if layout
+            .insert(name.into(), InputColumn { ty, nullable })
+            .is_some()
+        {
+            return Err("duplicate Snowflake column".into());
+        }
+    }
+    if layout.is_empty() {
+        return Err("missing Snowflake input table".into());
+    }
+    Ok(layout)
+}
+
+pub(super) fn check_registry(db: &Db) -> Result<()> {
+    let layout = schema(db, &db.registry)?;
+    if layout.len() != BATCHES.len()
+        || !BATCHES
+            .iter()
+            .all(|(name, ty)| layout.get(*name).is_some_and(|c| c.ty == *ty))
+    {
+        return Err(format!("invalid history v{HISTORY_VERSION} BATCHES registry layout").into());
+    }
+    Ok(())
+}
+
+fn check_input(db: &Db, d: &Definition) -> Result<()> {
+    let input = d.input.as_ref().ok_or("missing Snowflake input")?;
+    Ok(d.validate_input(&schema(db, input)?, SchemaProfile::Snowflake)?)
 }
 
 fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Result<Vec<Row>> {
     let registry = table(headers);
-    let digest = if db.trusted { "" } else { ",CONTENT_HASH" };
     let rows = db.query(&format!(
         "SELECT SOURCE,BATCH_ID,LOWER(TO_VARCHAR(BREAKING)),
-                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),\"ROWS\"{digest}
-         FROM {registry} WHERE {predicate}
-         ORDER BY BATCH_ID"
+                TO_VARCHAR(DATE_PART(epoch_nanosecond,PUBLISHED_AT)),\"ROWS\"
+         FROM {registry} WHERE SOURCE={} AND {predicate}
+         ORDER BY BATCH_ID",
+        lit(source)
     ))?;
     if rows
         .iter()
@@ -188,48 +123,104 @@ fn header_rows(db: &Db, headers: &Address, source: &str, predicate: &str) -> Res
     Ok(rows)
 }
 
-/// One registry pair is shared by every family in a pinned verification.
-/// Only the shared layout is reusable. Every source still needs its own
-/// headers, branch layouts, exact prefix and evidence for the selected mode.
-pub(super) struct Prefixes<'a> {
-    db: &'a Db,
-    checked: bool,
-}
-
-impl<'a> Prefixes<'a> {
-    pub(super) fn new(db: &'a Db) -> Self {
-        Self { db, checked: false }
-    }
-
-    pub(super) fn read(
-        &mut self,
-        target: &Definition,
-        position: &Position,
-    ) -> Result<HistoryRegistry> {
-        if !self.checked {
-            formats::check_registries(self.db)?;
-            self.checked = true;
+fn read_batches(
+    db: &Db,
+    headers: &Address,
+    input: &Address,
+    after: u64,
+    pinned: Option<u64>,
+) -> Result<Vec<Batch>> {
+    let source = input.scan();
+    let bound = pinned.map_or(String::new(), |n| format!(" AND BATCH_ID<={n}"));
+    let mut batches = Vec::new();
+    for row in header_rows(db, headers, &source, &format!("BATCH_ID>{after}{bound}"))? {
+        let item = batch(&row, input)?;
+        if item.batch_id != after + batches.len() as u64 + 1 {
+            return Err("registry: missing or repeated batch".into());
         }
-        read_batches(
-            self.db,
-            &self.db.registry,
-            &position.address,
-            target,
-            0,
-            Some(position.version),
-        )
+        batches.push(item);
     }
+    let through = after + batches.len() as u64;
+    if through == 0 || pinned.is_some_and(|p| p != through) {
+        return Err("registry: missing or non-contiguous batch".into());
+    }
+    if db.trusted {
+        // The log of this server proves that each header is its own
+        // acknowledgement and has not been rewritten since.
+        let records = db.query(&format!(
+            "SELECT BATCH_ID,BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID>{after} AND BATCH_ID<={through} ORDER BY BATCH_ID",
+            lit(&source)
+        ))?;
+        if records.len() != batches.len() {
+            return Err("registry: incomplete accepted input archive".into());
+        }
+        for (row, batch) in records.iter().zip(&batches) {
+            let saved: publish::Confirmation = serde_json::from_str(required(row, 1)?)?;
+            saved.verify(db, &source, &fingerprint(input))?;
+            if required(row, 0)?.parse::<u64>()? != batch.batch_id || saved.batch != *batch {
+                return Err("registry: inconsistent accepted delivery".into());
+            }
+        }
+    }
+    Ok(batches)
 }
 
-pub(super) fn part_counts(db: &Db, format: &HistorySchema, through: u64) -> Result<Vec<Row>> {
-    counts(db, format, 0, through)
+/// The whole accepted prefix of an input. The caller has checked the layout
+/// of the registry, which every input shares.
+pub(super) fn prefix(db: &Db, d: &Definition, position: &Position) -> Result<Vec<Batch>> {
+    check_input(db, d)?;
+    read_batches(
+        db,
+        &db.registry,
+        &position.address,
+        0,
+        Some(position.version),
+    )
 }
-fn counts(db: &Db, format: &HistorySchema, after: u64, through: u64) -> Result<Vec<Row>> {
-    let relation = format!(
-        r#"{} WHERE "_batch_id" > {after} AND "_batch_id" <= {through}"#,
-        table(&format.address)
-    );
-    db.query(&digest::digest(&relation, &format.layout, true)?)
+
+/// The acknowledgement of one batch, if it has been published.
+pub(super) fn accepted(
+    db: &Db,
+    source: &str,
+    number: u64,
+) -> Result<Option<publish::Confirmation>> {
+    let rows = header_rows(db, &db.registry, source, &format!("BATCH_ID={number}"))?;
+    let Some(header) = rows.first() else {
+        return Ok(None);
+    };
+    if rows.len() != 1 {
+        return Err("registry: ambiguous batch number".into());
+    }
+    let records = db.query(&format!(
+        "SELECT BODY FROM _TQ_BATCH_LOG WHERE SOURCE={} AND BATCH_ID={number} LIMIT 2",
+        lit(source)
+    ))?;
+    let [record] = records.as_slice() else {
+        return Err(publish::PublishError::Conflict.into());
+    };
+    let confirmation: publish::Confirmation = serde_json::from_str(required(record, 0)?)?;
+    if batch(header, &confirmation.input.address)? != confirmation.batch {
+        return Err(publish::PublishError::Conflict.into());
+    }
+    Ok(Some(confirmation))
+}
+
+/// Check the input table and count the rows of one requested batch.
+pub(super) fn measure(db: &Db, d: &Definition, number: u64) -> Result<u64> {
+    check_registry(db)?;
+    check_input(db, d)?;
+    count(db, d.input.as_ref().ok_or("missing Snowflake input")?, number)
+}
+
+pub(super) fn count(db: &Db, input: &Address, number: u64) -> Result<u64> {
+    let rows = db.query(&format!(
+        r#"SELECT COUNT(*) FROM {} WHERE "_batch_id"={number}"#,
+        table(input)
+    ))?;
+    let [row] = rows.as_slice() else {
+        return Err("registry: missing row count".into());
+    };
+    Ok(required(row, 0)?.parse()?)
 }
 
 pub(super) fn drafts(db: &Db) -> Address {
@@ -244,13 +235,13 @@ pub(super) fn discover(
     plan: &RefreshPlan,
     prior: Option<&RefreshPlan>,
     time: u64,
-) -> Result<(Interval, HistoryRegistry)> {
+) -> Result<Interval> {
     let input = plan
         .definition
         .input
         .as_ref()
         .ok_or("missing Snowflake input")?;
-    let source = format!("{}.{}", input.database, input.table);
+    let source = input.scan();
     let raw = |state: &Discovery| {
         state
             .intervals
@@ -259,20 +250,23 @@ pub(super) fn discover(
             .cloned()
     };
     let generation = fingerprint(input);
-    let predecessor = prior
+    let from = prior
         .and_then(|p| p.request.discovery.as_ref())
-        .and_then(raw);
-    let from = predecessor.map(|i| i.to);
+        .and_then(raw)
+        .map(|i| i.to);
     if from.as_ref().is_some_and(|p| p.generation != generation) {
         return Err("registry: different source generation".into());
     }
     let after = from.as_ref().map_or(0, |p| p.version);
-    let bound = plan.request.discovery.as_ref();
-    let pinned = bound
+    let pinned = plan
+        .request
+        .discovery
+        .as_ref()
         .and_then(raw)
         .filter(|i| !i.batches.is_empty())
         .map(|i| i.to.version);
-    formats::check_registries(db)?;
+    check_registry(db)?;
+    check_input(db, &plan.definition)?;
     let head = db.query(&format!(
         "SELECT COALESCE(MAX(BATCH_ID),0) FROM {} WHERE SOURCE={}",
         table(&db.registry),
@@ -288,28 +282,16 @@ pub(super) fn discover(
     {
         return Err("registry: BATCHES does not match the accepted position".into());
     }
-    let headers = if db.trusted {
-        db.registry.clone()
+    let (headers, pinned) = if db.trusted {
+        (db.registry.clone(), Some(high))
     } else {
-        drafts(db)
+        (drafts(db), pinned)
     };
-    let mut registry = read_batches(
-        db,
-        &headers,
-        input,
-        &plan.definition,
-        after,
-        if db.trusted { Some(high) } else { pinned },
-    )?;
-    let through = after + registry.batches.len() as u64;
-    let stamp = if let Some(batch) = registry.batches.last() {
+    let batches = read_batches(db, &headers, input, after, pinned)?;
+    let stamp = if let Some(batch) = batches.last() {
         (batch.published_at, batch.published_at_nanos)
     } else {
-        let rows = manifest_rows(
-            db,
-            &source,
-            &format!("SOURCE={} AND BATCH_ID={after}", lit(&source)),
-        )?;
+        let rows = header_rows(db, &db.registry, &source, &format!("BATCH_ID={after}"))?;
         let [row] = rows.as_slice() else {
             return Err("registry: missing accepted delivery".into());
         };
@@ -321,24 +303,12 @@ pub(super) fn discover(
             .filter(|seconds| *seconds != 0 || stamp.1 == 0)
             .and_then(|seconds| seconds.checked_add(supplier))
     });
-    let summaries = registry.summaries(input)?;
-    if after != 0 {
-        registry.previous = prior
-            .ok_or("registry: missing predecessor")?
-            .history_evidence()?
-            .ok_or("registry: missing predecessor evidence")?
-            .latest;
-    }
-    registry
-        .formats
-        .extend(draft::previous(db, input, &registry.previous)?);
-    let batches = summaries;
-    let interval = Interval {
+    Ok(Interval {
         from,
         to: Position {
             address: input.clone(),
             generation,
-            version: through,
+            version: after + batches.len() as u64,
         },
         ancestors: vec![],
         definition: None,
@@ -348,63 +318,38 @@ pub(super) fn discover(
         lag,
         volume: None,
         batches,
-    };
-    Ok((interval, registry))
-}
-
-pub(super) fn bind_approvals(db: &Db, plan: &RefreshPlan, state: &mut Discovery) -> Result<()> {
-    if state.history.is_none() || plan.definition.on_schema_change != SchemaPolicy::Stop {
-        return Ok(());
-    }
-    let pending = plan
-        .definition
-        .schema_changes(state, &plan.request.dialect)?
-        .into_iter()
-        .filter(|c| c.decision == SchemaDecision::Stop)
-        .map(|c| c.id)
-        .collect::<BTreeSet<_>>();
-    if !pending.is_empty() {
-        let ids = pending
-            .iter()
-            .map(|id| lit(id))
-            .collect::<Vec<_>>()
-            .join(",");
-        let registry = state.history.as_mut().ok_or("missing batch history")?;
-        for row in db.query(&format!(
-            "SELECT ID FROM _TQ_APPROVALS WHERE ID IN ({ids}) GROUP BY ID"
-        ))? {
-            let id = required(&row, 0)?;
-            if pending.contains(id) {
-                registry.confirmations.insert(id.into());
-            }
-        }
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn exact_publication_instant() {
-        let row = [
-            "raw.S",
-            "1",
-            "false",
-            "1700000000000000001",
-            "0",
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        ]
-        .map(|v| Some(v.into()))
-        .to_vec();
-        let batches = [batch(&row, vec![], false).unwrap()];
-        assert_eq!(batches[0].published_at, 1_700_000_000);
-        assert_eq!(batches[0].published_at_nanos, 1);
+        let input = Address {
+            database: "raw".into(),
+            table: "S".into(),
+        };
+        let row = ["raw.S", "1", "false", "1700000000000000001", "0"]
+            .map(|v| Some(v.into()))
+            .to_vec();
+        let batch = batch(&row, &input).unwrap();
+        assert_eq!(batch.published_at, 1_700_000_000);
+        assert_eq!(batch.published_at_nanos, 1);
         assert_eq!(
             publication("253402300799999999999").unwrap(),
             (253402300799, 999999999)
         );
         assert!(publication("253402300800000000000").is_err());
         assert!(publication("-1").is_err());
+    }
+
+    #[test]
+    fn declared_widths_stay_exact() {
+        assert_eq!(canonical("TIMESTAMP_TZ(9)"), "TIMESTAMP_TZ");
+        assert_ne!(canonical("TIMESTAMP_TZ(6)"), "TIMESTAMP_TZ");
+        assert_ne!(canonical("NUMBER(37,0)"), "NUMBER(38,0)");
+        assert_ne!(canonical("DECFLOAT(37)"), "DECFLOAT");
     }
 }

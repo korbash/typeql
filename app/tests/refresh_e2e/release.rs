@@ -311,6 +311,7 @@ fn retired_heads_cannot_return_as_unmanaged_aliases() {
 #[test]
 fn applied_catalog_and_read_equations_must_still_match() {
     let c = Case::new(CATALOG);
+    c.deals_by_number();
     c.ingest(1, false, &[Deal(17, 7, None, "east")]);
     verified(&c, None, 2);
     c.revise(&CATALOG.replace("\"east\"", "\"north\""));

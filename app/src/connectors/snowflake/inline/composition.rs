@@ -38,8 +38,8 @@ fn fixture(query: &str) -> (Routes, ReadBinding) {
             "tech":{"database":"D","schema":"T"}},
         "bindings":[{"writer":binding.address,"reader":binding.physical,
             "binding":binding_key(&binding),
-            "view":{"recipe":{"definition":definition,"formats":{},"query":query,"check":CHECK},
-                    "definition":binding.definition,"formats":{},
+            "view":{"recipe":{"definition":definition,"query":query,"check":CHECK},
+                    "definition":binding.definition,
                     "query":fingerprint(&query),"check":fingerprint(&CHECK)}}]
     }))
     .unwrap();

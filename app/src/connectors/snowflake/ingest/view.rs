@@ -7,11 +7,10 @@ pub(super) fn validate(
     p: &mut Program,
     plan: &RefreshPlan,
     discovery: &Discovery,
-    generation: &str,
+    input: &Interval,
     h: &HistoryContract,
 ) -> Result<()> {
     let d = &plan.definition;
-    let registry = discovery.history.as_ref().ok_or("missing history input")?;
     if discovery
         .previous
         .as_ref()
@@ -21,7 +20,7 @@ pub(super) fn validate(
         return Err("refresh: changed history view requires a new release slot".into());
     }
     if plan.action == Action::Verify {
-        if !registry.batches.is_empty() || !plan.jobs.is_empty() {
+        if !input.batches.is_empty() || !plan.jobs.is_empty() {
             return Err("refresh: view verification cannot accept batches".into());
         }
         return Ok(());
@@ -33,32 +32,12 @@ pub(super) fn validate(
         .collect::<Vec<_>>()
         .join(", ");
     let mut pending = Vec::new();
-    for batch in &registry.batches {
-        let id = batch.batch_id;
-        let name = quote(&Stage::Delivery(id).name());
-        let mut branches = vec![];
-        for part in &batch.parts {
-            let schema = registry
-                .formats
-                .get(&part.schema_version)
-                .ok_or("missing history view schema")?;
-            if part.version != schema.version {
-                return Err("wrong branch for history view".into());
-            }
-            let raw = table(&schema.address);
-            let fields = projection(&d.slots, h, schema, generation)?;
-            branches.push(format!(
-                r#"SELECT "_batch_id", {fields} FROM {raw} WHERE "_batch_id"={id}"#
-            ));
+    for job in &plan.jobs {
+        if let JobRole::Decode { batch } = job.role {
+            let name = quote(&Stage::Delivery(batch).name());
+            p.ddl(format!("CREATE TEMPORARY VIEW {name} AS {}", job.sql));
+            pending.push(format!("SELECT {columns} FROM {name}"));
         }
-        let union = branches.join(" UNION ALL ");
-        if union.is_empty() {
-            return Err("missing history view delivery".into());
-        }
-        p.ddl(format!(
-            r#"CREATE TEMPORARY VIEW {name} ("_batch_id",{columns}) AS {union}"#
-        ));
-        pending.push(format!("SELECT {columns} FROM {name}"));
     }
     let batch = quote(&h.batch_id);
     let changed = quote(&Stage::Changed(&d.address).name());
@@ -83,7 +62,7 @@ pub(super) fn validate(
             .collect::<Result<Vec<_>>>()?
             .join(", ");
         let revision = witness(&d.slots, &h.revision, &h.revision)?;
-        p.pair_guard(&format!(
+        p.row_guard("pair", &format!(
             r#"SELECT ARRAY_CONSTRUCT({components}) AS "new_id", {revision} AS "new_revision",
                     MIN({batch}) AS "old_batch", MAX({batch}) AS "new_batch"
                 FROM ({delivered}) GROUP BY {state} HAVING COUNT(*)>1"#
@@ -101,10 +80,17 @@ pub(super) fn validate(
     }
     for job in &plan.jobs {
         match job.role {
+            JobRole::Decode { batch } => {
+                p.job(format!(
+                    "SELECT COUNT(*) FROM {}",
+                    quote(&Stage::Delivery(batch).name())
+                ));
+                undecoded(p, d, h, batch)?;
+            }
             JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => {
                 pair_check(p, d, h, &job.sql)?
             }
-            JobRole::Check => p.check(&discovery.intervals[0].to.address.scan(), &job.id, &job.sql),
+            JobRole::Check => p.check(&input.to.address.scan(), &job.id, &job.sql),
             JobRole::Patch { batch: Some(id) } => {
                 if multiple {
                     p.dml(format!("UPDATE _tq_progress SET N={id}"));

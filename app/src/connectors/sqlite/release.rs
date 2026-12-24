@@ -141,8 +141,7 @@ fn validate_layout(db: &Connection, d: &Definition) -> Result<()> {
 
 impl Settings {
     /// Read the precise release prefix, including all physical columns
-    /// and repetitions. The observed digests come directly from the SQL
-    /// hash aggregate, independently of the supplier's manifest.
+    /// and repetitions. The checks decode the input again on their own.
     pub fn history_inputs(
         &self,
         snapshot: &ReleaseSnapshot,
@@ -227,22 +226,16 @@ impl Settings {
                         after: 0,
                         through: source.version,
                     },
-                    Default::default(),
                     discovery::states::Input::Published,
                 )?;
-                if prefix.registry.batches.last().map(|b| b.batch_id) != Some(source.version) {
+                if prefix.batches.last().map(|b| b.batch_id) != Some(source.version) {
                     return Err("registry: missing history prefix".into());
                 }
                 let catalogue = table(&address.batches());
-                for (b, summary) in prefix
-                    .registry
-                    .batches
-                    .iter()
-                    .zip(prefix.registry.summaries(&source.address)?)
-                {
+                for b in &prefix.batches {
                     let matches:bool=tx.query_row(
-                        &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=? AND CONTENT_HASH=?)"),
-                        params![source.generation,b.batch_id,states::instant(&summary)?,b.breaking,summary.rows,b.content_hash()?],|r|r.get(0))?;
+                        &format!("SELECT EXISTS(SELECT 1 FROM {catalogue} WHERE GENERATION=? AND BATCH_ID=? AND PUBLISHED_AT=? AND BREAKING=? AND ROWS=?)"),
+                        params![source.generation,b.batch_id,states::instant(b)?,b.breaking,b.rows],|r|r.get(0))?;
                     if !matches {
                         return Err("registry: changed accepted batch".into());
                     }
@@ -255,8 +248,7 @@ impl Settings {
                         .clone()
                         .filter(|a| a != &source.address),
                     source: source.clone(),
-                    registry: prefix.registry,
-                    observed: prefix.observed,
+                    batches: prefix.batches,
                 };
                 if let Some(prior) = inputs.insert(source.address.clone(), value) {
                     if prior.source != *source {

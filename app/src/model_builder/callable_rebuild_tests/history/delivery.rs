@@ -1,9 +1,8 @@
-//! A static proposal plus one raw manifest is enough to compile publication
+//! A static proposal plus one registry row is enough to compile publication
 //! checks, even at a high batch number.
 use super::{accepted, refresh, Project};
-use serde_json::json;
 use typeql_protocol::refresh::{
-    fingerprint, AccessScope, HistoryRegistry, JobRole, RefreshRequest, SchemaProfile,
+    fingerprint, AccessScope, Address, Batch, JobRole, RefreshRequest, SchemaProfile,
 };
 
 mod documents;
@@ -23,28 +22,12 @@ fn request(dialect: SchemaProfile) -> RefreshRequest {
     }
 }
 
-fn registry(dialect: SchemaProfile) -> HistoryRegistry {
-    let (integer, text) = match dialect {
-        SchemaProfile::Sqlite => ("INTEGER", "TEXT"),
-        SchemaProfile::Snowflake => ("NUMBER(38,0)", "VARCHAR"),
+fn batch() -> Batch {
+    let input = Address {
+        database: "raw".into(),
+        table: "USERS".into(),
     };
-    serde_json::from_value(json!({
-        "previous": {}, "confirmations": [],
-        "formats": {"11": {
-            "version": 1, "address":{"database":"raw","table":"LIVE"},
-            "layout": {
-                "_batch_id":{"ty":integer,"nullable":false},
-                "id":{"ty":integer,"nullable":false},
-                "revision":{"ty":integer,"nullable":false},
-                "NAME":{"ty":text,"nullable":false}
-            },
-            "columns":{"id":"id","NAME":"NAME"}
-        }},
-        "batches":[{"batch_id":50000,"breaking":true,
-            "published_at":1,"published_at_nanos":0,
-            "parts":[{"version":1,"schema_version":11,"rows":1,"content_hash":"a".repeat(64)}]}]
-    }))
-    .unwrap()
+    Batch::registered(&input, 50000, true, 1, 0, 1)
 }
 
 fn source() -> String {
@@ -69,8 +52,11 @@ fn deliveries_read_only_their_own_family_in_both_dialects() {
         let generation = fingerprint(preview.definition.input.as_ref().unwrap());
         let jobs = p
             .model()
-            .history_delivery_jobs(&preview, &generation, &registry(dialect))
+            .history_delivery_jobs(&preview, &generation, &batch())
             .unwrap();
+        assert!(jobs
+            .iter()
+            .any(|j| matches!(j.role, JobRole::Decode { batch: 50000 })));
         assert!(matches!(
             jobs.last().map(|j| &j.role),
             Some(JobRole::Patch { batch: Some(50000) })
@@ -79,7 +65,7 @@ fn deliveries_read_only_their_own_family_in_both_dialects() {
 }
 
 #[test]
-fn wrong_generation_extra_manifest_and_changed_model_are_rejected() {
+fn wrong_generation_foreign_batch_and_changed_model_are_rejected() {
     let dialect = SchemaProfile::Sqlite;
     let mut project = Project::new();
     let source = source();
@@ -88,26 +74,25 @@ fn wrong_generation_extra_manifest_and_changed_model_are_rejected() {
         .refresh_plan(&request(dialect))
         .unwrap();
     let generation = fingerprint(preview.definition.input.as_ref().unwrap());
-    let mut registry = registry(dialect);
-    let jobs = |p: &mut Project, g: &str, r: &HistoryRegistry| {
-        p.model().history_delivery_jobs(&preview, g, r)
+    let batch = batch();
+    let jobs = |p: &mut Project, g: &str, b: &Batch| {
+        p.model().history_delivery_jobs(&preview, g, b)
     };
-    assert!(jobs(&mut project, "other", &registry).is_err());
-    registry.batches.push(registry.batches[0].clone());
-    assert!(jobs(&mut project, &generation, &registry).is_err());
-    registry.batches.pop();
-    assert!(jobs(&mut project, &generation, &registry).is_ok());
+    assert!(jobs(&mut project, "other", &batch).is_err());
+    let foreign = Batch::registered(&preview.definition.address, 50000, true, 1, 0, 1);
+    assert!(jobs(&mut project, &generation, &foreign).is_err());
+    assert!(jobs(&mut project, &generation, &batch).is_ok());
     // A change in the unrelated Deal history leaves this proposal valid.
     project.write(
         "intake.lua",
         Some(&source.replace("BUYER_ID", "CUSTOMER_ID")),
     );
-    assert!(jobs(&mut project, &generation, &registry).is_ok());
+    assert!(jobs(&mut project, &generation, &batch).is_ok());
     project.write(
         "intake.lua",
         Some(&source.replace("users.NAME", "users.FULL_NAME")),
     );
-    assert!(jobs(&mut project, &generation, &registry).is_err());
+    assert!(jobs(&mut project, &generation, &batch).is_err());
 }
 
 #[test]
@@ -130,7 +115,7 @@ fn snowflake_acceptance_probes_pairs_and_checks_virtual_winners() {
     let generation = fingerprint(preview.definition.input.as_ref().unwrap());
     let jobs = p
         .model()
-        .history_delivery_jobs(&preview, &generation, &registry(dialect))
+        .history_delivery_jobs(&preview, &generation, &batch())
         .unwrap();
     let table = &preview.definition.address;
     let mut validated = Vec::new();
@@ -158,7 +143,6 @@ fn snowflake_acceptance_probes_pairs_and_checks_virtual_winners() {
             });
         }
         assert!(!relations.contains(&table.key_image().scan()));
-        assert!(!relations.contains(&Stage::PairCandidates.name()));
         assert!(!relations.contains(&Stage::Old.name()));
         assert!(!relations.contains(&Stage::Before(table).name()));
         match job.role {

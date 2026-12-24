@@ -287,34 +287,18 @@ impl Archive {
         Ok(())
     }
 
-    pub fn batches(&self, input: &Address, trusted: bool) -> Result<BTreeMap<u64, Batch>> {
+    /// Every batch of an input that this archive has accepted.
+    pub fn batches(&self, input: &Address) -> Result<BTreeMap<u64, Batch>> {
         let mut batches = BTreeMap::new();
         for run in &self.writes {
-            if run.plan.definition.input.as_ref() != Some(input) {
-                continue;
-            }
-            // Empty physical parts leave no rows for an independent scan.
-            let mut observed = run
-                .bound()?
-                .history
-                .clone()
-                .ok_or("missing history evidence")?;
-            for batch in &mut observed.batches {
-                if trusted {
-                    // The trusted log preserves explicit empty parts. Normalize
-                    // old runs only after checking the original sealed plan.
-                    batch.trust_counts();
-                } else {
-                    batch.parts.retain(|p| p.rows > 0);
+            for interval in &run.bound()?.intervals {
+                if interval.to.address != *input {
+                    continue;
                 }
-            }
-            observed.trusted = trusted;
-            for b in &observed.summaries(input)? {
-                if batches
-                    .insert(b.batch_id, b.clone())
-                    .is_some_and(|old| old != *b)
-                {
-                    return Err("refresh: incompatible archived delivery".into());
+                for b in &interval.batches {
+                    if batches.insert(b.batch_id, b.clone()).is_some() {
+                        return Err("refresh: repeated archived delivery".into());
+                    }
                 }
             }
         }

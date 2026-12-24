@@ -10,7 +10,7 @@ use std::{
 use typeql_protocol::{
     read_manifest::{generation_table, ReadManifest},
     refresh::{
-        fingerprint, Address, Definition, Discovery, HistorySchema, RefreshPlan, SchemaProfile,
+        fingerprint, Address, Definition, Discovery, RefreshPlan, SchemaProfile,
     },
 };
 
@@ -18,7 +18,6 @@ use typeql_protocol::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct Recipe {
     pub definition: Definition,
-    pub formats: BTreeMap<u64, HistorySchema>,
     pub query: Option<String>,
     pub check: Option<String>,
 }
@@ -41,36 +40,11 @@ impl Recipe {
             {
                 return Err("invalid history input key".into());
             }
-            if source.database != input
-                || self.query.is_some()
-                || self.check.is_some()
-                || self.formats.is_empty()
-            {
+            if source.database != input || self.check.is_some() {
                 return Err("invalid inline history".into());
             }
-            for (id, schema) in &self.formats {
-                if *id == 0 || schema.address.database != input {
-                    return Err("unapproved history format".into());
-                }
-                d.validate_history_schema(schema, SchemaProfile::Snowflake)?;
-            }
-            if self
-                .formats
-                .values()
-                .map(|s| s.version)
-                .collect::<BTreeSet<_>>()
-                != d.history
-                    .as_ref()
-                    .unwrap()
-                    .branches
-                    .keys()
-                    .copied()
-                    .collect()
-            {
-                return Err("incomplete inline history".into());
-            }
-        } else if !self.formats.is_empty()
-            || self.query.is_none()
+        }
+        if self.query.is_none()
             || self
                 .query
                 .iter()
@@ -96,7 +70,6 @@ struct Mapping {
 struct Proof {
     recipe: Recipe,
     definition: String,
-    formats: BTreeMap<u64, String>,
     query: Option<String>,
     check: Option<String>,
 }
@@ -223,11 +196,6 @@ impl Routes {
                     || v.definition != fingerprint(&p.definition)
                     || v.query != p.query.as_ref().map(fingerprint)
                     || v.check != p.check.as_ref().map(fingerprint)
-                    || v.formats
-                        != p.formats
-                            .iter()
-                            .map(|(i, f)| (*i, fingerprint(f)))
-                            .collect()
                     || m.reader.table != generation_table(&r.slot, name)?
                 {
                     return Err("inconsistent inline proof".into());
@@ -261,10 +229,11 @@ impl Routes {
         SchemaProfile::Snowflake.resolved_key(a, self.tech.split('.').next().unwrap())
             == format!("{}.{}", self.models, a.table)
     }
-    pub(super) fn parts(&self) -> Result<String> {
+    /// The accepted batches of every history view in this slot.
+    pub(super) fn accepted(&self) -> Result<String> {
         Ok(table(&Address {
             database: self.tech.clone(),
-            table: generation_table(&self.slot, "_TQ_PARTS")?,
+            table: generation_table(&self.slot, "_TQ_ACCEPTED")?,
         }))
     }
     pub(super) fn check(&self, d: &Definition) -> Result<()> {
@@ -281,17 +250,16 @@ impl Routes {
     pub(super) fn confirm(&self, p: &mut Program, d: &Definition, cut: &Discovery) -> Result<()> {
         self.check(d)?;
         let source = lit(&d.input.as_ref().ok_or("missing history input")?.scan());
-        let registry = cut.history.as_ref().ok_or("missing accepted parts")?;
-        let mut parts = vec![];
-        for b in &registry.batches {
-            for part in &b.parts {
-                parts.push(format!("({source},{},{})", b.batch_id, part.schema_version));
-            }
-        }
-        for chunk in parts.chunks(1000) {
+        let rows = cut
+            .intervals
+            .iter()
+            .flat_map(|i| &i.batches)
+            .map(|b| format!("({source},{})", b.batch_id))
+            .collect::<Vec<_>>();
+        for chunk in rows.chunks(1000) {
             p.dml(format!(
-                "INSERT INTO {} (SOURCE,BATCH_ID,SCHEMA_VERSION) VALUES {}",
-                self.parts()?,
+                "INSERT INTO {} (SOURCE,BATCH_ID) VALUES {}",
+                self.accepted()?,
                 chunk.join(",")
             ));
             p.affected(chunk.len());
@@ -398,16 +366,14 @@ impl Routes {
         *budget -= 1;
         stack.push(base.into());
         let recipe = &v.recipe;
+        let query = trim(recipe.query.as_deref().ok_or("missing projection")?);
         let body = if let Some(source) = &recipe.definition.input {
-            self.history(recipe, source, batches, demand)?
+            self.history(&recipe.definition, source, query, batches, demand)?
         } else {
             if batches {
                 return Err("formula has no history registry".into());
             }
-            let query = narrow(
-                trim(recipe.query.as_deref().ok_or("missing projection")?),
-                demand,
-            )?;
+            let query = narrow(query, demand)?;
             let body = self.expand_at(&query, stack, budget)?;
             let mut fields = Vec::new();
             for s in &recipe.definition.slots {
@@ -429,65 +395,49 @@ impl Routes {
     }
     fn history(
         &self,
-        p: &Recipe,
+        d: &Definition,
         source: &Address,
+        query: &str,
         batches: bool,
         demand: &Demand,
     ) -> Result<String> {
-        let d = &p.definition;
         let generation = lit(&fingerprint(source));
         let family = lit(&source.scan());
         let headers = table(&Address {
             database: self.input.clone(),
             table: "BATCHES".into(),
         });
-        let parts = self.parts()?;
+        let accepted = self.accepted()?;
         if batches {
             return Ok(format!(
-                r#"SELECT CAST({generation} AS VARCHAR) AS GENERATION,b.BATCH_ID,b.PUBLISHED_AT,b.BREAKING,b."ROWS" FROM {headers} b WHERE b.SOURCE={family} AND EXISTS (SELECT 1 FROM {parts} p WHERE p.SOURCE=b.SOURCE AND p.BATCH_ID=b.BATCH_ID)"#
+                r#"SELECT CAST({generation} AS VARCHAR) AS GENERATION,b.BATCH_ID,b.PUBLISHED_AT,b.BREAKING,b."ROWS" FROM {headers} b WHERE b.SOURCE={family} AND EXISTS (SELECT 1 FROM {accepted} p WHERE p.SOURCE=b.SOURCE AND p.BATCH_ID=b.BATCH_ID)"#
             ));
         }
         let h = d.history.as_ref().ok_or("missing history contract")?;
-        let mut union = String::new();
-        for (id, schema) in &p.formats {
-            let version = if schema.version == 0 {
-                "NULL".into()
-            } else {
-                schema.version.to_string()
-            };
-            let fields = h.project_fields(
-                &d.slots,
-                schema,
-                &generation,
-                r#"r."_batch_id""#,
-                &version,
-                |k| format!("r.{}", quote(k)),
-            )?;
-            let mut selected = vec![];
-            for (s, value) in d.slots.iter().zip(fields) {
-                if demand.wants(&s.name) {
-                    selected.push(format!("CAST({value} AS {}) AS {}", ty(s)?, quote(&s.name)))
-                }
+        // The decoder reads every row of the input. Only the batches accepted
+        // by this slot are states of its history.
+        let batch = quote(&h.batch_id);
+        let mut selected = vec![];
+        let mut demand = demand.clone();
+        for s in &d.slots {
+            if demand.wants(&s.name) {
+                let name = quote(&s.name);
+                selected.push(format!("CAST(r.{name} AS {}) AS {name}", ty(s)?));
             }
-            if demand.wants("UPDATED_AT") {
-                selected.push("b.PUBLISHED_AT AS UPDATED_AT".into())
-            }
-            if selected.is_empty() {
-                selected.push("1 AS __TQ_PRESENT".into())
-            }
-            if !union.is_empty() {
-                placement::append(&mut union, " UNION ALL ")?;
-            }
-            placement::append(
-                &mut union,
-                &format!(
-                    r#"SELECT {} FROM {} r JOIN {parts} p ON p.SOURCE={family} AND p.SCHEMA_VERSION={id} AND r."_batch_id"=p.BATCH_ID JOIN {headers} b ON b.SOURCE=p.SOURCE AND b.BATCH_ID=p.BATCH_ID"#,
-                    selected.join(", "),
-                    table(&schema.address)
-                ),
-            )?;
         }
-        Ok(union)
+        if demand.wants("UPDATED_AT") {
+            selected.push("b.PUBLISHED_AT AS UPDATED_AT".into())
+        }
+        if selected.is_empty() {
+            selected.push("1 AS __TQ_PRESENT".into())
+        }
+        demand.names.insert(h.batch_id.clone());
+        Ok(format!(
+            "SELECT {} FROM ({}) r JOIN {accepted} p ON p.SOURCE={family} AND p.BATCH_ID=r.{batch} \
+             JOIN {headers} b ON b.SOURCE=p.SOURCE AND b.BATCH_ID=p.BATCH_ID",
+            selected.join(", "),
+            narrow(query, &demand)?
+        ))
     }
 }
 
@@ -506,6 +456,7 @@ pub(crate) use display::{cli_sql, read_sql};
 
 // Text-only legacy recipes and refresh jobs predate typed source operands.
 // The display path takes the demand directly from each SELECT instead.
+#[derive(Clone)]
 struct Demand {
     names: BTreeSet<String>,
     all: bool,

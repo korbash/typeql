@@ -39,7 +39,6 @@ fn target() -> Definition {
         key: vec!["ID".into()],
         fixed_key_role: None,
         key_proof: None,
-        on_schema_change: Default::default(),
         single_row: None,
         domain: "paid.buyers".into(),
         slots: vec![
@@ -78,7 +77,6 @@ fn applied(old: &Definition) -> Discovery {
     let to = position(if old.input.is_some() { "RAW" } else { "DEALS" }, 41);
     Discovery {
         version: VERSION,
-        history: None,
         plan_id: "discover".into(),
         scope: scope.clone(),
         pin: "pinned".into(),

@@ -71,7 +71,7 @@ local i={i}
         for i in 2..=size {
             fs::write(dir.join(format!("gauges_{i}.lua")), family(i)).unwrap();
         }
-        case.family("GAUGE_1", ", LEVEL INTEGER NOT NULL");
+        case.family("GAUGE_1", &[("LEVEL", "INTEGER", "level")]);
         let preview = case.invoke_refresh("--preflight", &[], None);
         // The offline command has no adapter. Reject --run even if valid.
         assert!(!preview.status.success());
@@ -104,14 +104,14 @@ local i={i}
         case.raw
             .execute_batch(
                 "WITH RECURSIVE seq(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id<64)
-            INSERT INTO GAUGE_1(_batch_id,id,LEVEL) SELECT 1,id,10*id FROM seq",
+            INSERT INTO GAUGE_1_V1(_batch_id,id,LEVEL) SELECT 1,id,10*id FROM seq",
             )
             .unwrap();
         for batch in [1, 2] {
             if batch == 2 {
                 case.raw
                     .execute_batch(
-                        "INSERT INTO GAUGE_1(_batch_id,id,LEVEL) VALUES(2,2,42),(2,65,650)",
+                        "INSERT INTO GAUGE_1_V1(_batch_id,id,LEVEL) VALUES(2,2,42),(2,65,650)",
                     )
                     .unwrap();
                 case.delete("GAUGE_1", 2, 1);
@@ -286,7 +286,7 @@ return history.User"#,
     };
 
     case.raw
-        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(1,1),(1,2),(1,3),(1,4)")
+        .execute_batch("INSERT INTO USERS_V1(_batch_id,id) VALUES(1,1),(1,2),(1,3),(1,4)")
         .unwrap();
     case.publish("USERS", 1, false);
     let initial = head(&case);
@@ -325,7 +325,7 @@ return history.User"#,
     case.delete("USERS", 2, 3);
     case.delete("USERS", 2, 4);
     case.raw
-        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES(2,5)")
+        .execute_batch("INSERT INTO USERS_V1(_batch_id,id) VALUES(2,5)")
         .unwrap();
     case.draft("USERS", 2, false);
     let applied = case.run("USERS_HISTORY", &[]);

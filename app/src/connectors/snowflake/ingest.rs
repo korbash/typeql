@@ -1,7 +1,6 @@
 //! Snowflake storage for the history jobs emitted by the planner. Delivery
 //! tables retain multiplicity and exact carriers until every row is checked.
 use super::*;
-use std::collections::BTreeMap;
 mod view;
 
 fn latest_revision(h: &HistoryContract) -> String {
@@ -37,6 +36,31 @@ fn witness(slots: &[Slot], name: &str, alias: &str) -> Result<String> {
         "int" => format!("IFF({c} BETWEEN -9223372036854775808 AND 9223372036854775807, TO_VARIANT({c}), TO_VARIANT(TO_VARCHAR({c})))"),
         _ => c,
     })
+}
+
+/// Name the first row that fits no branch by its key and by the first wrong
+/// path. No part of its document leaves the warehouse.
+fn undecoded(p: &mut Program, d: &Definition, h: &HistoryContract, batch: u64) -> Result<()> {
+    let id = h
+        .key
+        .iter()
+        .map(|name| witness(&d.slots, name, name))
+        .collect::<Result<Vec<_>>>()?
+        .join(", ");
+    let revision = witness(&d.slots, &h.revision, &h.revision)?;
+    let problem = quote(PROBLEM_COLUMN);
+    p.row_guard(
+        "row",
+        &format!(
+            r#"SELECT {} AS "error", ARRAY_CONSTRUCT({id}) AS "id", {revision} AS "revision",
+                {} AS "version", {problem} AS "path"
+               FROM {} WHERE {problem} IS NOT NULL"#,
+            lit(MISFIT),
+            quote(LABEL_COLUMN),
+            quote(&Stage::Delivery(batch).name())
+        ),
+    );
+    Ok(())
 }
 
 fn pair_check(p: &mut Program, d: &Definition, h: &HistoryContract, sql: &str) -> Result<()> {
@@ -76,7 +100,7 @@ pub(super) fn build(
         if !trusted {
             return Err("refresh: virtual history requires immutable trusted inputs".into());
         }
-        return view::validate(p, plan, discovery, &input.to.generation, contract);
+        return view::validate(p, plan, discovery, input, contract);
     }
     let target = table(&d.address);
 
@@ -115,32 +139,24 @@ pub(super) fn build(
         .map(|s| quote(&s.name))
         .collect::<Vec<_>>()
         .join(", ");
-    let registry = discovery
-        .history
-        .as_ref()
-        .ok_or("missing history registry")?;
-    let generation = &input.to.generation;
     if plan.action == Action::Verify
-        && (!registry.batches.is_empty() || !plan.migration.copies.is_empty())
+        && (!input.batches.is_empty() || !plan.migration.copies.is_empty())
     {
         return Err("refresh: verification cannot change Snowflake history".into());
     }
-    for batch in &registry.batches {
-        prepare(
-            p,
-            d,
-            contract,
-            &registry.formats,
-            batch,
-            generation,
-            trusted,
-        )?;
-        record(p, d, batch, generation, trusted)?;
-    }
-
     let mut previous_patch = false;
     for job in &plan.jobs {
         match job.role {
+            JobRole::Decode { batch: id } => {
+                let batch = input
+                    .batches
+                    .iter()
+                    .find(|b| b.batch_id == id)
+                    .ok_or("missing batch of a delivery")?;
+                decode(p, d, batch, &job.sql)?;
+                undecoded(p, d, contract, id)?;
+                record(p, d, batch, &input.to.generation);
+            }
             JobRole::PairCheck(PairScope::Delivery | PairScope::Archive) => {
                 pair_check(p, d, contract, &job.sql)?
             }
@@ -156,78 +172,42 @@ pub(super) fn build(
     Ok(())
 }
 
-fn prepare(
-    p: &mut Program,
-    d: &Definition,
-    h: &HistoryContract,
-    formats: &BTreeMap<u64, HistorySchema>,
-    batch: &HistoryBatch,
-    generation: &str,
-    trusted: bool,
-) -> Result<()> {
-    let id = batch.batch_id;
-    let delivery = quote(&Stage::Delivery(id).name());
-    let layout = d
-        .slots
-        .iter()
-        .map(|s| Ok(format!("{} {}", quote(&s.name), ty(s)?)))
-        .collect::<Result<Vec<_>>>()?
-        .join(", ");
-    p.ddl(format!(
-        "CREATE TEMPORARY TABLE {delivery} (\"_batch_id\" NUMBER(38,0), {layout})"
-    ));
-
-    for part in &batch.parts {
-        let schema = formats
-            .get(&part.schema_version)
-            .ok_or("missing format for history part")?;
-        if schema.version != part.version {
-            return Err("wrong branch for history part".into());
-        }
-        let source = table(&schema.address);
-        let fields = projection(&d.slots, h, schema, generation)?;
-        if trusted {
-            // HTTP admission measured this delivery before planning. A rebuild
-            // consumes only parts in the committed BATCHES prefix. The loader
-            // guarantees immutable rows from the moment it announces readiness.
-            p.dml(format!(
-                r#"INSERT INTO {delivery} SELECT "_batch_id", {fields} FROM {source} WHERE "_batch_id" = {id}"#
-            ));
-            p.affected(part.rows.try_into()?);
-            continue;
-        }
-        // Check the bytes of the *same* rows that will be projected,
-        // including unused columns. A second scan under READ COMMITTED
-        // could otherwise see a different delivery.
-        let raw = quote(&format!("_tq_part_{id}_{}", part.version));
-        p.ddl(format!("CREATE TEMPORARY TABLE {raw} LIKE {source}"));
-        p.dml(format!(
-            "INSERT INTO {raw} SELECT * FROM {source} WHERE \"_batch_id\" = {id}"
-        ));
-        let digest = registry::digest_sql(&raw, &schema.layout)?;
-        p.contract(format!(
-            "(SELECT N = {} AND DIGEST = {} FROM ({digest}))",
-            part.rows,
-            lit(part
-                .content_hash
-                .as_deref()
-                .ok_or("missing history digest")?)
-        ));
-        p.dml(format!(
-            "INSERT INTO {delivery} SELECT \"_batch_id\", {fields} FROM {raw}"
-        ));
+/// Store the decoded rows of one delivery, including rows that fit no branch.
+/// The checks of the compiler read this table and report them.
+fn decode(p: &mut Program, d: &Definition, batch: &Batch, sql: &str) -> Result<()> {
+    let delivery = quote(&Stage::Delivery(batch.batch_id).name());
+    let mut names = Vec::new();
+    let mut layout = Vec::new();
+    for (name, ty) in [
+        (BATCH_COLUMN, "NUMBER(38,0)"),
+        (PROBLEM_COLUMN, "VARCHAR"),
+        (LABEL_COLUMN, "NUMBER(38,0)"),
+    ] {
+        names.push(quote(name));
+        layout.push(format!("{} {ty}", quote(name)));
     }
-
+    for s in &d.slots {
+        names.push(quote(&s.name));
+        layout.push(format!("{} {}", quote(&s.name), ty(s)?));
+    }
+    let names = names.join(", ");
+    p.ddl(format!(
+        "CREATE TEMPORARY TABLE {delivery} ({})",
+        layout.join(", ")
+    ));
+    p.dml(format!(
+        "INSERT INTO {delivery} ({names}) SELECT {names} FROM ({sql})"
+    ));
+    p.job("SQLROWCOUNT");
+    // The input may hold fewer or more rows than its loader has announced.
+    p.contract(format!(
+        "(SELECT COUNT(*) FROM {delivery}) = {}",
+        batch.rows
+    ));
     Ok(())
 }
 
-fn record(
-    p: &mut Program,
-    d: &Definition,
-    batch: &HistoryBatch,
-    generation: &str,
-    trusted: bool,
-) -> Result<()> {
+fn record(p: &mut Program, d: &Definition, batch: &Batch, generation: &str) {
     let id = batch.batch_id;
     let manifest = batches(d);
     // A numeric count of nanoseconds avoids both float conversion and
@@ -237,42 +217,11 @@ fn record(
     p.require(format!(
         "(SELECT COUNT(*) = 0 FROM {manifest} WHERE GENERATION = {generation} AND BATCH_ID = {id})"
     ));
-    let (column, value) = if trusted {
-        ("", String::new())
-    } else {
-        (
-            ", CONTENT_HASH",
-            format!(", {}", lit(&batch.content_hash()?)),
-        )
-    };
     p.dml(format!(
-        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, \"ROWS\"{column}) \
-        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, {}{value}",
-        batch.breaking,
-        batch.parts.iter().map(|p| p.rows).sum::<u64>()
+        "INSERT INTO {manifest} (GENERATION, BATCH_ID, PUBLISHED_AT, BREAKING, \"ROWS\") \
+        SELECT {generation}, {id}, TO_TIMESTAMP_TZ({at}, 9), {}, {}",
+        batch.breaking, batch.rows
     ));
-    Ok(())
-}
-
-fn projection(
-    slots: &[Slot],
-    h: &HistoryContract,
-    schema: &HistorySchema,
-    generation: &str,
-) -> Result<String> {
-    let version = if schema.version == 0 {
-        "NULL".into()
-    } else {
-        schema.version.to_string()
-    };
-    Ok(h.project(
-        slots,
-        schema,
-        &lit(generation),
-        &quote("_batch_id"),
-        &version,
-        quote,
-    )?)
 }
 
 fn append(
@@ -361,99 +310,5 @@ mod tests {
                 .count(),
             2
         );
-    }
-
-    #[test]
-    fn managed_lookups_exclude_archive_payload() {
-        let (_, contract, _) = fixture();
-        assert_eq!(contract.pair_fields(), ["id", "revision", "V", "B"]);
-    }
-    fn fixture() -> (Vec<Slot>, HistoryContract, HistorySchema) {
-        let slots = [
-            ("id", "key"),
-            ("KEY_COPY", "key"),
-            ("revision", "revision"),
-            ("V", "version"),
-            ("V2", "version"),
-            ("G", "generation"),
-            ("B", "batch"),
-            ("A", "value"),
-            ("A2", "value"),
-        ]
-        .into_iter()
-        .map(|(name, formula)| Slot {
-            name: name.into(),
-            ty: "int".into(),
-            formula: formula.into(),
-            nullable: matches!(name, "V" | "V2" | "A" | "A2"),
-        })
-        .collect();
-        let contract = HistoryContract {
-            identity: "family".into(),
-            key: vec!["id".into()],
-            revision: "revision".into(),
-            version: "V".into(),
-            generation: "G".into(),
-            batch_id: "B".into(),
-            branches: [
-                (0, Default::default()),
-                (1, [("A".into(), false), ("A2".into(), true)].into()),
-            ]
-            .into(),
-            branch_formulas: Default::default(),
-        };
-        let schema = HistorySchema {
-            version: 1,
-            address: Address {
-                database: "raw".into(),
-                table: "T".into(),
-            },
-            layout: Default::default(),
-            columns: [
-                ("id".into(), "id".into()),
-                ("A".into(), "am\"ount".into()),
-                ("A2".into(), "AMOUNT".into()),
-            ]
-            .into(),
-        };
-        (slots, contract, schema)
-    }
-
-    #[test]
-    fn keeps_raw_copies_separate_until_planner_checks_them() {
-        let (slots, h, mut schema) = fixture();
-        assert_eq!(
-            projection(&slots, &h, &schema, "G").unwrap(),
-            r#""id", "id", "revision", 1, 1, 'G', "_batch_id", "am""ount", "AMOUNT""#
-        );
-        schema.columns.remove("A2");
-        assert!(projection(&slots, &h, &schema, "G").is_err());
-    }
-
-    #[test]
-    fn deleted_keeps_key_revision_and_delivering_batch() {
-        let (slots, h, mut schema) = fixture();
-        schema.version = 0;
-        schema.columns.retain(|name, _| name == "id");
-        let sql = projection(&slots, &h, &schema, "G").unwrap();
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        let observed = db
-            .query_row(
-                &format!("SELECT {sql} FROM (SELECT 4 id,8 revision,3 _batch_id)"),
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                        r.get::<_, i64>(6)?,
-                        r.get::<_, Option<i64>>(8)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(observed, (4, 8, None, 3, None));
-        schema.columns.clear();
-        assert!(projection(&slots, &h, &schema, "G").is_err());
     }
 }

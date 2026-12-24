@@ -1,7 +1,10 @@
 //! SQLite distinguishes numeric storage classes in native casts, even
 //! when the values identify the same fact. Compare the stored values and
 //! the cast results with a complete calculation at the same input cut.
-use super::fixture::{rows, Case};
+use super::{
+    fixture::{rows, Case},
+    revisioned::producer::Field,
+};
 use rusqlite::types::Value::{Integer, Real, Text};
 use typeql_protocol::refresh::Action;
 
@@ -76,9 +79,19 @@ t.N = User.amount
 dwh.T = t
 "#;
 
+const FIELDS: &[Field] = &[("G", "INTEGER", "buyer"), ("WHOLE", "INTEGER", "whole"), ("FRACTIONAL", "REAL", "fractional")];
+
 pub(super) fn fixture(model: &str) -> Case {
     let c = Case::new(model);
-    c.family("U", ",G INTEGER NOT NULL, WHOLE INTEGER, FRACTIONAL REAL");
+    c.family("U", FIELDS);
+    c
+}
+
+/// The same input with one more integer field.
+fn extended(model: &str, column: &str) -> Case {
+    let c = fixture(model);
+    let name = column.to_lowercase();
+    c.format("U", 1, &[FIELDS, &[(column, "INTEGER", &name)]].concat());
     c
 }
 
@@ -88,7 +101,7 @@ pub(super) fn publish(c: &Case, batch: u64, values: &str) {
 
 fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
     let extra = columns.strip_prefix("ID,G,AMOUNT").unwrap();
-    c.raw.execute_batch(&format!("WITH incoming(_batch_id,{columns}) AS (VALUES {values}) INSERT INTO U(_batch_id,id,G,WHOLE,FRACTIONAL{extra}) SELECT _batch_id,id,G,CASE WHEN typeof(AMOUNT)='integer' THEN AMOUNT END, CASE WHEN typeof(AMOUNT)='real' THEN AMOUNT END{extra} FROM incoming")).unwrap();
+    c.raw.execute_batch(&format!("WITH incoming(_batch_id,{columns}) AS (VALUES {values}) INSERT INTO U_V1(_batch_id,id,G,WHOLE,FRACTIONAL{extra}) SELECT _batch_id,id,G,CASE WHEN typeof(AMOUNT)='integer' THEN AMOUNT END, CASE WHEN typeof(AMOUNT)='real' THEN AMOUNT END{extra} FROM incoming")).unwrap();
     c.publish("U", batch, false);
 }
 
@@ -96,14 +109,11 @@ fn publish_columns(c: &Case, batch: u64, columns: &str, values: &str) {
 fn sqlite_integer_sources_do_not_require_a_numeric_migration() {
     use typeql_protocol::refresh::RefreshSemantics;
     let c = Case::new(&managed_source().replace("tq.Number", "tq.Integer"));
-    c.family(
-        "U",
-        ",G INTEGER NOT NULL, WHOLE INTEGER, FRACTIONAL INTEGER",
-    );
+    c.family("U", &[("G", "INTEGER", "buyer"), ("WHOLE", "INTEGER", "whole"), ("FRACTIONAL", "INTEGER", "fractional")]);
     for batch in 1..=2 {
         c.raw
             .execute(
-                "INSERT INTO U(_batch_id,id,G,WHOLE) VALUES(?1,1,77,?1)",
+                "INSERT INTO U_V1(_batch_id,id,G,WHOLE) VALUES(?1,1,77,?1)",
                 [batch],
             )
             .unwrap();
@@ -405,10 +415,7 @@ t.TXT = shop.Groups.high:to_string()
 t.N = shop.Groups.n
 dwh.T = t
 "#;
-    let c = fixture(&model);
-    c.raw
-        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER NOT NULL")
-        .unwrap();
+    let c = extended(&model, "NOTE");
     publish_columns(
         &c,
         1,
@@ -471,10 +478,7 @@ t.MEAN = shop.Groups.mean
 t.N = shop.Groups.n
 dwh.T = t
 "#;
-    let c = fixture(&model);
-    c.raw
-        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER NOT NULL")
-        .unwrap();
+    let c = extended(&model, "NOTE");
     publish_columns(
         &c,
         1,
@@ -537,7 +541,7 @@ dwh.T = t
 #[test]
 fn sum_does_not_require_a_computed_key_that_sqlite_cannot_read() {
     let model = unmanaged_source()
-        .replace("tq.Integer, {inverse", "tq.String, {inverse")
+        .replace("dimension{key=tq.Integer}", "dimension{key=tq.String}")
         .replace(r#"table="U""#, r#"table="U",key={"ID"}"#)
         .replace(
             "u.ID = User.id.key[1]",
@@ -621,10 +625,7 @@ dwh.T = t
         .replace("alias.ID = User.id.key[1]", "alias.ID = User.alt")
         .replace("f.ALT = F.alt", "f.ALT = F.id.key[1]");
     for model in [model, swapped] {
-        let c = fixture(&model);
-        c.raw
-            .execute_batch("ALTER TABLE U ADD COLUMN ALT INTEGER NOT NULL")
-            .unwrap();
+        let c = extended(&model, "ALT");
         publish_columns(
             &c,
             1,

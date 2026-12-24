@@ -298,6 +298,15 @@ fn documented_history_keys_keep_component_order_across_states_known_and_current(
     let source = example.split_once("return n.Current").unwrap().0.replace(
         r#"H:changes{input = {database = "A.IN", table = "STOCK"}}"#,
         r#"H:materialized_as{database = "dwh", table = "STOCK"}"#,
+    )
+    .replace(
+        "tables.Input = t",
+        "t.revision = H.revision
+t.TQ_VERSION = H.version
+t.TQ_GENERATION = H.batch.generation
+t.TQ_BATCH_ID = H.batch.batch_id
+t.QTY = H.quantity
+tables.Input = t",
     );
     let positional = source
         .replace(

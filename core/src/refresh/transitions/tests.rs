@@ -179,7 +179,6 @@ impl Model {
                     table: name.into(),
                 },
 
-                on_schema_change: Default::default(),
             }),
         })
     }

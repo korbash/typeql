@@ -454,7 +454,7 @@ fn table_tests(
     let key = &relation.key;
     let mut row_premises = Vec::new();
     if !relation.conditions.is_empty() {
-        row_premises.push(if representation.row_inverse.is_empty() {
+        row_premises.push(if representation.row_conditions().is_empty() {
             format!("{name}: строки выведены из фильтра хранимого множества")
         } else {
             format!("{name}: строки заданы with_inverse")

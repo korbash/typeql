@@ -22,7 +22,7 @@ fn jobs_with_key(packet: Batch, dialect: &str, key: &[Column]) -> Result<Vec<Job
     let layout = HistoryContract {
         identity: "family".into(),
         branch_formulas: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("AMOUNT".into(), "amount".into())])),
             (
                 2,
@@ -38,19 +38,20 @@ fn jobs_with_key(packet: Batch, dialect: &str, key: &[Column]) -> Result<Vec<Job
         generation: "G".into(),
         batch_id: "B".into(),
         branches: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("AMOUNT".into(), false)])),
             (
                 2,
                 BTreeMap::from([("AMOUNT".into(), true), ("FEE".into(), true)]),
             ),
         ]),
+        decoding: "formats".into(),
     };
     let mut state = layout.key.clone();
     state.push(layout.revision.clone());
     let schema = Schema::new(&rules, &columns, &state, dialect)?;
     relation::with_interning(|| {
-        History::new(&schema, &layout)?.ingest(
+        History::new(&schema, &layout)?.accept(
             &packet,
             "gen",
             &Address {
@@ -65,7 +66,7 @@ fn run(old: &str, raw: &str) -> std::result::Result<Connection, String> {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_old(id,revision,V,G,B,AMOUNT,FEE);
-         CREATE TEMP TABLE _tq_delivery_2(_batch_id,id,revision,V,G,B,AMOUNT,FEE);",
+         CREATE TEMP TABLE _tq_delivery_2(_batch_id,_tq_problem,_tq_label,id,revision,V,G,B,AMOUNT,FEE);",
     )
     .unwrap();
     if !old.is_empty() {
@@ -92,9 +93,9 @@ fn late_revisions_and_tombstones_are_each_appended_once() {
     let db = run(
         OLD,
         "
-        (2,'A',6,2,'gen',2,150,0),
-        (2,'A',8,1,'gen',2,100,NULL),
-        (2,'B',5,NULL,'gen',2,NULL,NULL)",
+        (2,NULL,1,'A',6,2,'gen',2,150,0),
+        (2,NULL,1,'A',8,1,'gen',2,100,NULL),
+        (2,NULL,1,'B',5,NULL,'gen',2,NULL,NULL)",
     )
     .unwrap();
     assert_eq!(scalar(&db, "SELECT count(*) FROM patch"), 3);
@@ -121,47 +122,48 @@ fn late_revisions_and_tombstones_are_each_appended_once() {
 #[test]
 fn contradictions_even_on_losing_rows_cannot_be_authorized_by_breaking() {
     for (old, value, repeated) in [
-        (OLD, "(2,'A',5,1,'gen',2,101,NULL)", true),
-        (OLD, "(2,'A',5,1,'gen',2,100.0,NULL)", true),
-        (OLD, "(2,'A',5,2,'gen',2,100,NULL)", true),
+        (OLD, "(2,NULL,1,'A',5,1,'gen',2,101,NULL)", true),
+        (OLD, "(2,NULL,1,'A',5,1,'gen',2,100.0,NULL)", true),
+        (OLD, "(2,NULL,1,'A',5,2,'gen',2,100,NULL)", true),
         (
             "",
-            "(2,'A',5,1,'gen',2,1.0,NULL),(2,'A',5,1,'gen',2,1,NULL)",
+            "(2,NULL,1,'A',5,1,'gen',2,1.0,NULL),(2,NULL,1,'A',5,1,'gen',2,1,NULL)",
             true,
         ),
         (
             "",
-            "(2,'A',5,2,'gen',2,NULL,0),(2,'A',5,2,'gen',2,NULL,NULL)",
+            "(2,NULL,1,'A',5,2,'gen',2,NULL,0),(2,NULL,1,'A',5,2,'gen',2,NULL,NULL)",
             true,
         ),
         (
             "",
-            "(2,'A',5,2,'gen',2,NULL,NULL),(2,'A',5,NULL,'gen',2,NULL,NULL)",
+            "(2,NULL,1,'A',5,2,'gen',2,NULL,NULL),(2,NULL,1,'A',5,NULL,'gen',2,NULL,NULL)",
             true,
         ),
         (
             "('A',5,1,NULL,1,100,NULL)",
-            "(2,'A',5,1,'gen',2,100,NULL)",
+            "(2,NULL,1,'A',5,1,'gen',2,100,NULL)",
             true,
         ),
         (
             "('A',5,1,'gen',3,100,NULL)",
-            "(2,'A',5,1,'gen',2,100,NULL)",
+            "(2,NULL,1,'A',5,1,'gen',2,100,NULL)",
             true,
         ),
-        ("", "(2,'A',5,NULL,'gen',2,0,NULL)", false),
-        ("", "(2,'A',5,1,'gen',2,1,0)", false),
-        ("", "(2,'A',5,1,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',5,0,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',5,3,'gen',2,NULL,NULL)", false),
-        ("", "(2,'A',5,1,'gen',2,'1',NULL)", false),
-        ("", "(2,'A',NULL,1,'gen',2,1,NULL)", false),
-        ("", "(2,NULL,5,1,'gen',2,1,NULL)", false),
-        ("", "(2,'A',5,1,'gen',1,1,NULL)", false),
-        ("", "(2,'A',5,1,'wrong',2,1,NULL)", false),
-        ("", "(1,'A',5,1,'gen',2,1,NULL)", false),
+        ("", "(2,NULL,1,'A',5,NULL,'gen',2,0,NULL)", false),
+        ("", "(2,NULL,1,'A',5,1,'gen',2,1,0)", false),
+        ("", "(2,NULL,1,'A',5,1,'gen',2,NULL,NULL)", false),
+        ("", "(2,NULL,1,'A',5,0,'gen',2,NULL,NULL)", false),
+        ("", "(2,NULL,1,'A',5,3,'gen',2,NULL,NULL)", false),
+        ("", "(2,NULL,1,'A',5,1,'gen',2,'1',NULL)", false),
+        ("", "(2,NULL,1,'A',NULL,1,'gen',2,1,NULL)", false),
+        ("", "(2,NULL,1,NULL,5,1,'gen',2,1,NULL)", false),
+        ("", "(2,NULL,1,'A',5,1,'gen',1,1,NULL)", false),
+        ("", "(2,NULL,1,'A',5,1,'wrong',2,1,NULL)", false),
+        ("", "(1,NULL,1,'A',5,1,'gen',2,1,NULL)", false),
+        ("", "(2,'params.amount',1,'A',5,NULL,'gen',2,NULL,NULL)", false),
     ] {
-        let raw = format!("{value},(2,'A',10,1,'gen',2,42,NULL)");
+        let raw = format!("{value},(2,NULL,1,'A',10,1,'gen',2,42,NULL)");
         assert_eq!(run(old, &raw).unwrap_err() == "pair", repeated, "{value}");
     }
 }
@@ -177,12 +179,12 @@ fn tuple_collisions_require_every_typed_component_and_the_revision() -> Result<(
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_old(batch,version,revision,V,G,B,AMOUNT,FEE);
-         CREATE TEMP TABLE _tq_delivery_2(_batch_id,batch,version,revision,V,G,B,AMOUNT,FEE);
+         CREATE TEMP TABLE _tq_delivery_2(_batch_id,_tq_problem,_tq_label,batch,version,revision,V,G,B,AMOUNT,FEE);
          INSERT INTO _tq_old VALUES (4,'s',1,1,'origin',1,42,NULL);
          INSERT INTO _tq_delivery_2 VALUES
-            (2,5,'s',1,1,'gen',2,1,NULL),
-            (2,4,'t',1,1,'gen',2,2,NULL),
-            (2,4,'s',2,NULL,'gen',2,NULL,NULL);",
+            (2,NULL,1,5,'s',1,1,'gen',2,1,NULL),
+            (2,NULL,1,4,'t',1,1,'gen',2,2,NULL),
+            (2,NULL,1,4,'s',2,NULL,'gen',2,NULL,NULL);",
     )
     .unwrap();
     jobs_with_key(batch(3), "snowflake", &key)?;
@@ -210,13 +212,13 @@ fn tuple_collisions_require_every_typed_component_and_the_revision() -> Result<(
     db.execute_batch("UPDATE _tq_delivery_2 SET revision=1 WHERE V IS NULL")
         .unwrap();
     assert_eq!(query(&db, &jobs).unwrap_err(), "pair");
-    assert_eq!(conflict(PairScope::Archive), ("s".into(), 4, 1, 1, 2, 1, 0));
+    assert_eq!(conflict(PairScope::Archive), ("s".into(), 4, 1, 1, 2, 1, DELETED));
     db.execute_batch("UPDATE _tq_delivery_2 SET batch=5 WHERE V IS NULL")
         .unwrap();
     assert_eq!(query(&db, &jobs).unwrap_err(), "pair");
     assert_eq!(
         conflict(PairScope::Delivery),
-        ("s".into(), 5, 1, 2, 2, 0, 1)
+        ("s".into(), 5, 1, 2, 2, DELETED, 1)
     );
     for (update, expected) in [
         ("batch=NULL", "missing batch"),
@@ -239,11 +241,11 @@ fn unit_states_conflict_by_revision_alone() -> Result<()> {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE _tq_old(revision,V,G,B,AMOUNT,FEE);
-         CREATE TEMP TABLE _tq_delivery_2(_batch_id,revision,V,G,B,AMOUNT,FEE);
+         CREATE TEMP TABLE _tq_delivery_2(_batch_id,_tq_problem,_tq_label,revision,V,G,B,AMOUNT,FEE);
          INSERT INTO _tq_old VALUES (1,1,'origin',1,42,NULL);
          INSERT INTO _tq_delivery_2 VALUES
-            (2,2,1,'gen',2,1,NULL),
-            (2,3,NULL,'gen',2,NULL,NULL);",
+            (2,NULL,1,2,1,'gen',2,1,NULL),
+            (2,NULL,1,3,NULL,'gen',2,NULL,NULL);",
     )
     .unwrap();
     jobs_with_key(batch(2), "snowflake", &[])?;

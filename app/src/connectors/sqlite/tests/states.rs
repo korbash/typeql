@@ -1,62 +1,24 @@
 //! This fixture supplies small independent patch jobs. End-to-end tests
 //! exercise the compiler's state validation and normalization separately.
 use super::*;
-use sha2::{Digest, Sha256};
 
 mod adoption;
-mod approvals;
 mod deliveries;
 mod publication;
 mod tuple;
-
-// Every column of this fixture is an INTEGER. Include the service column
-// in canonical name order ([V,] _batch_id, id, revision), not declaration order.
-fn combined(parts: &[String]) -> String {
-    format!("{:x}", Sha256::digest(parts.concat()))
-}
-fn hash(rows: &[&[i64]]) -> String {
-    fn h(value: &str) -> String {
-        format!("{:x}", Sha256::digest(value.as_bytes()))
-    }
-    let mut digests = rows
-        .iter()
-        .map(|row| {
-            let cells = row
-                .iter()
-                .map(|value| h(&format!("INTEGER:{}", h(&value.to_string()))))
-                .collect::<String>();
-            h(&cells)
-        })
-        .collect::<Vec<_>>();
-    digests.sort_unstable();
-    h(&digests
-        .chunks(4096)
-        .map(|chunk| h(&chunk.concat()))
-        .collect::<String>())
-}
 
 fn fixture() -> Result<(Fixture, RefreshPlan)> {
     let f = Fixture::new()?;
     let db = f.source()?;
     db.execute_batch(r#"
-CREATE TABLE BATCHES(source,batch_id,breaking,published_at,rows,content_hash,PRIMARY KEY(source,batch_id));
+CREATE TABLE BATCHES(source,batch_id,breaking,published_at,rows,PRIMARY KEY(source,batch_id));
 CREATE TABLE _TQ_DRAFTS AS SELECT * FROM BATCHES WHERE 0;
 CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);
-        CREATE TABLE SCHEMAS(source,schema_version,version,input_table,layout,columns);
-        CREATE TABLE GONE(_batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        CREATE TABLE LIVE(V INTEGER NOT NULL, _batch_id INTEGER NOT NULL, revision INTEGER NOT NULL, id INTEGER NOT NULL);
-        INSERT INTO SCHEMAS VALUES('raw.EVENTS',8,0,'GONE',
-          '{"_batch_id":{"type":"INTEGER","nullable":false},"revision":{"type":"INTEGER","nullable":false},"id":{"type":"INTEGER","nullable":false}}',
-          '{"id":"id"}');
-        INSERT INTO SCHEMAS SELECT source,4,1,'LIVE',
-          json_set(layout,'$.V',json('{"type":"INTEGER","nullable":false}')),'{"id":"id","V":"V"}' FROM SCHEMAS;
-        INSERT INTO LIVE VALUES(42,1,1,10);
+CREATE TABLE EVENTS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    version INTEGER NOT NULL, params JSON);
+INSERT INTO EVENTS VALUES(1,10,1,1,'{"v":42}');
+INSERT INTO _TQ_DRAFTS VALUES('raw.EVENTS',1,0,'2026-01-01T00:00:00.000000007Z',1);
     "#)?;
-    db.execute(
-        "INSERT INTO _TQ_DRAFTS VALUES
-('raw.EVENTS',1,0,'2026-01-01T00:00:00.000000007Z',1,?1)",
-        [combined(&[hash(&[&[42, 1, 10, 1]])])],
-    )?;
     let mut plan = f.plan();
     plan.version = HISTORY_VERSION;
     plan.definition.key = vec!["id".into(), "revision".into()];
@@ -86,13 +48,14 @@ CREATE UNIQUE INDEX draft_key ON _TQ_DRAFTS(source,batch_id);
         generation: "GEN".into(),
         batch_id: "FIRST_ID".into(),
         branches: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("V".into(), false)])),
         ]),
         branch_formulas: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("V".into(), "value".into())])),
         ]),
+        decoding: "in declaration order".into(),
     });
     plan.seal();
     Ok((f, plan))
@@ -103,8 +66,35 @@ fn bound(f: &Fixture, plan: RefreshPlan) -> Result<RefreshPlan> {
     bind(plan, d)
 }
 
-fn delivery_jobs(plan: &RefreshPlan, id: u64) -> Vec<Job> {
-    let mut jobs = vec![];
+/// The decoder of this one format. Copies of a slot end in `_COPY`.
+fn decoded(d: &Definition, id: u64, generation: &str) -> String {
+    let fields = d
+        .slots
+        .iter()
+        .map(|s| {
+            let value = match s.name.trim_end_matches("_COPY") {
+                "V" => "json_extract(params,'$.v')".to_owned(),
+                "FIRST_ID" => "_batch_id".into(),
+                "GEN" => format!("'{generation}'"),
+                "VER" => format!("nullif(version,{DELETED})"),
+                name => quote(name),
+            };
+            format!("{value} AS {}", quote(&s.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT _batch_id, NULL AS _tq_problem, version AS _tq_label, {fields}
+         FROM raw.EVENTS WHERE _batch_id={id}"
+    )
+}
+
+fn delivery_jobs(plan: &RefreshPlan, id: u64, generation: &str) -> Vec<Job> {
+    let mut jobs = vec![Job {
+        id: format!("decode{id}"),
+        role: JobRole::Decode { batch: id },
+        sql: decoded(&plan.definition, id, generation),
+    }];
     let source = quote(&Stage::Delivery(id).name());
     let fields = slots(&plan.definition, |s| {
         format!("NULL AS old_{s}, r.{s} AS new_{s}, 1 AS changed_{s}, 1 AS write_{s}")
@@ -131,10 +121,9 @@ fn delivery_jobs(plan: &RefreshPlan, id: u64) -> Vec<Job> {
 }
 
 fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
-    plan.schema_changes = plan.definition.schema_changes(&d, &plan.request.dialect)?;
     for batch in &d.intervals[0].batches {
         let id = batch.batch_id;
-        plan.jobs.extend(delivery_jobs(&plan, id));
+        plan.jobs.extend(delivery_jobs(&plan, id, &d.intervals[0].to.generation));
     }
     if plan.jobs.is_empty() {
         plan.action = Action::Verify;
@@ -145,71 +134,56 @@ fn bind(mut plan: RefreshPlan, d: Discovery) -> Result<RefreshPlan> {
 }
 
 #[test]
-fn multipart_manifest_checks_presence_metadata_ownership_and_layout() -> Result<()> {
+fn discovery_checks_the_registry_and_the_shape_of_the_input() -> Result<()> {
     for sql in [
         "DELETE FROM _TQ_DRAFTS",
         "UPDATE _TQ_DRAFTS SET breaking=3",
         "UPDATE _TQ_DRAFTS SET batch_id=2",
-        "ALTER TABLE BATCHES ADD COLUMN extra TEXT",
-        "UPDATE _TQ_DRAFTS SET rows=2",
-        "UPDATE LIVE SET V=41",
-        "UPDATE SCHEMAS SET layout='{}' WHERE version=0",
-        "INSERT INTO SCHEMAS SELECT * FROM SCHEMAS WHERE version=0",
-        "INSERT INTO SCHEMAS VALUES('raw.OTHER',9,0,'live','{}','{}')",
+        "UPDATE _TQ_DRAFTS SET rows=-1",
+        "UPDATE _TQ_DRAFTS SET published_at='2026-01-01T00:00:00.1234567891Z'",
+        "UPDATE _TQ_DRAFTS SET published_at='2016-12-31T23:59:60Z'",
+        "ALTER TABLE BATCHES ADD COLUMN content_hash TEXT",
+        "ALTER TABLE EVENTS DROP COLUMN params",
+        "ALTER TABLE EVENTS RENAME COLUMN params TO PARAMS",
+        "ALTER TABLE EVENTS RENAME COLUMN id TO ID",
+        "ALTER TABLE EVENTS RENAME COLUMN revision TO REVISION",
+        "ALTER TABLE EVENTS RENAME TO OLD; CREATE VIEW EVENTS AS SELECT * FROM OLD",
     ] {
         let (f, plan) = fixture()?;
-        let source = f.source()?;
-        source.execute_batch(sql)?;
-        let db = connection()?;
-        db.execute("ATTACH ? AS raw", [read_only(f.0.raw.as_ref().unwrap())?])?;
-        assert!(
-            discovery::states::discover(
-                &db,
-                &f.0.registry,
-                &plan.definition,
-                discovery::Window {
-                    after: 0,
-                    through: 1,
-                },
-                Default::default(),
-                discovery::states::Input::Standalone
-            )
-            .is_err(),
-            "{sql}"
-        );
+        f.source()?.execute_batch(sql)?;
+        assert!(f.discover(plan).is_err(), "{sql}");
         assert!(!f.0.path.exists());
     }
     Ok(())
 }
 
 #[test]
-fn empty_deleted_part_requires_exact_non_null_catalog_columns() -> Result<()> {
-    for (name, declared) in [
-        ("ID", "INTEGER NOT NULL"),
-        ("id", "INTEGER"),
-        ("id", "INTEGER PRIMARY KEY"),
-        ("REVISION", "INTEGER NOT NULL"),
-        ("revision", "INTEGER"),
+fn an_input_requires_exact_not_null_columns_even_without_rows() -> Result<()> {
+    const COLUMNS: [&str; 5] = [
+        "_batch_id INTEGER NOT NULL",
+        "id INTEGER NOT NULL",
+        "revision INTEGER NOT NULL",
+        "version INTEGER NOT NULL",
+        "params JSON",
+    ];
+    for changed in [
+        "_batch_id INTEGER",
+        "id INTEGER",
+        "id TEXT NOT NULL",
+        "revision INTEGER",
+        "version INTEGER",
+        "version TEXT NOT NULL",
+        "params INTEGER",
     ] {
         let (f, plan) = fixture()?;
-        let other = if name.eq_ignore_ascii_case("id") {
-            "revision"
-        } else {
-            "id"
-        };
-        // Make SCHEMAS match the altered DDL. The catalog comparison alone
-        // cannot detect that this empty part violates the history contract.
-        f.source()?.execute_batch(&format!(r#"
-            ALTER TABLE GONE RENAME TO OLD_GONE;
-            CREATE TABLE GONE(_batch_id INTEGER NOT NULL, {other} INTEGER NOT NULL, {name} {declared});
-            UPDATE SCHEMAS SET layout = (
-                SELECT json_group_object(name, json_object('type', type, 'nullable',
-                    json(CASE WHEN "notnull" THEN 'false' ELSE 'true' END)))
-                FROM pragma_table_info('GONE')
-            ) WHERE version=0;
-        "#))?;
-        let error = f.discover(plan).unwrap_err();
-        assert!(error.to_string().contains("NOT NULL"), "{error}");
+        let name = changed.split(' ').next().unwrap();
+        let columns = COLUMNS.map(|c| if c.starts_with(name) { changed } else { c });
+        f.source()?.execute_batch(&format!(
+            "DROP TABLE EVENTS; CREATE TABLE EVENTS({}); UPDATE _TQ_DRAFTS SET rows=0",
+            columns.join(",")
+        ))?;
+        let error = f.discover(plan).unwrap_err().to_string();
+        assert!(error.contains(name), "{changed}: {error}");
         assert!(!f.0.path.exists());
     }
     Ok(())
@@ -220,8 +194,7 @@ fn an_empty_history_still_requires_both_declared_not_null_constraints() -> Resul
     for name in ["id", "revision"] {
         let (f, plan) = fixture()?;
         let raw = f.source()?;
-        raw.execute_batch("DELETE FROM LIVE")?;
-        raw.execute("UPDATE _TQ_DRAFTS SET rows=0, content_hash=?", [hash(&[])])?;
+        raw.execute_batch("DELETE FROM EVENTS; UPDATE _TQ_DRAFTS SET rows=0")?;
         f.execute(bound(&f, plan.clone())?)?;
         let db = f.current()?;
         let ddl: String =
@@ -249,10 +222,9 @@ fn admission_neither_creates_nor_uses_a_legacy_key_image() -> Result<()> {
          INSERT INTO T__typeql_keys VALUES(99);",
     )?;
     let raw = f.source()?;
-    raw.execute_batch("INSERT INTO LIVE VALUES(50,2,2,10)")?;
-    raw.execute(
-        "INSERT INTO _TQ_DRAFTS VALUES ('raw.EVENTS',2,0,2,1,?)",
-        [combined(&[hash(&[&[50, 2, 10, 2]])])],
+    raw.execute_batch(
+        "INSERT INTO EVENTS VALUES(2,10,2,1,'{\"v\":50}');
+         INSERT INTO _TQ_DRAFTS VALUES ('raw.EVENTS',2,0,2,1);",
     )?;
     let next = bound(&f, plan)?;
     f.execute(next)?;
@@ -288,7 +260,7 @@ fn legacy_names_only_conflict_with_actual_batch_registries() -> Result<()> {
 }
 
 #[test]
-fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
+fn a_decoded_delivery_keeps_duplicates_and_every_slot() -> Result<()> {
     let (f, mut plan) = fixture()?;
     for mut duplicate in plan.definition.slots.clone() {
         if duplicate.name != "V" {
@@ -297,29 +269,26 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
         }
     }
     plan.seal();
-    let raw = f.source()?;
-    raw.execute_batch(
-        "INSERT INTO LIVE VALUES(12,2,7,11),(42,2,1,10),(12,2,7,11);
-         INSERT INTO GONE VALUES(2,8,11);",
-    )?;
-    raw.execute(
-        "INSERT INTO _TQ_DRAFTS VALUES
-('raw.EVENTS',2,1,123,4,?1)",
-        [combined(&[
-            hash(&[&[42, 2, 10, 1], &[12, 2, 11, 7], &[12, 2, 11, 7]]),
-            hash(&[&[2, 11, 8]]),
-        ])],
+    f.source()?.execute_batch(
+        "INSERT INTO EVENTS VALUES(2,11,7,1,'{\"v\":12}'),(2,10,1,1,'{\"v\":42}'),
+            (2,11,7,1,'{\"v\":12}'),(2,11,8,-1,NULL);
+         INSERT INTO _TQ_DRAFTS VALUES('raw.EVENTS',2,1,123,4);",
     )?;
     let db = connection()?;
     db.execute("ATTACH ? AS raw", [read_only(f.0.raw.as_ref().unwrap())?])?;
     db.execute_batch("ATTACH ':memory:' AS dwh")?;
     let cut = pins::discover(&db, &plan, &f.0, now()?.as_secs())?;
-    let raw_input = &cut.intervals[0];
-    assert_eq!(raw_input.batches[0].published_at_nanos, 7);
-    assert_eq!(raw_input.batches[1].rows, 4);
-    assert!(raw_input.breaking);
-    let d = &plan.definition;
-    super::super::states::prepare(&db, &plan, d.history.as_ref().unwrap(), &cut)?;
+    let input = cut.intervals[0].clone();
+    assert_eq!(input.batches[0].published_at_nanos, 7);
+    assert_eq!(input.batches[1].rows, 4);
+    assert!(input.breaking);
+    plan.jobs = vec![Job {
+        id: "decode".into(),
+        role: JobRole::Decode { batch: 2 },
+        sql: decoded(&plan.definition, 2, &input.to.generation),
+    }];
+    let results = super::super::jobs::run(&db, &plan, &cut, &f.0)?;
+    assert_eq!(results[0].rows, 4);
     let delivery = quote(&Stage::Delivery(2).name());
     let rows = db.query_row(
         &format!(
@@ -328,12 +297,22 @@ fn duplicate_sensitive_hash_and_exact_state_projection() -> Result<()> {
           AND FIRST_ID_COPY IS FIRST_ID AND GEN_COPY IS GEN
           AND ((VER IS NULL AND V IS NULL AND revision=8) OR (VER=1 AND V IS NOT NULL))"
         ),
-        [&raw_input.to.generation],
+        [&input.to.generation],
         |r| r.get::<_, u64>(0),
     )?;
     assert_eq!(rows, 4);
-    raw.execute("UPDATE LIVE SET V=41 WHERE _batch_id=2 AND V=42", [])?;
-    assert!(pins::discover(&db, &plan, &f.0, now()?.as_secs()).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_delivery_must_have_the_registered_number_of_rows() -> Result<()> {
+    for registered in [0, 2] {
+        let (f, plan) = fixture()?;
+        f.source()?
+            .execute("UPDATE _TQ_DRAFTS SET rows=?", [registered])?;
+        assert!(f.execute(bound(&f, plan)?).is_err());
+        assert!(!f.0.path.exists() || !storage::exists(&f.current()?, "main", "T")?);
+    }
     Ok(())
 }
 
@@ -342,22 +321,11 @@ fn competing_state_executions_share_one_receipt_and_delivering_batch() -> Result
     let (f, plan) = fixture()?;
     let raw = f.source()?;
     raw.execute_batch(
-        "INSERT INTO LIVE VALUES(50,2,2,10);
-         INSERT INTO GONE VALUES(3,3,10);",
-    )?;
-    raw.execute(
-        "INSERT INTO _TQ_DRAFTS VALUES
-('raw.EVENTS',2,0,2,1,?1),('raw.EVENTS',3,0,3,1,?2)",
-        [
-            combined(&[hash(&[&[50, 2, 10, 2]])]),
-            combined(&[hash(&[&[3, 10, 3]])]),
-        ],
+        "INSERT INTO EVENTS VALUES(2,10,2,1,'{\"v\":50}'),(3,10,3,-1,NULL);
+         INSERT INTO _TQ_DRAFTS VALUES('raw.EVENTS',2,0,2,1),('raw.EVENTS',3,0,3,1);",
     )?;
     let prepared = bound(&f, plan.clone())?;
-    raw.execute(
-        "INSERT INTO _TQ_DRAFTS VALUES ('raw.EVENTS',4,0,4,0,?)",
-        [hash(&[])],
-    )?;
+    raw.execute_batch("INSERT INTO _TQ_DRAFTS VALUES ('raw.EVENTS',4,0,4,0)")?;
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|s| {
         let run = || {

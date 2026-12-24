@@ -266,9 +266,8 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
         )
         + TRACKED;
     let c = Case::new(&model);
-    c.raw
-        .execute("ALTER TABLE USERS ADD COLUMN COUNTRY TEXT", [])
-        .unwrap();
+    c.format("USERS", 1, &[("COUNTRY", "TEXT", "country")]);
+    c.deals_by_number();
     c.users(7..=13);
     for (i, batch) in history(&c).into_iter().enumerate() {
         let id = i as u64 + 1;
@@ -281,7 +280,7 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             // Move a reference and update its new target on the same interval.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                    "INSERT INTO USERS_V1(_batch_id,ID,COUNTRY)
                             VALUES(3,8,'')",
                     [],
                 )
@@ -295,7 +294,7 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
             // No deal event, yet all referring facts need the new country.
             c.raw
                 .execute(
-                    "INSERT INTO USERS(_batch_id,ID,COUNTRY)
+                    "INSERT INTO USERS_V1(_batch_id,ID,COUNTRY)
                             VALUES(2,7,'all')",
                     [],
                 )

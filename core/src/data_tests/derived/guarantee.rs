@@ -210,7 +210,7 @@ pub(super) fn record(
         if !group.iter().all(|table| {
             table.is_base()
                 && table.rows.representation.storage.table() == address
-                && (group.len() == 1 || !table.rows.representation.row_inverse.is_empty())
+                && (group.len() == 1 || !table.rows.representation.row_conditions().is_empty())
         }) {
             continue;
         }

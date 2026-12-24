@@ -450,7 +450,7 @@ pub(super) fn key_parts(key: &row_key::RowKey) -> impl serde::Serialize + '_ {
 }
 
 fn row_inverse(store: &Store, rep: &Representation) -> Result<Vec<CellId>> {
-    rep.row_inverse.iter().map(|c| c.cell(store)).collect()
+    rep.row_conditions().iter().map(|c| c.cell(store)).collect()
 }
 
 fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
@@ -729,11 +729,10 @@ impl Table {
         } else {
             None
         };
-        let (mode, input, on_schema_change, every, contract) = match &rep.fill {
+        let (mode, input, every, contract) = match &rep.fill {
             Fill::Changes(changes) => (
                 Mode::Ingest,
                 Some(changes.input.clone()),
-                changes.on_schema_change,
                 None,
                 digest(
                     history
@@ -747,7 +746,6 @@ impl Table {
                     RefreshMode::Incremental => Mode::Incremental,
                 },
                 None,
-                Default::default(),
                 refresh.every,
                 digest(&"derived")?,
             ),
@@ -770,18 +768,19 @@ impl Table {
             None => (source::for_cell(&root, &mut fetch)?.id().to_string(), None),
         };
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
-        let single_row =
-            if row_key.rule == row_key::RowKeyRule::SingleRow || store.singleton_root(&dtype)? {
-                Some(
-                    if row_key::unit_domain(&dtype)? && row_key::requires_unit(store, &root)? {
-                        SingleRow::Required
-                    } else {
-                        SingleRow::Optional
-                    },
-                )
+        // Cardinality belongs to the set of facts. A key chosen by the author
+        // does not change it.
+        let single_row = if row_key::unit_domain(&dtype)? {
+            Some(if row_key::requires_unit(store, &root)? {
+                SingleRow::Required
             } else {
-                None
-            };
+                SingleRow::Optional
+            })
+        } else if row_key.rule == row_key::RowKeyRule::SingleRow || store.singleton_root(&dtype)? {
+            Some(SingleRow::Optional)
+        } else {
+            None
+        };
         row_key.validate_managed()?;
         let key = row_key
             .parts
@@ -892,7 +891,6 @@ impl Table {
             slots,
             contract,
             input,
-            on_schema_change,
             mode,
             every,
             max_lag: rep.max_lag,

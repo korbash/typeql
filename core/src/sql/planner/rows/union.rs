@@ -22,6 +22,7 @@ impl Planner<'_> {
             let mut seen = HashSet::new();
             for member in inputs {
                 crate::interrupt::planning_charge(1)?;
+                self.remember_derived(member)?;
                 // The enclosing recipe already checked all input edges.
                 let cell = match member {
                     Source::Input(id) => Some(self.fetch().cell(id)?),

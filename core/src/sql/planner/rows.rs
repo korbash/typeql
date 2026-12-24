@@ -45,6 +45,15 @@ pub(super) enum PremiseSource {
     Synthetic(ResolvedSource),
 }
 
+/// Sets computed from a history (`H:current()`, `H:known()`), by address.
+/// Merging the overlapping members of a union keeps only canonical recipes,
+/// and the recipe of such a set does not say how to enumerate it.
+#[derive(Default)]
+pub(super) struct DerivedSets {
+    declarations: HashMap<String, CellId>,
+    seen: HashSet<CellId>,
+}
+
 #[cfg(test)]
 fn copied_conditions(size: usize) {
     crate::interrupt::count_work_units(crate::interrupt::WorkKind::PopulationConditions, size as u64);
@@ -255,8 +264,43 @@ impl Planner<'_> {
                 crate::semantic_plan::identity::BuiltinKind::Unit,
             )))
             | Kind::Group { key: None, .. } => Ok(vec![self.unit(key.to_owned())]),
+            Kind::Nominal(domain) if self.derived_sets.declarations.contains_key(key) => {
+                let id = self.derived_sets.declarations[key];
+                let cell = self.fetch().cell(&id)?;
+                self.history_rows(&cell.formula, key, domain)
+            }
             _ => self.recovered_selects(source, key, conditions),
         }
+    }
+
+    /// Remember the derived sets below `source` before its recipe is merged.
+    pub(super) fn remember_derived(&mut self, source: &Source) -> Result<()> {
+        let mut pending = Vec::new();
+        source.visit_inputs(&mut |id| {
+            pending.push(*id);
+            Ok(())
+        })?;
+        while let Some(id) = pending.pop() {
+            if !self.derived_sets.seen.insert(id) {
+                continue;
+            }
+            crate::interrupt::planning_charge(1)?;
+            let cell = self.fetch().cell(&id)?;
+            let Plan::Set { source: Some(source), .. } = &cell.result.value else {
+                continue;
+            };
+            if super::history::derived(&cell.formula) {
+                if let Some(recipe) = self.set_source(&cell)? {
+                    self.derived_sets.declarations.insert(recipe.address().to_owned(), id);
+                }
+                continue;
+            }
+            source.visit_inputs(&mut |id| {
+                pending.push(*id);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// Named/field-prepared set aliases preserve the population address.

@@ -96,6 +96,26 @@ pub(crate) fn validate_document_keys(
     Ok(())
 }
 
+/// Every logical path at which a document of this type can have a key.
+pub(crate) fn document_paths(
+    dtype: &Type,
+    path: &mut Vec<String>,
+    paths: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    let fields = dtype
+        .product_layout(&Type::builtin(BuiltinKind::Null))?
+        .ok_or("expected a fixed product layout")?;
+    for field in fields.iter() {
+        path.push(field.name.clone());
+        paths.insert(path.join("."));
+        if ScalarKind::logical(&field.dtype)? == ScalarKind::Variant {
+            document_paths(&field.dtype, path, paths)?;
+        }
+        path.pop();
+    }
+    Ok(())
+}
+
 /// Durations share the numeric SQL carrier, but their values are not
 /// members of Number. Remove refinements within the correct primitive.
 pub(crate) fn numeric_carrier(clean: &Type) -> Result<Type> {

@@ -1,6 +1,6 @@
 //! Replay the documented input with the real CLI and SQLite executor. The
 //! independent full calculation sees only the supplier's tables and registry.
-use super::revisioned::producer;
+use super::revisioned::producer::{self, Field};
 use super::{fixture::Run, rows, Action, Case, Integer, Null, Real};
 
 const REPORTS: &str = r#"
@@ -70,27 +70,29 @@ fn case() -> Case {
 fn with_model(source: &str, early_currency: bool) -> Case {
     let c = Case::empty(source);
     producer::schema(&c.raw);
+    let fields: &[Field] = &[
+        ("BUYER_ID", "INTEGER", "buyer"),
+        ("AMOUNT", "REAL", "amount"),
+        ("DISCOUNT", "REAL", "discount"),
+        ("CURRENCY", "TEXT", "currency"),
+    ];
+    producer::family(
+        &c.raw,
+        "EVENTS",
+        &[(1, &fields[..2]), (2, &fields[..3]), (3, fields)],
+    );
+    if early_currency {
+        c.format("EVENTS", 1, &[fields[0], fields[1], fields[3]]);
+    }
     c.raw.execute_batch("INSERT INTO USERS_V1 VALUES(1,7,1,'seven');
- CREATE TABLE EARLY(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL, BUYER_ID INTEGER NOT NULL, AMOUNT REAL NOT NULL);
- CREATE TABLE LATER(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL, BUYER_ID INTEGER NOT NULL, AMOUNT REAL NOT NULL, DISCOUNT REAL NOT NULL);
- CREATE TABLE LATEST(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL, BUYER_ID INTEGER NOT NULL, AMOUNT REAL NOT NULL, DISCOUNT REAL NOT NULL,CURRENCY TEXT NOT NULL);
- CREATE TABLE GONE(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
  CREATE TEMP VIEW expected AS WITH states AS (
- SELECT _batch_id,id,revision,1 version,amount,NULL discount,NULL currency FROM EARLY
- UNION ALL SELECT _batch_id,id,revision,2,amount,discount,NULL FROM LATER
- UNION ALL SELECT _batch_id,id,revision,3,amount,discount,currency FROM LATEST
- UNION ALL SELECT _batch_id,id,revision,NULL,NULL,NULL,NULL FROM GONE),
+ SELECT _batch_id,id,revision,1 version,amount,NULL discount,NULL currency FROM EVENTS_V1
+ UNION ALL SELECT _batch_id,id,revision,2,amount,discount,NULL FROM EVENTS_V2
+ UNION ALL SELECT _batch_id,id,revision,3,amount,discount,currency FROM EVENTS_V3
+ UNION ALL SELECT _batch_id,id,revision,NULL,NULL,NULL,NULL FROM EVENTS_DELETED),
  ranked AS (SELECT s.*,row_number() OVER(PARTITION BY id ORDER BY revision DESC) AS priority FROM states s JOIN BATCHES b ON b.source='raw.EVENTS' AND b.batch_id=s._batch_id)
  SELECT id,version,amount,discount,currency FROM ranked WHERE priority=1 AND version IS NOT NULL;").unwrap();
-    if early_currency {
-        c.raw
-            .execute_batch("ALTER TABLE EARLY ADD COLUMN CURRENCY TEXT")
-            .unwrap();
-    }
-    for (i, name) in ["GONE", "EARLY", "LATER", "LATEST"].into_iter().enumerate() {
-        c.register_schema("EVENTS", 10 + i as u64, i as u64, name, None);
-    }
-    producer::manifest(&c.raw, "USERS", 1, false, &[1]);
+    producer::manifest(&c.raw, "USERS", 1, false);
     c.run("USER_HISTORY", &[]);
     c
 }
@@ -112,17 +114,17 @@ V2:declare"#,
         .replace(", DealState(3)", "");
     let start = || {
         let c = with_model(&initial, true);
-        c.raw.execute_batch("INSERT INTO EARLY VALUES(1,17,1,7,100,NULL); INSERT INTO LATER VALUES(1,18,1,7,80,0)").unwrap();
-        producer::manifest(&c.raw, "EVENTS", 1, false, &[1, 2]);
+        c.raw.execute_batch("INSERT INTO EVENTS_V1 VALUES(1,17,1,7,100,NULL); INSERT INTO EVENTS_V2 VALUES(1,18,1,7,80,0)").unwrap();
+        producer::manifest(&c.raw, "EVENTS", 1, false);
         let original = ingest(&c, 1);
         (c, original)
     };
     let (rejected, _) = start();
     rejected
         .raw
-        .execute_batch("INSERT INTO EARLY VALUES(2,17,2,7,100,'EUR')")
+        .execute_batch("INSERT INTO EVENTS_V1 VALUES(2,17,2,7,100,'EUR')")
         .unwrap();
-    producer::manifest(&rejected.raw, "EVENTS", 2, true, &[1]);
+    producer::manifest(&rejected.raw, "EVENTS", 2, true);
     rejected.reject("DEAL_HISTORY", None);
     let (c, original) = start();
     let layout = || {
@@ -140,9 +142,9 @@ V2:declare"#,
     );
     assert_eq!(layout(), before);
     c.raw
-        .execute_batch("INSERT INTO LATEST VALUES(2,18,2,7,80,0,'EUR')")
+        .execute_batch("INSERT INTO EVENTS_V3 VALUES(2,18,2,7,80,0,'EUR')")
         .unwrap();
-    producer::manifest(&c.raw, "EVENTS", 2, false, &[3]);
+    producer::manifest(&c.raw, "EVENTS", 2, false);
     ingest(&c, 2);
     assert_eq!(layout(), before);
 }
@@ -150,13 +152,13 @@ V2:declare"#,
 fn example(c: &Case, batch: u64) {
     c.raw
         .execute_batch(match batch {
-            1 => "INSERT INTO EARLY VALUES(1,17,1,7,100)",
-            2 => "INSERT INTO EARLY VALUES(2,17,2,7,110); INSERT INTO LATER VALUES(2,18,1,7,80,0)",
-            3 => "INSERT INTO LATER VALUES(3,17,3,7,110,5)",
+            1 => "INSERT INTO EVENTS_V1 VALUES(1,17,1,7,100)",
+            2 => "INSERT INTO EVENTS_V1 VALUES(2,17,2,7,110); INSERT INTO EVENTS_V2 VALUES(2,18,1,7,80,0)",
+            3 => "INSERT INTO EVENTS_V2 VALUES(3,17,3,7,110,5)",
             _ => unreachable!(),
         })
         .unwrap();
-    producer::manifest(&c.raw, "EVENTS", batch as i64, batch == 3, &[1, 2]);
+    producer::manifest(&c.raw, "EVENTS", batch as i64, batch == 3);
 }
 const FIELDS: &str = "ID,VERSION,AMOUNT,DISCOUNT,CURRENCY";
 fn ingest(c: &Case, batch: u64) -> Run {
@@ -254,16 +256,16 @@ fn documented_amounts_membership_match_after_each_cut_and_one_run() {
 }
 
 #[test]
-fn mixed_branches_survive_a_physical_schema_change_without_logical_writes() {
+fn mixed_branches_survive_a_repeated_delivery_without_logical_writes() {
     let c = case();
     c.raw
         .execute_batch(
-            "INSERT INTO EARLY VALUES(1,17,1,7,100);
- INSERT INTO LATER VALUES(1,18,1,7,80,0);
- INSERT INTO LATEST VALUES(1,19,1,7,20,1,'EUR'),(1,20,1,7,50,2,'USD')",
+            "INSERT INTO EVENTS_V1 VALUES(1,17,1,7,100);
+ INSERT INTO EVENTS_V2 VALUES(1,18,1,7,80,0);
+ INSERT INTO EVENTS_V3 VALUES(1,19,1,7,20,1,'EUR'),(1,20,1,7,50,2,'USD')",
         )
         .unwrap();
-    producer::manifest(&c.raw, "EVENTS", 1, false, &[1, 2, 3]);
+    producer::manifest(&c.raw, "EVENTS", 1, false);
     ingest(&c, 1);
     reports(&c, Action::Initial);
     let state = || {
@@ -275,17 +277,10 @@ fn mixed_branches_survive_a_physical_schema_change_without_logical_writes() {
         })
     };
     let before = state();
-    c.raw.execute_batch("CREATE TABLE RENAMED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,BUYER_ID INTEGER NOT NULL,PRICE REAL NOT NULL); INSERT INTO RENAMED VALUES(2,17,2,7,100);
- INSERT INTO LATER VALUES(2,18,2,7,80,0);
- INSERT INTO LATEST VALUES(2,19,2,7,20,1,'EUR'),(2,20,2,7,50,2,'USD')").unwrap();
-    c.register_schema(
-        "EVENTS",
-        17,
-        1,
-        "RENAMED",
-        Some(r#"{"id":"id","BUYER_ID":"BUYER_ID","AMOUNT":"PRICE"}"#),
-    );
-    producer::manifest(&c.raw, "EVENTS", 2, false, &[1, 2, 3]);
+    c.raw.execute_batch("INSERT INTO EVENTS_V1 VALUES(2,17,2,7,100);
+ INSERT INTO EVENTS_V2 VALUES(2,18,2,7,80,0);
+ INSERT INTO EVENTS_V3 VALUES(2,19,2,7,20,1,'EUR'),(2,20,2,7,50,2,'USD')").unwrap();
+    producer::manifest(&c.raw, "EVENTS", 2, false);
     let run = ingest(&c, 2);
     assert_eq!(run.receipt.counters.written, 0);
     reports(&c, Action::Incremental);
@@ -305,14 +300,13 @@ fn a_new_format_and_breaking_cannot_skip_a_source_batch() {
 #[test]
 fn closed_version_set_survives_breaking_and_allows_downgrades() {
     let c = case();
-    c.raw.execute_batch("INSERT INTO LATEST VALUES(1,17,1,7,100,0,'GBP'); INSERT INTO EARLY VALUES(2,17,2,7,100); INSERT INTO EARLY VALUES(3,17,3,7,100)").unwrap();
+    c.raw.execute_batch("INSERT INTO EVENTS_V3 VALUES(1,17,1,7,100,0,'GBP'); INSERT INTO EVENTS_V1 VALUES(2,17,2,7,100); INSERT INTO EVENTS_V1 VALUES(3,17,3,7,100)").unwrap();
     for i in 1..=2 {
-        producer::manifest(&c.raw, "EVENTS", i, false, &[1, 3]);
+        producer::manifest(&c.raw, "EVENTS", i, false);
         ingest(&c, i as u64);
     }
-    c.raw.execute_batch("CREATE TABLE UNKNOWN(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL, BUYER_ID INTEGER NOT NULL, AMOUNT REAL NOT NULL); INSERT INTO UNKNOWN VALUES(3,18,1,7,80)").unwrap();
-    c.register_schema("EVENTS", 21, 4, "UNKNOWN", None);
-    producer::manifest(&c.raw, "EVENTS", 3, true, &[1, 4]);
+    c.raw.execute_batch("INSERT INTO EVENTS VALUES(3,18,1,4,'{\"buyer\":7,\"amount\":80}')").unwrap();
+    producer::manifest(&c.raw, "EVENTS", 3, true);
     c.reject("DEAL_HISTORY", None);
     assert_eq!(
         rows(&c.dwh, "SELECT ID,VERSION FROM DEALS"),
@@ -325,16 +319,10 @@ fn conditions(values: &str) -> Case {
 }
 fn conditional_case(values: &str, model: &str) -> Case {
     let c = Case::new(model);
+    c.format("USERS", 1, super::fact_impact::FIELDS);
     c.raw
         .execute_batch(&format!(
-            "ALTER TABLE USERS ADD COLUMN MANAGER_ID INTEGER NOT NULL;
- ALTER TABLE USERS ADD COLUMN LEVEL INTEGER NOT NULL;
- ALTER TABLE USERS ADD COLUMN ZONE INTEGER NOT NULL;
- ALTER TABLE USERS ADD COLUMN PRICE INTEGER NOT NULL;
- ALTER TABLE USERS ADD COLUMN STATE TEXT;
- ALTER TABLE USERS ADD COLUMN DISCOUNT INTEGER;
- ALTER TABLE USERS ADD COLUMN NOTE TEXT;
- INSERT INTO USERS(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE) VALUES {values}"
+            "INSERT INTO USERS_V1(_batch_id,ID,LEVEL,MANAGER_ID,ZONE,PRICE,STATE,DISCOUNT,NOTE) VALUES {values}"
         ))
         .unwrap();
     c

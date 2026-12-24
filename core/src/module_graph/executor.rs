@@ -23,11 +23,9 @@ fn reselect(
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
 
-    if matches!(
-        formula.operation,
-        Operation::ImplementationRepresentation { .. }
-    ) {
+    if let Operation::ImplementationRepresentation { storage, .. } = &formula.operation {
         let mut selected = formula.clone();
+        bindings::select_input_slots(storage, &mut selected.inputs, &mut fetch)?;
         bindings::select_representation_key(&mut selected.inputs, names, &mut fetch)?;
         return Ok(selected);
     }
@@ -229,6 +227,7 @@ impl Graph {
                 }
             }
             let mut case_repairs = Vec::new();
+            let mut input_tables = BTreeSet::new();
             // Count callbacks, not distinct cells. A single cell can be
             // reconsidered several times during a substitution.
             let start = crate::interrupt::storage_trace().then(std::time::Instant::now);
@@ -296,6 +295,13 @@ impl Graph {
                         if history && self.error_message(&id)?.is_none() {
                             Self::history_projections(id)?;
                         }
+                        if let Operation::ImplementationRepresentation { storage, .. } =
+                            &c.store.require_cell(&id)?.formula.operation
+                        {
+                            if storage.direct_input() {
+                                input_tables.insert(id);
+                            }
+                        }
                         if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
                             if matches!(
                                 c.store.require_cell(&id)?.result.value,
@@ -332,6 +338,11 @@ impl Graph {
             });
             progress(0, 0);
             let wave = wave?;
+            // Slots added with a branch are new inputs of the table, not
+            // substitutions of its old ones. Move their Names explicitly.
+            for table in &input_tables {
+                bindings::name_input_slots(&c.store, wave.current(table))?;
+            }
             if !case_repairs.is_empty() {
                 let mut repaired = BTreeMap::<CellId, BTreeSet<String>>::new();
                 for (case, repairs, paths) in case_repairs {

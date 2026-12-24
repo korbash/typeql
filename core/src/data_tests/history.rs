@@ -16,7 +16,6 @@ use typeql_protocol::refresh::{Address, HistoryContract, SchemaProfile};
 
 impl PublishedModel {
     /// Each input covers all deliveries through source.version in this slice.
-    /// Outside trusted Snowflake, the caller attests each actual part hash.
     pub fn history_statistics_manifest(
         &self,
         scope: AccessScope,
@@ -163,27 +162,14 @@ impl Record<'_, '_> {
 
 /// Keep explicit diagnostics for violations of prerequisite checks. Lack
 /// of evidence can block a pass, but cannot turn a counterexample into one.
-fn record_set(
-    record: &Record<'_, '_>,
-    batch: &mut Batch,
-    claims: Vec<sql::Claim>,
-    prerequisites: Vec<String>,
-    missing_parts: Option<String>,
-) -> Result<Vec<String>> {
-    schedule(claims, prerequisites, missing_parts, |claim, deps| {
-        record.append(batch, claim, deps)
-    })
-}
-
 fn schedule(
     claims: Vec<sql::Claim>,
     mut prerequisites: Vec<String>,
-    missing_parts: Option<String>,
     mut register: impl FnMut(sql::Claim, Vec<String>) -> Result<String>,
 ) -> Result<Vec<String>> {
     let mut values = vec![];
     let mut population = None;
-    let mut parts = missing_parts.into_iter().collect::<Vec<_>>();
+    let mut deliveries = vec![];
     let mut conflicts = vec![];
     for claim in claims {
         if matches!(
@@ -196,20 +182,20 @@ fn schedule(
         } else if claim.unit == Unit::Facts {
             values.push(claim);
         } else {
-            let part = claim.kind == CheckKind::HistoryPart;
+            let delivery = claim.kind == CheckKind::HistoryDelivery;
             let id = register(claim, vec![])?;
-            if part {
-                parts.push(id.clone());
+            if delivery {
+                deliveries.push(id.clone());
             }
             prerequisites.push(id);
         }
     }
     // A counterexample is conclusive on its own. Absence of conflicts
     // requires an independently verified prefix and all its deliveries.
-    parts.sort();
-    parts.dedup();
+    deliveries.sort();
+    deliveries.dedup();
     for claim in conflicts {
-        prerequisites.push(register(claim, parts.clone())?);
+        prerequisites.push(register(claim, deliveries.clone())?);
     }
     prerequisites.sort();
     prerequisites.dedup();
@@ -272,13 +258,9 @@ impl History<'_> {
             .filter(|r| r.family.as_ref().unwrap_or(&r.source.address) == &self.source)
             .collect::<Vec<_>>();
         let contract = fingerprint(&(profile, pins.scope, pins.slice, &family, &self.contract))?;
-        let mut incomplete = false;
         for input in &family {
             definition.input = Some(input.source.address.clone());
-            if let Err(reason) = input
-                .registry
-                .validate_prefix(&definition, &input.source, profile)
-            {
+            if let Err(reason) = definition.validate_prefix(&input.source, &input.batches) {
                 required.push(record.missing(
                     batch,
                     CheckKind::Coverage,
@@ -286,70 +268,31 @@ impl History<'_> {
                 )?);
                 return Ok(required);
             }
-
-            // Trusted receipts bind each part to its schema and count. The
-            // independent SQL checks below still count each branch, compare
-            // the complete population, and test id/revision uniqueness.
-            let deliveries = &input.registry.batches;
-            incomplete |= deliveries.is_empty()
-                || if input.registry.trusted {
-                    !input.observed.is_empty()
-                } else {
-                    input.observed.len() != deliveries.len()
-                        || deliveries.iter().any(|batch| {
-                            input.observed.get(&batch.batch_id).is_none_or(|parts| {
-                                parts.len() != batch.parts.len()
-                                    || batch.parts.iter().any(|part| {
-                                        part.content_hash.as_ref() != parts.get(&part.version)
-                                    })
-                            })
-                        })
-                };
             let (db, table) = rows
                 .representation
                 .storage
                 .table()
                 .ok_or("missing history table")?;
             let batches = format!("{table}{}", typeql_protocol::refresh::BATCHES_SUFFIX);
-            record
-                .inputs
-                .insert(batch::address(db, &batches), contract.clone());
-            let mut formats = BTreeSet::new();
-            for part in input.registry.batches.iter().flat_map(|b| &b.parts) {
-                let addr = &input.registry.formats[&part.schema_version].address;
-                if !formats.insert(addr) {
-                    continue;
-                }
-                ReadConstraint::excluding(rows.representation)?
-                    .verify_scan(&scan(&addr.database, &addr.table))?;
-                record.inputs.insert(
-                    batch::address(&addr.database, &addr.table),
-                    contract.clone(),
-                );
+            let source = &input.source.address;
+            ReadConstraint::excluding(rows.representation)?
+                .verify_scan(&scan(&source.database, &source.table))?;
+            for address in [
+                batch::address(db, &batches),
+                batch::address(&source.database, &source.table),
+            ] {
+                record.inputs.insert(address, contract.clone());
             }
         }
-        let missing_parts = if incomplete {
-            let missing = record.missing(
-                batch,
-                CheckKind::HistoryPart,
-                "Нет независимого подтверждения отпечатков всех частей на срезе",
-            )?;
-            required.push(missing.clone());
-            Some(missing)
-        } else {
-            None
-        };
         let mut verified = required.clone();
-        match sql::deliveries(store, rows, &self.contract, &family) {
+        match sql::deliveries(store, rows, &definition, &family) {
             Ok(claims) => {
-                let observed = missing_parts.is_none();
-                verified.extend(record_set(&record, batch, claims, required, missing_parts)?);
+                verified.extend(schedule(claims, required, |claim, deps| {
+                    record.append(batch, claim, deps)
+                })?);
                 // deliveries compares the full (ID, revision) population and
-                // every remaining column after applying the registry mapping.
-                // Keep the generic diagnostics if any part is unconfirmed.
-                if observed {
-                    batch.pin_population(rows, rows.columns.keys().cloned().collect());
-                }
+                // every remaining column with the decoded input.
+                batch.pin_population(rows, rows.columns.keys().cloned().collect());
             }
             Err(error) => {
                 verified.push(record.missing(
@@ -389,7 +332,7 @@ fn snapshot(
     current: bool,
     previous: &crate::sql::data_tests::scope::Previous,
 ) -> Result<(Vec<sql::Claim>, BTreeSet<String>)> {
-    if rows.representation.optional || !rows.representation.row_inverse.is_empty() {
+    if rows.representation.optional || !rows.representation.row_conditions().is_empty() {
         return Err(CoreError::UnavailableReference(
             "для сверки нужно полное перечисление множества".into(),
         ));
@@ -486,7 +429,6 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
             .map(|name| profile.scan_key(name))
             .collect::<BTreeSet<_>>();
         let mut seen = BTreeSet::new();
-        let mut formats = BTreeMap::new();
         for input in inputs.registries {
             if !seen.insert(profile.key(&input.source.address))
                 || !sources
@@ -497,18 +439,10 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
                     "unknown or duplicate supplier registry".into(),
                 ));
             }
-            for format in input.registry.formats.values() {
-                let name = profile.key(&format.address);
-                let owner = (&input.source.address, format.version);
-                if scans.contains(&name)
-                    || formats
-                        .insert(name, owner)
-                        .is_some_and(|prior| prior != owner)
-                {
-                    return Err(CoreError::Invalid(
-                        "aliased supplier table cannot verify history independently".into(),
-                    ));
-                }
+            if scans.contains(&profile.key(&input.source.address)) {
+                return Err(CoreError::Invalid(
+                    "aliased supplier table cannot verify history independently".into(),
+                ));
             }
         }
     }
@@ -558,13 +492,10 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
         )?);
         let proved = match snapshot(store, &rows, source, current, &batch.previous) {
             Ok((claims, columns)) => {
-                let proved = record_set(
-                    &record,
-                    batch,
-                    claims,
-                    verified[source.rows.binding].clone(),
-                    None,
-                )?;
+                let sources = verified[source.rows.binding].clone();
+                let proved = schedule(claims, sources, |claim, deps| {
+                    record.append(batch, claim, deps)
+                })?;
                 if batch.pinned.contains_key(source.rows.binding) {
                     batch.pin_population(&rows, columns);
                 }
@@ -757,35 +688,6 @@ pub(super) fn list(
 }
 
 #[test]
-fn conflict_requires_the_missing_observed_part_even_with_a_complete_catalog() -> Result<()> {
-    let claim = |kind, name: &str| sql::Claim {
-        kind,
-        unit: Unit::Keys,
-        guarantee: name.into(),
-        queries: Default::default(),
-    };
-    let claims = vec![
-        claim(CheckKind::Coverage, "coverage"),
-        claim(CheckKind::HistoryConflict, "conflict"),
-        claim(CheckKind::HistoryPart, "catalog"),
-    ];
-    let mut graph = BTreeMap::new();
-    let missing = String::from("observed");
-    schedule(
-        claims,
-        vec![missing.clone()],
-        Some(missing),
-        |claim, deps| {
-            graph.insert(claim.guarantee.clone(), deps);
-            Ok(claim.guarantee)
-        },
-    )?;
-    assert_eq!(graph["conflict"], ["catalog", "observed"]);
-    assert_eq!(graph["coverage"], ["catalog", "conflict", "observed"]);
-    Ok(())
-}
-
-#[test]
 fn value_comparisons_require_independent_coverage_on_both_sides() -> Result<()> {
     for population in [CheckKind::Coverage, CheckKind::Current, CheckKind::Image] {
         let claim = |kind, unit, name: &str| sql::Claim {
@@ -798,21 +700,21 @@ fn value_comparisons_require_independent_coverage_on_both_sides() -> Result<()> 
             claim(CheckKind::HistoryBatch, Unit::Facts, "first"),
             claim(population, Unit::Keys, "both"),
             claim(CheckKind::HistoryConflict, Unit::Keys, "conflict"),
-            claim(CheckKind::HistoryPart, Unit::Groups, "parts"),
-            claim(CheckKind::HistoryPart, Unit::Groups, "catalog"),
+            claim(CheckKind::HistoryDelivery, Unit::Groups, "rows"),
+            claim(CheckKind::HistoryDelivery, Unit::Groups, "catalog"),
             claim(CheckKind::StoredFormula, Unit::Facts, "payload"),
         ];
         let mut graph = BTreeMap::new();
-        let proved = schedule(claims, vec!["independent".into()], None, |claim, deps| {
+        let proved = schedule(claims, vec!["independent".into()], |claim, deps| {
             graph.insert(claim.guarantee.clone(), deps);
             Ok(claim.guarantee)
         })?;
         assert!(graph["catalog"].is_empty());
-        assert!(graph["parts"].is_empty());
-        assert_eq!(graph["conflict"], ["catalog", "parts"]);
+        assert!(graph["rows"].is_empty());
+        assert_eq!(graph["conflict"], ["catalog", "rows"]);
         assert_eq!(
             graph["both"],
-            ["catalog", "conflict", "independent", "parts"]
+            ["catalog", "conflict", "independent", "rows"]
         );
         assert_eq!(graph["first"], ["both"]);
         assert_eq!(graph["payload"], ["both"]);

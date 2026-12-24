@@ -701,7 +701,7 @@ impl Worker {
             SavedRequest::HistoryDelivery {
                 preview,
                 generation,
-                registry,
+                batch,
             } => {
                 let model = host.published()?;
                 let errors = model.diagnostics(None)?;
@@ -711,7 +711,7 @@ impl Worker {
                 Ok(SavedReply::HistoryDelivery(model.history_delivery(
                     &preview,
                     &generation,
-                    &registry,
+                    &batch,
                 )?))
             }
             SavedRequest::ReadBindings { profile } => {

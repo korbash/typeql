@@ -21,7 +21,7 @@ elif [[ $# == 2 && $1 == --sdk && $2 == /* ]]; then
     sdk=$2
     api=127.0.0.1:0
     unset TYPEQL_ROOT TYPEQL_STORE_FILE TYPEQL_LIBRARY_ROOT TYPEQL_REFRESH_SCOPE
-    unset TYPEQL_REFRESH_FAIL TYPEQL_REFRESH_PAUSED_AT TYPEQL_REFRESH_SCHEMA_APPROVALS
+    unset TYPEQL_REFRESH_FAIL TYPEQL_REFRESH_PAUSED_AT
 else
     die "expected --image IMAGE PLATFORM SDK_JSON or --sdk /path/to/sdk"
 fi
@@ -70,23 +70,13 @@ dwh.CURRENT_USERS = current
 LUA
 fi
 sqlite3 -batch -bail "$raw/raw.db" <<'SQL'
-CREATE TABLE SCHEMAS(source TEXT, schema_version INTEGER, version INTEGER,
-    input_table TEXT, layout TEXT, columns TEXT, PRIMARY KEY(source,schema_version));
-CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,content_hash TEXT,PRIMARY KEY(source,batch_id));
-CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL);
-CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL, NAME TEXT NOT NULL);
-WITH formats(version, t) AS (VALUES (0, 'USERS_DELETED'), (1, 'USERS_V1'))
-INSERT INTO SCHEMAS
-SELECT 'raw.USERS', 10 + version, version, t,
-    json_group_object(name, json_object('type', type, 'nullable', json('false'))),
-    json_group_object(name, name) FILTER (WHERE name NOT IN ('revision','_batch_id'))
-FROM formats, pragma_table_info(t) GROUP BY version, t;
-INSERT INTO USERS_V1 VALUES(1,91,1,'Ada');
+CREATE TABLE BATCHES(source TEXT,batch_id INTEGER,breaking INTEGER,published_at TEXT,rows INTEGER,PRIMARY KEY(source,batch_id));
+CREATE TABLE USERS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL,
+    version INTEGER NOT NULL, params JSON);
+INSERT INTO USERS VALUES(1,91,1,1,'{"name":"Ada"}');
 SQL
 cat >"$work/batch.json" <<'JSON'
-{"source":"raw.USERS","generation":"initial","batch_id":1,"parts":[
-  {"version":0,"schema_version":10,"expected_rows":0},
-  {"version":1,"schema_version":11,"expected_rows":1}]}
+{"source":"raw.USERS","generation":"initial","batch_id":1,"rows":1}
 JSON
 
 config=$work/config.json
@@ -221,8 +211,8 @@ publish=/api/v1/batches/publish
 for attempt in 1 2; do
     code=$(request POST "$publish" -H "@$work/auth" -H 'Content-Type: application/json' --data-binary "@$work/batch.json")
     [[ $code == 200 ]] || die "batch publication returned HTTP $code"
-    jq -e '.status == "published" and .rows == 1 and (.content_hash | length) == 64 and (has("parts")|not)' "$work/body" >/dev/null ||
-        die "expected one published user in a two-part batch"
+    jq -e '.status == "published" and .rows == 1' "$work/body" >/dev/null ||
+        die "expected one published user"
     if ((attempt == 1)); then
         cp "$work/body" "$work/receipt"
     else
@@ -273,9 +263,9 @@ if ((scheduled)); then
         sqlite3 -readonly -cmd '.timeout 5000' "${generation[0]}" 'SELECT NAME FROM CURRENT_USERS WHERE ID=91'
     }
     [[ $(current_name) == Ada ]] || die "missing first materialization"
-    sqlite3 -batch -bail "$raw/raw.db" "INSERT INTO USERS_V1 VALUES(2,91,2,'Grace')"
+    sqlite3 -batch -bail "$raw/raw.db" "INSERT INTO USERS VALUES(2,91,2,1,'{\"name\":\"Grace\"}')"
     jq '.batch_id=2' "$work/batch.json" >"$work/second"
-    jq '.parts[1].expected_rows=2' "$work/second" >"$work/wrong"
+    jq '.rows=2' "$work/second" >"$work/wrong"
     start_local
     submit_test_batch() {
         request POST "$publish" -H "@$work/auth" -H 'Content-Type: application/json' --data-binary "@$work/$1"

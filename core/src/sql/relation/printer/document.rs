@@ -78,6 +78,8 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
                 AND TIME(SUBSTR({value},1,8), '+0 seconds') = SUBSTR({value},1,8) \
                 AND SUBSTR({value},9) GLOB '.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' THEN {value} END"),
             Op::Read(_) => write!(out, "{value}"),
+            // Reads of dates and times above accept no other spelling.
+            Op::Exact(_) => out.write_str("TRUE"),
             _ => Err(fmt::Error),
         };
     }
@@ -99,6 +101,19 @@ pub(super) fn print(op: Op, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'
         Op::Read(P::Date) => write!(out, "TRY_TO_DATE(AS_VARCHAR({value}), 'YYYY-MM-DD')"),
         Op::Read(P::Timestamp) => write!(out, "TRY_TO_TIMESTAMP_TZ(AS_VARCHAR({value}))"),
         Op::Read(P::Time) => write!(out, "TRY_TO_TIME(AS_VARCHAR({value}))"),
+        // The conversions above also accept short fractions and offsets.
+        Op::Exact(ty) => {
+            const DATE: &str = "[0-9]{4}-[0-9]{2}-[0-9]{2}";
+            const TIME: &str = "[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}";
+            write!(out, "COALESCE(REGEXP_LIKE(AS_VARCHAR({value}), '")?;
+            match ty {
+                P::Date => out.write_str(DATE)?,
+                P::Time => out.write_str(TIME)?,
+                P::Timestamp => write!(out, "{DATE}T{TIME}Z")?,
+                _ => return Err(fmt::Error),
+            }
+            out.write_str("'), FALSE)")
+        }
         _ => Err(fmt::Error),
     }
 }

@@ -390,3 +390,35 @@ return D
         ],
     );
 }
+
+/// The version of a history decides which fields its state has, although no
+/// formula of such a field reads the version.
+#[test]
+fn a_condition_on_a_history_version_narrows_the_fields_of_its_branch() {
+    types(
+        r#"
+local shop=tq.namespace('shop')
+local out=tq.namespace('observed')
+tq.set_default_namespace(shop)
+tq.use(shop)
+local S=tq.history{id=tq.Integer,revision=tq.Integer}
+S(1):declare('amount',tq.Number)
+S(2):declare('amount',tq.Number)
+S(2):declare('discount',tq.Number)
+shop.States=tq.one_of{S(1),S(2),S("deleted")}
+local H=shop.States
+local seen=H:with_namespace(out)
+seen.wide=H.discount
+seen.chosen=H:case{{H.version:eq(2),H.discount},default=0}
+seen.computed=H:case{{H.version:eq(2),H.amount-H.discount},default=0}
+seen.other=H:case{{H.version:eq(1),H.discount},default=0}
+return H
+"#,
+        &[
+            ("wide", "Null|Number"),
+            ("chosen", "Number"),
+            ("computed", "Number"),
+            ("other", "Null|Number<0>"),
+        ],
+    );
+}

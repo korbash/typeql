@@ -1,5 +1,5 @@
-//! Physical name and type semantics for registered input schemas. Derive
-//! these from the dialect and the original, fingerprinted DDL strings.
+//! Physical name and type semantics of a dialect. Derive these from the
+//! declarations in its catalogue.
 use crate::refresh::{Address, Stage};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,10 +193,11 @@ impl SchemaProfile {
         })
     }
 
-    pub(super) fn same_carrier(self, left: &str, right: &str) -> bool {
+    /// The declared type of a column with a whole JSON document.
+    pub fn document_type(self) -> &'static str {
         match self {
-            Self::Snowflake => left == right,
-            Self::Sqlite => sqlite(left) == sqlite(right),
+            Self::Sqlite => "JSON",
+            Self::Snowflake => "VARIANT",
         }
     }
 

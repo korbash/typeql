@@ -3,7 +3,7 @@ use super::{fixture::Run, revisioned::producer, rows, Action, Case, Integer, Nul
 use rusqlite::types::Value::Text;
 use typeql_protocol::refresh::SingleRow;
 
-fn family(id: &str, history_key: &str, current_key: &str, columns: &str) -> Case {
+fn family(id: &str, history_key: &str, current_key: &str, keys: &[(&str, &str)]) -> Case {
     let c = Case::empty(&format!(
         r#"
 local n = tq.namespace("stock")
@@ -40,19 +40,10 @@ db.STOCK = t
 "#
     ));
     producer::registry(&c.raw);
-    for (version, name) in [(0, "REMOVED"), (1, "FIRST_ROWS"), (2, "SECOND_ROWS")] {
-        let payload = if version == 0 {
-            ""
-        } else {
-            ", QTY INTEGER NOT NULL"
-        };
-        c.raw
-            .execute_batch(&format!(
-                "CREATE TABLE {name}(_batch_id INTEGER NOT NULL, {columns}
-                 revision INTEGER NOT NULL{payload}) STRICT"
-            ))
-            .unwrap();
-        c.register_schema("ENTRIES", version + 1, version, name, None);
+    producer::input(&c.raw, "ENTRIES", keys);
+    for version in [1, 2] {
+        let quantity = ("QTY", "INTEGER", "quantity");
+        producer::format(&c.raw, "ENTRIES", version, keys, &[quantity]);
     }
     c
 }
@@ -64,13 +55,13 @@ fn stock() -> Case {
         "tq.product{sku=tq.Integer, shop=tq.String}",
         "h.ITEM = H.key.id.key.sku\nh.SITE = H.key.id.key.shop",
         "t.ITEM = C.id.key.sku\nt.SITE = C.id.key.shop",
-        "ITEM INTEGER NOT NULL, SITE TEXT NOT NULL,",
+        &[("ITEM", "INTEGER"), ("SITE", "TEXT")],
     )
 }
 
 fn stage(c: &Case, batch: i64, statements: &str) {
     c.raw.execute_batch(statements).unwrap();
-    producer::manifest(&c.raw, "ENTRIES", batch, false, &[0, 1, 2]);
+    producer::manifest(&c.raw, "ENTRIES", batch, false);
 }
 
 fn ingest(c: &Case, batch: i64, statements: &str) -> Run {
@@ -86,8 +77,8 @@ fn current_tracks_each_product_key_across_versions_deletions_and_late_rows() {
     let first = ingest(
         &c,
         1,
-        "INSERT INTO FIRST_ROWS VALUES(1,7,'east',1,10),(1,8,'east',1,20);
-         INSERT INTO SECOND_ROWS VALUES(1,7,'west',1,30);",
+        "INSERT INTO ENTRIES_V1 VALUES(1,7,'east',1,10),(1,8,'east',1,20);
+         INSERT INTO ENTRIES_V2 VALUES(1,7,'west',1,30);",
     );
     let definition = &first.plan.definition;
     assert_eq!(definition.history.as_ref().unwrap().key, ["SITE", "ITEM"]);
@@ -107,9 +98,9 @@ fn current_tracks_each_product_key_across_versions_deletions_and_late_rows() {
     ingest(
         &c,
         2,
-        "INSERT INTO SECOND_ROWS VALUES(2,7,'east',5,11);
-         INSERT INTO REMOVED VALUES(2,8,'east',5);
-         INSERT INTO FIRST_ROWS VALUES(2,8,'west',5,40);",
+        "INSERT INTO ENTRIES_V2 VALUES(2,7,'east',5,11);
+         INSERT INTO ENTRIES_DELETED VALUES(2,8,'east',5);
+         INSERT INTO ENTRIES_V1 VALUES(2,8,'west',5,40);",
     );
     let delta = c.run("STOCK", &[]);
     assert_eq!(delta.plan.action, Action::Incremental);
@@ -134,8 +125,8 @@ fn current_tracks_each_product_key_across_versions_deletions_and_late_rows() {
     let late = ingest(
         &c,
         3,
-        "INSERT INTO FIRST_ROWS VALUES(3,7,'east',3,90),(3,8,'east',3,91);
-         INSERT INTO REMOVED VALUES(3,8,'west',3);",
+        "INSERT INTO ENTRIES_V1 VALUES(3,7,'east',3,90),(3,8,'east',3,91);
+         INSERT INTO ENTRIES_DELETED VALUES(3,8,'west',3);",
     );
     assert_eq!(late.receipt.counters.rows_after, 9);
     assert_eq!(
@@ -156,15 +147,15 @@ fn current_tracks_each_product_key_across_versions_deletions_and_late_rows() {
 #[test]
 fn repeated_product_revision_rejects_the_whole_delivery_across_branches() {
     for bad in [
-        "INSERT INTO SECOND_ROWS VALUES(2,7,'east',1,20)",
-        "INSERT INTO REMOVED VALUES(2,7,'east',1)",
-        "INSERT INTO SECOND_ROWS VALUES(2,7,'east',2,20);
-         INSERT INTO REMOVED VALUES(2,7,'east',2)",
+        "INSERT INTO ENTRIES_V2 VALUES(2,7,'east',1,20)",
+        "INSERT INTO ENTRIES_DELETED VALUES(2,7,'east',1)",
+        "INSERT INTO ENTRIES_V2 VALUES(2,7,'east',2,20);
+         INSERT INTO ENTRIES_DELETED VALUES(2,7,'east',2)",
     ] {
         let c = stock();
-        ingest(&c, 1, "INSERT INTO FIRST_ROWS VALUES(1,7,'east',1,10)");
+        ingest(&c, 1, "INSERT INTO ENTRIES_V1 VALUES(1,7,'east',1,10)");
         c.raw
-            .execute_batch("INSERT INTO FIRST_ROWS VALUES(2,7,'west',1,30)")
+            .execute_batch("INSERT INTO ENTRIES_V1 VALUES(2,7,'west',1,30)")
             .unwrap();
         stage(&c, 2, bad);
         let before = rows(&c.dwh, "PRAGMA data_version");
@@ -181,36 +172,39 @@ fn repeated_product_revision_rejects_the_whole_delivery_across_branches() {
 }
 
 #[test]
-fn deleted_requires_each_product_slot_mapped_by_its_exact_name() {
+fn every_key_column_is_read_by_its_exact_name() {
     let c = stock();
     stage(
         &c,
         1,
-        "INSERT INTO FIRST_ROWS VALUES(1,7,'east',1,10);
-         INSERT INTO REMOVED VALUES(1,7,'east',2);",
+        "INSERT INTO ENTRIES_V1 VALUES(1,7,'east',1,10);
+         INSERT INTO ENTRIES_DELETED VALUES(1,7,'east',2);",
     );
-    // SQLite itself would resolve the lowercase spelling. Both malformed
-    // mappings must fail before the live part of the batch can be admitted.
-    for columns in [r#"{"ITEM":"ITEM"}"#, r#"{"ITEM":"ITEM","SITE":"site"}"#] {
-        c.raw
-            .execute("UPDATE SCHEMAS SET columns=? WHERE version=0", [columns])
-            .unwrap();
-        c.reject("STATES", None);
-        assert!(rows(&c.raw, "SELECT batch_id FROM BATCHES").is_empty());
-    }
+    // SQLite cannot rename a column that the shorthand views write.
     c.raw
-        .execute(
-            "UPDATE SCHEMAS SET columns=? WHERE version=0",
-            [r#"{"ITEM":"ITEM","SITE":"SITE"}"#],
+        .execute_batch(
+            "DROP VIEW ENTRIES_V1; DROP VIEW ENTRIES_V2; DROP VIEW ENTRIES_DELETED;",
         )
         .unwrap();
+    // SQLite itself would resolve the lowercase spelling.
+    let rename = |old, new| {
+        c.raw
+            .execute_batch(&format!("ALTER TABLE ENTRIES RENAME COLUMN {old} TO {new}"))
+            .unwrap()
+    };
+    for name in ["site", "PLACE"] {
+        rename("SITE", name);
+        c.reject("STATES", None);
+        assert!(rows(&c.raw, "SELECT batch_id FROM BATCHES").is_empty());
+        rename(name, "SITE");
+    }
     assert_eq!(c.run("STATES", &[]).receipt.counters.rows_after, 2);
 }
 
 #[test]
 fn unit_history_has_one_stream_and_no_physical_id_column() {
-    let c = family("tq.Unit", "", "", "");
-    let first = ingest(&c, 1, "INSERT INTO FIRST_ROWS VALUES(1,1,10),(1,3,20)");
+    let c = family("tq.Unit", "", "", &[]);
+    let first = ingest(&c, 1, "INSERT INTO ENTRIES_V1 VALUES(1,1,10),(1,3,20)");
     let definition = &first.plan.definition;
     assert!(definition.history.as_ref().unwrap().key.is_empty());
     assert_eq!(definition.key, ["revision"]);
@@ -224,15 +218,15 @@ fn unit_history_has_one_stream_and_no_physical_id_column() {
     ingest(
         &c,
         2,
-        "INSERT INTO REMOVED VALUES(2,5);
-         INSERT INTO SECOND_ROWS VALUES(2,4,30)",
+        "INSERT INTO ENTRIES_DELETED VALUES(2,5);
+         INSERT INTO ENTRIES_V2 VALUES(2,4,30)",
     );
     assert_eq!(c.run("STOCK", &[]).receipt.counters.deleted, 1);
     c.assert_rows("STOCK", "V,QTY", 0, &[]);
-    ingest(&c, 3, "INSERT INTO SECOND_ROWS VALUES(3,6,40)");
+    ingest(&c, 3, "INSERT INTO ENTRIES_V2 VALUES(3,6,40)");
     assert_eq!(c.run("STOCK", &[]).receipt.counters.inserted, 1);
     c.assert_rows("STOCK", "V,QTY", 0, &[vec![Integer(2), Integer(40)]]);
-    stage(&c, 4, "INSERT INTO REMOVED VALUES(4,6)");
+    stage(&c, 4, "INSERT INTO ENTRIES_DELETED VALUES(4,6)");
     let error = c.reject("STATES", None);
     assert!(
         error.contains("repeated history pair") && error.contains("id=[]"),
@@ -285,15 +279,13 @@ db.CATALOG=catalog
 "#,
     );
     producer::registry(&c.raw);
-    for suffix in ["", "_DELETED"] {
-        c.raw.execute_batch(&format!(
-            "CREATE TABLE ROUTES{suffix}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;
-             CREATE TABLE VISITS{suffix}(_batch_id INTEGER NOT NULL, R INTEGER NOT NULL, S INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;"
-        )).unwrap();
-    }
+    let stop = &[("R", "INTEGER"), ("S", "INTEGER")];
+    producer::family(&c.raw, "ROUTES", &[(1, &[])]);
+    producer::input(&c.raw, "VISITS", stop);
+    producer::format(&c.raw, "VISITS", 1, stop, &[("ROUTE", "INTEGER", "route")]);
     c.raw
         .execute_batch(
-            "INSERT INTO VISITS VALUES(1,7,10,1),(1,7,20,1);
+            "INSERT INTO VISITS_V1 VALUES(1,7,10,1,7),(1,7,20,1,7);
          INSERT INTO VISITS_DELETED VALUES(1,8,90,3);",
         )
         .unwrap();
@@ -310,7 +302,7 @@ db.CATALOG=catalog
     c.publish("VISITS", 2, false);
     verify(0);
     c.raw
-        .execute_batch("INSERT INTO ROUTES VALUES(2,7,9);")
+        .execute_batch("INSERT INTO ROUTES_V1 VALUES(2,7,9);")
         .unwrap();
     c.publish("ROUTES", 2, false);
     verify(1);
@@ -368,23 +360,15 @@ db.VISITS_HISTORY=t
         let expected = expected.iter().map(|k| vec![Integer(*k)]).collect::<Vec<_>>();
         c.assert_rows("CATALOG", "K", 1, &expected);
     };
-    let tables = |c: &Case, name: &str, payload: &str| {
-        c.raw
-            .execute_batch(&format!(
-                "CREATE TABLE {name}(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL{payload}) STRICT;
-                 CREATE TABLE {name}_DELETED(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL, revision INTEGER NOT NULL) STRICT;"
-            ))
-            .unwrap();
-    };
 
     // One source with one field: repeated revisions and a deletion.
     let single = Case::empty(&format!("{ROUTES}{CATALOG}"));
     producer::registry(&single.raw);
-    tables(&single, "ROUTES", "");
+    producer::family(&single.raw, "ROUTES", &[(1, &[])]);
     single
         .raw
         .execute_batch(
-            "INSERT INTO ROUTES VALUES(1,7,1),(1,7,2),(1,8,1),(1,9,1);
+            "INSERT INTO ROUTES_V1 VALUES(1,7,1),(1,7,2),(1,8,1),(1,9,1);
              INSERT INTO ROUTES_DELETED VALUES(1,8,3);",
         )
         .unwrap();
@@ -394,13 +378,17 @@ db.VISITS_HISTORY=t
     // Several sources and fields with overlapping keys.
     let shared = Case::empty(&format!("{ROUTES}{VISITS}{CATALOG}"));
     producer::registry(&shared.raw);
-    tables(&shared, "ROUTES", "");
-    tables(&shared, "VISITS", ", O INTEGER NOT NULL, T INTEGER NOT NULL");
+    producer::family(&shared.raw, "ROUTES", &[(1, &[])]);
+    let visit = [
+        ("O", "INTEGER", "origin"),
+        ("T", "INTEGER", "target"),
+    ];
+    producer::family(&shared.raw, "VISITS", &[(1, &visit)]);
     shared
         .raw
         .execute_batch(
-            "INSERT INTO ROUTES VALUES(1,7,1),(1,7,2);
-             INSERT INTO VISITS VALUES(1,1,1,7,8),(1,1,2,8,7),(1,2,1,8,8),(1,3,1,9,7);
+            "INSERT INTO ROUTES_V1 VALUES(1,7,1),(1,7,2);
+             INSERT INTO VISITS_V1 VALUES(1,1,1,7,8),(1,1,2,8,7),(1,2,1,8,8),(1,3,1,9,7);
              INSERT INTO VISITS_DELETED VALUES(1,3,2);",
         )
         .unwrap();

@@ -1816,7 +1816,7 @@ pub(crate) fn row_conditions(
     source: &crate::storage::bindings::Representation,
     domain: &CellId,
 ) -> Result<(Vec<CellId>, bool)> {
-    match source.row_inverse.as_slice() {
+    match source.row_conditions() {
         [] => Ok((filter_chain(store, domain)?.1, false)),
         conditions => Ok((
             conditions.iter().map(|condition| condition.cell(store)).collect::<Result<_>>()?,

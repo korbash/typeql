@@ -8,6 +8,7 @@ use super::{
 use crate::{
     contract_fingerprint::refresh_v1 as digest,
     history::{self, Domain, Kind},
+    model::DocumentFormat,
     refresh::{Fill, HistoryContract},
     semantic_plan::{
         evaluation::when_fields,
@@ -18,6 +19,12 @@ use crate::{
     storage::{CellId, ReadCells, Store},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::{
+    BATCH_COLUMN, DELETED, PARAMS_COLUMN, REVISION_COLUMN, VERSION_COLUMN,
+};
+
+mod input;
+pub(crate) use input::{InputBranch, InputField, KeyLeaf, Wire};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 type Path = Vec<String>;
@@ -247,13 +254,30 @@ fn input_aliases(
     Ok(aliases)
 }
 
-fn check(
-    domain: &Domain,
-    members: &Members,
-    expressions: &Members,
-    explicit: Option<&[String]>,
-    fetch: &mut dyn ReadCells,
-) -> Result<Checked> {
+/// The names that the graph gives to the columns of an input table. A
+/// physical key name is a plain identifier without a dot.
+pub(crate) fn input_slot(name: &str) -> bool {
+    matches!(name, "revision" | "version") || name.contains('.')
+}
+
+/// The parts of a table declaration that decode and store its history.
+struct Declared<'a> {
+    direct_input: bool,
+    members: &'a Members,
+    expressions: &'a Members,
+    explicit: Option<&'a [String]>,
+    keys: Option<&'a DocumentFormat>,
+    /// Branches in the order of `with_inverse`, or none.
+    order: &'a [CellId],
+}
+
+fn check(domain: &Domain, declared: &Declared<'_>, fetch: &mut dyn ReadCells) -> Result<Checked> {
+    let Declared {
+        members,
+        expressions,
+        explicit,
+        ..
+    } = *declared;
     if !matches!(domain.kind, Kind::History) {
         return Err(
             "changes requires a complete history with all live branches and Deleted".into(),
@@ -284,14 +308,27 @@ fn check(
     let version = structure(vec!["version".into()])?;
     let generation = structure(vec!["batch".into(), "generation".into()])?;
     let batch_id = structure(vec!["batch".into(), "id".into()])?;
-    let mut branches = BTreeMap::from([(0, BTreeMap::new())]);
-    let mut branch_formulas = BTreeMap::from([(0, BTreeMap::new())]);
+    for name in &key {
+        if [BATCH_COLUMN, REVISION_COLUMN, VERSION_COLUMN, PARAMS_COLUMN].contains(&name.as_str()) {
+            return Err(format!("changes key column {name} is bound by the input protocol").into());
+        }
+    }
+    if declared.direct_input {
+        // Any other column would be one more the loader has to supply.
+        let extra = members.iter().map(|(column, _)| column).find(|column| {
+            !key.contains(column) && !input_slot(column) && !column.starts_with(super::ROW_SLOT)
+        });
+        if let Some(column) = extra {
+            return Err(format!(
+                "H:changes binds each key column once and nothing else, {column} is extra"
+            )
+            .into());
+        }
+    }
+    let mut branches = BTreeMap::from([(DELETED, BTreeMap::new())]);
+    let mut branch_formulas = BTreeMap::from([(DELETED, BTreeMap::new())]);
     let null = Type::builtin(BuiltinKind::Null);
     for (&tag, fields) in &domain.branches {
-        let tag = u64::try_from(tag)
-            .ok()
-            .filter(|t| *t > 0)
-            .ok_or("invalid live history tag")?;
         let mut branch = BTreeMap::new();
         let mut formulas = BTreeMap::new();
         let declared = fields.values().copied().collect::<BTreeSet<_>>();
@@ -390,6 +427,10 @@ fn check(
         domain.id.identity(),
         domain.revision.identity(),
     ))?;
+    let decoding = input::fingerprint(
+        &input::branches(domain, declared.order, fetch)?,
+        declared.keys,
+    )?;
     Ok(Checked {
         contract: HistoryContract {
             identity,
@@ -400,6 +441,7 @@ fn check(
             batch_id,
             branches,
             branch_formulas,
+            decoding,
         },
         fingerprints,
     })
@@ -413,17 +455,38 @@ fn published(store: &Store, rep: &Representation) -> Result<Option<Checked>> {
     let Some(domain) = history::domain(rep.domain.cell(store)?, &mut fetch)? else {
         return Ok(None);
     };
-    check(
-        &domain,
-        &columns(store, &rep.selection.cell(store)?)?,
-        &super::row_slots(store, rep)?,
-        match &rep.storage {
+    let declared = Declared {
+        direct_input: rep.storage.direct_input(),
+        members: &columns(store, &rep.selection.cell(store)?)?,
+        expressions: &super::row_slots(store, rep)?,
+        explicit: match &rep.storage {
             Storage::Table(table) => table.key.as_deref(),
             Storage::Finite { .. } => None,
         },
-        &mut fetch,
-    )
-    .map(Some)
+        keys: input::keys(rep),
+        order: &decode_order(store, rep)?,
+    };
+    check(&domain, &declared, &mut fetch).map(Some)
+}
+
+fn decode_order(store: &Store, rep: &Representation) -> Result<Vec<CellId>> {
+    rep.decode_order()
+        .iter()
+        .map(|branch| branch.cell(store))
+        .collect()
+}
+
+/// The decoder of the input table: its branches in the order in which a row
+/// tries them, and the names of their fields in the document.
+pub(crate) fn decoder<'a>(
+    store: &Store,
+    rep: &'a Representation,
+) -> Result<(Vec<InputBranch>, Option<&'a DocumentFormat>)> {
+    let mut fetch = store.fetch();
+    let domain = history::domain(rep.domain.cell(store)?, &mut fetch)?
+        .ok_or("changes requires a complete history")?;
+    let branches = input::branches(&domain, &decode_order(store, rep)?, &mut fetch)?;
+    Ok((branches, input::keys(rep)))
 }
 
 pub(crate) fn contract(store: &Store, rep: &Representation) -> Result<Option<HistoryContract>> {
@@ -445,6 +508,9 @@ pub(crate) fn validate(
     members: &Members,
     expressions: &Members,
     fill: &Fill,
+    direct_input: bool,
+    json: &BTreeMap<String, DocumentFormat>,
+    order: &[CellId],
     fetch: &mut dyn ReadCells,
 ) -> Result<Option<Vec<Path>>> {
     if fill.unmanaged() {
@@ -456,8 +522,18 @@ pub(crate) fn validate(
         }
         return Ok(None);
     };
-    if let Fill::Changes(_) = fill {
-        check(&domain, members, expressions, None, fetch)?;
+    if matches!(fill, Fill::Changes(_)) {
+        let keys = json.get(PARAMS_COLUMN).filter(|_| direct_input);
+        let declared = Declared {
+            direct_input,
+            members,
+            expressions,
+            explicit: None,
+            keys,
+            order,
+        };
+        check(&domain, &declared, fetch)?;
+        input::validate_keys(&input::branches(&domain, order, fetch)?, keys)?;
     }
     key_paths(&domain).map(Some)
 }

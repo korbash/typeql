@@ -99,11 +99,6 @@ impl Tables {
         if applied.definition.key_proof.is_none() {
             expected.key_proof = None;
         }
-        // The next raw format is checked at ingestion. An accepted slice
-        // remains a valid input under either admission policy.
-        if expected.input.is_some() {
-            expected.on_schema_change = applied.definition.on_schema_change;
-        }
         if expected != applied.definition
             && (expected.input.is_some()
                 || applied.definition.input.is_some()

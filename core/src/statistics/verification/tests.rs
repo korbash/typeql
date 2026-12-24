@@ -46,8 +46,9 @@ fn publication() -> Publication {
             version: "V".into(),
             batch_id: "B".into(),
             generation: "GEN".into(),
-            branches: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
-            branch_formulas: BTreeMap::from([(0, BTreeMap::new()), (1, BTreeMap::new())]),
+            branches: BTreeMap::from([(wire::DELETED, BTreeMap::new()), (1, BTreeMap::new())]),
+            branch_formulas: BTreeMap::from([(wire::DELETED, BTreeMap::new()), (1, BTreeMap::new())]),
+            decoding: "formats".into(),
         }),
         target: INPUT.into(),
         view: false,
@@ -56,7 +57,6 @@ fn publication() -> Publication {
         key: vec!["id".into(), "revision".into()],
         fixed_key_role: None,
         key_proof: None,
-        on_schema_change: Default::default(),
         single_row: None,
         domain: "deal".into(),
         slots: [
@@ -81,30 +81,9 @@ fn publication() -> Publication {
         every: None,
         max_lag: None,
     };
-    let schema = wire::HistorySchema {
-        version: 1,
-        address: Address {
-            database: "raw".into(),
-            table: "part".into(),
-        },
-        columns: BTreeMap::from([("id".into(), "id".into())]),
-        layout: ["_batch_id", "id", "revision"]
-            .map(|column| {
-                (
-                    column.into(),
-                    wire::SchemaColumn {
-                        ty: "INTEGER".into(),
-                        nullable: false,
-                    },
-                )
-            })
-            .into(),
-    };
-    let latest = BTreeMap::from([(1, schema.reference(&source.address, 1))]);
     let previous = RefreshReceipt {
         history: Some(wire::HistoryEvidence {
             version: wire::HISTORY_VERSION,
-            latest: latest.clone(),
             digest: "a".repeat(64),
         }),
         read_equations: vec![],
@@ -129,25 +108,21 @@ fn publication() -> Publication {
         results: vec![],
     };
     let mut jobs = vec![];
-    let mut registry = wire::HistoryRegistry {
-        previous: latest,
-        formats: BTreeMap::from([(1, schema)]),
-        ..Default::default()
-    };
+    let mut batches = vec![];
     for (batch_id, breaking, rows) in [(6, false, 7), (7, false, 4), (8, true, 1)] {
-        registry.batches.push(wire::HistoryBatch {
+        batches.push(wire::Batch::registered(
+            &source.address,
             batch_id,
             breaking,
-            published_at: 11,
-            published_at_nanos: 0,
-            parts: vec![wire::HistoryPart {
-                version: 1,
-                schema_version: 1,
-                rows,
-                content_hash: Some(format!("{batch_id:064x}")),
-            }],
-        });
-        for role in std::iter::once(wire::JobRole::Check)
+            11,
+            0,
+            rows,
+        ));
+        for role in [
+            wire::JobRole::Decode { batch: batch_id },
+            wire::JobRole::Check,
+        ]
+        .into_iter()
             .chain(wire::JobRole::PAIR_CHECKS)
             .chain([wire::JobRole::Patch {
                 batch: Some(batch_id),
@@ -160,9 +135,7 @@ fn publication() -> Publication {
             });
         }
     }
-    let batches = registry.summaries(&source.address).unwrap();
     let discovery = wire::Discovery {
-        history: Some(registry),
         version: wire::HISTORY_VERSION,
         plan_id: "static".into(),
         pin: "cut".into(),
@@ -190,7 +163,6 @@ fn publication() -> Publication {
     };
     let mut plan = RefreshPlan {
         version: wire::HISTORY_VERSION,
-        schema_changes: vec![],
         plan_id: String::new(),
         request: wire::RefreshRequest {
             target: INPUT.into(),
@@ -250,9 +222,13 @@ fn publication() -> Publication {
             .map(|job| wire::JobResult {
                 id: job.id.clone(),
                 rows: match job.role {
-                    wire::JobRole::Patch { batch: Some(6) } => 7,
-                    wire::JobRole::Patch { batch: Some(7) } => 4,
-                    wire::JobRole::Patch { .. } => 1,
+                    wire::JobRole::Decode { batch } | wire::JobRole::Patch { batch: Some(batch) } => {
+                        match batch {
+                            6 => 7,
+                            7 => 4,
+                            _ => 1,
+                        }
+                    }
                     _ => 0,
                 },
                 duration_us: None,
@@ -305,7 +281,6 @@ fn verification(previous: RefreshReceipt) -> Publication {
     input.from = Some(input.to.clone());
     input.breaking = false;
     input.batches.clear();
-    d.history.as_mut().unwrap().batches.clear();
     plan.seal();
     let rows = previous.counters.rows_after;
     let receipt = RefreshReceipt {

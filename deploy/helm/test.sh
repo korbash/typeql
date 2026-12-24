@@ -253,10 +253,10 @@ if render full -f "$fixtures/full.yaml" --set initialize=true; then
     from_secret "sts: second loader token from its Secret" "$s" TYPEQL_LOADER_USERS
     has "sts: adapter setting" "$s" 'value: "/var/lib/typeql-raw/supplier\.sqlite"'
     has "sts: adapter time zone" "$s" 'value: "UTC"'
-    has "sts: extra volume mounted" "$s" 'mountPath: /etc/approvals$'
+    has "sts: extra volume mounted" "$s" 'mountPath: /etc/certificates$'
     has "init: tolerates the server's taint" "$j" 'value: typeql$'
     has "init: image pull secret" "$j" '- name: registry-pull$'
-    lacks "init: no extra volumes or adapter settings" "$j" 'approvals|TYPEQL_REFRESH|/opt/queue'
+    lacks "init: no extra volumes or adapter settings" "$j" 'certificates|TYPEQL_REFRESH|/opt/queue'
     if command -v jq >/dev/null; then
         if jq -e . "$work/full.json" >/dev/null; then pass "config: full values give JSON"; else fail "config: full values give invalid JSON"; fi
     fi

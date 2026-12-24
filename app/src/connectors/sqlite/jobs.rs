@@ -33,10 +33,6 @@ pub(super) fn execute_jobs(
         let start = Instant::now();
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
-            JobRole::PairCandidates
-            | JobRole::PairCheck(PairScope::Maximum | PairScope::Earlier) => {
-                return Err("refresh: recompile the legacy history plan before execution".into())
-            }
             JobRole::Check | JobRole::PairCheck(_) => {
                 if after_patch {
                     let changed = quote(&Stage::Changed(&d.address).name());
@@ -47,6 +43,12 @@ pub(super) fn execute_jobs(
                 }
                 check_row(db, &job.id, sql, &d.key, Some(d))?;
                 0
+            }
+            JobRole::Decode { batch } => {
+                let name = quote(&Stage::Delivery(*batch).name());
+                let rows = materialize(db, &name, sql)?;
+                states::delivered(db, d, *batch, &name)?;
+                rows
             }
             JobRole::Candidates { slot } => {
                 let name = quote(&Stage::Candidates(slot.as_deref()).name());
@@ -138,7 +140,7 @@ pub(super) fn check_row(
                 .or_else(|| column.strip_prefix("key_"))
         }
         columns.sort_by_key(|(_, column)| match *column {
-            "violation" | "batch" | "_batch_id" => 0,
+            "violation" | "source" | "batch" | "label" | "path" => 0,
             c if physical(c).is_some_and(|s| {
                 reason
                     .strip_suffix(s)
@@ -210,8 +212,13 @@ pub(super) fn check_row(
                 }
                 .into());
             }
-            let version =
-                field(&h.version).and_then(|v| if v.is_null() { Some(0) } else { v.as_u64() });
+            // A row of a delivery names the label written by its loader. It
+            // can have no branch, and then its state has no version.
+            let version = match row.get::<_, Option<i64>>("label") {
+                Ok(label) => label,
+                Err(_) => field(&h.version).map(|v| v.as_i64().unwrap_or(DELETED)),
+            };
+            let path = row.get::<_, Option<String>>("path").ok().flatten();
             let violation = publish::Violation {
                 error: if reason.is_empty() {
                     "integrity check failed".into()
@@ -221,10 +228,13 @@ pub(super) fn check_row(
                 version,
                 id: h.key.iter().map(|name| field(name)).collect(),
                 revision: field(&h.revision),
-                column: reason
-                    .split_once(" for ")
-                    .map(|(_, column)| column.to_owned())
-                    .or_else(|| reason.strip_prefix("missing ").map(str::to_owned)),
+                path: path.or_else(|| {
+                    reason
+                        .split_once(" for ")
+                        .map(|(_, column)| column)
+                        .or_else(|| reason.strip_prefix("missing "))
+                        .map(str::to_owned)
+                }),
                 ..Default::default()
             };
             return Err(FailedCheck {

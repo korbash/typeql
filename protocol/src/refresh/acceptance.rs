@@ -27,7 +27,6 @@ impl Definition {
                 && !self.domain.is_empty()
                 && self.every != Some(0)
                 && self.input.is_some() == (self.mode == Mode::Ingest)
-                && (self.input.is_some() || self.on_schema_change.is_compatible())
                 && self.input.as_ref().is_none_or(Address::valid)
                 && self.input.as_ref() != Some(&self.address)
                 && self.slots.len() == names.len()
@@ -139,7 +138,7 @@ impl RefreshPlan {
         copy.seal();
         require(
             self.version == self.definition.protocol_version(),
-            "unsupported refresh protocol version (history requires v5)",
+            "unsupported refresh protocol version (history requires v6)",
         )?;
         require(
             self.plan_id == copy.plan_id,
@@ -174,8 +173,7 @@ impl RefreshPlan {
                     && !req.reset
                     && self.definition.every.is_none()
                     && (ingest || self.definition.mode == Mode::Full)
-                    && (ingest
-                        || !self.action.executable()
+                    && (!self.action.executable()
                         || self
                             .view_query
                             .as_ref()
@@ -184,8 +182,8 @@ impl RefreshPlan {
             )?;
         }
         require(
-            (self.view_query.is_none() && self.view_check.is_none())
-                || (self.definition.view && !ingest),
+            (self.view_query.is_none() || self.definition.view)
+                && (self.view_check.is_none() || (self.definition.view && !ingest)),
             "unexpected view projection",
         )?;
         require(
@@ -287,11 +285,6 @@ impl RefreshPlan {
             if self.action.executable() {
                 self.validate_execution(discovery)?;
             }
-        } else {
-            require(
-                self.schema_changes.is_empty(),
-                "schema decisions require pinned deliveries",
-            )?;
         }
         Ok(())
     }
@@ -463,8 +456,7 @@ impl RefreshPlan {
         )?;
         validate_fact_owners(
             std::iter::once(&self.definition).chain(proofs.values().map(|p| &p.definition)),
-        )?;
-        self.validate_schema_changes(discovery)
+        )
     }
 
     // The compiler proves which projections depend on each missing input.
@@ -655,30 +647,30 @@ impl RefreshPlan {
                 "verification cannot write",
             );
         }
-        // Older sealed plans prove uniqueness via candidates and two
-        // lookups. Keep the two complete sequences distinct on replay.
         if self.definition.view && !source {
             return require(
                 self.jobs.iter().all(|job| job.role == JobRole::Check),
                 "a formula view may only validate rows",
             );
         }
-        let pair_checks: &[JobRole] = if self.jobs.iter().any(|j| j.role == JobRole::PairCandidates)
-        {
-            &JobRole::LEGACY_PAIR_CHECKS
-        } else {
-            &JobRole::PAIR_CHECKS
-        };
         let mut probing = 0;
         let mut checked = false;
+        let mut decoded = None;
         let mut patches = vec![];
         let mut candidates = self.candidate_roles(discovery)?;
         for job in &self.jobs {
             match &job.role {
-                JobRole::Check => checked = true,
-                JobRole::PairCandidates | JobRole::PairCheck(_) => {
+                JobRole::Decode { batch } => {
                     require(
-                        source && checked && pair_checks.get(probing) == Some(&job.role),
+                        source && probing == 0 && decoded.replace(*batch).is_none(),
+                        "unexpected or repeated decoding of a history batch",
+                    )?;
+                    checked = false;
+                }
+                JobRole::Check => checked = true,
+                JobRole::PairCheck(_) => {
+                    require(
+                        decoded.is_some() && checked && JobRole::PAIR_CHECKS.get(probing) == Some(&job.role),
                         "unexpected or out-of-order history pair check",
                     )?;
                     probing += 1;
@@ -691,8 +683,8 @@ impl RefreshPlan {
                 }
                 JobRole::Patch { batch } => {
                     require(
-                        !source || probing == pair_checks.len(),
-                        "missing validation before source patch",
+                        decoded.take() == *batch && (!source || probing == JobRole::PAIR_CHECKS.len()),
+                        "missing decoding or validation before source patch",
                     )?;
                     checked = false;
                     probing = 0;
@@ -701,7 +693,7 @@ impl RefreshPlan {
             }
         }
         require(
-            probing == 0 && candidates.is_empty(),
+            probing == 0 && decoded.is_none() && candidates.is_empty(),
             "missing refresh candidate job",
         )?;
         if source {
@@ -926,7 +918,7 @@ impl RefreshPlan {
                     Some(result.rows) == counts.written.checked_add(counts.deleted),
                     "inconsistent refresh patch count",
                 )?,
-                JobRole::PairCandidates
+                JobRole::Decode { .. }
                 | JobRole::PairCheck(_)
                 | JobRole::Patch { batch: Some(_) } => {
                     return Err("unexpected history job on derived target".into())
@@ -1071,6 +1063,13 @@ fn validate_registry(interval: &Interval) -> Result<(), String> {
                 .as_ref()
                 .is_none_or(|p| p.generation == interval.to.generation),
         "invalid raw input generation",
+    )?;
+    require(
+        interval
+            .batches
+            .iter()
+            .all(|b| b.belongs_to(&interval.to.address)),
+        "history batch does not match its registry row",
     )?;
     if !interval.batches.is_empty() {
         validate_batches(version, &interval.batches)?;

@@ -1,6 +1,5 @@
 //! Read the registry and its complete append-only input inside the caller's
 //! transaction. Never infer publication from the last row in the raw table.
-mod formats;
 pub(super) mod states;
 use super::*;
 use rusqlite::functions::{Aggregate, Context, FunctionFlags};
@@ -69,7 +68,7 @@ type Schema = Vec<(String, String)>;
 #[derive(Clone)]
 struct Physical {
     ordered: Schema,
-    layout: BTreeMap<String, SchemaColumn>,
+    layout: BTreeMap<String, InputColumn>,
 }
 
 pub(super) fn schema(db: &Connection, address: &Address) -> Result<Schema> {
@@ -108,7 +107,7 @@ fn inspect_columns(db: &Connection, address: &Address, history: bool) -> Result<
         }
         let nullable = !row.get::<_, bool>(3)?;
         ordered.push((name.clone(), ty.clone()));
-        layout.insert(name, SchemaColumn { ty, nullable });
+        layout.insert(name, InputColumn { ty, nullable });
     }
     if ordered.is_empty() {
         return Err("registry: missing input table".into());
@@ -133,7 +132,7 @@ fn inspect_columns(db: &Connection, address: &Address, history: bool) -> Result<
 pub(super) fn stored_columns(
     db: &Connection,
     d: &Definition,
-) -> Result<BTreeMap<String, SchemaColumn>> {
+) -> Result<BTreeMap<String, InputColumn>> {
     let columns = inspect_columns(db, &d.address, d.history.is_some())?.layout;
     if d.history.is_some() {
         for name in &d.key {
@@ -157,7 +156,7 @@ fn row_columns(schema: &Schema, managed: Option<&Definition>) -> String {
         .filter(|(name, ty)| {
             // STRICT targets use TEXT. Their saved slot contract, not
             // the text's contents, identifies document columns.
-            history_hash::affinity_tag(ty) != 'J'
+            !ty.trim().eq_ignore_ascii_case("JSON")
                 && !managed.is_some_and(|d| {
                     d.slots
                         .iter()
@@ -225,33 +224,6 @@ fn timestamp(value: ValueRef<'_>, precise: bool) -> Result<(u64, u32)> {
         return Err(invalid.into());
     }
     Ok((seconds as u64, if precise { nanos } else { 0 }))
-}
-
-/// Decode the pinned interval in order, loading each format once inside
-/// the same transaction as the recheck.
-pub(super) fn selected_versions(
-    db: &Connection,
-    registry: &Address,
-    source: &str,
-) -> Result<BTreeSet<u64>> {
-    let mut stmt = db.prepare(&format!(
-        "SELECT schema_version FROM {}.SCHEMAS WHERE source=?",
-        quote(&registry.database)
-    ))?;
-    let result = stmt
-        .query_map([source], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(result)
-}
-pub(super) fn union_scans(mut scans: Vec<String>) -> String {
-    const FANOUT: usize = 128;
-    while scans.len() > FANOUT {
-        scans = scans
-            .chunks(FANOUT)
-            .map(|part| format!("SELECT * FROM ({})", part.join(" UNION ALL ")))
-            .collect();
-    }
-    scans.join(" UNION ALL ")
 }
 
 pub(super) struct Window {

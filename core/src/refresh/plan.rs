@@ -175,23 +175,13 @@ impl Planner<'_> {
         equations: &[ReadEquation],
     ) -> Result<RefreshPlan> {
         let definition = self.target.definition.clone();
-        let mut d = migration::decide(
+        let d = migration::decide(
             &definition,
             request.discovery.as_ref(),
             request.full,
             request.reset,
             equations,
         )?;
-        let schema_changes = match &request.discovery {
-            Some(state) => definition.schema_changes(state, &request.dialect)?,
-            None => Vec::new(),
-        };
-        for change in &schema_changes {
-            if change.decision.blocking() && d.action.executable() {
-                d.action = Action::MigrationRequired;
-            }
-            d.diagnostics.push(change.to_string());
-        }
         Ok(RefreshPlan {
             view_query: None,
             view_check: None,
@@ -213,7 +203,6 @@ impl Planner<'_> {
             order_independent: false,
             mode: d.mode,
             action: d.action,
-            schema_changes,
             jobs: vec![],
             diagnostics: d.diagnostics,
             estimates: Default::default(),
@@ -268,7 +257,18 @@ impl Planner<'_> {
         }
         plan.read_equations.clone_from(&inputs.equations);
         plan.reads.clone_from(&inputs.reads);
-        if plan.definition.view && plan.definition.input.is_none() {
+        if let Some(input) = plan.definition.input.as_ref().filter(|_| plan.definition.view) {
+            let schema = refresh_input::Schema::for_source(
+                self.store,
+                &self.table.binding,
+                &self.table.representation,
+                &plan.definition,
+                &self.target.columns,
+                &plan.request.dialect,
+            )?;
+            let generation = typeql_protocol::refresh::fingerprint(input);
+            plan.view_query = Some(refresh_input::history_view(&schema, &generation)?);
+        } else if plan.definition.view {
             plan.view_query = Some(self.view_sql(plan)?);
             plan.view_check = self.target.reader_check.as_ref().map(|job| job.sql.clone());
         }
@@ -395,7 +395,6 @@ impl Planner<'_> {
                 )?);
             }
         }
-        let history = state.history.as_ref().ok_or("missing history input")?;
         // Charge the bound metadata (including the predecessor's results)
         // once, then only the new jobs at each step. Leave room for the
         // final seal, row estimates and the saved-reply envelope.
@@ -404,13 +403,7 @@ impl Planner<'_> {
         for index in 0..raw.batches.len() {
             crate::interrupt::check()?;
             let first = plan.jobs.len();
-            let registry = typeql_protocol::refresh::HistoryRegistry {
-                trusted: history.trusted,
-                formats: history.formats.clone(),
-                batches: vec![history.batches[index].clone()],
-                ..Default::default()
-            };
-            let delivery = self.delivery_jobs(plan, &raw.to.generation, &registry)?;
+            let delivery = self.delivery_jobs(plan, &raw.to.generation, &raw.batches[index])?;
             plan.jobs.extend(delivery.jobs);
             charge_batch(&mut budget, &plan.jobs[first..], &raw.batches, index)?;
         }

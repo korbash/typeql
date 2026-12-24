@@ -1,17 +1,17 @@
 //! Compile batch-local integrity checks against accepted history.
 use super::*;
 use crate::refresh::HistoryDelivery;
-use typeql_protocol::refresh::{fingerprint, validate_batches, HistoryRegistry, SchemaProfile};
+use typeql_protocol::refresh::{fingerprint, validate_batches, Batch};
 
 impl PublishedModel {
-    /// The adapter pins the published predecessor, validates its chain,
-    /// formats and schema approvals, and provides the same protected cut to
-    /// every job. The patch is only the new pairs for the publication index.
+    /// The adapter pins the published predecessor, validates its chain and
+    /// the layout of the input, and provides the same protected cut to every
+    /// job. The patch is only the new pairs for the publication index.
     pub fn history_delivery(
         &self,
         preview: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<HistoryDelivery> {
         preview.validate()?;
         let request = &preview.request;
@@ -37,7 +37,7 @@ impl PublishedModel {
             if planner.build(request)? != *preview {
                 return Err("changed history delivery proposal".into());
             }
-            planner.delivery_jobs(preview, generation, registry)
+            planner.delivery_jobs(preview, generation, batch)
         })
     }
 }
@@ -47,27 +47,19 @@ impl Planner<'_> {
         &self,
         plan: &RefreshPlan,
         generation: &str,
-        registry: &HistoryRegistry,
+        batch: &Batch,
     ) -> Result<HistoryDelivery> {
         let d = &plan.definition;
         let source = d.input.as_ref().ok_or("missing history input")?;
-        let [draft] = registry.batches.as_slice() else {
-            return Err("expected exactly one history delivery".into());
-        };
         if generation != fingerprint(source) {
             return Err("wrong delivery generation".into());
         }
-        let batches = registry.summaries(source)?;
-        validate_batches(draft.batch_id.saturating_sub(1), &batches)?;
+        if !batch.belongs_to(source) {
+            return Err("the delivery is registered for another input".into());
+        }
+        let batches = std::slice::from_ref(batch);
+        validate_batches(batch.batch_id.saturating_sub(1), batches)?;
         let dialect = &plan.request.dialect;
-        let profile = SchemaProfile::try_from(dialect.as_str())?;
-        if registry.trusted && profile != SchemaProfile::Snowflake {
-            return Err("trusted batches require Snowflake".into());
-        }
-        for part in &draft.parts {
-            // summaries() bound every part to this exact schema version.
-            d.validate_history_schema(&registry.formats[&part.schema_version], profile)?;
-        }
         let schema = refresh_input::Schema::for_source(
             self.store,
             &self.table.binding,
@@ -76,7 +68,7 @@ impl Planner<'_> {
             &self.target.columns,
             dialect,
         )?;
-        let mut jobs = refresh_input::history_ingest(&schema, &batches[0], generation)?;
+        let mut jobs = refresh_input::history_ingest(&schema, batch, generation)?;
         let checks = refresh_integrity::source_integrity(
             self.store,
             &self.table.binding,
@@ -93,11 +85,11 @@ impl Planner<'_> {
             .into_iter()
             .chain(self.target.reader_check.iter().cloned())
         {
-            check.id = format!("batch_{}_{}", draft.batch_id, check.id);
+            check.id = format!("batch_{}_{}", batch.batch_id, check.id);
             jobs.push(check);
         }
         let mut budget = typeql_protocol::protocol::MAX_MESSAGE_BYTES - 4096;
-        charge_batch(&mut budget, &jobs, &batches, 0)?;
+        charge_batch(&mut budget, &jobs, batches, 0)?;
         Ok(HistoryDelivery { jobs })
     }
 }

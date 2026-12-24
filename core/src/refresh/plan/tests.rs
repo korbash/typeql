@@ -117,7 +117,6 @@ fn request(name: &str) -> RefreshRequest {
 fn binding(plan: &RefreshPlan) -> Discovery {
     Discovery {
         version: plan.version,
-        history: None,
         plan_id: plan.plan_id.clone(),
         scope: plan.request.scope.clone().unwrap(),
         capabilities: Capabilities {

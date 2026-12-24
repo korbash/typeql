@@ -272,10 +272,10 @@ pub(super) fn change(
                     reuse.len()
                 ));
                 // Retain only the acceptance metadata of admitted histories.
-                let from=relation(current,"_TQ_PARTS")?;
-                let into=relation(slot,"_TQ_PARTS")?;
+                let from=relation(current,"_TQ_ACCEPTED")?;
+                let into=relation(slot,"_TQ_ACCEPTED")?;
                 p.require(format!("SELECT COUNT(*)=0 FROM {into}"));
-                p.dml(format!("INSERT INTO {into} (SOURCE,BATCH_ID,SCHEMA_VERSION) SELECT SOURCE,BATCH_ID,SCHEMA_VERSION FROM {from} WHERE SOURCE IN (SELECT DISTINCT CONCAT(doc:input:database::VARCHAR,'.',doc:input:table::VARCHAR) FROM (SELECT PARSE_JSON(RECEIPT):definition doc FROM {dest} WHERE WRITTEN) WHERE doc:view::BOOLEAN AND doc:input IS NOT NULL)"));
+                p.dml(format!("INSERT INTO {into} (SOURCE,BATCH_ID) SELECT SOURCE,BATCH_ID FROM {from} WHERE SOURCE IN (SELECT CONCAT(doc:input:database::VARCHAR,'.',doc:input:table::VARCHAR) FROM (SELECT PARSE_JSON(RECEIPT):definition doc FROM {dest} WHERE WRITTEN) WHERE doc:view::BOOLEAN AND doc:input IS NOT NULL)"));
             }
             p.require(format!(
                 "SELECT COUNT(*)=0 FROM TQ_SERVER_RELEASES WHERE RELEASE={}",

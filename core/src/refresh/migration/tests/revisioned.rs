@@ -20,13 +20,14 @@ fn history() -> Definition {
         generation: "GENERATION".into(),
         batch_id: "BATCH_ID".into(),
         branches: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (typeql_protocol::refresh::DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("BUYER_ID".into(), false)])),
         ]),
         branch_formulas: BTreeMap::from([
-            (0, BTreeMap::new()),
+            (typeql_protocol::refresh::DELETED, BTreeMap::new()),
             (1, BTreeMap::from([("BUYER_ID".into(), "V1.buyer".into())])),
         ]),
+        decoding: "formats".into(),
     });
     d
 }
@@ -170,23 +171,6 @@ fn with_discount(mut d: Definition) -> Definition {
         BTreeMap::from([("DISCOUNT".into(), "V3.discount".into())]),
     );
     d
-}
-
-#[test]
-fn schema_policy_changes_do_not_require_draining_pending_deliveries() {
-    use typeql_protocol::refresh::SchemaPolicy;
-    for (before, after) in [
-        (SchemaPolicy::Stop, SchemaPolicy::Compatible),
-        (SchemaPolicy::Compatible, SchemaPolicy::Stop),
-    ] {
-        let mut d = history();
-        d.on_schema_change = before;
-        let state = next_delivery(&d);
-        d.on_schema_change = after;
-        let decision = plan(&d, &state);
-        assert_eq!(decision.action, Action::Ingest);
-        assert_eq!(decision.migration, Migration::default());
-    }
 }
 
 #[test]

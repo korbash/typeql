@@ -82,6 +82,78 @@ pub(super) fn select_representation_key(
     Ok(())
 }
 
+/// The author binds only the key of an input table. Add the slots of the
+/// input format, and rebuild them when a branch of the history changes.
+pub(super) fn select_input_slots(
+    storage: &Storage,
+    inputs: &mut [CellInput],
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    if !storage.direct_input() {
+        return Ok(());
+    }
+    let [CellInput::Cell(selection), CellInput::Cell(domain), _, CellInput::Cell(slots), ..] =
+        inputs
+    else {
+        return Err(CoreError::Internal("missing table slots".into()));
+    };
+    // An unresolved history is reported by the representation itself.
+    let Some(history) = crate::history::domain(*domain, fetch)?
+        .filter(|history| history.kind == crate::history::Kind::History)
+    else {
+        return Ok(());
+    };
+    let formats = Graph::input_slots(&history)?;
+    let mut rebuild = |composition: &mut CellId,
+                       cell: &dyn Fn(&str, CellId) -> Result<CellId>|
+     -> Result<()> {
+        let formula = fetch.cell(composition)?.formula.clone();
+        let Operation::Composition(names) = formula.operation else {
+            return Err(CoreError::Internal("table slots are not a composition".into()));
+        };
+        let mut members = names
+            .into_iter()
+            .zip(formula.inputs)
+            .filter(|(name, _)| !crate::storage::bindings::history::input_slot(name))
+            .collect::<Vec<_>>();
+        for (name, metric) in &formats {
+            members.push((name.clone(), CellInput::Cell(cell(name, *metric)?)));
+        }
+        let (names, inputs) = members.into_iter().unzip();
+        *composition = complete(CellFormula {
+            operation: Operation::Composition(names),
+            inputs,
+        })?;
+        Ok(())
+    };
+    rebuild(selection, &|_, metric| Ok(metric))?;
+    rebuild(slots, &|name, _| {
+        complete(CellFormula {
+            operation: Operation::RowColumn(name.into()),
+            inputs: vec![CellInput::Cell(*domain)],
+        })
+    })
+}
+
+/// Readers find the slots of a table through the Names of its inputs.
+pub(super) fn name_input_slots(store: &crate::storage::Store, table: &CellId) -> Result<()> {
+    let cell = store.require_cell(table)?;
+    let Operation::ImplementationRepresentation { binding, .. } = &cell.formula.operation else {
+        return Err(CoreError::Internal("expected an input table".into()));
+    };
+    for (slot, input) in [("selection", 0), ("slots", 3)] {
+        let CellInput::Cell(current) = &cell.formula.inputs[input] else {
+            return Err(CoreError::Internal("missing table slots".into()));
+        };
+        let key = BindingCell::named(binding, slot).0;
+        // A table that lost its publication has no Name to move.
+        if let Some(name) = store.cell_get_name(&key)?.filter(|name| name.cell != *current) {
+            store.cell_put_name(&key, &CellName { cell: *current, ..name })?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod singleton;
 
@@ -225,8 +297,11 @@ impl Graph {
             if optional {
                 return Err("changes and refresh do not support optional tables".into());
             }
-            if !table.row_inverse.is_empty() {
-                return Err("changes and refresh do not support t:with_inverse".into());
+            // On an input table the list orders its branches. A function
+            // that filters rows is refused with the other conditions of
+            // this history: none of them is one of its branches.
+            if !table.row_inverse.is_empty() && !matches!(fill, Fill::Changes(_)) {
+                return Err("refresh does not support t:with_inverse".into());
             }
             for column in &table.columns {
                 let Some(name) = column.name.as_deref() else {
@@ -240,8 +315,12 @@ impl Graph {
                 if column.unused {
                     return Err(format!("managed column {name} cannot be tq.unused").into());
                 }
+                if storage.direct_input()
+                    && (crate::storage::bindings::history::input_slot(name) || name == typeql_protocol::refresh::PARAMS_COLUMN) {
+                    return Err(format!("H:changes binds only the key columns, {name} belongs to the input format").into());
+                }
                 if name == "updated_at" || (matches!(fill, Fill::Changes(_))
-                    && matches!(name, "_batch_id" | "_updated_at")) {
+                    && matches!(name, "_batch_id" | "_updated_at" | "_tq_problem" | "_tq_label")) {
                     return Err(format!("reserved managed column {name}").into());
                 }
             }
@@ -352,7 +431,11 @@ impl Graph {
         ];
         inputs.extend(row_inverse.iter().copied().map(CellInput::Cell));
         let store = &crate::context::current().store;
+        select_input_slots(&storage, &mut inputs, &mut store.fetch())?;
         select_representation_key(&mut inputs, store.names(), &mut store.fetch())?;
+        let [CellInput::Cell(selection), _, _, CellInput::Cell(slots), ..] = inputs[..] else {
+            return Err(CoreError::Internal("missing table slots".into()));
+        };
         let (_, scope) = self.file_scope_value_for(&table.scope, Some(&location.path))?;
         let mut root = complete(CellFormula {
             operation: Operation::ImplementationRepresentation {

@@ -62,7 +62,7 @@ impl BatchPublisher for Fake {
         while lock(&self.hold).contains(&r.source) && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let rows = r.parts[0].expected_rows;
+        let rows = r.rows;
         let done = (200, receipt(&r.source, r.batch_id, rows));
         let key = (r.source.clone(), r.batch_id);
         let mut published = lock(&self.published);
@@ -185,9 +185,8 @@ fn all() -> Vec<String> {
 }
 
 fn body(source: &str, batch: u64, rows: u64) -> Vec<u8> {
-    let parts = [json!({"version": 0, "schema_version": 1, "expected_rows": rows})];
     let request = json!({
-        "source": source, "generation": "initial", "batch_id": batch, "parts": parts
+        "source": source, "generation": "initial", "batch_id": batch, "rows": rows
     });
     request.to_string().into_bytes()
 }

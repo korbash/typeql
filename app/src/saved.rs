@@ -226,7 +226,7 @@ pub(crate) enum SavedRequest {
     HistoryDelivery {
         preview: Box<typeql_protocol::refresh::RefreshPlan>,
         generation: String,
-        registry: Box<typeql_protocol::refresh::HistoryRegistry>,
+        batch: typeql_protocol::refresh::Batch,
     },
     RefreshRelease {
         dialect: String,

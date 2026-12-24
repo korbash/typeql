@@ -15,14 +15,11 @@ const SECOND: &str = "VALUES
 
 // The reference reads supplier rows only. A tombstone participates in MAX before the live filter.
 const REFERENCE: &str = r#"
-WITH raw_states AS (
- SELECT "_batch_id" b,"id","revision",1 v,BUYER_ID,AMOUNT,STATUS,NULL::DECFLOAT DISCOUNT FROM IN_DEALS_11
- UNION ALL SELECT "_batch_id","id","revision",1,BUYER_ID,PRICE,STATUS,NULL FROM IN_DEALS_21
- UNION ALL SELECT "_batch_id","id","revision",2,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM IN_DEALS_12
- UNION ALL SELECT "_batch_id","id","revision",NULL,NULL,NULL,NULL,NULL FROM IN_DEALS_10
-), states AS (
- SELECT b BATCH_ID, "id", "revision", v VERSION, BUYER_ID, AMOUNT, STATUS, DISCOUNT
- FROM raw_states WHERE b <= @cut
+WITH states AS (
+ SELECT "_batch_id" BATCH_ID,"id","revision",IFF("version"=-1,NULL,"version") VERSION,
+  "params":buyer::VARCHAR::NUMBER(38,0) BUYER_ID,"params":amount::VARCHAR::DECFLOAT AMOUNT,
+  "params":status::VARCHAR STATUS,"params":discount::VARCHAR::DECFLOAT DISCOUNT
+ FROM IN_DEALS WHERE "_batch_id" <= @cut
 ), latest AS (SELECT "id", MAX("revision") "revision" FROM states GROUP BY "id"),
 live AS (
  SELECT "id" ID,VERSION,BUYER_ID,AMOUNT,STATUS,DISCOUNT FROM states JOIN latest USING("id","revision")
@@ -51,15 +48,12 @@ impl Suite {
         self.batch(
             "IN_USERS",
             1,
-            &[
-                (10, ""),
-                (
-                    11,
-                    "SELECT 1,column1,
+            &[(
+                1,
+                "SELECT 1,column1,
            TO_TIMESTAMP_TZ('2026-01-01T10:00:00.000000001+00:00'),'u'||column1
            FROM VALUES (7),(8),(9),(10),(11),(12)",
-                ),
-            ],
+            )],
         )?;
         self.apply(USERS, &[])?;
         self.apply("dwh.LIVE_USERS", &[])?;
@@ -81,15 +75,15 @@ impl Suite {
     // through empty deltas. Keep the same release, reset and producer tests.
     fn migration_prefix(&self) -> Result<Value> {
         eprintln!("R9 START migration_prefix");
-        self.batch("IN_DEALS", 1, &[(10, ""), (21, FIRST), (12, "")])?;
+        self.batch("IN_DEALS", 1, &[(1, FIRST)])?;
         let initial = self.apply(HISTORY, &[])?;
         self.batch(
             "IN_DEALS",
             2,
-            &[(12, "VALUES (2,24,1,12,NULL,'paid',0)"), (21, SECOND)],
+            &[(2, "VALUES (2,24,1,12,NULL,'paid',0)"), (1, SECOND)],
         )?;
         for n in 3..=11 {
-            self.batch("IN_DEALS", n, &[(10, "")])?;
+            self.batch("IN_DEALS", n, &[])?;
         }
         let receipt = self.apply(HISTORY, &[])?;
         require(
@@ -102,7 +96,7 @@ impl Suite {
     }
 
     fn full_prefix(&self) -> Result<Value> {
-        self.batch("IN_DEALS", 1, &[(10, ""), (11, FIRST), (12, "")])?;
+        self.batch("IN_DEALS", 1, &[(1, FIRST)])?;
         self.reject_corrupt_initial_batch()?;
         // A supplier guarantee belongs to the accepted history. The
         // freshness limit is enforced by a derived consumer of that cut.
@@ -122,7 +116,7 @@ impl Suite {
         fs::write(&path, restricted)?;
         self.rejected(self.refresh("dwh.DEAL_IDS", &[])?, Rejection::Lag)?;
         fs::write(&path, original)?;
-        let batch = &initial["plan"]["request"]["discovery"]["history"]["batches"][0];
+        let batch = &initial["plan"]["request"]["discovery"]["intervals"][0]["batches"][0];
         let epoch = self
             .scalar(
                 r#"SELECT DATE_PART(epoch_second,PUBLISHED_AT)
@@ -161,16 +155,25 @@ impl Suite {
         self.publish(&format!("DELETE FROM _TQ_DRAFTS WHERE {source}"))?;
         self.rejected(self.refresh(HISTORY, &[])?, Rejection::Registry)?;
         self.publish("INSERT INTO _TQ_DRAFTS SELECT * FROM PART")?;
-        for (invalid, valid) in [(
-            "CONTENT_HASH=REPEAT('0',64)",
-            "CONTENT_HASH=(SELECT DIGEST FROM SAVED_DIGEST)",
-        )] {
-            if invalid.starts_with("CONTENT_HASH") {
-                self.sql(&format!("CREATE TABLE SAVED_DIGEST AS SELECT CONTENT_HASH DIGEST FROM _TQ_DRAFTS WHERE {source}"))?;
-            }
-            self.publish(&format!("UPDATE _TQ_DRAFTS SET {invalid} WHERE {source}"))?;
-            self.rejected(self.refresh(HISTORY, &[])?, Rejection::Registry)?;
-            self.publish(&format!("UPDATE _TQ_DRAFTS SET {valid} WHERE {source}"))?;
+        for (invalid, valid) in [
+            (
+                r#"UPDATE _TQ_DRAFTS SET "ROWS"="ROWS"+1"#,
+                r#"UPDATE _TQ_DRAFTS SET "ROWS"="ROWS"-1"#,
+            ),
+            // No declared format has the label 9.
+            (
+                r#"UPDATE IN_DEALS SET "version"=9 WHERE "id"=17"#,
+                r#"UPDATE IN_DEALS SET "version"=1 WHERE "id"=17"#,
+            ),
+            // The exact notation of an integer key is a number.
+            (
+                r#"UPDATE IN_DEALS SET "params"=OBJECT_INSERT("params",'buyer','7',TRUE)::VARIANT WHERE "id"=17"#,
+                r#"UPDATE IN_DEALS SET "params"=OBJECT_INSERT("params",'buyer',7,TRUE)::VARIANT WHERE "id"=17"#,
+            ),
+        ] {
+            self.publish(invalid)?;
+            self.rejected(self.refresh(HISTORY, &[])?, Rejection::Check)?;
+            self.publish(valid)?;
         }
         eprintln!("R9 PASS rejected_initial_batch");
         Ok(())
@@ -221,26 +224,14 @@ impl Suite {
     }
 
     fn delta(&self) -> Result<()> {
-        eprintln!("R9 START schema_change");
-        // Parts arrive in reverse order. Neither STOP nor its preview may change state.
+        eprintln!("R9 START formats");
+        // A delivery may mix the formats of its history.
         self.batch(
             "IN_DEALS",
             2,
-            &[(12, "VALUES (2,24,1,12,NULL,'paid',0)"), (21, SECOND)],
+            &[(2, "VALUES (2,24,1,12,NULL,'paid',0)"), (1, SECOND)],
         )?;
-        let preview = self.unchanged(self.refresh(HISTORY, &["--plan"])?, 0)?;
-        let change = &preview["plan"]["schema_changes"][0];
-        require(change["decision"] == "stop", "expected_stop")?;
-        let id = change["id"].as_str().ok_or("missing change")?;
-        require(
-            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid_change",
-        )?;
-        self.publish("INSERT INTO _TQ_APPROVALS SELECT REPEAT('0',64)")?;
-        self.rejected(self.refresh(HISTORY, &[])?, Rejection::Stop)?;
-        self.publish(&format!(
-            "DELETE FROM _TQ_APPROVALS; INSERT INTO _TQ_APPROVALS VALUES('{id}')"
-        ))?;
+        self.unchanged(self.refresh(HISTORY, &["--plan"])?, 0)?;
         // Simulate a DML failure while appending the archive. Existing
         // rows remain valid and the failed cut must remain invisible.
         self.sql("ALTER TABLE _TQ_RUNS ADD COLUMN FAIL_COMMIT NUMBER")?;
@@ -253,8 +244,7 @@ impl Suite {
         let second = self.invoke(lost, 0)?;
         require(self.dir.join("lost").exists(), "lost_response")?;
         require(
-            second["receipt"]["positions"][0]["version"] == 2
-                && second["plan"]["schema_changes"][0]["decision"] == "confirmed",
+            second["receipt"]["positions"][0]["version"] == 2,
             "prefix",
         )?;
         let totals = self.materialize(2)?;
@@ -278,7 +268,7 @@ impl Suite {
             require(full["receipt"]["counters"][key] == 0, "full_delta")?;
         }
         self.compare(2)?;
-        self.batch("IN_DEALS", 3, &[(10, "")])?;
+        self.batch("IN_DEALS", 3, &[])?;
         let empty = self.apply(HISTORY, &[])?;
         require(
             empty["receipt"]["positions"][0]["version"] == 3
@@ -297,37 +287,37 @@ impl Suite {
             (
                 4,
                 vec![
-                    (21, "VALUES (4,17,3,9,100,'paid'), (4,17,10,7,100,'paid')"),
-                    (10, "VALUES (4,31,20)"),
+                    (1, "VALUES (4,17,3,9,100,'paid'), (4,17,10,7,100,'paid')"),
+                    (-1, "VALUES (4,31,20)"),
                 ],
             ),
             (
                 5,
                 vec![
-                    (12, "VALUES (5,17,15,7,100,'paid',5)"),
-                    (21, "VALUES (5,31,10,7,50,'paid')"),
+                    (2, "VALUES (5,17,15,7,100,'paid',5)"),
+                    (1, "VALUES (5,31,10,7,50,'paid')"),
                 ],
             ),
-            (6, vec![(10, "VALUES (6,17,20)")]),
-            (7, vec![(12, "VALUES (7,17,18,7,100,'paid',0)")]),
-            (8, vec![(21, "VALUES (8,17,25,7,100,'paid')")]),
+            (6, vec![(-1, "VALUES (6,17,20)")]),
+            (7, vec![(2, "VALUES (7,17,18,7,100,'paid',0)")]),
+            (8, vec![(1, "VALUES (8,17,25,7,100,'paid')")]),
         ] {
             self.batch("IN_DEALS", n, &parts)?;
             self.apply(HISTORY, &[])?;
             self.materialize(n)?;
         }
-        self.batch("IN_DEALS", 9, &[(10, "VALUES (9,17,20)")])?;
-        self.rejected(self.refresh(HISTORY, &[])?, Rejection::RevisionConflict)?;
+        self.batch("IN_DEALS", 9, &[(-1, "VALUES (9,17,20)")])?;
+        self.rejected(self.refresh(HISTORY, &[])?, Rejection::Check)?;
         self.publish(
-            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=9; DELETE FROM IN_DEALS_10 WHERE \"_batch_id\"=9",
+            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=9; DELETE FROM IN_DEALS WHERE \"_batch_id\"=9",
         )?;
-        self.batch("IN_DEALS", 9, &[(10, "")])?;
+        self.batch("IN_DEALS", 9, &[])?;
         self.apply(HISTORY, &[])?;
         self.materialize(9)?;
-        self.batch("IN_DEALS", 10, &[(12, "VALUES (10,17,15,7,100,'paid',6)")])?;
-        self.rejected(self.refresh(HISTORY, &[])?, Rejection::RevisionConflict)?;
+        self.batch("IN_DEALS", 10, &[(2, "VALUES (10,17,15,7,100,'paid',6)")])?;
+        self.rejected(self.refresh(HISTORY, &[])?, Rejection::Check)?;
         self.publish(
-            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=10; DELETE FROM IN_DEALS_12 WHERE \"_batch_id\"=10",
+            "DELETE FROM _TQ_DRAFTS WHERE BATCH_ID=10; DELETE FROM IN_DEALS WHERE \"_batch_id\"=10",
         )?;
         eprintln!("R9 PASS variants");
         Ok(())
@@ -341,10 +331,10 @@ impl Suite {
             "IN_DEALS",
             10,
             &[(
-                21,
+                1,
                 &format!(
-                    "SELECT 10,9007199254740992,{A},7,'{A}'::DECFLOAT,'pending'
-            UNION ALL SELECT 10,9007199254740993,1,9,'1'::DECFLOAT,'pending'"
+                    "SELECT 10,9007199254740992,{A},7,{A},'pending'
+            UNION ALL SELECT 10,9007199254740993,1,9,1,'pending'"
                 ),
             )],
         )?;
@@ -354,10 +344,10 @@ impl Suite {
             "IN_DEALS",
             11,
             &[(
-                21,
+                1,
                 &format!(
-                    "SELECT 11,9007199254740992,{B},7,'{B}'::DECFLOAT,'pending'
-            UNION ALL SELECT 11,9007199254740993,2,9,'2'::DECFLOAT,'pending'"
+                    "SELECT 11,9007199254740992,{B},7,{B},'pending'
+            UNION ALL SELECT 11,9007199254740993,2,9,2,'pending'"
                 ),
             )],
         )?;
@@ -417,7 +407,7 @@ impl Suite {
             "IN_USERS",
             2,
             &[(
-                10,
+                -1,
                 "SELECT 2,7,TO_TIMESTAMP_TZ('2026-01-01T10:00:00.000000003+00:00')",
             )],
         )?;
@@ -426,7 +416,7 @@ impl Suite {
             "IN_USERS",
             3,
             &[(
-                11,
+                1,
                 "SELECT 3,7,TO_TIMESTAMP_TZ('2026-01-01T12:00:00.000000001+02:00'),'u7'
             UNION ALL SELECT 3,7,TO_TIMESTAMP_TZ('2026-01-01T10:00:00.000000002+00:00'),'late'",
             )],
@@ -500,7 +490,7 @@ impl Suite {
         self.publish("UPDATE BUYER_TOTALS SET TOTAL=TOTAL-1 WHERE BUYER_ID=7")?;
         self.unchanged(self.refresh(RELEASE, &expect)?, 0)?;
         // Advance the history alone so a required ancestor is now archived.
-        self.batch("IN_DEALS", 12, &[(21, "VALUES (12,17,26,9,100,'paid')")])?;
+        self.batch("IN_DEALS", 12, &[(1, "VALUES (12,17,26,9,100,'paid')")])?;
         self.apply(HISTORY, &[])?;
         let new = self.unchanged(self.refresh(RELEASE, &[])?, 0)?;
         let new_id = new["release_id"]
@@ -617,7 +607,7 @@ dwh.AUDIT = audit
         eprintln!("R9 START reset");
         let model = fs::read_to_string(self.dir.join("model.lua"))?.replace("IN_DEALS", "REPLAY");
         fs::write(self.dir.join("model.lua"), model)?;
-        self.batch("REPLAY", 1, &[(10, "")])?;
+        self.batch("REPLAY", 1, &[])?;
         let reset = self.apply(HISTORY, &["--reset"])?;
         require(
             reset["receipt"]["publication"]["generation"]
@@ -715,7 +705,7 @@ mod tests {
             r#"SELECT "id" ID FROM states GROUP BY "id""#,
         );
         assert_eq!(query.matches(" MINUS ").count(), 2);
-        assert!(query.contains("b <= 8"));
+        assert!(query.contains(r#""_batch_id" <= 8"#));
         assert_eq!(query.matches("COUNT(*) n").count(), 2);
         assert!(query.contains(r#"MAX("revision")"#));
     }

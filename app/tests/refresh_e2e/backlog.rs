@@ -7,9 +7,9 @@ fn long_registry_reaches_the_last_delivery_without_skipping_empty_batches() {
     let deadline = c.preview("BUYER_TOTALS").schedule.unwrap().deadline;
     for id in 2..=1351 {
         c.draft("DEALS", id, id == 513);
-        if id == 1024 {
+        if id % 512 == 0 {
             let accepted = c.run("DEALS_HISTORY", &[]);
-            assert!(accepted.receipt.breaking);
+            assert_eq!(accepted.receipt.breaking, id == 1024);
             assert_eq!(accepted.position("DEALS"), id);
             assert_eq!(accepted.receipt.counters.inserted, 0);
         }

@@ -278,7 +278,7 @@ mod tests {
     use super::*;
     use crate::{
         lua_boundary::{LogicalShape, ModuleOutput},
-        refresh::{Address, Changes, Fill, SchemaPolicy},
+        refresh::{Address, Changes, Fill},
         storage::{
             bindings::{BindingCell, Representation, Storage, TableStorage},
             cell_operation::Operation,
@@ -315,16 +315,13 @@ mod tests {
             mode: RefreshMode::Full,
             every: None,
         });
-        let changes = |on_schema_change| {
-            Fill::Changes(Changes {
-                view: false,
-                input: Address {
-                    database: "db".into(),
-                    table: "history".into(),
-                },
-                on_schema_change,
-            })
-        };
+        let changes = Fill::Changes(Changes {
+            view: false,
+            input: Address {
+                database: "db".into(),
+                table: "history".into(),
+            },
+        });
         // Readers of managed slots infer their format, so their saved map
         // is empty even for a product. In particular, keep the following key.
         for (fill, key, json) in [
@@ -332,8 +329,7 @@ mod tests {
             (Fill::Unmanaged, key.clone(), BTreeMap::new()),
             (writer, None, BTreeMap::new()),
             (Fill::Unmanaged, key, formats),
-            (changes(SchemaPolicy::Compatible), None, BTreeMap::new()),
-            (changes(SchemaPolicy::Stop), None, BTreeMap::new()),
+            (changes, None, BTreeMap::new()),
         ] {
             let rep = Representation {
                 domain: BindingCell(CellNameKey::object("shop", "Item")),

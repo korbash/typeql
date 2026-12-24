@@ -2,7 +2,7 @@
 //! every copy of a repeated observation must satisfy the branch contract.
 use super::*;
 use crate::sql::relation::Binary;
-use typeql_protocol::refresh::HistoryContract;
+use typeql_protocol::refresh::{HistoryContract, DELETED, ERROR};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum HistoryCheck {
@@ -85,7 +85,18 @@ pub(in crate::sql) fn history_violations(
     Ok(bad)
 }
 
-fn live(version: &Sql, tag: u64) -> Sql {
+/// The branch as diagnostics name it.
+fn title(tag: i64) -> String {
+    let name = crate::history::branch_name(Some(tag));
+    if tag == ERROR {
+        name
+    } else {
+        format!("V{name}")
+    }
+}
+
+/// A stored state of this branch, which is live unless it is an error.
+fn on_branch(version: &Sql, tag: i64) -> Sql {
     Sql::compare(Binary::NullSafe, version.clone(), Sql::int(tag), true)
 }
 
@@ -127,17 +138,18 @@ pub(in crate::sql) fn shape(
         "missing generation".into(),
     ));
     let version = column(&history.version)?;
-    // Zero is a wire tag only. Deleted has a NULL version and no payload.
+    // Deleted has a label only in the input. Its state has a NULL version
+    // and no payload.
     let mut known = Vec::new();
     let mut payload = std::collections::BTreeSet::<&String>::new();
     for (&tag, fields) in &history.branches {
-        if tag == 0 {
+        if tag == DELETED {
             if !fields.is_empty() {
                 return Err("Deleted cannot declare a payload".into());
             }
             known.push(version.clone().is_null(false));
         } else {
-            known.push(live(&version, tag));
+            known.push(on_branch(&version, tag));
             payload.extend(fields.keys());
         }
     }
@@ -152,7 +164,7 @@ pub(in crate::sql) fn shape(
         let mut required = Vec::new();
         for (&tag, fields) in &history.branches {
             if let Some(&nullable) = fields.get(name) {
-                let active = live(&version, tag);
+                let active = on_branch(&version, tag);
                 allowed.push(active.clone());
                 if !nullable {
                     required.push(active);
@@ -185,7 +197,7 @@ pub(in crate::sql) fn shape(
 /// observed column against each declaration on its own branch.
 struct Promise<'a> {
     name: &'a str,
-    branch: Option<u64>,
+    branch: Option<i64>,
     required: bool,
     predicate: Option<CellId>,
     membership: Option<CellId>,
@@ -282,7 +294,7 @@ impl Components {
 
 struct Product {
     name: String,
-    branch: Option<u64>,
+    branch: Option<i64>,
     condition: Option<CellId>,
     components: Components,
 }
@@ -457,7 +469,7 @@ pub(super) fn promises(
     }
     let mut fetch = store.fetch();
     for (&tag, fields) in branches {
-        let branch = Some(u64::try_from(tag).map_err(|_| "invalid history branch")?);
+        let branch = Some(tag);
         let mut operands = Vec::new();
         let mut observed = Vec::new();
         let mut tuples = BTreeMap::new();
@@ -516,7 +528,8 @@ pub(super) fn promises(
                     rows.rewrite_with_fields(operands.iter(), &[condition], Some(&needed))?[0]
                         .ok_or_else(|| {
                             CoreError::UnavailableReference(format!(
-                                "V{tag}.{name}: no independent inputs for when"
+                                "{}.{name}: no independent inputs for when",
+                                title(tag)
                             ))
                         })
                 })
@@ -536,10 +549,10 @@ pub(super) fn promises(
                     Sql::predicates(
                         true,
                         true,
-                        [live(&version, branch.expect("live tag")), invalid],
+                        [on_branch(&version, tag), invalid],
                     ),
                     HistoryCheck::Type,
-                    format!("invalid stored product for V{tag}.{name}"),
+                    format!("invalid stored product for {}.{name}", title(tag)),
                 ));
                 None
             } else if !reference
@@ -588,8 +601,8 @@ pub(super) fn promises(
         }
         let mut label = product.name;
         if let Some(tag) = product.branch {
-            label = format!("V{tag}.{label}");
-            invalid = Sql::predicates(true, true, [live(&version, tag), invalid]);
+            label = format!("{}.{label}", title(tag));
+            invalid = Sql::predicates(true, true, [on_branch(&version, tag), invalid]);
         }
         bad.push((
             invalid,
@@ -601,10 +614,10 @@ pub(super) fn promises(
         let value = column(check.name)?;
         let label = check.branch.map_or_else(
             || check.name.to_string(),
-            |tag| format!("V{tag}.{}", check.name),
+            |tag| format!("{}.{}", title(tag), check.name),
         );
         let scoped = |test: Sql| match check.branch {
-            Some(tag) => Sql::predicates(true, true, [live(&version, tag), test]),
+            Some(tag) => Sql::predicates(true, true, [on_branch(&version, tag), test]),
             None => test,
         };
         if check.shared {

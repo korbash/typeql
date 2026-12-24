@@ -11,25 +11,16 @@ fn tuple_and_unit_keep_the_same_key_through_ingest_latest_and_audit() -> Result<
         let history = d.history.as_mut().unwrap();
         history.key.clear();
         raw.execute_batch(
-            "ALTER TABLE LIVE DROP COLUMN id;
-             ALTER TABLE GONE DROP COLUMN id;
-             UPDATE SCHEMAS SET layout=json_remove(layout,'$.id'),columns=json_remove(columns,'$.id');
-             INSERT INTO GONE VALUES(1,2);",
+            "ALTER TABLE EVENTS DROP COLUMN id;
+             INSERT INTO EVENTS VALUES(1,2,-1,NULL);",
         )?;
-        let digest = if unit {
-            combined(&[hash(&[&[42, 1, 1]]), hash(&[&[1, 2]])])
-        } else {
+        if !unit {
             // Physical, lexical and logical orders need not coincide.
             raw.execute_batch(
-                "ALTER TABLE LIVE ADD COLUMN SHOP INTEGER NOT NULL DEFAULT 10;
-                 ALTER TABLE GONE ADD COLUMN SHOP INTEGER NOT NULL DEFAULT 10;
-                 ALTER TABLE LIVE ADD COLUMN PART INTEGER NOT NULL DEFAULT 9;
-                 ALTER TABLE GONE ADD COLUMN PART INTEGER NOT NULL DEFAULT 9;
-                 UPDATE SCHEMAS SET
-                    layout=json_set(layout,'$.SHOP',json_extract(layout,'$.revision'),
-                                            '$.PART',json_extract(layout,'$.revision')),
-                    columns=json_set(columns,'$.SHOP','SHOP','$.PART','PART');
-                 INSERT INTO LIVE VALUES(41,1,1,10,8),(40,1,1,11,9);",
+                "ALTER TABLE EVENTS ADD COLUMN SHOP INTEGER NOT NULL DEFAULT 10;
+                 ALTER TABLE EVENTS ADD COLUMN PART INTEGER NOT NULL DEFAULT 9;
+                 INSERT INTO EVENTS VALUES
+                    (1,1,1,'{\"v\":41}',10,8),(1,1,1,'{\"v\":40}',11,9);",
             )?;
             for name in ["SHOP", "PART"] {
                 history.key.push(name.into());
@@ -38,18 +29,11 @@ fn tuple_and_unit_keep_the_same_key_through_ingest_latest_and_audit() -> Result<
                     ..slot(name)
                 });
             }
-            combined(&[
-                hash(&[&[9, 10, 42, 1, 1], &[8, 10, 41, 1, 1], &[9, 11, 40, 1, 1]]),
-                hash(&[&[9, 10, 1, 2]]),
-            ])
-        };
+        }
         d.key = history.key.clone();
         d.key.push(history.revision.clone());
         let rows = if unit { 2u64 } else { 4 };
-        raw.execute(
-            "UPDATE _TQ_DRAFTS SET rows=?,content_hash=?",
-            params![rows, digest],
-        )?;
+        raw.execute("UPDATE _TQ_DRAFTS SET rows=?", [rows])?;
         plan.seal();
         let receipt = f.execute(bound(&f, plan.clone())?)?;
         assert_eq!(receipt.counters.inserted, rows);

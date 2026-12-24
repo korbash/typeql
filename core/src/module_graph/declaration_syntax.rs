@@ -1,7 +1,7 @@
 //! Validate Lua packet contents before lowering logical or physical declarations.
 use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
-use crate::refresh::{Address, Changes, Fill, Refresh, RefreshMode, SchemaPolicy};
+use crate::refresh::{Address, Changes, Fill, Refresh, RefreshMode};
 use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
@@ -134,9 +134,9 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
                 && option(storage, "database").is_none()
                 && option(storage, "table").is_none()
             {
-                &["input", "on_schema_change", "json"]
+                &["input", "json"]
             } else {
-                &["input", "on_schema_change"]
+                &["input"]
             };
             option_names(changes, options, "changes")?;
             let input = option(changes, "input")
@@ -154,26 +154,7 @@ fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
                 database: field("database")?,
                 table: field("table")?,
             };
-            let on_schema_change =
-                match option(changes, "on_schema_change") {
-                    None => SchemaPolicy::default(),
-                    Some(value) => match value
-                        .string()
-                        .filter(|_| value.scalar().is_some_and(|s| !s.requires_cell()))
-                    {
-                        Some("compatible") => SchemaPolicy::Compatible,
-                        Some("stop") => SchemaPolicy::Stop,
-                        _ => return Err(
-                            "changes.on_schema_change expects the string 'compatible' or 'stop'"
-                                .into(),
-                        ),
-                    },
-                };
-            Ok(Fill::Changes(Changes {
-                view,
-                input,
-                on_schema_change,
-            }))
+            Ok(Fill::Changes(Changes { view, input }))
         }
         (None, Some(refresh)) => {
             let refresh = options(refresh, "refresh expects a table")?;

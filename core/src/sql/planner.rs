@@ -295,6 +295,7 @@ fn planner<'a>(
         reader_conditions,
         population_facts: HashMap::new(),
         population_sources: HashMap::new(),
+        derived_sets: Default::default(),
         restricted_inputs: 0,
         outer_conditions: Vec::new(),
         outer_facts: HashMap::new(),
@@ -511,6 +512,7 @@ pub(super) struct Planner<'a> {
     /// of reads of restricted stages.
     population_facts: HashMap<String, Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     population_sources: HashMap<String, rows::PremiseSource>,
+    derived_sets: rows::DerivedSets,
     /// Stage inputs built with a reader restriction (a probe metric).
     restricted_inputs: u64,
     /// While a filter predicate is planned on the rows of a population (by

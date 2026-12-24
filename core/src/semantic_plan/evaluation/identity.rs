@@ -5,7 +5,10 @@
 use super::{
     CellFormula, CellId, CellInput, Method, Operation, Result, Selection, StaticType, Type,
 };
-use crate::semantic_plan::identity::{is_system_id, BuiltinKind, NominalDeclKey, ID_ROLE};
+use crate::semantic_plan::{
+    identity::{is_system_id, BuiltinKind, NominalDeclKey, ID_ROLE},
+    values::Value,
+};
 use crate::storage::{
     cell_operation::{Argument, Member},
     ReadCells,
@@ -16,9 +19,11 @@ pub(crate) trait IdentityProjection: ReadCells + Sized {
     fn key_selection(&self, receiver: CellId, roots: &[NominalDeclKey]) -> Result<Selection>;
 
     fn result_type(&mut self, cell: CellId) -> Result<Type> {
-        match &self.cell(&cell)?.result.r#type {
-            StaticType::Metric(metric) => Ok(metric.result.clone()),
-            StaticType::Set(dtype) => Ok(dtype.clone()),
+        let result = &self.cell(&cell)?.result;
+        match (&result.r#type, &result.value) {
+            (StaticType::Metric(metric), _) => Ok(metric.result.clone()),
+            (StaticType::Set(dtype), _) => Ok(dtype.clone()),
+            (_, Value::Error(cause)) => Err(cause.clone().into()),
             _ => Err("expected a fact or a scalar metric".into()),
         }
     }

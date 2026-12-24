@@ -33,8 +33,47 @@ n.NOTES=t
     }
 }
 
+/// The error branch accepts every label. Only the documents can tell it from
+/// a live state, by a shared field whose types have no common value.
 #[test]
-fn branch_checks_every_document_before_append() {
+fn an_error_branch_needs_an_order_or_a_field_with_disjoint_types() {
+    for (reason, order, unambiguous) in [
+        ("tq.Number|nil", "", false),
+        ("tq.Integer", "", false),
+        ("tq.Number|nil", "t:with_inverse{Live,Bad}", true),
+        ("tq.String", "", true),
+        ("tq.product{text=tq.String}", "", true),
+    ] {
+        let source = r#"
+local n=tq.namespace("sensor")
+tq.use(n)
+tq.set_default_namespace(n)
+local states=tq.history{id=tq.Integer, revision=tq.Integer}
+local Live,Bad=states(1),states("error")
+Live:declare("level",tq.Number)
+Bad:declare("level",REASON)
+n.Events=tq.one_of{Live,Bad,states("deleted")}
+local t=n.Events:changes{input={database="A.IN",table="EVENTS"}}
+t.id=n.Events.key.id.key[1]
+ORDER
+n.Input=t
+"#
+        .replace("REASON", reason)
+        .replace("ORDER", order);
+        let mut p = Project::new();
+        p.write("events.lua", Some(&source));
+        if unambiguous {
+            accepted(&mut p);
+        } else {
+            super::super::rejected(&mut p, "events.lua", "with_inverse");
+        }
+    }
+}
+
+/// The decoder is generated SQL, so run it. Every value must be written in
+/// the exact notation of its declared type.
+#[test]
+fn each_row_is_decoded_or_names_its_first_wrong_path() {
     let source = r#"
 local n=tq.namespace("sensor")
 local dwh=tq.namespace("dwh")
@@ -45,8 +84,7 @@ local v=states(1)
 v:declare("device",tq.product{external_id=tq.Integer, label=tq.String|nil, meta=tq.product{ok=tq.Bool}|nil})
 n.Events=tq.one_of{v,states("deleted")}
 local e=n.Events
-local t=e:materialized_as{database="dwh",table="USER_HISTORY",changes={input={database="raw",table="USERS"}},
-    json={NAME={keys={external_id="id"}}}}
+local t=e:materialized_as{database="dwh",table="USER_HISTORY",changes={input={database="raw",table="USERS"}}}
 t.id=e.key.id.key[1]
 t.revision=e.revision
 t.V=e.version
@@ -57,69 +95,66 @@ dwh.USER_HISTORY=t
 "#;
     let mut p = Project::new();
     p.write("events.lua", Some(source));
-    for dialect in [SchemaProfile::Sqlite, SchemaProfile::Snowflake] {
-        let preview = accepted(&mut p).refresh_plan(&request(dialect)).unwrap();
-        let generation = fingerprint(preview.definition.input.as_ref().unwrap());
-        let mut registry = super::registry(dialect);
-        registry
-            .formats
-            .get_mut(&11)
-            .unwrap()
-            .layout
-            .get_mut("NAME")
-            .unwrap()
-            .ty = if dialect == SchemaProfile::Sqlite {
-            "JSON"
-        } else {
-            "VARIANT"
-        }
-        .into();
-        let jobs = p
-            .model()
-            .history_delivery_jobs(&preview, &generation, &registry)
-            .unwrap();
-        let check = &jobs
-            .iter()
-            .find(|job| job.id.ends_with("_values"))
-            .unwrap()
-            .sql;
-        if dialect == SchemaProfile::Snowflake {
-            assert!(
-                check.contains("GET_PATH(") && check.contains("'meta.ok'")
-                    && !check.contains("SYSTEM$TYPEOF") && !check.contains("TRY_PARSE_JSON"),
-                "{check}"
-            );
-            continue;
-        }
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TEMP TABLE _tq_delivery_50000(_batch_id,id,revision,V,G,B,NAME)")
-            .unwrap();
-        for (raw, accepted) in [
-            (Some(r#"{"id":7,"extra":[0],"meta":{"ok":false}}"#), true),
-            (Some(r#"{"id":0,"label":null,"meta":null}"#), true),
-            (Some(r#"{"id":7,"meta":{}}"#), false),
-            (Some(r#"{"id":7,"meta":{"ok":0}}"#), false),
-            (Some(r#"{"id":7,"label":0}"#), false),
-            (Some(r#"{"id":null}"#), false),
-            (Some(r#"{"id":"7"}"#), false),
-            (Some(r#"{"id":2.5}"#), false),
-            (Some(r#"{"id":9223372036854775808}"#), false),
-            (Some("{}"), false),
-            (Some("null"), false),
-            (Some("{"), false),
-            (None, false),
-        ] {
-            db.execute("DELETE FROM _tq_delivery_50000", []).unwrap();
-            db.execute(
-                "INSERT INTO _tq_delivery_50000 VALUES(50000,1,1,1,?,50000,?)",
-                params![generation, raw],
+    let preview = accepted(&mut p)
+        .refresh_plan(&request(SchemaProfile::Sqlite))
+        .unwrap();
+    let generation = fingerprint(preview.definition.input.as_ref().unwrap());
+    let jobs = p
+        .model()
+        .history_delivery_jobs(&preview, &generation, &super::batch())
+        .unwrap();
+    let decoder = &jobs
+        .iter()
+        .find(|job| matches!(job.role, JobRole::Decode { .. }))
+        .unwrap()
+        .sql;
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "ATTACH ':memory:' AS raw;
+         CREATE TABLE raw.USERS(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,
+            revision INTEGER NOT NULL,version INTEGER NOT NULL,params JSON);",
+    )
+    .unwrap();
+    for (version, params, problem) in [
+        (1, Some(r#"{"device":{"external_id":7,"extra":[0],"meta":{"ok":false}}}"#), None),
+        (1, Some(r#"{"device":{"external_id":0,"label":null,"meta":null},"more":1}"#), None),
+        (1, Some(r#"{"device":{"external_id":7,"meta":{}}}"#), Some("device.meta.ok")),
+        (1, Some(r#"{"device":{"external_id":7,"meta":{"ok":0}}}"#), Some("device.meta.ok")),
+        (1, Some(r#"{"device":{"external_id":7,"label":0}}"#), Some("device.label")),
+        (1, Some(r#"{"device":{"external_id":null}}"#), Some("device.external_id")),
+        (1, Some(r#"{"device":{"external_id":"7"}}"#), Some("device.external_id")),
+        (1, Some(r#"{"device":{"external_id":7.0}}"#), Some("device.external_id")),
+        (1, Some(r#"{"device":{"external_id":9223372036854775808}}"#), Some("device.external_id")),
+        (1, Some(r#"{"device":{}}"#), Some("device.external_id")),
+        (1, Some(r#"{"device":null}"#), Some("device")),
+        (1, Some("{}"), Some("device")),
+        (1, Some("[]"), Some("params")),
+        (1, Some("null"), Some("params")),
+        (1, Some("{"), Some("params")),
+        (1, None, Some("params")),
+        (2, Some(r#"{"device":{"external_id":7}}"#), Some("version")),
+        (0, None, Some("version")),
+        (-1, None, None),
+        (-1, Some("{}"), Some("params")),
+        (-1, Some("null"), Some("params")),
+    ] {
+        db.execute("DELETE FROM raw.USERS", []).unwrap();
+        db.execute(
+            "INSERT INTO raw.USERS VALUES(50000,1,1,?,?)",
+            params![version, params],
+        )
+        .unwrap();
+        let (found, label, stored): (Option<String>, i64, Option<i64>) = db
+            .query_row(
+                &format!("SELECT _tq_problem,_tq_label,V FROM ({decoder})"),
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .unwrap();
-            let ok: bool = db
-                .query_row(&format!("SELECT NOT EXISTS({check})"), [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(ok, accepted, "{raw:?}\n{check}");
-        }
+            .unwrap_or_else(|e| panic!("{e}\n{decoder}"));
+        assert_eq!(found.as_deref(), problem, "{version} {params:?}\n{decoder}");
+        assert_eq!(label, version);
+        let live = problem.is_none() && version > 0;
+        assert_eq!(stored, live.then_some(version), "{version} {params:?}");
     }
 }
 
@@ -132,7 +167,6 @@ fn full_plan(p: &mut Project, dialect: SchemaProfile) -> typeql_protocol::refres
     req.discovery = Some(Discovery {
         version: plan.version,
         plan_id: plan.plan_id,
-        history: None,
         scope: req.scope.clone().unwrap(),
         capabilities: Capabilities {
             transactions: true,

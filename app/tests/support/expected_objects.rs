@@ -814,10 +814,37 @@ db.Notices=d"#,
             } else {
                 format!(r#"materialized_as{{database="fixture",table={name},changes={{{input}}}}}"#)
             };
+            let state = if direct {
+                String::new()
+            } else {
+                format!("{t}.B={h}.batch.batch_id\n{t}.G={h}.batch.generation")
+            };
             source = source.replace(
                 &format!(r#"{h}:materialized_as{{database="fixture",table={name}}}"#),
-                &format!("{h}:{fill}\n{t}.B={h}.batch.batch_id\n{t}.G={h}.batch.generation"),
+                &format!("{h}:{fill}\n{state}"),
             );
+        }
+        if direct {
+            // The input format binds the state, and the references of a
+            // notice are read from its document.
+            for (table, history) in [("t", "h"), ("t", "H"), ("d", "D")] {
+                for (column, field) in [("revision", "revision"), ("V", "version")] {
+                    source = source.replace(&format!("{table}.{column}={history}.{field}\n"), "\n");
+                }
+            }
+            for column in [
+                "d.R=D.visit.id.key.route d.S=D.visit.id.key.stop\n",
+                "local raw=d:row{R=tq.Integer|nil,S=tq.Integer|nil}
+d[raw.R]=D.route.id.key[1]
+d[raw.S]=D.stop.id.key[1]
+",
+            ] {
+                assert!(source.contains(column));
+                source = source.replace(column, "\n");
+            }
+            let bound = source.replace("db.Notices=d", "d.R=D.route.id.key[1]\ndb.Notices=d");
+            let errors = Model::new(&[("model.lua", &bound)]).rebuild()["errors"].to_string();
+            assert!(errors.contains("R is extra"), "{errors}");
         }
         let project = Model::new(&[("model.lua", &source)]);
         assert_errors(&project.rebuild(), &[]);

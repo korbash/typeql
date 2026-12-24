@@ -18,7 +18,7 @@ mod inverse;
 mod lag;
 pub(crate) mod row_key;
 pub(crate) use lag::meets_lag;
-pub(crate) use row_key::{infer_row_key, KeyProof};
+pub(crate) use row_key::infer_row_key;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
 
@@ -390,6 +390,14 @@ impl Storage {
         }
     }
 
+    /// The input of `H:changes`, which has no output table. The protocol
+    /// binds everything except the key.
+    pub(crate) fn direct_input(&self) -> bool {
+        self.table().is_some_and(|(database, _)| {
+            database == typeql_protocol::read_manifest::HISTORY_DOMAIN
+        })
+    }
+
     /// The trusted explicit row key of a physical table.
     pub(crate) fn explicit_key(&self) -> Option<&[String]> {
         match self {
@@ -571,6 +579,23 @@ impl Representation {
                 .map(|index| named(&format!("row_inverse:{index}")))
                 .collect(),
         })
+    }
+
+    /// Conditions selecting the rows that are facts. The list of an input
+    /// table orders its branches and never removes a row.
+    pub(crate) fn row_conditions(&self) -> &[BindingCell] {
+        match self.fill {
+            crate::refresh::Fill::Changes(_) => &[],
+            _ => &self.row_inverse,
+        }
+    }
+
+    /// The branches of `with_inverse` on a table that accepts changes.
+    pub(crate) fn decode_order(&self) -> &[BindingCell] {
+        match self.fill {
+            crate::refresh::Fill::Changes(_) => &self.row_inverse,
+            _ => &[],
+        }
     }
 
     /// Resolve only the physical carrier, never a promise about document

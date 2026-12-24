@@ -121,8 +121,8 @@ pub(super) async fn check(root: &Path, owner: &Path, manifest: &ReadManifest, ex
             } else {
                 assert!(
                     sql.contains(&manifest.release)
-                        && !sql.contains("RAW_")
-                        && !sql.contains("__TQ_PARTS"),
+                        && !sql.contains("LANDING")
+                        && !sql.contains("_TQ_ACCEPTED"),
                     "{sql}"
                 );
             }

@@ -327,7 +327,7 @@ impl ReadPin {
                     let key = store.row_key(&table.binding)?.ok_or("missing read key")?;
                     // The saved builder emits both row and slot cells even
                     // for the short form. Inspect the resolved left sides.
-                    if rep.row_inverse.is_empty()
+                    if rep.row_conditions().is_empty()
                         && key.parts.iter().all(|p| !changed.contains(&p.column))
                         && rep.equations(store)?.iter().all(|equation| {
                             equation.column.as_deref() == Some(equation.label.as_str())

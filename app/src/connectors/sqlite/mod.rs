@@ -7,12 +7,10 @@ mod dialect;
 #[cfg(test)]
 pub(crate) use dialect::fixture_database;
 mod discovery;
-pub(crate) mod history_hash;
 mod jobs;
 mod pins;
 mod publication;
 mod release;
-mod schema_approvals;
 mod states;
 mod storage;
 #[cfg(test)]
@@ -71,7 +69,6 @@ pub fn respond(input: impl io::Read, progress: fn(Checkpoint) -> Result<()>) -> 
 pub(crate) struct Settings {
     pub(crate) path: PathBuf,
     pub(crate) raw: Option<PathBuf>,
-    pub(crate) approvals: Option<PathBuf>,
     pub(crate) registry: Address,
     pub(crate) paused_at: Option<Position>,
     pub(crate) scope: AccessScope,
@@ -108,9 +105,6 @@ impl Settings {
                 .and_then(|value| serde_json::from_str(&value).ok()),
             path,
             raw: env::var_os("TYPEQL_REFRESH_RAW").map(Into::into),
-            // A committed run is replayable without the supplier or the
-            // approvals file. Open it only for pending schema transitions.
-            approvals: env::var_os("TYPEQL_REFRESH_SCHEMA_APPROVALS").map(Into::into),
             registry: Address {
                 database: database.into(),
                 table: table.into(),
@@ -189,8 +183,7 @@ impl Settings {
                 .request
                 .discovery
                 .as_ref()
-                .and_then(|b| b.history.as_ref())
-                .is_some_and(|h| !h.batches.is_empty());
+                .is_some_and(|b| b.intervals.iter().any(|i| !i.batches.is_empty()));
         let mut db = if writing_source {
             self.coordinator()?
         } else {
@@ -298,11 +291,6 @@ impl Settings {
             .as_ref()
             .ok_or("missing bound discovery")?;
         let current = pins::discover(&tx, &plan, self, bound.now)?;
-        if current.history != bound.history
-            || d.schema_changes(&current, &plan.request.dialect)? != plan.schema_changes
-        {
-            return Err("stale: input schemas or approvals changed, replan".into());
-        }
         if current.pin != bound.pin
             || current.intervals != bound.intervals
             || current.previous != bound.previous
@@ -347,7 +335,6 @@ impl Settings {
         self.record_batches(tx, bound, &plan.definition)?;
         storage::save(tx, plan, &receipt)?;
         (self.progress)(Checkpoint::BeforeCommit)?;
-        schema_approvals::recheck(self, bound)?;
         plan.check_freshness(now()?.as_secs())?;
         Ok(receipt)
     }

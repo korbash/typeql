@@ -37,9 +37,9 @@ fn model(bindings: &str) -> String {
 }
 fn start(source: &str) -> Case {
     let c = Case::new(source);
-    c.family("FEED", ", MEMO REAL, DISCOUNT REAL");
+    c.family("FEED", &[("MEMO", "REAL", "memo"), ("DISCOUNT", "REAL", "discount")]);
     c.raw
-        .execute_batch("INSERT INTO FEED(_batch_id,id,MEMO) VALUES(1,17,5)")
+        .execute_batch("INSERT INTO FEED_V1(_batch_id,id,MEMO) VALUES(1,17,5)")
         .unwrap();
     c.publish("FEED", 1, false);
     c.run("SALES", &[]);

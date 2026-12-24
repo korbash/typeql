@@ -7,9 +7,22 @@ use std::collections::BTreeMap;
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-pub(in crate::sql::planner) fn known(domain: &crate::semantic_plan::Type) -> bool {
+fn known(domain: &crate::semantic_plan::Type) -> bool {
     use crate::semantic_plan::{identity::BaseIdentity, Type};
     matches!(domain, Type::Base(BaseIdentity::Declared(root)) if crate::history::key_family(root).is_some())
+}
+
+/// A set whose every fact is given by a typed key alone: the keys known from
+/// all sources, or the image of all keys of one history. A reference to it
+/// already carries the key, so its identity needs no row of the target.
+pub(in crate::sql::planner) fn carries_key(
+    source: &crate::semantic_plan::source::ResolvedSource,
+    fetch: &mut dyn ReadCells,
+) -> Result<bool> {
+    match source.nominal_domain() {
+        Some(domain) => Ok(known(domain)),
+        None => Ok(crate::history::complete_key_image(source, fetch)?),
+    }
 }
 
 pub(in crate::sql::planner) fn derived(formula: &CellFormula) -> bool {

@@ -3,6 +3,7 @@
 mod backlog;
 mod candidates;
 mod differential;
+mod documents;
 mod example;
 mod fact_contracts;
 mod fact_impact;
@@ -22,7 +23,6 @@ mod recovery;
 mod reader_contracts;
 mod release;
 mod revisioned;
-mod schema_policy;
 mod singleton;
 
 use fixture::{rows, Case, Deal};
@@ -259,7 +259,7 @@ fn neither_direction_of_a_reference_gates_acceptance() {
     check();
     assert_ne!(state(), before);
     c.raw
-        .execute_batch("INSERT INTO USERS(_batch_id,id) VALUES (3,7),(3,99)")
+        .execute_batch("INSERT INTO USERS_V1(_batch_id,id) VALUES (3,7),(3,99)")
         .unwrap();
     c.publish("USERS", 3, false);
     c.run("USERS", &[]);

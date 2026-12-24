@@ -105,7 +105,7 @@ pub(super) fn input_contract(store: &Store, binding: &str, r: &Representation) -
         r.selection.cell(store)?,
         r.row.as_ref().map(|c| c.cell(store)).transpose()?,
         r.slots.as_ref().map(|c| c.cell(store)).transpose()?,
-        r.row_inverse
+        r.row_conditions()
             .iter()
             .map(|c| c.cell(store))
             .collect::<Result<Vec<_>>>()?,

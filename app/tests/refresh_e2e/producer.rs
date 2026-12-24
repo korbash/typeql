@@ -21,7 +21,7 @@ fn stage_later(c: &Case) {
         .unwrap();
 }
 fn publish(c: &Case, id: i64) {
-    manifest(&c.raw, "DEALS", id, false, &[0, 1])
+    manifest(&c.raw, "DEALS", id, false)
 }
 fn check(c: &Case, id: u64) {
     let run = c.run("DEAL_HISTORY", &[]);
@@ -55,10 +55,9 @@ fn check(c: &Case, id: u64) {
 fn edits_before_publication_are_invisible() {
     let c = start();
     stage_later(&c);
-    let (draft, repair, _table) = (
-        "INSERT INTO DEALS_V1 VALUES(2,18,'draft',-1,x'ff','unfinished')",
-        "UPDATE DEALS_V1 SET revision=1,BUYER_ID=7,AMOUNT=20,STATUS='paid' WHERE _batch_id=2",
-        "DEALS_V1",
+    let (draft, repair) = (
+        "INSERT INTO DEALS VALUES(2,18,'draft',1,'{\"buyer\": unfinished')",
+        "UPDATE DEALS SET revision=1,params='{\"buyer\":7,\"amount\":20,\"status\":\"paid\"}' WHERE _batch_id=2",
     );
     for edit in [draft, repair] {
         c.raw.execute_batch(edit).unwrap();
@@ -89,27 +88,18 @@ fn published_gap_blocks_advancement() {
 }
 
 #[test]
-fn replacing_rows_and_their_hash_cannot_rewrite_an_accepted_manifest() {
+fn an_accepted_delivery_cannot_be_announced_again() {
     let c = start();
     let before = rows(&c.dwh, "SELECT * FROM _tq_heads ORDER BY target");
-    // A forged prefix cannot replace the original, even if the new
-    // digest matches the new raw data and the row count is identical.
+    // The registry must end exactly where the accepted history does.
     c.raw
         .execute_batch(
-            "INSERT INTO DEALS_V1 VALUES(2,18,1,7,20,'paid');
-         CREATE TABLE original_manifest AS SELECT * FROM BATCHES
-            WHERE source='raw.DEALS' AND batch_id=1;
-         CREATE TABLE original_rows AS SELECT * FROM DEALS_V1 WHERE _batch_id=1;",
+            "CREATE TABLE original AS SELECT * FROM BATCHES
+                WHERE source='raw.DEALS' AND batch_id=1;
+             DELETE FROM BATCHES WHERE source='raw.DEALS' AND batch_id=1;
+             INSERT INTO _TQ_DRAFTS SELECT * FROM original;",
         )
         .unwrap();
-    c.raw
-        .execute_batch(
-            "UPDATE DEALS_V1 SET AMOUNT=11 WHERE _batch_id=1;
-         DELETE FROM BATCHES WHERE source='raw.DEALS' AND batch_id=1;
-         DELETE FROM _TQ_DRAFTS WHERE source='raw.DEALS' AND batch_id=1;",
-        )
-        .unwrap();
-    manifest(&c.raw, "DEALS", 1, false, &[0, 1, 2]);
     c.reject("DEAL_HISTORY", None);
     assert_eq!(
         before,
@@ -117,18 +107,16 @@ fn replacing_rows_and_their_hash_cannot_rewrite_an_accepted_manifest() {
     );
     c.raw
         .execute_batch(
-            "BEGIN;
-         DELETE FROM DEALS_V1 WHERE _batch_id=1;
-         INSERT INTO DEALS_V1 SELECT * FROM original_rows;
-         DELETE FROM BATCHES WHERE source='raw.DEALS' AND batch_id=1;
-         DELETE FROM _TQ_DRAFTS WHERE source='raw.DEALS' AND batch_id=1;
-         INSERT INTO BATCHES SELECT * FROM original_manifest;
-         COMMIT;",
+            "DELETE FROM _TQ_DRAFTS WHERE source='raw.DEALS';
+             INSERT INTO BATCHES SELECT * FROM original;",
         )
         .unwrap();
     let verified = c.run("DEAL_HISTORY", &[]);
     assert_eq!(verified.plan.action, super::Action::Verify);
     assert_eq!(verified.position("DEALS"), 1);
+    c.raw
+        .execute_batch("INSERT INTO DEALS_V1 VALUES(2,18,1,7,20,'paid')")
+        .unwrap();
     publish(&c, 2);
     check(&c, 2);
 }

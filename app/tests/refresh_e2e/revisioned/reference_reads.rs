@@ -40,27 +40,21 @@ dwh.REPORT=r
     );
     let c = Case::empty(&source);
     producer::registry(&c.raw);
-    c.raw.execute_batch("CREATE TABLE USERS_V1(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,NAME TEXT NOT NULL);
-        CREATE TABLE USERS_DELETED(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL);
-        CREATE TABLE A(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,BUYER INTEGER NOT NULL,SELLER INTEGER NOT NULL);
-        CREATE TABLE B(_batch_id INTEGER NOT NULL,id INTEGER NOT NULL,revision INTEGER NOT NULL,BUYER INTEGER NOT NULL,SELLER INTEGER NOT NULL);
-        INSERT INTO USERS_V1 VALUES(1,7,1,'seven');
-        INSERT INTO A VALUES(1,17,1,99,7);
-        INSERT INTO B VALUES(1,18,1,7,99),(1,19,1,99,99);
-        CREATE TEMP VIEW deals AS SELECT * FROM A UNION ALL SELECT * FROM B;
+    producer::family(&c.raw, "USERS", &[(1, &[("NAME", "TEXT", "name")])]);
+    let deal = &[
+        ("BUYER", "INTEGER", "buyer"),
+        ("SELLER", "INTEGER", "seller"),
+    ];
+    producer::family(&c.raw, "DEALS", &[(1, deal), (2, deal)]);
+    c.raw.execute_batch("INSERT INTO USERS_V1 VALUES(1,7,1,'seven');
+        INSERT INTO DEALS_V1 VALUES(1,17,1,99,7);
+        INSERT INTO DEALS_V2 VALUES(1,18,1,7,99),(1,19,1,99,99);
+        CREATE TEMP VIEW deals AS SELECT * FROM DEALS_V1 UNION ALL SELECT * FROM DEALS_V2;
         CREATE TEMP VIEW live AS SELECT u.* FROM USERS_V1 u
           WHERE NOT EXISTS (SELECT 1 FROM USERS_DELETED d WHERE d.id=u.id AND d.revision>u.revision)
             AND NOT EXISTS (SELECT 1 FROM USERS_V1 v WHERE v.id=u.id AND v.revision>u.revision);").unwrap();
-    for (family, version, table) in [
-        ("USERS", 1, "USERS_V1"),
-        ("USERS", 0, "USERS_DELETED"),
-        ("DEALS", 1, "A"),
-        ("DEALS", 2, "B"),
-    ] {
-        c.register_schema(family, version + 1, version, table, None);
-    }
-    producer::manifest(&c.raw, "USERS", 1, false, &[1]);
-    producer::manifest(&c.raw, "DEALS", 1, false, &[1, 2]);
+    producer::manifest(&c.raw, "USERS", 1, false);
+    producer::manifest(&c.raw, "DEALS", 1, false);
     c.run("USER_HISTORY", &[]);
     c.run("DEAL_HISTORY", &[]);
     c
@@ -68,15 +62,15 @@ dwh.REPORT=r
 
 fn verify(report: &str, columns: &str, expected: &str) {
     let c = fixture(report);
-    for (batch, version, sql) in [
-        (1, 1, ""),
-        (2, 1, "INSERT INTO USERS_V1 VALUES(2,99,1,'first')"),
-        (3, 0, "INSERT INTO USERS_DELETED VALUES(3,99,2)"),
-        (4, 1, "INSERT INTO USERS_V1 VALUES(4,99,3,'returned')"),
+    for (batch, sql) in [
+        (1, ""),
+        (2, "INSERT INTO USERS_V1 VALUES(2,99,1,'first')"),
+        (3, "INSERT INTO USERS_DELETED VALUES(3,99,2)"),
+        (4, "INSERT INTO USERS_V1 VALUES(4,99,3,'returned')"),
     ] {
         if batch > 1 {
             c.raw.execute_batch(sql).unwrap();
-            producer::manifest(&c.raw, "USERS", batch, false, &[version]);
+            producer::manifest(&c.raw, "USERS", batch, false);
             c.run("USER_HISTORY", &[]);
         }
         c.run("REPORT", &[]);
@@ -91,10 +85,12 @@ fn branch_targets_and_computed_references_preserve_deals() {
 local r=Deal:materialized_as{database="dwh",table="REPORT",refresh={mode="incremental"}}
 r.ID=Deal.id.key[1]
 r.BUYER_NAME=Deal.buyer.name
+Deal.who=Deal.buyer
+r.WHO=Deal.who.id.key[1]
 r.CHOSEN=Deal.id.key[1]:eq(17):choose(Deal.buyer,Deal.seller).name
 "#,
-        "ID,BUYER_NAME,CHOSEN",
-        "SELECT d.id,b.name,t.name FROM deals d
+        "ID,BUYER_NAME,WHO,CHOSEN",
+        "SELECT d.id,b.name,d.buyer,t.name FROM deals d
 LEFT JOIN live b ON d.buyer=b.id
 LEFT JOIN live t ON t.id=CASE WHEN d.id=17 THEN d.buyer ELSE d.seller END",
     );

@@ -1,18 +1,11 @@
-//! One writer reservation covers the source, SCHEMAS, BATCHES and the
+//! One writer reservation covers the source, BATCHES and the
 //! destination snapshot used for checks. Both files commit together.
 //! The caller holds the separate release journal reservation throughout.
 use super::*;
-use discovery::states::{observe, Draft};
+use discovery::states::observe;
 use publish::{PublishReply, PublishRequest, Violation};
 use rusqlite::Transaction;
-
-fn instant(batch: &HistoryBatch) -> Result<String> {
-    Ok(
-        chrono::DateTime::from_timestamp(batch.published_at.try_into()?, batch.published_at_nanos)
-            .ok_or("invalid batch time")?
-            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
-    )
-}
+use states::instant;
 
 fn rejected(request: &PublishRequest, error: &str) -> PublishReply {
     request.rejected(Violation {
@@ -42,12 +35,9 @@ fn check_error(
 // SQLite has no per-table roles. Catch late DML by ordinary cooperating
 // connections. The installation must still keep the schema and file itself
 // under trusted ownership, including REPLACE and table recreation.
-fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
+fn freeze(tx: &Transaction, registry: &Address, source: &Address) -> Result<()> {
     let schema = quote(&registry.database);
     let batches = quote(&registry.table);
-    let mut names = tx.prepare(&format!(
-        "SELECT input_table FROM {schema}.SCHEMAS WHERE source=?"
-    ))?;
     let protect = |table: &str, action: &str, condition: &str| -> Result<()> {
         let id = fingerprint(&(registry, table, action));
         tx.execute_batch(&format!(
@@ -62,25 +52,18 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS {schema}._tq_by_source
         ON {batches}(source COLLATE NOCASE,batch_id)"
     ))?;
-    for table in names.query_map([source], |r| r.get::<_, String>(0))? {
-        let table = table?;
-        // Each physical table belongs to exactly one supplier. Scope the
-        // barrier to its own published numbers, including omitted parts.
-        let name = table.replace('\'', "''");
-        for (event, test) in [
-            ("INSERT", "b.batch_id=NEW._batch_id"),
-            ("DELETE", "b.batch_id=OLD._batch_id"),
-            ("UPDATE", "b.batch_id IN (OLD._batch_id,NEW._batch_id)"),
-        ] {
-            protect(
-                &table,
-                event,
-                &format!(
-                    "EXISTS(SELECT 1 FROM SCHEMAS s JOIN {batches} b ON b.source=s.source
-                    WHERE s.input_table='{name}' COLLATE NOCASE AND {test})"
-                ),
-            )?;
-        }
+    // Scope the barrier to the published numbers, the next batch stays open.
+    let name = source.scan().replace('\'', "''");
+    for (event, test) in [
+        ("INSERT", "batch_id=NEW._batch_id"),
+        ("DELETE", "batch_id=OLD._batch_id"),
+        ("UPDATE", "batch_id IN (OLD._batch_id,NEW._batch_id)"),
+    ] {
+        protect(
+            &source.table,
+            event,
+            &format!("EXISTS(SELECT 1 FROM {batches} WHERE source='{name}' AND {test})"),
+        )?;
     }
     for event in ["INSERT", "UPDATE", "DELETE"] {
         let alias = if event == "INSERT" { "NEW" } else { "OLD" };
@@ -90,11 +73,6 @@ fn freeze(tx: &Transaction, registry: &Address, source: &str) -> Result<()> {
             &format!("EXISTS(SELECT 1 FROM _tq_published WHERE source={alias}.source)"),
         )?;
         protect("_tq_published", event, "1")?;
-        if event == "INSERT" {
-            continue;
-        }
-        let used = format!("EXISTS(SELECT 1 FROM {batches} WHERE source={alias}.source)");
-        protect("SCHEMAS", event, &used)?;
     }
     Ok(())
 }
@@ -151,13 +129,13 @@ impl Settings {
 
     /// Check the exact rows of the supplier's public manifest, independently
     /// of the saved receipt. A truncated/deleted manifest cannot be replayed.
-    fn matches(&self, db: &Connection, source: &str, batch: &HistoryBatch) -> Result<bool> {
+    fn matches(&self, db: &Connection, source: &str, batch: &Batch) -> Result<bool> {
         let at = instant(batch)?;
-        Ok(db.query_row(&format!("SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=? AND breaking=? AND published_at=? AND rows=? AND content_hash=?", table(&self.registry)),params![source,batch.batch_id,batch.breaking,at,batch.parts.iter().map(|p|p.rows).sum::<u64>(),batch.content_hash()?],|r|r.get(0))?)
+        Ok(db.query_row(&format!("SELECT count(*)=1 FROM {} WHERE source=? AND batch_id=? AND breaking=? AND published_at=? AND rows=?", table(&self.registry)),params![source,batch.batch_id,batch.breaking,at,batch.rows],|r|r.get(0))?)
     }
 
     /// Resolve uncertain outcomes before consulting the *current* contract.
-    /// Access scope, public manifest, request, layouts and raw contents must
+    /// Access scope, public manifest, request and the number of raw rows must
     /// still match the immutable receipt in the same SQLite transaction.
     pub fn replay_batch(&self, request: &PublishRequest) -> Result<Option<PublishReply>> {
         let mut db = self.open_raw()?;
@@ -200,26 +178,30 @@ impl Settings {
         let Some(record) = record else {
             return Ok(false);
         };
-        let batch: HistoryBatch = serde_json::from_str(&record)?;
+        let batch: Batch = serde_json::from_str(&record)?;
         let request = PublishRequest {
             source: source.into(),
             generation: generation.into(),
             batch_id,
             breaking: batch.breaking,
-            parts: batch
-                .parts
-                .into_iter()
-                .map(|p| publish::RequestedPart {
-                    version: p.version,
-                    schema_version: p.schema_version,
-                    expected_rows: p.rows,
-                })
-                .collect(),
+            rows: batch.rows,
         };
         Ok(matches!(
             self.existing(&tx, &request)?,
             Some(PublishReply::Published { .. })
         ))
+    }
+
+    fn input(&self, source: &str) -> Result<Address> {
+        let database = &self.registry.database;
+        let table = source
+            .strip_prefix(database.as_str())
+            .and_then(|name| name.strip_prefix('.'))
+            .ok_or("unexpected supplier database")?;
+        Ok(Address {
+            database: database.clone(),
+            table: table.into(),
+        })
     }
 
     fn existing(&self, db: &Connection, request: &PublishRequest) -> Result<Option<PublishReply>> {
@@ -228,12 +210,12 @@ impl Settings {
         let source = &request.source;
         let id = request.batch_id;
         if storage::exists(db, database, "_tq_published")? {
-            let record: Option<(String, String, String)> = db.query_row(
-                &format!("SELECT manifest,formats,owner FROM {schema}._tq_published WHERE source=? AND batch_id=?"),
-                params![source, id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            let record: Option<(String, String)> = db.query_row(
+                &format!("SELECT manifest,owner FROM {schema}._tq_published WHERE source=? AND batch_id=?"),
+                params![source, id], |row| Ok((row.get(0)?, row.get(1)?))
             ).optional()?;
-            if let Some((manifest, formats, owner)) = record {
-                let batch: HistoryBatch = serde_json::from_str(&manifest)?;
+            if let Some((manifest, owner)) = record {
+                let batch: Batch = serde_json::from_str(&manifest)?;
                 let Ok(reply) = request.published(&batch, instant(&batch)?) else {
                     return Ok(Some(PublishReply::Conflict));
                 };
@@ -243,18 +225,12 @@ impl Settings {
                     return Ok(Some(PublishReply::Conflict));
                 }
                 let time = Duration::new(batch.published_at, batch.published_at_nanos);
-                match observe(db, &self.registry, request, time) {
-                    Ok(actual)
-                        if actual.batch == batch
-                            && serde_json::to_string(&actual.formats)? == formats =>
-                    {
-                        return Ok(Some(reply))
-                    }
-                    Err(error) if !error.to_string().starts_with("registry: ") => {
-                        return Err(error)
-                    }
-                    _ => return Ok(Some(PublishReply::Conflict)),
-                }
+                let actual = observe(db, &self.input(source)?, request, time)?;
+                return Ok(Some(if actual == batch {
+                    reply
+                } else {
+                    PublishReply::Conflict
+                }));
             }
         }
         let last: u64 = db.query_row(
@@ -277,51 +253,33 @@ impl Settings {
         bound: &Discovery,
         d: &Definition,
     ) -> Result<()> {
-        let Some(history) = &bound.history else {
+        let Some(input) = bound.intervals.iter().find(|i| !i.batches.is_empty()) else {
             return Ok(());
         };
-        let source = bound
-            .intervals
-            .first()
-            .ok_or("missing history input")?
-            .to
-            .address
-            .scan();
-        if history.batches.is_empty() {
-            return Ok(());
-        }
+        let source = &input.to.address;
         let registry = &self.registry;
-        let schema = quote(&registry.database);
         let state_key = keys(d, |name| format!("{} COLLATE BINARY", quote(name)), ", ");
-        let mut names = tx.prepare(&format!(
-            "SELECT input_table FROM {schema}.SCHEMAS WHERE source=?"
+        tx.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS {}._tq_source_{} ON {}(_batch_id,{state_key})",
+            quote(&registry.database),
+            fingerprint(&(registry, source)),
+            quote(&source.table)
         ))?;
-        for name in names.query_map([&source], |r| r.get::<_, String>(0))? {
-            let table = name?;
-            let index = fingerprint(&(registry, &table));
-            tx.execute_batch(&format!(
-                "CREATE INDEX IF NOT EXISTS {schema}._tq_source_{index}
-            ON {}(_batch_id,{state_key})",
-                quote(&table)
-            ))?;
-        }
-        let sql=format!("INSERT INTO {} (source,batch_id,breaking,published_at,rows,content_hash) VALUES(?,?,?,?,?,?)",table(&self.registry));
-        for batch in &history.batches {
-            let count = batch.parts.iter().map(|p| p.rows).sum::<u64>();
-            if tx.execute(
+        let sql = format!(
+            "INSERT INTO {} (source,batch_id,breaking,published_at,rows) VALUES(?,?,?,?,?)",
+            table(registry)
+        );
+        for batch in &input.batches {
+            tx.execute(
                 &sql,
                 params![
-                    source,
+                    source.scan(),
                     batch.batch_id,
                     batch.breaking,
                     instant(batch)?,
-                    count,
-                    batch.content_hash()?
+                    batch.rows
                 ],
-            )? != 1
-            {
-                return Err("registry: incomplete batch publication".into());
-            }
+            )?;
         }
         Ok(())
     }
@@ -330,22 +288,20 @@ impl Settings {
         &self,
         tx: &Transaction,
         request: &PublishRequest,
-        draft: &Draft,
+        b: &Batch,
         contract: &str,
     ) -> Result<PublishReply> {
-        let b = &draft.batch;
         let at = instant(b)?;
         let reply = request.published(b, at.clone())?;
         let schema = quote(&self.registry.database);
         tx.execute(
-            &format!("INSERT INTO {schema}._tq_published VALUES(?,?,?,?,?,?)"),
+            &format!("INSERT INTO {schema}._tq_published VALUES(?,?,?,?,?)"),
             params![
                 request.source,
                 b.batch_id,
                 fingerprint(&(&self.scope, &request.generation)),
                 contract,
-                serde_json::to_string(b)?,
-                serde_json::to_string(&draft.formats)?
+                serde_json::to_string(b)?
             ],
         )?;
         if !self.matches(tx, &request.source, b)? {
@@ -411,96 +367,33 @@ impl Settings {
             |_| Ok(()),
         )?;
         let time = now()?;
-        let mut draft = match observe(&tx, &self.registry, request, time) {
-            Ok(draft) => draft,
-            Err(error) => return check_error(request, error),
-        };
-        if request
-            .published(&draft.batch, instant(&draft.batch)?)
-            .is_err()
-        {
+        let batch = observe(&tx, input, request, time)?;
+        if request.published(&batch, instant(&batch)?).is_err() {
             return Ok(rejected(request, "unexpected number of rows"));
         }
         let schema = quote(&self.registry.database);
         tx.execute_batch(&format!(
             "CREATE TABLE IF NOT EXISTS {schema}._tq_published(
              source TEXT NOT NULL,batch_id INTEGER NOT NULL,owner TEXT NOT NULL,contract TEXT NOT NULL,
-             manifest TEXT NOT NULL,formats TEXT NOT NULL,PRIMARY KEY(source,batch_id)) STRICT;
-             CREATE TABLE IF NOT EXISTS {schema}._tq_pending_schema(
-             attempt TEXT PRIMARY KEY,seconds INTEGER NOT NULL,nanos INTEGER NOT NULL) STRICT;"))?;
-        // The confirmation ID includes the batch timestamp. A retry of a
-        // stopped draft reuses its proposed time only for the same bytes,
-        // branch schemas, contract and request. It still runs all checks.
-        let attempt = fingerprint(&(
-            &self.scope,
-            request,
-            contract,
-            &draft.batch.parts,
-            &draft.formats,
-        ));
-        if let Some((seconds, nanos)) = tx
-            .query_row(
-                &format!("SELECT seconds,nanos FROM {schema}._tq_pending_schema WHERE attempt=?"),
-                [&attempt],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-        {
-            draft.batch.published_at = seconds;
-            draft.batch.published_at_nanos = nanos;
-        }
+             manifest TEXT NOT NULL,PRIMARY KEY(source,batch_id)) STRICT;"))?;
         storage::initialize(&tx, d)?;
-        let state = match pins::discover_on(&tx, candidate, self, time.as_secs(), Some(&draft)) {
+        let state = match pins::discover_on(&tx, candidate, self, time.as_secs(), Some(&batch)) {
             Ok(d) => d,
             Err(error) => return check_error(request, error),
         };
-        let changes = match d.schema_changes(&state, "sqlite") {
-            Ok(changes) => changes,
-            Err(why) => return Ok(rejected(request, &why)),
-        };
-        if let Some(change) = changes.iter().find(|c| c.decision == SchemaDecision::Stop) {
-            tx.execute(
-                &format!(
-                    "INSERT INTO {schema}._tq_pending_schema VALUES(?,?,?) ON CONFLICT DO NOTHING"
-                ),
-                params![
-                    attempt,
-                    draft.batch.published_at,
-                    draft.batch.published_at_nanos
-                ],
-            )?;
-            tx.commit()?;
-            return Ok(request.rejected(Violation {
-                error: change.reason.clone(),
-                version: change.version,
-                transition: Some(change.id.clone()),
-                ..Default::default()
-            }));
-        }
-        if let Some(change) = changes
-            .iter()
-            .find(|c| c.decision == SchemaDecision::Incompatible)
-        {
-            return Ok(rejected(request, &change.reason));
-        }
         let plan = bind(state.clone())?;
         plan.validate()?;
         if plan.definition != *d
             || plan.request.discovery.as_ref() != Some(&state)
             || plan.action != Action::Ingest
-            || plan.schema_changes != changes
         {
             return Ok(PublishReply::Conflict);
         }
-        freeze(&tx, &self.registry, &request.source)?;
+        freeze(&tx, &self.registry, input)?;
         if let Err(error) = self.accept_in_transaction(&tx, &plan, Instant::now()) {
             return check_error(request, error);
         }
-        let reply = self.append(&tx, request, &draft, contract)?;
-        tx.execute(
-            &format!("DELETE FROM {schema}._tq_pending_schema WHERE attempt=?"),
-            [attempt],
-        )?;
+        let reply = self.append(&tx, request, &batch, contract)?;
         tx.commit()?;
         Ok(reply)
     }
