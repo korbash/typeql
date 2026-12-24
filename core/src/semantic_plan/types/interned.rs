@@ -15,11 +15,22 @@ pub(crate) struct TypeId([u8; 32]);
 
 impl Serialize for TypeId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            return serializer.serialize_str(&self.hex());
+        }
         serializer.serialize_bytes(&self.0)
     }
 }
 
 impl TypeId {
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     pub(crate) fn of(value: &impl Serialize) -> Self {
         crate::interrupt::count_type_identity();
         let bytes = crate::canonical::key(value).expect("type identity is encodable");

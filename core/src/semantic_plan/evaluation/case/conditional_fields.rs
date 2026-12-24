@@ -1,9 +1,7 @@
 //! A declaration keeps its full domain. Only the return type of a read
 //! depends on whether the current fact satisfies the field's condition.
-use super::*;
+use super::{super::premises::Known, *};
 use crate::semantic_plan::values::metric_behind;
-
-pub(in crate::semantic_plan::evaluation) type Known = (Option<Type>, Option<Interval>);
 
 /// A nominal child can read its parent's property directly. Such an
 /// application keeps the fact, even though its population is not just
@@ -22,12 +20,6 @@ pub(in crate::semantic_plan::evaluation) fn property_at_read(
         }
     }
     Ok(field)
-}
-
-impl FilterAssumptions {
-    pub(in crate::semantic_plan::evaluation) fn known(&self, subject: &Term) -> Result<Known> {
-        Ok((self.bound_of(subject)?, self.range(subject)))
-    }
 }
 
 impl Evaluator {

@@ -27,6 +27,19 @@ pub(crate) const BATCH_FIELDS: [(&str, &str); 4] = [
     ("published_at", "published_at"),
     ("breaking", "breaking"),
 ];
+/// `H.version` on the branch of states that fit no live branch, whatever
+/// label their input row has.
+pub(crate) const ERROR: i64 = -2;
+
+/// The declared name of a branch.
+pub(crate) fn branch_name(label: Option<i64>) -> String {
+    match label {
+        None => "deleted".into(),
+        Some(ERROR) => "error".into(),
+        Some(version) => version.to_string(),
+    }
+}
+
 const STATE_FIELDS: [&str; 5] = ["id", "key", "revision", "version", "batch"];
 
 pub(crate) fn structural_role(name: &str) -> bool {
@@ -103,11 +116,9 @@ pub(crate) fn reference_type(dtype: &Type) -> bool {
     use crate::sets::Node;
     match dtype {
         Type::Base(BaseIdentity::Declared(root)) if key_family(root).is_some() => true,
-        Type::OpaqueSubset {
-            declaration,
-            parent,
-            ..
-        } => declaration.namespace == HISTORY_NAMESPACE || reference_type(parent),
+        Type::OpaqueSubset(subset) => {
+            subset.declaration.namespace == HISTORY_NAMESPACE || reference_type(&subset.parent)
+        },
         _ => match dtype.logical_node() {
             Some(Node::Union { parts } | Node::Intersection { parts }) => {
                 parts.iter().any(reference_type)
@@ -339,7 +350,7 @@ impl Domain {
             .variants
             .keys()
             .map(|label| {
-                let label = label.map_or_else(|| "deleted".to_owned(), |v| v.to_string());
+                let label = branch_name(*label);
                 Type::subset(
                     role(&self.family, &format!("keys:{label}")),
                     carrier.clone(),
@@ -395,6 +406,10 @@ impl Domain {
         self.kind = kind;
         self.fields.clear();
         self.state_key = None;
+        if kind == Kind::Current {
+            // The last state of a current object is live.
+            self.branches.retain(|label, _| *label != ERROR);
+        }
         let mut names: BTreeSet<&str> = match kind {
             Kind::History | Kind::Branch(_) => {
                 self.state_key = Some(state_key(cell)?.id()?);
@@ -495,7 +510,7 @@ impl Domain {
                 _ => return Err("invalid history branch or property".into()),
             }
         }
-        if !result.variants.contains_key(&None) || result.branches.is_empty() {
+        if !result.variants.contains_key(&None) || result.branches.keys().all(|label| *label == ERROR) {
             return Err(
                 "history requires one or more live branches and exactly one Deleted branch".into(),
             );

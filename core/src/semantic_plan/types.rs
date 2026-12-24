@@ -46,15 +46,20 @@ pub(crate) enum Type {
     #[default]
     Absent,
     Base(BaseIdentity),
-    OpaqueSubset {
-        declaration: NominalDeclKey,
-        parent: Arc<Type>,
-        /// Subsets declared as members of one family are pairwise disjoint:
-        /// a fact of the parent belongs to at most one of them.
-        family: Option<NominalDeclKey>,
-        metadata: OnceLock<(TypeId, usize)>,
-    },
+    OpaqueSubset(Arc<Subset>),
     Set(InternedSet),
+}
+
+/// A declared subset of a parent type.
+#[derive(Debug)]
+pub(crate) struct Subset {
+    pub declaration: NominalDeclKey,
+    pub parent: Type,
+    /// Subsets declared as members of one family are pairwise disjoint:
+    /// a fact of the parent belongs to at most one of them.
+    pub family: Option<NominalDeclKey>,
+    id: TypeId,
+    tree_size: usize,
 }
 
 #[derive(Deserialize)]
@@ -152,12 +157,8 @@ impl Serialize for Type {
             Self::Base(identity) => {
                 serializer.serialize_newtype_variant("Type", 1, "Base", identity)
             }
-            Self::OpaqueSubset {
-                declaration,
-                parent,
-                family,
-                ..
-            } => {
+            Self::OpaqueSubset(subset) => {
+                let Subset { declaration, parent, family, .. } = subset.as_ref();
                 let fields = 2 + usize::from(family.is_some());
                 let mut variant =
                     serializer.serialize_struct_variant("Type", 2, "OpaqueSubset", fields)?;
@@ -184,8 +185,7 @@ impl Type {
         match self {
             Self::Absent => *ABSENT.get_or_init(|| TypeId::of(&"absent")),
             Self::Base(base) => TypeId::base(base),
-            Self::OpaqueSubset { declaration, parent, family, metadata } => metadata
-                .get_or_init(|| Self::subset_metadata(declaration, parent, family.as_ref())).0,
+            Self::OpaqueSubset(subset) => subset.id,
             Self::Set(node) => node.id(),
         }
     }
@@ -195,8 +195,7 @@ impl Type {
     pub(crate) fn tree_size(&self) -> usize {
         match self {
             Self::Absent | Self::Base(_) => 1,
-            Self::OpaqueSubset { declaration, parent, family, metadata } => metadata
-                .get_or_init(|| Self::subset_metadata(declaration, parent, family.as_ref())).1,
+            Self::OpaqueSubset(subset) => subset.tree_size,
             Self::Set(node) => node.tree_size(),
         }
     }
@@ -219,32 +218,18 @@ impl Type {
         parent: Self,
         family: Option<NominalDeclKey>,
     ) -> Self {
-        let metadata =
-            OnceLock::from(Self::subset_metadata(&declaration, &parent, family.as_ref()));
-        Self::OpaqueSubset {
-            declaration,
-            parent: Arc::new(parent),
-            family,
-            metadata,
-        }
-    }
-
-    fn subset_metadata(
-        declaration: &NominalDeclKey,
-        parent: &Self,
-        family: Option<&NominalDeclKey>,
-    ) -> (TypeId, usize) {
-        let id = match family {
-            Some(family) => TypeId::of(&("member", family, declaration, parent.identity())),
-            None => TypeId::of(&("subset", declaration, parent.identity())),
+        let id = match &family {
+            Some(family) => TypeId::of(&("member", family, &declaration, parent.identity())),
+            None => TypeId::of(&("subset", &declaration, parent.identity())),
         };
-        (id, 1 + parent.tree_size())
+        let tree_size = 1 + parent.tree_size();
+        Self::OpaqueSubset(Arc::new(Subset { declaration, parent, family, id, tree_size }))
     }
 
     /// The family in which this subset is declared disjoint from the others.
     pub(crate) fn disjoint_family(&self) -> Option<&NominalDeclKey> {
         match self {
-            Self::OpaqueSubset { family, .. } => family.as_ref(),
+            Self::OpaqueSubset(subset) => subset.family.as_ref(),
             _ => None,
         }
     }
@@ -254,20 +239,12 @@ impl Type {
     /// under another parent.
     fn rival_member(&self, other: &Self) -> bool {
         match (self, other) {
-            (
-                Self::OpaqueSubset {
-                    declaration: left,
-                    parent: over,
-                    family: Some(family),
-                    ..
-                },
-                Self::OpaqueSubset {
-                    declaration: right,
-                    parent: under,
-                    family: Some(other),
-                    ..
-                },
-            ) => family == other && over == under && left != right,
+            (Self::OpaqueSubset(left), Self::OpaqueSubset(right)) => {
+                left.family.is_some()
+                    && left.family == right.family
+                    && left.parent == right.parent
+                    && left.declaration != right.declaration
+            }
             _ => false,
         }
     }
@@ -308,7 +285,7 @@ impl Type {
                 BuiltinKind::TimeOfDay => Kind::Time,
                 BuiltinKind::Record => Kind::Record,
             }),
-            Self::OpaqueSubset { parent, .. } => parent.storage_kind(),
+            Self::OpaqueSubset(subset) => subset.parent.storage_kind(),
             Self::Absent => Err("absent type has no storage kind".into()),
             Self::Set(node) => match node.as_ref() {
                 Node::Literal { primitive, .. } => primitive.storage_kind(),
@@ -512,7 +489,7 @@ impl Type {
         match self {
             Self::Absent => "",
             Self::Base(_) => "atom",
-            Self::OpaqueSubset { .. } => "refinement",
+            Self::OpaqueSubset(_) => "refinement",
             Self::Set(node) => {
                 if node.exclusions().is_some() { "intersection" } else { node.as_ref().tag() }
             }
@@ -601,7 +578,7 @@ impl Type {
 
     pub(crate) fn refinement_parent(&self) -> Option<&Self> {
         match self {
-            Self::OpaqueSubset { parent, .. } => Some(parent),
+            Self::OpaqueSubset(subset) => Some(&subset.parent),
             Self::Set(node) if node.exclusions().is_none() => match node.as_ref() {
                 Node::Refinement { parent, .. } => Some(parent),
                 _ => None,
@@ -2114,7 +2091,7 @@ impl PartialEq for Type {
         match (self, other) {
             (Self::Base(left), Self::Base(right)) => left == right,
             (Self::Absent, Self::Absent) => true,
-            (Self::OpaqueSubset { .. }, Self::OpaqueSubset { .. }) | (Self::Set(_), Self::Set(_)) => {
+            (Self::OpaqueSubset(_), Self::OpaqueSubset(_)) | (Self::Set(_), Self::Set(_)) => {
                 self.identity() == other.identity()
             }
             _ => false,

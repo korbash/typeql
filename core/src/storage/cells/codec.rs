@@ -200,16 +200,150 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
         StoredUser::Name(key, declared_by) => User::Name { key, declared_by },
     })
 }
-// Encode the completed value and type inside a positional result envelope.
-pub(super) fn result(value: &CellResult) -> Result<Vec<u8>> {
-    encode(&(&value.value, &value.r#type, &value.type_hash, value.depth))
+// A result row starts with a fixed header, so depth and type equality can be
+// compared without decoding the rest. The body is relative to the formula:
+// cell references are input slots, a type repeated from an input refers to
+// it, and a set does not repeat its type or its nominal population.
+const RESULT_HEADER: usize = 4 + 32;
+
+#[derive(Serialize, Deserialize)]
+enum StoredSet<E> {
+    /// The plan and population that follow from the signature.
+    #[serde(rename = "t")]
+    Typed,
+    /// All facts of an input dimension.
+    #[serde(rename = "i")]
+    Input(CellId),
+    /// Facts of an input dimension on which an input condition is true.
+    #[serde(rename = "f")]
+    Refine(CellId, CellId),
+    #[serde(rename = "o")]
+    Other(Option<E>),
 }
-pub(super) fn read_result(bytes: &[u8]) -> Result<CellResult> {
-    let (value, r#type, type_hash, depth) = decode(bytes)?;
-    Ok(CellResult {
-        value,
-        r#type,
-        type_hash,
-        depth,
-    })
+#[derive(Serialize, Deserialize)]
+enum StoredValue<S, V> {
+    #[serde(rename = "s")]
+    Set(StoredSet<S>),
+    #[serde(rename = "v")]
+    Value(V),
+}
+
+use crate::semantic_plan::{
+    signature::Signature,
+    values::{SetPlan, Source, StaticType, Value},
+    Expr, Type, TypeId,
+};
+
+fn stored_set<'a>(source: &'a Option<Source>, dtype: &Type) -> StoredSet<&'a Source> {
+    match source {
+        Some(Source::Nominal { domain }) if domain == dtype => StoredSet::Typed,
+        Some(Source::Input(id)) => StoredSet::Input(*id),
+        Some(Source::Filter { input, predicate: Expr::Input(predicate), .. }) => match &**input {
+            Source::Input(id) => StoredSet::Refine(*id, *predicate),
+            _ => StoredSet::Other(source.as_ref()),
+        },
+        source => StoredSet::Other(source.as_ref()),
+    }
+}
+
+/// `inputs` holds one entry per formula input, empty for a name.
+pub(super) fn body(
+    value: &CellResult,
+    formula: &Formula,
+    inputs: &[Option<Arc<Cell>>],
+) -> Result<Vec<u8>> {
+    let signature = Signature::write(
+        &value.r#type,
+        inputs.iter().map(|cell| cell.as_ref().map(|cell| &cell.result.r#type)),
+    )?;
+    let stored = match (&value.value, &value.r#type) {
+        (Value::Set { plan: SetPlan::Static(plan), source }, StaticType::Set(dtype))
+            if plan == dtype =>
+        {
+            StoredValue::Set(stored_set(source, dtype))
+        }
+        (value, _) => StoredValue::Value(value),
+    };
+    with_slots(formula, || encode(&(signature, stored)))
+}
+
+pub(super) fn result(cell: &Cell, inputs: &[Option<Arc<Cell>>]) -> Result<Vec<u8>> {
+    let hash = cell.type_hash.get().ok_or_else(|| {
+        crate::CoreError::Internal("a saved result has no type hash".into())
+    })?;
+    let body = body(&cell.result, &cell.formula, inputs)?;
+    let mut row = Vec::with_capacity(RESULT_HEADER + body.len());
+    row.extend_from_slice(&cell.result.depth.to_le_bytes());
+    row.extend_from_slice(hash.as_bytes());
+    row.extend_from_slice(&body);
+    Ok(row)
+}
+
+pub(super) fn read_result(
+    bytes: &[u8],
+    formula: &Formula,
+    inputs: &[Option<Arc<Cell>>],
+) -> Result<(TypeId, CellResult)> {
+    let (Some(depth), Some(hash), Some(body)) =
+        (bytes.first_chunk::<4>(), bytes.get(4..RESULT_HEADER), bytes.get(RESULT_HEADER..))
+    else {
+        return Err(crate::CoreError::Storage("truncated result row".into()));
+    };
+    let (signature, stored): (Signature, StoredValue<Source, Value>) =
+        with_slots(formula, || decode(body))?;
+    let r#type = signature.read(|slot| {
+        inputs.get(slot as usize)?.as_ref().map(|cell| &cell.result.r#type)
+    })?;
+    let value = match stored {
+        StoredValue::Value(value) => value,
+        StoredValue::Set(set) => {
+            let StaticType::Set(dtype) = &r#type else {
+                return Err(crate::CoreError::Storage("a set result has another type".into()));
+            };
+            let source = match set {
+                StoredSet::Typed => Some(Source::Nominal { domain: dtype.clone() }),
+                StoredSet::Input(id) => Some(Source::Input(id)),
+                StoredSet::Refine(id, predicate) => Some(Source::Filter {
+                    input: Box::new(Source::Input(id)),
+                    predicate: Expr::Input(predicate),
+                    proof: None,
+                }),
+                StoredSet::Other(source) => source,
+            };
+            Value::Set { plan: SetPlan::Static(dtype.clone()), source }
+        }
+    };
+    let type_hash = TypeId::from_bytes(hash.try_into().expect("checked header length"));
+    Ok((type_hash, CellResult { value, r#type, depth: u32::from_le_bytes(*depth) }))
+}
+
+thread_local! {
+    // Serde passes no context to a nested CellId. The table lives only while
+    // one result body is encoded or decoded.
+    static SLOTS: std::cell::RefCell<Vec<Option<CellId>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_slots<T>(formula: &Formula, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    struct Restore(Vec<Option<CellId>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SLOTS.set(std::mem::take(&mut self.0));
+        }
+    }
+    let slots = formula.inputs.iter().map(|input| match input {
+        Input::Cell(id) => Some(*id),
+        Input::Name(_) => None,
+    });
+    let _restore = Restore(SLOTS.replace(slots.collect()));
+    body()
+}
+
+/// The slot of a direct input while a result body is being encoded.
+pub(in crate::storage) fn slot(id: &CellId) -> Option<u64> {
+    SLOTS.with_borrow(|slots| slots.iter().position(|slot| slot.as_ref() == Some(id)))
+        .map(|slot| slot as u64)
+}
+
+pub(super) fn input_at(slot: u64) -> Option<CellId> {
+    SLOTS.with_borrow(|slots| *slots.get(usize::try_from(slot).ok()?)?)
 }

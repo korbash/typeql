@@ -74,7 +74,7 @@ fn conditional_fields_do_not_retype_a_shared_unconditional_formula_for_each_filt
     Ok(())
 }
 
-fn counted(
+pub(super) fn counted(
     evaluator: &mut Evaluator,
     formula: &CellFormula,
     cells: &Cells,

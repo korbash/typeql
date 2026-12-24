@@ -178,7 +178,7 @@ impl Render for Constraint<'_> {
     fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             JoinClause::Cross(_) | JoinClause::Role(_) => Ok(()),
-            JoinClause::Equal { target, keys, .. } => {
+            JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } => {
                 let alias = target
                     .alias
                     .as_ref()
@@ -340,6 +340,7 @@ impl Query {
                     out.write_str(match join {
                         JoinClause::Cross(_) | JoinClause::Role(_) => "\nCROSS JOIN ",
                         JoinClause::Equal { inner: false, .. } => "\nLEFT JOIN ",
+                        JoinClause::Full { .. } => "\nFULL OUTER JOIN ",
                         JoinClause::Equal { .. } | JoinClause::On { .. } => "\nINNER JOIN ",
                         JoinClause::Temporal { .. } => return Err(fmt::Error),
                     })?;

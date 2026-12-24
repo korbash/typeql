@@ -484,10 +484,7 @@ pub(super) fn representation(
         }
     }
     Completed::new(
-        Value::Composition {
-            members: vec![],
-            constraints: vec![],
-        },
+        Value::Table(Box::new(crate::table_key::KeyProof::of(&row_key))),
         StaticType::Composition(vec![]),
     )
 }

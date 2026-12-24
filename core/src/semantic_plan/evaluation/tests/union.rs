@@ -95,9 +95,9 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     let ab = union(&mut e, &mut cells, &[ai.clone(), bi.clone(), ai.clone()]);
     let ba = union(&mut e, &mut cells, &[bi.clone(), ai.clone()]);
     assert_ne!(ab, ba);
-    assert_eq!(cells[&ab].1.type_hash, cells[&ba].1.type_hash);
+    assert_eq!(cells[&ab].1.type_id(), cells[&ba].1.type_id());
     let aa = union(&mut e, &mut cells, &[ai.clone(), ai.clone()]);
-    assert_eq!(cells[&aa].1.type_hash, cells[&ai].1.type_hash);
+    assert_eq!(cells[&aa].1.type_id(), cells[&ai].1.type_id());
     let ak = a.clone();
     let bk = b.clone();
     assert!(ak.disjoint(&bk).unwrap());
@@ -129,7 +129,7 @@ fn metric_union_uses_defined_input_facts_and_keeps_falsy_values() {
     ] {
         let metric = super::dates::scalar(&mut cells, &rows, &item, &types[name], value, false);
         let result = union(&mut e, &mut cells, &[metric.clone(), metric]);
-        assert_eq!(cells[&result].1.type_hash, cells[&rows].1.type_hash);
+        assert_eq!(cells[&result].1.type_id(), cells[&rows].1.type_id());
         assert!(
             matches!(&cells[&result].1.value,Value::Set{source:Some(Source::Union(parts)),..} if parts.iter().all(|part|matches!(part,Source::Filter{..})))
         );

@@ -397,7 +397,7 @@ impl Store {
         };
         if matches!(key, NameKey::Metric { .. })
             && matches!(old_cell.result.r#type, StaticType::Metric(_))
-            && old_cell.result.type_hash == new_cell.result.type_hash
+            && old_cell.type_hash.get() == new_cell.type_hash.get()
             && !shared_metric
             && !could_forward_metric(&old_cell.formula)
             && !could_forward_metric(&new_cell.formula)

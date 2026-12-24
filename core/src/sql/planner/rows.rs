@@ -775,8 +775,10 @@ impl Planner<'_> {
         Ok(sides)
     }
 
-    /// Overlapping computed populations are deduplicated by typed identity
-    /// above UNION ALL. Each input is still the shared logical recipe.
+    /// Overlapping computed populations keep one row per typed identity. Two
+    /// enumerations that already have one row per fact are matched by a full
+    /// join; more inputs are grouped above UNION ALL. Each input is still the
+    /// shared logical recipe.
     fn value_union_rows(
         &mut self,
         formula: &CellFormula,
@@ -820,11 +822,31 @@ impl Planner<'_> {
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
         }
-        let inputs = self.cte(&Query::union(selects), "fact_inputs")?;
-        let fact = Sql::column("f", "value", physical, true);
-        let mut unique = Select::new(vec![fact.clone().aliased("value")]);
-        unique.from = Some(From::aliased(inputs, "f"));
-        unique.clauses.push(Clause::Group(vec![fact]));
+        let value = |alias| Sql::column(alias, "value", physical, true);
+        let unique = match <[Query; 2]>::try_from(selects) {
+            Ok([left, right]) => {
+                let mut unique = Select::new(vec![
+                    Sql::value(crate::sql::relation::ValueOp::Coalesce, [value("l"), value("r")]).aliased("value"),
+                ]);
+                unique.from = Some(From::aliased(self.cte(&left, "fact_inputs")?, "l"));
+                unique.joins.push(crate::sql::relation::JoinClause::Full {
+                    target: From::aliased(self.cte(&right, "fact_inputs")?, "r"),
+                    keys: vec![crate::sql::relation::JoinKey {
+                        probe: Sql::column("l", "value", physical, false),
+                        column: "value".into(),
+                        null_safe: false,
+                    }],
+                });
+                unique
+            }
+            Err(selects) => {
+                let inputs = self.cte(&Query::union(selects), "fact_inputs")?;
+                let mut unique = Select::new(vec![value("f").aliased("value")]);
+                unique.from = Some(From::aliased(inputs, "f"));
+                unique.clauses.push(Clause::Group(vec![value("f")]));
+                unique
+            }
+        };
         let relation = self.cte(&unique.query(), "facts")?;
         let alias = self.alias("q");
         let mut rows = Rows::new(

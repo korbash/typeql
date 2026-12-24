@@ -241,8 +241,7 @@ fn root_weight(cell: &GraphCell) -> usize {
         + 2 * size_of::<((TypeId, CellId), Root)>()
         + 2 * size_of::<usize>()
         + size_of::<GraphCell>()
-        + cell.formula.inputs.capacity() * size_of::<crate::storage::CellInput>()
-        + cell.result.type_hash.capacity();
+        + cell.formula.inputs.capacity() * size_of::<crate::storage::CellInput>();
     // A guarded application may allocate two single-branch cases, each
     // with its check, default null and branch. Direct Apply is inline.
     let guards = match &cell.result.value {

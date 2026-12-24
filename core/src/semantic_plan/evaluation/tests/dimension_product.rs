@@ -56,7 +56,7 @@ fn dimension_products_have_direct_ordered_sources_and_structural_projection_metr
     let left = project(&mut e, &mut cells, &aa, "1");
     let right = project(&mut e, &mut cells, &aa, "2");
     assert_ne!(left, right);
-    assert_eq!(cells[&left].1.type_hash, cells[&right].1.type_hash);
+    assert_eq!(cells[&left].1.type_id(), cells[&right].1.type_id());
     for id in [&left, &right] {
         let StaticType::Metric(dtype) = &cells[id].1.r#type else {
             panic!("{:?}", cells[id].1)
@@ -73,7 +73,7 @@ fn dimension_products_have_direct_ordered_sources_and_structural_projection_metr
     let buyer = project(&mut e, &mut cells, &named, "buyer");
     let seller = project(&mut e, &mut cells, &named, "seller");
     assert_ne!(buyer, seller);
-    assert_eq!(cells[&buyer].1.type_hash, cells[&seller].1.type_hash);
+    assert_eq!(cells[&buyer].1.type_id(), cells[&seller].1.type_id());
     let missing = project(&mut e, &mut cells, &named, "absent");
     assert!(
         matches!(&cells[&missing].1.value,Value::Error(cause) if cause.contains("no metric absent"))
@@ -156,7 +156,7 @@ fn saved_product_results_and_names_survive_store_reopen() {
             let f = db.formula(id).unwrap().unwrap();
             let value = db.require_result(id).unwrap();
             assert_eq!(f, cells[id].0);
-            assert_eq!(value.type_hash, cells[id].1.type_hash);
+            assert_eq!(value.type_id(), cells[id].1.type_id());
             value.validate_inputs(&f).unwrap();
             assert_eq!(
                 crate::canonical::key(&value.value).unwrap(),
@@ -199,12 +199,12 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
     let first = product(&mut e, &mut cells, &one, &two, false);
     let swapped = product(&mut e, &mut cells, &two, &one, false);
     assert_ne!(first, swapped);
-    assert_eq!(cells[&first].1.type_hash, cells[&swapped].1.type_hash);
+    assert_eq!(cells[&first].1.type_id(), cells[&swapped].1.type_id());
     for side in ["1", "2"] {
         let before = project(&mut e, &mut cells, &first, side);
         let after = project(&mut e, &mut cells, &swapped, side);
         assert_ne!(before, after);
-        assert_eq!(cells[&before].1.type_hash, cells[&after].1.type_hash);
+        assert_eq!(cells[&before].1.type_id(), cells[&after].1.type_id());
     }
     let error = insert(
         &mut cells,

@@ -1,6 +1,8 @@
 //! Primary evidence and the last actual state on the same saved graph.
 use super::*;
 
+#[path = "expected_objects/deliveries.rs"]
+mod deliveries;
 #[path = "expected_objects/first.rs"]
 mod first;
 

@@ -83,6 +83,9 @@ impl<S: Serializer> Serializer for Row<S> {
     fn serialize_str(self, value: &str) -> Encoded<Self::Ok, Self::Error> {
         if matches!(self.1, Context::CellId) {
             let id = value.parse::<super::CellId>().map_err(ser::Error::custom)?;
+            if let Some(slot) = super::cells::input_slot(&id) {
+                return self.0.serialize_u64(slot);
+            }
             return self.0.serialize_bytes(id.as_bytes());
         }
         if matches!(self.1, Context::Field) {

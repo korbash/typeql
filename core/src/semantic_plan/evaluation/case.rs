@@ -536,7 +536,14 @@ pub(super) struct BranchMemo {
     /// add to them instead of starting from none.
     ambient: Option<(Vec<CellInput>, BranchBounds)>,
     nesting: Nesting,
+    /// Metrics each expression reads, directly or through its inputs.
+    support: std::collections::HashMap<CellId, Support>,
+    /// Key every branch by its whole context, to compare the results.
+    #[cfg(test)]
+    pub(super) whole_context: bool,
 }
+
+type Support = Arc<std::collections::HashSet<CellId>>;
 
 /// Case cells being re-evaluated under branch assumptions inside one another,
 /// and how many of them may be.
@@ -569,6 +576,37 @@ pub(super) const NESTED_CASES: usize = 8;
 /// own case makes ill-typed, with a case it reads typed under that condition.
 /// Deeper levels only refine types and never add an error (§3.2).
 const CHECKED_CASES: usize = 1;
+
+impl BranchMemo {
+    /// Branch contexts under which expressions were typed again.
+    #[cfg(test)]
+    pub(super) fn contexts(&self) -> usize {
+        self.narrowed.len()
+    }
+
+    fn support(&mut self, root: &CellId, fetch: &mut Fetch<'_>) -> Result<Support> {
+        if let Some(known) = self.support.get(root) {
+            return Ok(known.clone());
+        }
+        let mut metrics = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = vec![*root];
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            crate::interrupt::check()?;
+            let cell = fetch.cell(&id)?;
+            if matches!(cell.result.r#type, StaticType::Metric(_)) {
+                metrics.insert(id);
+            }
+            pending.extend(crate::semantic_plan::subject::cells(&cell.formula));
+        }
+        let support = Arc::new(metrics);
+        self.support.insert(*root, support.clone());
+        Ok(support)
+    }
+}
 
 #[derive(Clone, Default, serde::Serialize)]
 struct PopulationBounds {
@@ -717,6 +755,41 @@ impl BranchBounds {
             }
         }
         Ok(())
+    }
+
+    /// The assumptions that can change what `value` evaluates to: facts about
+    /// the receiver, and facts about a subject that shares a metric with it.
+    /// Implications between subjects were already applied by `assume`, so an
+    /// independent fact cannot narrow anything `value` reads. Branches that
+    /// differ only in such facts then share one key and one narrowed result.
+    fn project(&self, value: &CellId, memo: &mut BranchMemo, fetch: &mut Fetch<'_>) -> Result<Option<Self>> {
+        if self.unconstrained() {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if memo.whole_context {
+            return Ok(None);
+        }
+        let support = memo.support(value, fetch)?;
+        let mut independent = std::collections::BTreeSet::new();
+        for subject in self.types.keys().chain(self.ranges.keys()).chain(self.populations.keys()) {
+            if *subject == self.receiver || independent.contains(subject) {
+                continue;
+            }
+            let read = memo.support(subject, fetch)?;
+            if !read.is_empty() && read.is_disjoint(&support) {
+                independent.insert(*subject);
+            }
+        }
+        if independent.is_empty() {
+            return Ok(None);
+        }
+        let mut kept = self.clone();
+        kept.types.retain(|subject, _| !independent.contains(subject));
+        kept.ranges.retain(|subject, _| !independent.contains(subject));
+        kept.populations.retain(|subject, _| !independent.contains(subject));
+        kept.assumed.retain(|subject| !independent.contains(subject));
+        Ok(Some(kept))
     }
 
     fn covered_by(&self, subject: &CellId, domain: &ResolvedSource) -> Result<bool> {
@@ -1453,7 +1526,7 @@ impl Evaluator {
             return Ok(*changed);
         }
         let (formula, mut value) = fetch.read(id)?;
-        let unnarrowed = value.type_hash.clone();
+        let unnarrowed = value.type_id();
         // A cell the assumption types directly has the assumed type: its
         // inputs are not narrowed again (a discriminated identity is not
         // re-derived from the case that decodes it, part by part).
@@ -1461,7 +1534,7 @@ impl Evaluator {
             let narrowed = value_type(&value)?.restrict(bound)?;
             self.restrict_cell_result(&mut value, narrowed)?;
             value = Completed::new(value.value, value.r#type)?;
-            let changed = value.type_hash != unnarrowed || bounds.has_population_fact(id);
+            let changed = value.type_id() != unnarrowed || bounds.has_population_fact(id);
             self.branches
                 .narrowed
                 .insert((key.to_owned(), *id, nesting), (formula, value, changed));
@@ -1671,7 +1744,7 @@ impl Evaluator {
             value = Completed::new(value.value, value.r#type)?;
             // A narrowing that proves nothing new is no change: readers of this
             // cell keep their results instead of being evaluated again.
-            changed = value.type_hash != unnarrowed;
+            changed = value.type_id() != unnarrowed;
         }
         changed |= bounds.has_population_fact(id);
         self.branches
@@ -2500,13 +2573,8 @@ impl Evaluator {
         if matches!(value.value.r#type, StaticType::Literal(_)) {
             return Ok((Expr::Input(value.cell), value_type(&value.value)?.clone(), true));
         }
-        let narrowed;
-        let refined = if bounds.unconstrained() {
-            &value.value
-        } else {
-            narrowed = self.branch_value(&value.cell, bounds, key, fetch)?;
-            &narrowed
-        };
+        let narrowed = self.projected_branch(&value.cell, bounds, key, fetch)?;
+        let refined = narrowed.as_ref().unwrap_or(&value.value);
         let (Value::Metric(plan), StaticType::Metric(dtype)) = (&refined.value, &refined.r#type)
         else {
             return Err("case branch expects a scalar value or metric".into());
@@ -2535,6 +2603,26 @@ impl Evaluator {
             return Err("case branch application did not produce a metric".into());
         };
         Ok((plan.expression, dtype.result, covered))
+    }
+
+    /// Narrow a branch value under the part of the assumptions it depends on.
+    /// `None`: nothing assumed here reaches the value.
+    fn projected_branch(
+        &mut self,
+        value: &CellId,
+        bounds: &BranchBounds,
+        key: &str,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Completed>> {
+        match bounds.project(value, &mut self.branches, fetch)? {
+            None if bounds.unconstrained() => Ok(None),
+            None => self.branch_value(value, bounds, key, fetch).map(Some),
+            Some(kept) if kept.unconstrained() => Ok(None),
+            Some(kept) => {
+                let key = kept.key()?;
+                self.branch_value(value, &kept, &key, fetch).map(Some)
+            }
+        }
     }
 
     pub(super) fn choose_result(
@@ -2582,8 +2670,10 @@ impl Evaluator {
                 .filter(|_| !bounds.unconstrained())
             {
                 let key = bounds.key()?;
-                let narrowed = self.branch_value(&value.cell, &bounds, &key, fetch)?;
-                fallback.restrict(value_type(&narrowed)?)?
+                match self.projected_branch(&value.cell, &bounds, &key, fetch)? {
+                    Some(narrowed) => fallback.restrict(value_type(&narrowed)?)?,
+                    None => fallback.clone(),
+                }
             } else {
                 fallback.clone()
             };

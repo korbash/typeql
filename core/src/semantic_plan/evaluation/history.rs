@@ -52,7 +52,7 @@ impl Evaluator {
             }
             HistoryBranch(label) => {
                 let d = history::Domain::from_family(source, fetch)?;
-                let label = label.map_or_else(|| "deleted".to_owned(), |label| label.to_string());
+                let label = history::branch_name(*label);
                 // Every state has exactly one payload: the branches of a
                 // family are pairwise disjoint by declaration.
                 nominal(Type::family_member(

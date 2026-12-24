@@ -74,6 +74,8 @@ pub(crate) enum Value {
         members: Vec<(String, CellId)>,
         constraints: Vec<CellId>,
     },
+    /// A checked table, with the proof that its rows are facts.
+    Table(Box<crate::table_key::KeyProof>),
     Error(crate::error::SemanticError),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,7 +103,7 @@ impl StaticType {
         }
     }
 
-    fn identity(&self) -> TypeId {
+    pub(crate) fn identity(&self) -> TypeId {
         match self {
             Self::Metric(metric) => TypeId::metric(metric.domain.identity(), metric.result.identity()),
             Self::Set(dtype) => TypeId::tagged(b"dimension", &[dtype.identity()]),
@@ -117,17 +119,21 @@ impl StaticType {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Completed {
     pub(crate) value: Value,
     pub(crate) r#type: StaticType,
-    pub type_hash: String,
     /// Length of the longest input chain ending at this result (see
     /// `depth::MAX_FORMULA_DEPTH`).
-    #[serde(default)]
     pub(crate) depth: u32,
 }
 impl Completed {
+    /// Identity of the static type. Equal bounds of different exact sets
+    /// share it, see `Domain::signature_id`.
+    pub(crate) fn type_id(&self) -> TypeId {
+        self.r#type.identity()
+    }
+
     pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
         // A result type is stored as a tree. A formula whose type
         // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
@@ -143,11 +149,9 @@ impl Completed {
         } else {
             (value, r#type)
         };
-        let type_hash = r#type.identity().hex();
         Ok(Self {
             value,
             r#type,
-            type_hash,
             depth: 0,
         })
     }
@@ -298,7 +302,7 @@ impl Value {
                 }
                 Ok(())
             }
-            Value::Namespace(_) | Value::Callable(_) | Value::Scope(_) | Value::Error(_) => Ok(()),
+            Value::Namespace(_) | Value::Callable(_) | Value::Scope(_) | Value::Table(_) | Value::Error(_) => Ok(()),
         }
     }
 }
@@ -436,7 +440,7 @@ impl MetricOrigin {
     fn slot(self, cell: &GraphCell) -> &std::sync::OnceLock<Option<std::sync::Arc<CellId>>> {
         match self {
             Self::Property => &cell.metric_behind,
-            Self::Stored => &cell.stored_key,
+            Self::Stored => &cell.queries().stored_key,
         }
     }
 
@@ -594,7 +598,7 @@ impl CellFormula {
 
 impl ValueProperty for ConditionalRead {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.conditional_read
+        &cell.queries().conditional_read
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -643,7 +647,7 @@ pub(crate) fn pointwise_field(cell: &CellId, fetch: &mut dyn ReadCells) -> Resul
 
 impl ValueProperty for PointwiseField {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.pointwise_field
+        &cell.queries().pointwise_field
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -685,7 +689,7 @@ pub(crate) struct StageDepth(pub u32);
 
 impl ValueProperty for StageDepth {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.stage_depth
+        &cell.queries().stage_depth
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -764,7 +768,7 @@ impl ScalarAccess {
 
 impl ValueProperty for ScalarAccess {
     fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
-        &cell.scalar_access
+        &cell.queries().scalar_access
     }
 
     fn inputs(cell: &GraphCell, pending: &mut Vec<CellId>) -> Result<Self> {
@@ -999,7 +1003,7 @@ mod tests {
         let limited = crate::interrupt::cancel_after(1, || key("alias", &mut fetch));
         assert!(matches!(limited, Err(crate::CoreError::Limit(_))));
         for name in ["alias", "published", "body"] {
-            assert!(cells[&id(name)].stored_key.get().is_none());
+            assert!(cells[&id(name)].queries().stored_key.get().is_none());
         }
         assert_eq!(key("alias", &mut fetch)?, id("body"));
         for name in ["alias", "published", "body"] {
@@ -1047,8 +1051,8 @@ mod tests {
         };
         let empty = || {
             assert!(alias.metric_behind.get().is_none());
-            assert!(alias.stage_depth.get().is_none());
-            assert!(alias.scalar_access.get().is_none());
+            assert!(alias.queries().stage_depth.get().is_none());
+            assert!(alias.queries().scalar_access.get().is_none());
         };
         assert!(derive(&cells).iter().all(Result::is_err));
         empty();
@@ -1090,8 +1094,8 @@ mod tests {
         assert_eq!(metric_behind(id("alias"), &mut fetch)?, id("input"));
         assert_eq!(StageDepth::derive(&id("alias"), &mut fetch)?.0, 0);
         assert!(matches!(ScalarAccess::derive(&id("alias"), &mut fetch)?, ScalarAccess::Read(_)));
-        assert!(narrowed.scalar_access.get().is_none());
-        assert!(original.scalar_access.get().is_some());
+        assert!(narrowed.queries().scalar_access.get().is_none());
+        assert!(original.queries().scalar_access.get().is_some());
         assert!(cancel_after(0, || derive(&cells)).iter().all(Result::is_ok));
         for kind in [WorkKind::StageDepths, WorkKind::MetricOrigins, WorkKind::CellAccesses] {
             assert_eq!(work.count(kind), 2);

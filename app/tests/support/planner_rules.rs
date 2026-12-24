@@ -780,6 +780,13 @@ fn a_fact_compared_with_a_raw_identity_value_is_a_model_error() {
 /// each role is read from the rows of its own part.
 #[test]
 fn a_product_of_two_unions_of_parts_reads_each_role_in_its_own_part() {
+    let actors = [("User", 42), ("User", 7), ("Bot", 42), ("Bot", 8)];
+    let pairs = actors.iter().flat_map(|a| actors.iter().map(move |b| (a, b)));
+    let expected = pairs
+        .map(|(a, b)| {
+            json!({"a": actor_id(a.0, a.1), "b": actor_id(b.0, b.1), "isb": a.0 == "Bot", "isb2": b.0 == "Bot"})
+        })
+        .collect::<Vec<_>>();
     rows(
         r#"
 local P=tq.product{a=A,b=A}
@@ -787,16 +794,7 @@ P.isb=P.a:is(Bot)
 P.isb2=P.b:is(Bot)
 return P
 "#,
-        json!([
-            {"a": 42, "b": 42, "isb": false, "isb2": false}, {"a": 42, "b": 42, "isb": false, "isb2": true},
-            {"a": 42, "b": 42, "isb": true, "isb2": false}, {"a": 42, "b": 42, "isb": true, "isb2": true},
-            {"a": 42, "b": 7, "isb": false, "isb2": false}, {"a": 42, "b": 7, "isb": true, "isb2": false},
-            {"a": 42, "b": 8, "isb": false, "isb2": true}, {"a": 42, "b": 8, "isb": true, "isb2": true},
-            {"a": 7, "b": 42, "isb": false, "isb2": false}, {"a": 7, "b": 42, "isb": false, "isb2": true},
-            {"a": 7, "b": 7, "isb": false, "isb2": false}, {"a": 7, "b": 8, "isb": false, "isb2": true},
-            {"a": 8, "b": 42, "isb": true, "isb2": false}, {"a": 8, "b": 42, "isb": true, "isb2": true},
-            {"a": 8, "b": 7, "isb": true, "isb2": false}, {"a": 8, "b": 8, "isb": true, "isb2": true}
-        ]),
+        json!(expected),
     );
 }
 

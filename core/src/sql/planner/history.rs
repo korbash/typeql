@@ -233,6 +233,8 @@ impl Planner<'_> {
             ..
         } = current;
         let (last, group) = self.last_revisions(formula, input, key, revision)?;
+        let errors = crate::history::domain(input, self.fetch())?
+            .is_some_and(|history| history.branches.contains_key(&crate::history::ERROR));
         let mut scopes = self.populations(&input)?;
         for scope in &mut scopes {
             let rows = self.before_window(scope.rows);
@@ -260,7 +262,12 @@ impl Planner<'_> {
                 .conditions
                 .push(Sql::found(&lookup, "__value_1", physical).is_null(true));
             let version = self.cell(&version, rows)?;
-            scope.conditions.push(version.sql.is_null(true));
+            scope.conditions.push(if errors {
+                // Neither Deleted nor an error is a live last state.
+                Sql::binary(crate::formula::Operator::Greater, version.sql, Sql::int(0), true)
+            } else {
+                version.sql.is_null(true)
+            });
         }
         Ok(scopes)
     }

@@ -1,7 +1,7 @@
 //! A history projection is one selected metric, even when its alternatives
 //! have different types. Restrict its possible tags before joining the
 //! alternatives. No combinations of unrelated field conditions are needed.
-use super::{conditional_fields::Known, *};
+use super::{super::premises::Known, *};
 use crate::history::{self, Domain, Kind};
 use crate::semantic_plan::subject::cells;
 

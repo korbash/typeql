@@ -18,7 +18,7 @@ mod inverse;
 mod lag;
 pub(crate) mod row_key;
 pub(crate) use lag::meets_lag;
-pub(crate) use row_key::infer_row_key;
+pub(crate) use row_key::{infer_row_key, KeyProof};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BindingCell(pub CellNameKey);
 
@@ -1380,16 +1380,22 @@ impl Store {
     /// A table is the representation inside its writer claims; a recovery is
     /// its declaration. A forwarded failure carries no contract.
     pub(crate) fn contract(&self, cell: &CellId) -> Result<Option<Contract>> {
+        let Some((_, root)) = self.contract_cell(cell)? else { return Ok(None) };
+        Ok(match &root.formula.operation {
+            Operation::ImplementationRecovery { recovery, .. } => Some(Contract::Recovery((**recovery).clone())),
+            _ => Some(Contract::Representation(Representation::of(&root.formula)?)),
+        })
+    }
+
+    /// The cell a contract is read from.
+    fn contract_cell(&self, cell: &CellId) -> Result<Option<(CellId, std::sync::Arc<GraphCell>)>> {
         let mut cell = *cell;
         loop {
             let root = self.require_cell(&cell)?;
             match (&root.formula.operation, root.formula.inputs.first()) {
                 (Operation::ImplementationWriter(_), Some(CellInput::Cell(inner))) => cell = *inner,
-                (Operation::ImplementationRepresentation { .. }, _) => {
-                    return Ok(Some(Contract::Representation(Representation::of(&root.formula)?)))
-                }
-                (Operation::ImplementationRecovery { recovery, .. }, _) => {
-                    return Ok(Some(Contract::Recovery((**recovery).clone())))
+                (Operation::ImplementationRepresentation { .. } | Operation::ImplementationRecovery { .. }, _) => {
+                    return Ok(Some((cell, root)))
                 }
                 _ => return Ok(None),
             }
@@ -1631,7 +1637,7 @@ impl Store {
         cell: &CellId,
     ) -> Result<std::sync::Arc<RecipeDependencies>> {
         let entry = self.require_cell(cell)?;
-        if let Some(dependencies) = entry.recipe_dependencies.get() {
+        if let Some(dependencies) = entry.queries().recipe_dependencies.get() {
             return Ok(dependencies.clone());
         }
         crate::interrupt::check()?;
@@ -1654,7 +1660,7 @@ impl Store {
                 dependencies.choices.extend(nested.choices.iter().copied().filter(|id| choices.insert(*id)));
             }
         }
-        Ok(entry.recipe_dependencies.get_or_init(|| std::sync::Arc::new(dependencies)).clone())
+        Ok(entry.queries().recipe_dependencies.get_or_init(|| std::sync::Arc::new(dependencies)).clone())
     }
 
     pub(crate) fn recipe_alternatives(&self, cell: &CellId) -> Result<Vec<CellId>> {

@@ -1,6 +1,6 @@
 use super::dates::{scalar, temporal_types};
 use super::*;
-fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
+pub(super) fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     let carrier = e.builtins[if value.is_null() {
         "Null"
     } else if value.is_boolean() {
@@ -43,7 +43,7 @@ fn literal(e: &mut Evaluator, cells: &mut Cells, value: Json) -> CellId {
     let result = evaluate(e, &formula, cells);
     insert(cells, formula, result)
 }
-fn case(receiver: &CellId, pairs: &[(CellId, CellId)], default: &CellId) -> CellFormula {
+pub(super) fn case(receiver: &CellId, pairs: &[(CellId, CellId)], default: &CellId) -> CellFormula {
     CellFormula {
         operation: crate::storage::cell_operation::Operation::Case,
         inputs: std::iter::once(receiver.clone())
@@ -53,7 +53,7 @@ fn case(receiver: &CellId, pairs: &[(CellId, CellId)], default: &CellId) -> Cell
             .collect(),
     }
 }
-fn result_type(value: &Completed) -> &Type {
+pub(super) fn result_type(value: &Completed) -> &Type {
     let StaticType::Metric(dtype) = &value.r#type else {
         panic!("{value:?}")
     };

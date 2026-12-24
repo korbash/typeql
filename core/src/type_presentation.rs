@@ -221,8 +221,8 @@ fn render_uncached(
 }
 
 fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
-    if let Type::OpaqueSubset { declaration, .. } = dtype {
-        return Ok(declaration.name.clone());
+    if let Type::OpaqueSubset(subset) = dtype {
+        return Ok(subset.declaration.name.clone());
     }
     use crate::{
         sets::{Node, Predicate},
@@ -286,11 +286,8 @@ pub(crate) fn qualified(dtype: &Type) -> Result<String, crate::CoreError> {
             Type::Base(BaseIdentity::Declared(key)) => {
                 names.insert(dtype.clone(), format!("{}.{}", key.namespace, key.name));
             }
-            Type::OpaqueSubset {
-                declaration,
-                parent,
-                ..
-            } => {
+            Type::OpaqueSubset(subset) => {
+                let (declaration, parent) = (&subset.declaration, &subset.parent);
                 names.insert(
                     dtype.clone(),
                     format!("{}.{}", declaration.namespace, declaration.name),

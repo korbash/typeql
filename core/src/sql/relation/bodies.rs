@@ -45,7 +45,10 @@ fn body(select: &Select) -> Option<Body> {
         join.expressions_mut(&mut rename);
         match join {
             JoinClause::Cross(target) | JoinClause::Role(target) => *target = renamed(target),
-            JoinClause::Equal { target, .. } | JoinClause::Temporal { target, .. } | JoinClause::On { target, .. } => *target = renamed(target),
+            JoinClause::Equal { target, .. }
+            | JoinClause::Full { target, .. }
+            | JoinClause::Temporal { target, .. }
+            | JoinClause::On { target, .. } => *target = renamed(target),
         }
     }
     let mut condition = condition.unwrap_or_default();

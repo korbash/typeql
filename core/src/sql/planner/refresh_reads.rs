@@ -410,6 +410,7 @@ fn inspect_select(
         JoinClause::Cross(from)
         | JoinClause::Role(from)
         | JoinClause::Equal { target: from, .. }
+        | JoinClause::Full { target: from, .. }
         | JoinClause::Temporal { target: from, .. }
         | JoinClause::On { target: from, .. } => from,
     });
@@ -468,18 +469,11 @@ fn inspect_select(
         {
             used.insert(scan.clone(), None);
         }
-        if let JoinClause::Equal {
-            target:
-                From {
-                    relation: RelationRef::Table(scan),
-                    ..
-                },
-            keys,
-            ..
-        } = join
-        {
-            if let Some(Some(names)) = used.get_mut(scan) {
-                names.extend(keys.iter().map(|key| key.column.clone()));
+        if let JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } = join {
+            if let RelationRef::Table(scan) = &target.relation {
+                if let Some(Some(names)) = used.get_mut(scan) {
+                    names.extend(keys.iter().map(|key| key.column.clone()));
+                }
             }
         }
     }
@@ -522,7 +516,7 @@ fn numeric_choices(
         .skip(select.projection.len())
         .any(reads_choice)
         || select.joins.iter().any(|join| match join {
-            JoinClause::Equal { target, keys, .. } => target
+            JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } => target
                 .alias
                 .as_deref()
                 .and_then(|alias| inputs.get(alias))

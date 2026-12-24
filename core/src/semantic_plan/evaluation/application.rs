@@ -393,7 +393,7 @@ impl Evaluator {
         };
         let null = self.builtins.require("Null")?.clone();
         let nonnull = input.without_null(&null)?;
-        let receiver_domain = match Domain::dimension_cell(receiver_id, fetch)? {
+        let receiver_domain = match Domain::receiver_cell(receiver_id, fetch)? {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
@@ -617,12 +617,16 @@ impl Evaluator {
         if dynamic && crate::history::total_key_image(&metric_domain, &resolved, fetch)? {
             dynamic = false;
         }
-        if dynamic && matches!(&receiver.value, Value::Set { .. }) {
-            if let (Some(domain), Some(receiver)) = (
+        // Enumerated facts exist. A reference only promises its target set.
+        let mut promised = false;
+        if dynamic {
+            if let (Some(domain), Some(facts)) = (
                 Domain::metric_cell(selected_id, fetch)?,
-                Domain::dimension_cell(receiver_id, fetch)?,
+                Domain::receiver_cell(receiver_id, fetch)?,
             ) {
-                dynamic = !domain.covers(&receiver)?;
+                let covered = domain.covers(&facts)?;
+                promised = covered && !matches!(receiver.value, Value::Set { .. });
+                dynamic = !covered;
             }
         }
         // A lookup of a state or profile can miss. The structural key of
@@ -645,7 +649,7 @@ impl Evaluator {
                 result = result.union(self.builtins.require("Null")?)?;
             }
         }
-        let analysis = kernel::analyze(
+        let mut analysis = kernel::analyze(
             &receiver_type,
             &metric_domain,
             &result,
@@ -653,11 +657,12 @@ impl Evaluator {
             presence,
             &self.builtins,
         )?;
+        analysis.guard_target = promised && !analysis.empty;
         Ok(Applied {
             plan,
             domain,
             metric_domain,
-            dynamic,
+            dynamic: dynamic || promised,
             analysis,
         })
     }

@@ -106,7 +106,7 @@ fn changes_on_an_ordinary_domain_is_rejected_without_publishing_or_changing_cell
             for (key, declaration) in store.cell_namespace_members(&"fixture".into())? {
                 if let CellNameKey::Metric { name, .. } = key {
                     let result = store.require_result(&declaration.cell)?;
-                    metrics.insert(name, (declaration.cell, result.type_hash));
+                    metrics.insert(name, (declaration.cell, result.type_id()));
                 }
             }
             Ok::<_, crate::CoreError>(metrics)

@@ -261,7 +261,7 @@ impl Graph {
                 };
                 result = complete_if(refinement, None, |refined| {
                     matches!(refined.r#type, StaticType::Metric(_))
-                        && refined.type_hash != value.type_hash
+                        && refined.type_id() != value.type_id()
                 })?
                 .unwrap_or(result);
             }

@@ -51,6 +51,8 @@ fn main() {
     for path in [
         "src/storage.rs",
         "src/storage/bindings.rs",
+        "src/table_key.rs",
+        "src/datum.rs",
         "src/refresh.rs",
         "src/storage/cells.rs",
         "src/storage/modules.rs",
@@ -73,6 +75,7 @@ fn main() {
         "src/semantic_plan.rs",
         "src/semantic_plan/types.rs",
         "src/semantic_plan/identity.rs",
+        "src/semantic_plan/signature.rs",
         "src/semantic_plan/values.rs",
         "src/model.rs",
         "src/sets.rs",

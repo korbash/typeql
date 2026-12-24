@@ -160,8 +160,11 @@ impl NameReader<'_> {
             };
         let definition = match dtype {
             Type::Base(BaseIdentity::Builtin(kind)) => named_definition("@sdk", kind.name())?,
-            Type::Base(BaseIdentity::Declared(declaration))
-            | Type::OpaqueSubset { declaration, .. } => {
+            Type::Base(BaseIdentity::Declared(declaration)) => {
+                named_definition(&declaration.namespace, &declaration.name)?
+            }
+            Type::OpaqueSubset(subset) => {
+                let declaration = &subset.declaration;
                 named_definition(&declaration.namespace, &declaration.name)?
             }
             Type::Set(_) => {

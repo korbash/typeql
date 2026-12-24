@@ -362,10 +362,10 @@ impl Evaluator {
         let carrier = match named {
             Some(name) => ParameterCarrier::Sdk(name),
             None => match &scalar.dtype {
-                Type::Base(super::super::identity::BaseIdentity::Declared(declaration))
-                | Type::OpaqueSubset { declaration, .. } => {
+                Type::Base(super::super::identity::BaseIdentity::Declared(declaration)) => {
                     ParameterCarrier::Declared(declaration.clone())
                 }
+                Type::OpaqueSubset(subset) => ParameterCarrier::Declared(subset.declaration.clone()),
                 _ => match scalar.dtype.storage_kind()? {
                     kind @ (StorageKind::Number
                     | StorageKind::Boolean

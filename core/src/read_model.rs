@@ -66,9 +66,16 @@ pub enum Inspection {
 }
 
 #[derive(Serialize)]
+pub struct InspectedResult {
+    #[serde(flatten)]
+    pub result: crate::semantic_plan::values::Completed,
+    pub type_hash: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct CellInspection {
     pub formula: crate::storage::CellFormula,
-    pub result: crate::semantic_plan::values::Completed,
+    pub result: InspectedResult,
     pub users: Vec<crate::storage::CellUser>,
     pub refcount: u64,
 }
@@ -283,7 +290,13 @@ impl PublishedModel {
                 };
                 return Ok(Inspection::Cell(Some(CellInspection {
                     formula: formula,
-                    result: store.require_result(&id)?,
+                    result: {
+                        let cell = store.require_cell(&id)?;
+                        InspectedResult {
+                            result: cell.result.clone(),
+                            type_hash: cell.type_hash.get().map(|hash| hash.hex()),
+                        }
+                    },
                     users: store.cell_users(&id)?,
                     refcount: store.cell_refcount(&id)?,
                 })));
@@ -566,6 +579,9 @@ fn checked_diagnostics(
         }
     } else {
         store.visit_returned_views(check)?;
+    }
+    if crate::interrupt::storage_trace() {
+        eprintln!("typeql-cells: {}", store.derived_usage());
     }
     Ok(diagnostics)
 }

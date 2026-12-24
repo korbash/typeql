@@ -194,7 +194,7 @@ fn an_optional_named_image_key_preserves_the_number_at_zero_and_absence_at_null(
     );
     let invalid = Model::new(&[("model.lua", &strict)]);
     assert!(messages(&invalid.rebuild()["errors"])
-        .any(|e| e.contains("восстановленное значение имеет тип Null | String")));
+        .any(|e| e.contains("тип Null | String")));
     let sql = query(&source, &display);
     tables[2]["rows"] =
         json!([{"REF":"first","SEQ":"p1"},{"REF":"second","SEQ":"p2"},{"SEQ":"p3"}]);

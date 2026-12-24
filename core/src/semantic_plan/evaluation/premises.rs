@@ -457,6 +457,9 @@ impl Evaluator {
     }
 }
 
+/// What premises say of one value: an upper bound of its type and a range.
+pub(crate) type Known = (Option<Type>, Option<Interval>);
+
 /// A persistent prefix of decisions on one fact. Literal exclusions are
 /// kept separate so long CASE chains need not rebuild open type differences.
 #[derive(Clone, Default, PartialEq)]
@@ -568,6 +571,10 @@ impl FilterAssumptions {
 
     pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
         self.entry(&subject).include(Some(&bound))
+    }
+
+    pub(crate) fn known(&self, subject: &Term) -> Result<Known> {
+        Ok((self.bound_of(subject)?, self.range(subject)))
     }
 
     pub(crate) fn bound_of(&self, subject: &Term) -> Result<Option<Type>> {

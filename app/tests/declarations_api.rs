@@ -1,4 +1,8 @@
 //! Active file-scope/namespace acceptance against the matching executable.
+#[path = "support/cell_path.rs"]
+mod cell_path;
+#[path = "../../core/tests/reference/mod.rs"]
+mod reference;
 #[path = "support/base_key.rs"]
 mod base_key;
 #[path = "support/catalog_when.rs"]

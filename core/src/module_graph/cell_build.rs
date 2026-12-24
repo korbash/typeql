@@ -155,7 +155,7 @@ pub(super) fn select_declaration(
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
-    Ok(crate::context::with(|c| c.store.require_result(cell))?.type_hash)
+    Ok(crate::context::with(|c| c.store.require_result(cell))?.type_id().hex())
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
@@ -182,7 +182,7 @@ fn type_cell(
     finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
     memo: &mut std::collections::HashMap<crate::semantic_plan::TypeId, CellId>,
 ) -> Result<CellId> {
-    use crate::{semantic_plan::Type, storage::CellInput};
+    use crate::{semantic_plan::{Subset, Type}, storage::CellInput};
 
     let mut inputs = Vec::new();
     let key = dtype.identity();
@@ -192,12 +192,8 @@ fn type_cell(
     use cell_operation::SetRecipe;
     let recipe = match dtype {
         Type::Base(identity) => SetRecipe::Base(identity.clone()),
-        Type::OpaqueSubset {
-            declaration,
-            parent,
-            family,
-            ..
-        } => {
+        Type::OpaqueSubset(subset) => {
+            let Subset { declaration, parent, family, .. } = subset.as_ref();
             inputs.push(CellInput::Cell(type_cell(parent, finish, memo)?));
             match family {
                 Some(family) => SetRecipe::FamilyMember {

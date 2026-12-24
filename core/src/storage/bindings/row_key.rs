@@ -5,28 +5,11 @@
 //! metric cells mapped to their current physical columns. Renaming a column
 //! changes only that mapping.
 use super::*;
+use crate::table_key::ProvedRole;
+pub(crate) use crate::table_key::{KeyProof, RowKeyRule};
 use crate::semantic_plan::{identity::BuiltinKind, product::projections_cover, values::Completed};
 use crate::sets::Node;
 use cell_operation::Member;
-
-/// How a row key was obtained.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RowKeyRule {
-    /// A stored total injective metric of the represented dimension.
-    InjectiveMetric,
-    /// Stored projections of the fact values of an image, a grouping or a
-    /// cube: one column per role of the `by` key.
-    Projections,
-    /// Unit, singleton nominal roots and empty history keys have at most one fact.
-    SingleRow,
-    /// `materialized_as { key = {...} }`: a trusted uniqueness condition.
-    Explicit,
-    /// A finite catalog: the record number, written into SQL as a literal.
-    Ordinal,
-    /// A union of bases with overlapping IDs: the stored branch
-    /// discriminators and the common key decoded per branch.
-    BranchDiscriminator,
-}
 
 impl RowKeyRule {
     pub(crate) fn name(&self) -> &'static str {
@@ -136,6 +119,63 @@ impl RowKey {
             return Err("only a single-row refresh target can have an empty row key".into());
         }
         Ok(())
+    }
+}
+
+impl KeyProof {
+    pub(crate) fn of(key: &RowKey) -> Self {
+        let parts = key.parts.iter();
+        let fixed = key.fixed.iter().flat_map(FixedRoles::as_slice);
+        Self {
+            rule: key.rule.clone(),
+            null_excludes_row: key.null_excludes_row,
+            parts: parts
+                .map(|part| (part.column.clone(), part.metric, part.role.clone(), part.role_name.clone()))
+                .collect(),
+            fixed: fixed
+                .map(|role| ProvedRole {
+                    metric: role.metric,
+                    role: role.role.clone(),
+                    literal: *role.literal.as_bytes(),
+                    index: role.index,
+                    value: role.value.clone(),
+                    dtype: role.dtype.clone(),
+                })
+                .collect(),
+            premises: key.premises.clone(),
+        }
+    }
+
+    fn row_key(&self, fetch: &mut Fetch) -> Result<RowKey> {
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for (column, metric, role, role_name) in &self.parts {
+            let StaticType::Metric(dtype) = &fetch.cell(metric)?.result.r#type else {
+                return Err(crate::CoreError::Internal("a row key column is not a metric".into()));
+            };
+            parts.push(RowKeyPart {
+                name: column.clone(),
+                column: column.clone(),
+                metric: *metric,
+                role: role.clone(),
+                role_name: role_name.clone(),
+                dtype: dtype.result.clone(),
+            });
+        }
+        let fixed = self.fixed.iter().map(|proved| FixedRole {
+            metric: proved.metric,
+            role: proved.role.clone(),
+            literal: crate::semantic_plan::TypeId::from_bytes(proved.literal),
+            index: proved.index,
+            value: proved.value.clone(),
+            dtype: proved.dtype.clone(),
+        });
+        Ok(RowKey {
+            rule: self.rule.clone(),
+            null_excludes_row: self.null_excludes_row,
+            parts,
+            fixed: FixedRoles::from_ordered(fixed.collect()),
+            premises: self.premises.clone(),
+        })
     }
 }
 
@@ -843,45 +883,24 @@ impl Store {
     }
 
     /// The row key of a current representation binding (`None` for a
-    /// recovery). Inference reads the current logical cells, so it follows
-    /// their changes without re-executing Lua.
+    /// recovery), as proved when the table was published.
     pub(crate) fn row_key(&self, binding: &str) -> Result<Option<RowKey>> {
-        let Some(binding) = self.physical_binding(binding)? else {
+        self.observe_read(|reads| reads.binding(binding));
+        let address = CellNameKey::Project(ProjectName::Binding(binding.into()));
+        let Some(name) = self.cell_stored_name(&address)? else {
             return Err("selected physical source no longer exists".into());
         };
-        let Contract::Representation(source) = binding.contract else {
+        let Some((cell, table)) = self.contract_cell(&name.cell)? else {
             return Ok(None);
         };
-        let members = super::key_columns(
-            &columns(self, &source.selection.cell(self)?)?,
-            &super::row_columns(self, &source)?,
-            &super::row_slots(self, &source)?,
-            &mut |cell| {
-                self.formula(cell)?
-                    .ok_or_else(|| "a slot expression has no formula".into())
-            },
-        )?;
-        let domain_cell = source.domain.cell(self)?;
-        let domain = self.require_result(&domain_cell)?;
-        let (table, explicit) = match &source.storage {
-            Storage::Table(source) => (Some(source.table.as_str()), source.key.as_deref()),
-            Storage::Finite { .. } => (None, None),
-        };
-        let mut fetch = self.fetch();
-        let singleton = match &domain.r#type {
-            StaticType::Set(dtype) => self.singleton_root(dtype)?,
-            _ => false,
-        };
-        infer_row_key(
-            table,
-            &domain_cell,
-            &domain,
-            singleton,
-            &members,
-            explicit,
-            &mut fetch,
-        )
-        .map(Some)
+        if !matches!(table.formula.operation, Operation::ImplementationRepresentation { .. }) {
+            return Ok(None);
+        }
+        match &table.result.value {
+            Value::Table(proof) => proof.row_key(&mut self.fetch()).map(Some),
+            Value::Error(cause) => Err(cause.clone().into()),
+            _ => Err(crate::CoreError::Internal(format!("table {cell} has no row key"))),
+        }
     }
 }
 

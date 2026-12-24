@@ -473,6 +473,7 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
                 JoinClause::Cross(from)
                 | JoinClause::Role(from)
                 | JoinClause::Equal { target: from, .. }
+                | JoinClause::Full { target: from, .. }
                 | JoinClause::Temporal { target: from, .. }
                 | JoinClause::On { target: from, .. } => rename(from),
             }

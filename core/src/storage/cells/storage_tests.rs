@@ -1214,13 +1214,39 @@ fn compact_formula_and_result_keep_input_order_roles_and_type_hash() -> Result<(
         },
         StaticType::Set(dtype),
     )?;
-    let row = codec::result(&completed)?;
-    assert_binary_ids(&row, left, 2); // Source::Input and nested Expr::Input
-    assert_binary_ids(&row, right, 1);
-    let decoded = codec::read_result(&row)?;
-    assert_eq!(decoded.type_hash, completed.type_hash);
+    let empty = Cell::new(
+        Formula { operation: operation::Operation::Namespace("fixture".into()), inputs: vec![] },
+        Completed::new(Value::Namespace("fixture".into()), StaticType::Namespace)?,
+    );
+    let inputs = vec![Some(empty); 3];
+    let cell = Cell::new(formula.clone(), completed.clone());
+    let _ = cell.type_hash.set(completed.type_id());
+    let row = codec::result(&cell, &inputs)?;
+    let body = codec::body(&completed, &formula, &inputs)?;
+    // References are slots: the first one with this cell. Source::Input and
+    // the nested Expr::Input name the same slot.
+    assert_binary_ids(&row, left, 0);
+    assert_binary_ids(&row, right, 0);
+    let (hash, decoded) = codec::read_result(&row, &formula, &inputs)?;
+    assert_eq!((hash, decoded.type_id()), (completed.type_id(), completed.type_id()));
     assert_eq!(crate::canonical::key(&decoded)?, crate::canonical::key(&completed)?);
-    assert_eq!(codec::result(&decoded)?, row);
+    assert_eq!(codec::body(&decoded, &formula, &inputs)?, body);
+    // The same bytes mean other cells in another formula, and a slot that is
+    // absent or holds a name is not a cell.
+    let swapped = Formula {
+        inputs: vec![Input::Cell(right), Input::Cell(left)],
+        ..formula.clone()
+    };
+    let (_, other) = codec::read_result(&row, &swapped, &inputs)?;
+    assert_ne!(crate::canonical::key(&other)?, crate::canonical::key(&completed)?);
+    for broken in [
+        vec![Input::Cell(left)],
+        vec![Input::Cell(left), Input::Name(NameKey::object("shop", "Item"))],
+    ] {
+        let formula = Formula { inputs: broken, ..formula.clone() };
+        assert!(codec::read_result(&row, &formula, &inputs).is_err());
+    }
+    assert!(codec::read_result(&row[..20], &formula, &inputs).is_err());
     Ok(())
 }
 

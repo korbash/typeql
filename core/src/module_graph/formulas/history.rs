@@ -52,13 +52,15 @@ impl Graph {
         label: LuaArgument,
         argument_count: usize,
     ) -> Result<()> {
-        let invalid = "history branch requires one positive integer version or 'deleted'";
+        let invalid = "history branch requires one positive integer version, 'deleted' or 'error'";
         if argument_count != 1 {
             return Err(invalid.into());
         }
         let family = self.syntax_cell(family)?;
         let label = if label.string() == Some("deleted") {
             None
+        } else if label.string() == Some("error") {
+            Some(crate::history::ERROR)
         } else {
             let n = label
                 .scalar()

@@ -899,7 +899,7 @@ impl Evaluator {
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let nonnull = dtype.without_null(&null)?;
-        let exact_receiver = match Domain::dimension_cell(receiver, &mut fetch)? {
+        let exact_receiver = match Domain::receiver_cell(receiver, &mut fetch)? {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
@@ -909,7 +909,9 @@ impl Evaluator {
             if matches!(node.as_ref(), crate::sets::Node::Product { fields, .. } if !fields.is_empty()))
             && Self::projection_uses_prepared_fields(receiver_formula.clone(), &mut fetch)?;
         let structural = if matches!(formula.operation, Operation::Member(_))
-            && !exact_receiver.is_image()
+            // A reference to an image is a tuple. Only the image itself, as a
+            // set of facts, declares its roles as fields.
+            && !(matches!(value.r#type, StaticType::Set(_)) && exact_receiver.is_image())
             && !prepared_roles
         {
             wanted

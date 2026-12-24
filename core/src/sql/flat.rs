@@ -2743,6 +2743,25 @@ impl TypeLayout {
     }
 }
 
+/// Every column of an input as it is laid out.
+fn carried(alias: &str, schema: &Schema) -> Vec<Sql> {
+    schema
+        .iter()
+        .flat_map(|(name, layout)| match layout {
+            Layout::Null | Layout::Scalar(_) => {
+                vec![Sql::column(alias, name, layout.scalar_carrier(), true).aliased(name)]
+            }
+            Layout::Flat(slots) => slots.columns
+                .iter()
+                .map(|slot| {
+                    let name = slot.column(name);
+                    Sql::column(alias, &name, slot.physical(), true).aliased(&name)
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct LookupStages {
     ctes: Vec<(String, Query)>,
@@ -2825,23 +2844,10 @@ impl LookupStages {
                 .then_some(matched)
         });
         if !projected.is_empty() || witness.is_some() {
-            let mut projection = metadata
+            let schema = metadata
                 .ok_or_else(|| invalid("aligned lookup target has no schema"))?
-                .0
-                .iter()
-                .flat_map(|(name, layout)| match layout {
-                    Layout::Null | Layout::Scalar(_) => {
-                        vec![Sql::column(&alias, name, layout.scalar_carrier(), true).aliased(name)]
-                    }
-                    Layout::Flat(slots) => slots.columns
-                        .iter()
-                        .map(|slot| {
-                            let name = slot.column(name);
-                            Sql::column(&alias, &name, slot.physical(), true).aliased(&name)
-                        })
-                        .collect(),
-                })
-                .collect::<Vec<_>>();
+                .0;
+            let mut projection = carried(&alias, schema);
             projection.extend(
                 projected
                     .into_iter()
@@ -2859,6 +2865,23 @@ impl LookupStages {
             keys: result,
             inner,
         })
+    }
+
+    /// The first relation of a full join, with a column that tells a missing
+    /// row from a present one where its layout does not.
+    fn witnessed(&mut self, from: &mut From, scopes: &Scope<'_>) -> Result<()> {
+        let alias = from.alias.clone().ok_or_else(|| invalid("full join input has no alias"))?;
+        let Some((schema, Some(matched))) = scopes.relations.get(alias.as_str()) else {
+            return Ok(());
+        };
+        if schema.iter().any(|(_, layout)| layout.needs_match_column()) {
+            let mut projection = carried(&alias, schema);
+            projection.push(Sql::bool(true).aliased(matched));
+            let mut input = Select::new(projection);
+            input.from = Some(from.clone());
+            from.relation = self.stage("lookup_input", input);
+        }
+        Ok(())
     }
 
     fn project_probes(&mut self, select: &mut Select, values: &mut [(String, Value)]) -> Result<()> {
@@ -2970,11 +2993,11 @@ fn lower(
                 select
                     .from
                     .iter()
-                    .map(|from| (from, false))
+                    .map(|from| (from, select.from_may_be_absent()))
                     .chain(select.joins.iter().map(|join| {
                         (
                             join.target(),
-                            matches!(join, JoinClause::Equal { inner: false, .. }),
+                            matches!(join, JoinClause::Equal { inner: false, .. } | JoinClause::Full { .. }),
                         )
                     })),
                 schemas,
@@ -2991,6 +3014,29 @@ fn lower(
                     JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::On { .. } => join.clone(),
                     JoinClause::Equal { target, keys, inner } => {
                         stages.keys(keys.clone(), target.clone(), *inner, &scopes)?
+                    }
+                    JoinClause::Full { target, keys } => {
+                        if select.joins.len() != 1 {
+                            return Err(invalid("a full join has exactly two inputs"));
+                        }
+                        // The keys are compared on rows that are there.
+                        let mut present = scope(
+                            select.from.iter().map(|from| (from, false)).chain([(target, true)]),
+                            schemas,
+                            roles,
+                            layouts,
+                        );
+                        for key in keys {
+                            record_reads(&key.probe, &mut present.reads)?;
+                        }
+                        let joined = stages.keys(keys.clone(), target.clone(), false, &present)?;
+                        let JoinClause::Equal { target, keys, .. } = joined else {
+                            return Err(invalid("a full join was not aligned"));
+                        };
+                        if let Some(from) = &mut output.from {
+                            stages.witnessed(from, &scopes)?;
+                        }
+                        JoinClause::Full { target, keys }
                     }
                     JoinClause::Temporal { .. } => return Err(invalid("temporal lookup was not aligned")),
                 };

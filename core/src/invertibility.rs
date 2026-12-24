@@ -128,13 +128,13 @@ fn proof_for(
     let complete = depth + cell.result.depth as usize <= crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
     if complete {
         if let Some(proof) = cell.inverse.get() {
-            return Ok(proof.clone());
+            return Ok(proof.as_deref().cloned());
         }
     }
     crate::interrupt::check()?;
     let proof = prove(metric, cell, fetch, depth)?;
     if complete {
-        let _ = cell.inverse.set(proof.clone());
+        let _ = cell.inverse.set(proof.clone().map(std::sync::Arc::new));
     }
     Ok(proof)
 }
@@ -277,7 +277,7 @@ pub(crate) enum InverseStep {
 }
 
 pub(crate) fn inverse_step(cell: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<InverseStep> {
-    if let Some(step) = cell.inverse_step.get() {
+    if let Some(step) = cell.queries().inverse_step.get() {
         return Ok(step.clone());
     }
     let step = match cell.formula.operation {
@@ -287,7 +287,7 @@ pub(crate) fn inverse_step(cell: &crate::storage::GraphCell, fetch: &mut Fetch) 
             .map_or(InverseStep::None, InverseStep::Explicit),
         _ => InverseStep::None,
     };
-    let _ = cell.inverse_step.set(step.clone());
+    let _ = cell.queries().inverse_step.set(step.clone());
     Ok(step)
 }
 
@@ -456,7 +456,7 @@ pub(crate) fn metric_leaves(cell: &CellId, fetch: &mut Fetch) -> Result<MetricLe
 
 fn leaves(cell: &CellId, entry: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<MetricLeaves> {
     use MetricLeaves::{None, One, Several};
-    if let Some(result) = entry.metric_leaves.get() {
+    if let Some(result) = entry.queries().metric_leaves.get() {
         return Ok(*result);
     }
     let mut result = None;
@@ -477,7 +477,7 @@ fn leaves(cell: &CellId, entry: &crate::storage::GraphCell, fetch: &mut Fetch) -
             }
         }
     }
-    let _ = entry.metric_leaves.set(result);
+    let _ = entry.queries().metric_leaves.set(result);
     Ok(result)
 }
 

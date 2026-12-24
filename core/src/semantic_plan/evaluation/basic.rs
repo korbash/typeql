@@ -402,7 +402,12 @@ impl Evaluator {
             let target_domain =
                 super::super::domains::Domain::dimension_cell(&input.cell, fetch)?
                     .ok_or("as_type expects a dimension")?;
-            if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
+            let values = super::super::domains::Domain::values_cell(&receiver.cell, fetch)?
+                .map_or_else(
+                    || super::super::domains::Domain::typed(source.clone()),
+                    |values| values.nonnull(source.clone()),
+                );
+            if !target_domain.covers(&values)? {
                 let name = target.subject_name()?;
                 if target == self.builtins.require("Integer")?
                     && source.subtype(self.builtins.require("Number")?)?

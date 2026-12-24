@@ -374,6 +374,8 @@ impl Walk<'_> {
                 "unique_target",
             ),
             JoinClause::Temporal { .. } => ("temporal_lookup", left.clone(), "unique_target"),
+            // Each side has one row per fact, and a shared fact is one row.
+            JoinClause::Full { .. } => ("full_join", left.add(&right), "branches"),
             JoinClause::Role(_) | JoinClause::Cross(_) => {
                 let n = left.product(&right);
                 terms = vec![n.clone()];

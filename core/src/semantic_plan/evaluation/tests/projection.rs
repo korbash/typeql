@@ -132,7 +132,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
     let named = product(&mut e, &mut cells, &[a, b], Some(&["buyer", "seller"]));
     let (first, buyer) = projection(&mut e, &mut cells, &named, "buyer");
     let (second, seller) = projection(&mut e, &mut cells, &named, "seller");
-    assert_eq!(buyer.type_hash, seller.type_hash);
+    assert_eq!(buyer.type_id(), seller.type_id());
     assert_ne!(first.id().unwrap(), second.id().unwrap());
     assert_ne!(
         crate::canonical::key(&buyer.value).unwrap(),

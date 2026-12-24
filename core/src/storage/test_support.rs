@@ -71,6 +71,31 @@ pub(crate) fn roundtrip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -
 }
 
 impl Store {
+    /// What evaluating the table cell would prove, from the fixture's cells.
+    fn fixture_row_key(&self, table: &super::bindings::Representation) -> Result<super::bindings::KeyProof> {
+        use super::bindings::{self, Storage};
+        let members = bindings::key_columns(
+            &bindings::columns(self, &table.selection.cell(self)?)?,
+            &bindings::row_columns(self, table)?,
+            &bindings::row_slots(self, table)?,
+            &mut |cell| self.formula(cell)?.ok_or_else(|| "a slot expression has no formula".into()),
+        )?;
+        let domain_cell = table.domain.cell(self)?;
+        let domain = self.require_result(&domain_cell)?;
+        let singleton = match &domain.r#type {
+            crate::semantic_plan::values::StaticType::Set(dtype) => self.singleton_root(dtype)?,
+            _ => false,
+        };
+        let (name, explicit) = match &table.storage {
+            Storage::Table(source) => (Some(source.table.as_str()), source.key.as_deref()),
+            Storage::Finite { .. } => (None, None),
+        };
+        let key = bindings::infer_row_key(
+            name, &domain_cell, &domain, singleton, &members, explicit, &mut self.fetch(),
+        )?;
+        Ok(bindings::KeyProof::of(&key))
+    }
+
     /// Publish a fixture contract the way the graph does: as the cell that
     /// records it. A table cell reads its inputs through the conventional
     /// names of `key`; `root` stands in for a table domain the fixture does
@@ -128,6 +153,11 @@ impl Store {
                 for (index, condition) in table.row_inverse.iter().enumerate() {
                     inputs.push(input(&format!("row_inverse:{index}"), Some(condition))?);
                 }
+                // A fixture without provable facts keeps an unchecked table.
+                let checked = match self.fixture_row_key(&table) {
+                    Ok(proof) => Completed::new(Value::Table(Box::new(proof)), StaticType::Composition(vec![]))?,
+                    Err(_) => composition(vec![])?,
+                };
                 let operation = Operation::ImplementationRepresentation {
                     binding: key.into(),
                     storage: table.storage,
@@ -138,7 +168,13 @@ impl Store {
                     max_lag: table.max_lag,
                     fill: table.fill,
                 };
-                save(operation, inputs, vec![])?
+                self.save_cell(
+                    CellFormula {
+                        operation,
+                        inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+                    },
+                    checked,
+                )?
             }
             Contract::Recovery(recovery) => save(
                 Operation::ImplementationRecovery {

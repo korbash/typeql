@@ -1122,6 +1122,12 @@ pub(super) enum JoinClause {
         keys: Vec<JoinKey>,
         inner: bool,
     },
+    /// Every row of both sides once: a matched pair is one row. The first
+    /// relation is then as optional as the target.
+    Full {
+        target: From,
+        keys: Vec<JoinKey>,
+    },
     Temporal {
         target: From,
         probe: Sql,
@@ -1141,6 +1147,7 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
+            | Self::Full { target, .. }
             | Self::Temporal { target, .. }
             | Self::On { target, .. } => {
                 target.alias.as_deref()
@@ -1153,6 +1160,7 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
+            | Self::Full { target, .. }
             | Self::Temporal { target, .. }
             | Self::On { target, .. } => {
                 target
@@ -1163,7 +1171,7 @@ impl JoinClause {
     fn visit_columns(&self, visit: &mut impl FnMut(&ColumnRef)) {
         match self {
             Self::Cross(_) | Self::Role(_) => {}
-            Self::Equal { target, keys, .. } => {
+            Self::Equal { target, keys, .. } | Self::Full { target, keys } => {
                 for key in keys {
                     key.probe.visit_columns(visit);
                     if let Some(alias) = &target.alias {
@@ -1185,7 +1193,7 @@ impl JoinClause {
     fn expressions_mut(&mut self, visit: &mut impl FnMut(&mut Sql)) {
         match self {
             Self::Cross(_) | Self::Role(_) => {}
-            Self::Equal { keys, .. } => {
+            Self::Equal { keys, .. } | Self::Full { keys, .. } => {
                 for key in keys {
                     visit(&mut key.probe);
                 }
@@ -1197,7 +1205,7 @@ impl JoinClause {
 
     pub(super) fn equality_keys(&mut self) -> &mut [JoinKey] {
         match self {
-            Self::Equal { keys, .. } => keys,
+            Self::Equal { keys, .. } | Self::Full { keys, .. } => keys,
             _ => &mut [],
         }
     }
@@ -1258,6 +1266,11 @@ pub(super) struct Select {
 }
 
 impl Select {
+    /// Whether a full join can leave the first relation without a row.
+    pub(super) fn from_may_be_absent(&self) -> bool {
+        self.joins.iter().any(|join| matches!(join, JoinClause::Full { .. }))
+    }
+
     pub(super) fn new(projection: Vec<Sql>) -> Self {
         Self {
             projection,
@@ -1424,7 +1437,7 @@ impl Select {
     pub(super) fn expressions(&self) -> impl Iterator<Item = &Sql> {
         let joins = self.joins.iter().flat_map(|join| {
             let (keys, terms): (&[JoinKey], &[Sql]) = match join {
-                JoinClause::Equal { keys, .. } => (keys, &[]),
+                JoinClause::Equal { keys, .. } | JoinClause::Full { keys, .. } => (keys, &[]),
                 JoinClause::Temporal { probe, .. } => (&[], std::slice::from_ref(probe)),
                 JoinClause::On { condition, .. } => (&[], condition),
                 JoinClause::Cross(_) | JoinClause::Role(_) => (&[], &[]),
@@ -1584,6 +1597,7 @@ impl Query {
                         JoinClause::Cross(from)
                         | JoinClause::Role(from)
                         | JoinClause::Equal { target: from, .. }
+                        | JoinClause::Full { target: from, .. }
                         | JoinClause::Temporal { target: from, .. }
                         | JoinClause::On { target: from, .. } => rewrite(from),
                     }
@@ -1605,7 +1619,7 @@ impl Query {
                     .filter_map(|from| from.alias.as_deref())
                     .collect::<HashSet<_>>();
                 for join in &select.joins {
-                    if let JoinClause::Equal { keys, .. } = join {
+                    if let JoinClause::Equal { keys, .. } | JoinClause::Full { keys, .. } = join {
                         // A probe is a column of an input before the join,
                         // or a literal compared in the join itself.
                         if keys.is_empty() || keys.iter().any(|key| {
@@ -1976,6 +1990,7 @@ fn renamed_aliases(mut select: Select, name: impl Fn(usize) -> Option<String>) -
             let (JoinClause::Cross(target)
             | JoinClause::Role(target)
             | JoinClause::Equal { target, .. }
+            | JoinClause::Full { target, .. }
             | JoinClause::Temporal { target, .. }
             | JoinClause::On { target, .. }) = join;
             (index + 1, target)
@@ -2519,7 +2534,11 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
         query.rewrite_selects(&mut |select| {
             for join in &select.joins {
+                if let (JoinClause::Full { .. }, Some(From { relation: RelationRef::Cte(name), .. })) = (join, &select.from) {
+                    joined.insert(name.clone());
+                }
                 if let JoinClause::Equal { target: From { relation: RelationRef::Cte(name), .. }, .. }
+                | JoinClause::Full { target: From { relation: RelationRef::Cte(name), .. }, .. }
                 | JoinClause::Temporal { target: From { relation: RelationRef::Cte(name), .. }, .. } = join {
                     joined.insert(name.clone());
                 }
@@ -2600,7 +2619,7 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
             for join in &mut select.joins {
                 match join {
                     JoinClause::Cross(from) | JoinClause::Role(from) | JoinClause::On { target: from, .. } => rewrite(from, None),
-                    JoinClause::Equal { target, keys, .. } => rewrite(target, Some(keys)),
+                    JoinClause::Equal { target, keys, .. } | JoinClause::Full { target, keys } => rewrite(target, Some(keys)),
                     JoinClause::Temporal { target, .. } => rewrite(target, None),
                 }
             }

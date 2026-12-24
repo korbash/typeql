@@ -38,6 +38,10 @@ pub(crate) struct Analysis {
     pub empty: bool,
     pub guard_domain: bool,
     pub guard_null: bool,
+    /// The declared target set contains the referenced fact, so the type has no
+    /// Null. Its row may still be missing from the data, and then the result
+    /// is null rather than a default computed on the far side.
+    pub guard_target: bool,
 }
 impl Analysis {
     pub fn nullable(&self) -> bool {
@@ -79,6 +83,7 @@ pub(crate) fn analyze(
         empty,
         guard_domain,
         guard_null,
+        guard_target: false,
     })
 }
 /// Materialize guards only for consumers that need an expression. The
@@ -109,7 +114,7 @@ pub(crate) fn expression(
             },
         }))
     };
-    if analysis.guard_domain {
+    if analysis.guard_domain || analysis.guard_target {
         // The selected function supplies one exact domain population, including
         // its predicates. Type decomposition cannot invent component populations.
         let check = crate::membership::Check::Lookup(population.target.clone());

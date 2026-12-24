@@ -24,7 +24,7 @@ mod application;
 mod basic;
 mod case;
 mod premises;
-pub(crate) use premises::{FilterAssumptions, Interval, Refinement};
+pub(crate) use premises::{FilterAssumptions, Interval, Known, Refinement};
 pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;

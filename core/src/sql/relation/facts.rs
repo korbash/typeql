@@ -110,12 +110,12 @@ fn select_is_empty(select: &Select, empty: &HashSet<String>) -> bool {
     });
     let reads_empty = |input: &From| matches!(&input.relation, RelationRef::Cte(name) if empty.contains(name));
     false_where
-        || select.from.as_ref().is_some_and(reads_empty)
-        || select.joins.iter().any(|join| match join {
+        || !select.from_may_be_absent() && (select.from.as_ref().is_some_and(reads_empty)
+            || select.joins.iter().any(|join| match join {
             JoinClause::Cross(target) | JoinClause::Role(target) => reads_empty(target),
             JoinClause::Equal { target, inner: true, .. } => reads_empty(target),
             _ => false,
-        })
+        }))
 }
 
 fn with_facts(
@@ -154,12 +154,12 @@ fn select_with_facts(
     for (input, inner) in select
         .from
         .iter()
-        .map(|from| (from, true))
+        .map(|from| (from, !select.from_may_be_absent()))
         .chain(select.joins.iter().map(|join| {
             let inner = match join {
                 JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::On { .. } => true,
                 JoinClause::Equal { inner, .. } => *inner,
-                JoinClause::Temporal { .. } => false,
+                JoinClause::Temporal { .. } | JoinClause::Full { .. } => false,
             };
             (join.target(), inner)
         }))
@@ -478,6 +478,10 @@ fn absent_columns(
             _ => BTreeSet::new(),
         }
     };
+    if select.from_may_be_absent() {
+        // Either side can be the missing one, so no column witnesses a row.
+        return groups;
+    }
     if let Some((alias, facts)) = select.from.as_ref().and_then(|from| input_facts(from, known)) {
         for (name, facts) in facts {
             if let Some(absent) = &facts.absent {
@@ -510,7 +514,7 @@ fn absent_columns(
                     groups.insert((alias.clone(), name.clone()), Absent { rows: missing.clone(), witness });
                 }
             }
-            JoinClause::Temporal { .. } => {}
+            JoinClause::Temporal { .. } | JoinClause::Full { .. } => {}
         }
     }
     groups

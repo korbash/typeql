@@ -1467,7 +1467,7 @@ impl Deriver<'_, '_> {
     // containing one). Its scalar carrier alone cannot prove membership.
     fn referenced_domain(&mut self, receiver: &Term) -> Result<Option<Domain>> {
         let Term::Leaf(field) = receiver else { return Ok(None) };
-        Domain::field_target(field, self.fetch)
+        Domain::values_cell(field, self.fetch)
     }
 
     /// The values one invertible step recovers from a known value.
