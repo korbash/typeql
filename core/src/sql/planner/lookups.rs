@@ -690,7 +690,7 @@ impl Planner<'_> {
 
     /// Whether `probe` is a value of `candidate` on some fact of `source`: a
     /// lookup of the distinct non-null candidates. A null probe gives null.
-    fn membership(
+    pub(super) fn membership(
         &mut self,
         formula: &CellFormula,
         probe: &Value,

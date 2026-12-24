@@ -34,13 +34,32 @@ pub(super) fn declarations(store: &Store) -> Result<Vec<Guarantee>> {
                 let Some(history) = crate::history::domain(root, &mut fetch)? else { continue };
                 for (role, &field) in &history.fields {
                     if crate::history::structural_role(role) { continue; }
-                    let Some(target) = crate::history::reference(field, &mut fetch)? else { continue };
-                    if target.kind == crate::history::Kind::Known
-                        && target.cell != crate::history::unfiltered(target.cell, &mut fetch)? {
+                    // One promise of all branches is checked on the history,
+                    // different ones each on the states of their own branch.
+                    let promises = match crate::history::reference(field, &mut fetch)? {
+                        Some(target) => vec![(None, root, field, target)],
+                        None => {
+                            let mut promises = vec![];
+                            for (label, fields) in &history.branches {
+                                let (Some(&branch), Some(&declared)) =
+                                    (history.variants.get(&Some(*label)), fields.get(role)) else { continue };
+                                if let Some(target) = crate::history::reference(declared, &mut fetch)? {
+                                    promises.push((Some(label), branch, declared, target));
+                                }
+                            }
+                            promises
+                        }
+                    };
+                    for (label, states, field, target) in promises {
+                        if target.kind != crate::history::Kind::Known
+                            || target.cell == crate::history::unfiltered(target.cell, &mut fetch)? {
+                            continue;
+                        }
+                        let versions = label.map(|label| format!(" в версиях {label}")).unwrap_or_default();
                         contracts.push(Guarantee {
-                            label: format!("{}.{role}",key.diagnostic()),
-                            id: fingerprint(&("primary_reference", root, field, target.cell))?,
-                            root,
+                            label: format!("{}.{role}{versions}",key.diagnostic()),
+                            id: fingerprint(&("primary_reference", states, field, target.cell))?,
+                            root: states,
                             assertion: Assertion::Reference { field, target: target.cell },
                             location: name.metadata.definition().cloned(),
                         });

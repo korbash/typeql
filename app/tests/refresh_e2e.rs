@@ -5,6 +5,7 @@ mod candidates;
 mod differential;
 mod documents;
 mod example;
+mod expected;
 mod fact_contracts;
 mod fact_impact;
 mod fact_migrations;

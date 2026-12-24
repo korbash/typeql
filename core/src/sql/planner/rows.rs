@@ -242,7 +242,7 @@ impl Planner<'_> {
                 self.history_rows(formula, key, domain)
             }
             Kind::Filter { .. } => self.filter_rows(formula, population, conditions),
-            Kind::Image { input, key: image } | Kind::Group { input, key: Some(image) } => {
+            Kind::Image { input, key: image, .. } | Kind::Group { input, key: Some(image), .. } => {
                 Ok(vec![self.image(formula, key, population.unary_input(input), image, conditions)?])
             }
             Kind::Union(_) => self.union_rows(formula, source, None, conditions),
@@ -267,8 +267,16 @@ impl Planner<'_> {
             Kind::Nominal(domain) if self.derived_sets.declarations.contains_key(key) => {
                 let id = self.derived_sets.declarations[key];
                 let cell = self.fetch().cell(&id)?;
-                self.history_rows(&cell.formula, key, domain)
+                match self.branch_rows(&cell.formula, key)? {
+                    Some(scopes) => Ok(scopes),
+                    None if super::history::derived(&cell.formula) => self.history_rows(&cell.formula, key, domain),
+                    None => self.recovered_selects(source, key, conditions),
+                }
             }
+            Kind::Nominal(_) => match self.branch_rows(formula, key)? {
+                Some(scopes) => Ok(scopes),
+                None => self.recovered_selects(source, key, conditions),
+            },
             _ => self.recovered_selects(source, key, conditions),
         }
     }
@@ -286,10 +294,13 @@ impl Planner<'_> {
             }
             crate::interrupt::planning_charge(1)?;
             let cell = self.fetch().cell(&id)?;
-            let Plan::Set { source: Some(source), .. } = &cell.result.value else {
-                continue;
+            // The input of an image or of groups is the set its key is read on.
+            let source = match &cell.result.value {
+                Plan::Set { source: Some(source), .. } => source,
+                Plan::Metric(plan) => &plan.source,
+                _ => continue,
             };
-            if super::history::derived(&cell.formula) {
+            if super::history::declares_rows(&cell.formula) {
                 if let Some(recipe) = self.set_source(&cell)? {
                     self.derived_sets.declarations.insert(recipe.address().to_owned(), id);
                 }

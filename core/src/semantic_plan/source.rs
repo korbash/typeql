@@ -54,13 +54,17 @@ pub(crate) enum Kind {
         predicate: Expr,
         proof: Option<Arc<super::evaluation::FilterBound>>,
     },
+    /// `values` is a set that contains every key. Like the proof of a filter,
+    /// it follows from the key and is not part of the address.
     Image {
         input: ResolvedSource,
         key: Expr,
+        values: Option<ResolvedSource>,
     },
     Group {
         input: ResolvedSource,
         key: Option<Expr>,
+        values: Option<ResolvedSource>,
     },
 }
 impl ResolvedSource {
@@ -80,10 +84,10 @@ impl ResolvedSource {
             Kind::Filter {
                 input, predicate, ..
             } => crate::canonical::key(&("filter", input.address(), predicate))?,
-            Kind::Image { input, key } => {
+            Kind::Image { input, key, .. } => {
                 crate::canonical::key(&("image", input.address(), key))?
             }
-            Kind::Group { input, key } => {
+            Kind::Group { input, key, .. } => {
                 crate::canonical::key(&("group", input.address(), key))?
             }
         };
@@ -315,9 +319,37 @@ impl ResolvedSource {
 
     pub(crate) fn observed_key(&self) -> Option<(&Self, &Expr)> {
         match self.kind() {
-            Kind::Image { input, key } | Kind::Group { input, key: Some(key) } => Some((input, key)),
+            Kind::Image { input, key, .. } | Kind::Group { input, key: Some(key), .. } => Some((input, key)),
             _ => None,
         }
+    }
+
+    /// The set that contains every observed key, where one is known.
+    pub(super) fn key_values(&self) -> Option<&Self> {
+        match self.kind() {
+            Kind::Image { values, .. } | Kind::Group { values, .. } => values.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The set that contains one role of every tuple of this source.
+    pub(super) fn role(&self, name: &str) -> Option<Self> {
+        let mut source = self.unfiltered();
+        while let Some(values) = source.key_values() {
+            source = values.unfiltered();
+        }
+        let Kind::Product { parts, roles } = source.kind() else {
+            return None;
+        };
+        // A positional factor of several roles is itself a product.
+        let mut index = roles.iter().position(|role| role == name)?;
+        for (part, width) in parts {
+            if index < *width {
+                return if *width == 1 { Some(part.clone()) } else { part.role(&(index + 1).to_string()) };
+            }
+            index -= width;
+        }
+        None
     }
 
     pub(super) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -371,10 +403,12 @@ impl ResolvedSource {
             Source::Image { input, key } => Kind::Image {
                 input: Self::build(input, resolve)?,
                 key: key.clone(),
+                values: None,
             },
             Source::Group { input, group_key } => Kind::Group {
                 input: Self::build(input, resolve)?,
                 key: group_key.clone(),
+                values: None,
             },
         };
         Self::new(kind)

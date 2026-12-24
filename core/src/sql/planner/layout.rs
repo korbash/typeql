@@ -594,10 +594,7 @@ impl Planner<'_> {
             return Ok(value);
         }
         match kind {
-            Some(ReadKind::Reference { base, key }) if value.tagged() => {
-                let payload = self.payload(&value, base, *key);
-                Ok(Value::fact(payload, Some(base.clone()), None))
-            }
+            Some(ReadKind::Reference { base, key }) if value.tagged() => Ok(self.fact_of_base(&value, base, *key)),
             Some(ReadKind::Scalar(kind)) if !value.tagged() => {
                 let sql = scalar::refine(&value.sql, PhysicalType::Variant, *kind, None)?;
                 Ok(value.with_sql(sql))
@@ -1009,34 +1006,33 @@ impl Planner<'_> {
         if layout.carries_nominal_sort() {
             return Ok(self.tag(probe));
         }
+        // The branches of one history name the same object. Their union is
+        // one reference, and its bare key has no slot for a tag.
+        if let Some(base) = layout.nominal_root() {
+            let carrier = reference_carrier(layout).unwrap_or(PhysicalType::Variant);
+            let payload = if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
+                probe.sql.clone()
+            } else {
+                compatible.push(Sql::predicates(false, true, [
+                    self.of_base(probe, base)?,
+                    missing(probe, false),
+                ]));
+                self.payload(probe, base, carrier)
+            };
+            // The selected identity owns the carrier of a reference
+            // key. A bare payload and a stripped tag enter those same
+            // slots before physical equality is lowered.
+            return if payload.physical() == PhysicalType::Variant && carrier != PhysicalType::Variant {
+                Ok(scalar::recover(&payload, PhysicalType::Variant, carrier)?)
+            } else {
+                Ok(payload)
+            };
+        }
         let plain = match layout {
             TypeLayout::Optional(inner) => inner.as_ref(),
             _ => layout,
         };
         Ok(match plain {
-            TypeLayout::Reference { base, key } => {
-                let carrier = match key.as_ref() {
-                    TypeLayout::Scalar { carrier, .. } => *carrier,
-                    _ => PhysicalType::Variant,
-                };
-                let payload = if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
-                    probe.sql.clone()
-                } else {
-                    compatible.push(Sql::predicates(false, true, [
-                        self.of_base(probe, base)?,
-                        missing(probe, false),
-                    ]));
-                    self.payload(probe, base, carrier)
-                };
-                // The selected identity owns the carrier of a reference
-                // key. A bare payload and a stripped tag enter those same
-                // slots before physical equality is lowered.
-                if payload.physical() == PhysicalType::Variant && carrier != PhysicalType::Variant {
-                    scalar::recover(&payload, PhysicalType::Variant, carrier)?
-                } else {
-                    payload
-                }
-            }
             TypeLayout::Product { shape: shape @ Layout::Product { .. }, fields }
                 if probe.tagged() => {
                 let role_names = self.role_names(*shape);
@@ -1102,6 +1098,26 @@ impl Planner<'_> {
             payload
         };
         self.with_layout(Value::plain(sql), result)
+    }
+
+    /// The value where it is a fact of `base`, null elsewhere. Each
+    /// alternative keeps the rows it was found on: reading a metric of it
+    /// needs no second lookup by the chosen key.
+    pub(super) fn fact_of_base(&mut self, value: &Value, base: &BaseIdentity, carrier: PhysicalType) -> Value {
+        match &value.shape {
+            Access::Fact { base: Some(own), .. } if own == base => value.clone(),
+            Access::Routes(selection) => {
+                let arms = selection.arms().iter().map(|(when, arm)| {
+                    let fact = match arm.bases().is_empty() && !arm.tagged() {
+                        true => Value::null(),
+                        false => self.fact_of_base(arm, base, carrier),
+                    };
+                    (when.clone(), fact)
+                }).collect();
+                self.choice(arms, Value::null())
+            }
+            _ => Value::fact(self.payload(value, base, carrier), Some(base.clone()), None),
+        }
     }
 
     /// The identity of a fact where it has the base `base`: its payload, or
@@ -1275,6 +1291,23 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
         _ => Access::Plain,
     };
     Value { sql, shape, layout: template.layout.clone() }
+}
+
+/// The common carrier of the bare keys of a reference to one base.
+fn reference_carrier(layout: &TypeLayout) -> Option<PhysicalType> {
+    match layout {
+        TypeLayout::Reference { key, .. } => match key.as_ref() {
+            TypeLayout::Scalar { carrier, .. } => Some(*carrier),
+            _ => None,
+        },
+        TypeLayout::Optional(inner) => reference_carrier(inner),
+        TypeLayout::Union(parts) => {
+            let mut carriers = parts.iter().map(|part| reference_carrier(part));
+            let first = carriers.next()??;
+            carriers.all(|carrier| carrier == Some(first)).then_some(first)
+        }
+        _ => None,
+    }
 }
 
 /// Whether `value` is missing (`negated`: present): for a choice of facts

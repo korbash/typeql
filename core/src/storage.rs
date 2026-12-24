@@ -147,7 +147,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 85; // Physical contracts live only in the literals of their cells.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 67; // A reference keeps the exact set of its target.
+pub(crate) const SEMANTICS_VERSION: u32 = 68; // Tuple roles, casts and selected values keep the exact set of a reference.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

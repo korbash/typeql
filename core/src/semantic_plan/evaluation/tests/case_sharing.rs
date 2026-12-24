@@ -79,19 +79,35 @@ pub(super) fn counted(
     formula: &CellFormula,
     cells: &Cells,
 ) -> (std::result::Result<Completed, crate::CoreError>, usize) {
-    let mut reads = 0;
-    let result = evaluator.evaluate(formula, |id: &CellId| {
-        reads += 1;
-        if reads > FETCH_LIMIT {
-            return Err(crate::CoreError::Internal(format!(
-                "case evaluation read more than {FETCH_LIMIT} inputs"
-            )));
+    use crate::storage::{GraphCell, ReadCells};
+    /// A saved graph: every read of a cell returns the same vertex, with
+    /// what was derived beside it.
+    struct Reader<'a> {
+        cells: &'a Cells,
+        graph: BTreeMap<CellId, std::sync::Arc<GraphCell>>,
+        reads: usize,
+    }
+    impl ReadCells for Reader<'_> {
+        fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+            self.reads += 1;
+            if self.reads > FETCH_LIMIT {
+                return Err(crate::CoreError::Internal(format!(
+                    "case evaluation read more than {FETCH_LIMIT} inputs"
+                )));
+            }
+            if let Some(cell) = self.graph.get(id) {
+                return Ok(cell.clone());
+            }
+            let (formula, value) = self.cells.get(id).cloned()
+                .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))?;
+            let cell = GraphCell::new(formula, value);
+            self.graph.insert(*id, cell.clone());
+            Ok(cell)
         }
-        cells
-            .get(id)
-            .cloned()
-            .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))
-    });
+    }
+    let mut reader = Reader { cells, graph: BTreeMap::new(), reads: 0 };
+    let result = evaluator.evaluate(formula, &mut reader as &mut dyn ReadCells);
+    let reads = reader.reads;
     (result, reads)
 }
 

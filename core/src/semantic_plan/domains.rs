@@ -9,25 +9,27 @@ use crate::formula::ExpressionKind;
 use crate::{
     formula::Expression,
     storage::{
-        cell_operation::{Member, Operation},
-        CellFormula, CellId, CellInput,
+        cell_operation::{Member, Method, Operation},
+        CellFormula, CellId, CellInput, GraphCell,
     },
 };
-use std::{cell::RefCell, sync::OnceLock};
+use std::{cell::RefCell, sync::{Arc, OnceLock}};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 /// The exact sets of one signature, each derived once from immutable inputs.
 #[derive(Default)]
 pub(crate) struct Domains {
-    elements: OnceLock<Option<std::sync::Arc<Domain>>>,
-    declaration: OnceLock<Option<std::sync::Arc<Domain>>>,
-    values: OnceLock<Option<std::sync::Arc<Domain>>>,
+    elements: OnceLock<Option<Arc<Domain>>>,
+    declaration: OnceLock<Option<Arc<Domain>>>,
+    values: OnceLock<Option<Arc<Domain>>>,
 }
 
 impl Domains {
     pub(crate) fn derived(&self) -> [(&'static str, usize, bool); 3] {
-        let of = |name, slot: &OnceLock<_>| (name, std::mem::size_of_val(slot), slot.get().is_some());
+        let of = |name, slot: &OnceLock<_>| {
+            (name, std::mem::size_of_val(slot), slot.get().is_some())
+        };
         [
             of("elements", &self.elements),
             of("declaration", &self.declaration),
@@ -40,6 +42,22 @@ impl Domains {
 pub(crate) struct Domain {
     upper: Type,
     source: ResolvedSource,
+}
+
+/// Where an operation takes its present values from. Name selection, typing
+/// and the saved hash all follow this one rule. The operation alone decides:
+/// each of these returns a value of the named source unchanged. An operation
+/// with several sources, such as `case` or `coalesce`, has only its static type.
+enum Transfer {
+    /// Facts of a dimension or present values of a metric.
+    Input(CellId),
+    /// Facts on which a metric is declared.
+    Domain(CellId),
+    /// A role of a tuple fact or value.
+    Role(CellId, Vec<String>),
+    /// The components by role. A literal one has only its type.
+    Tuple(Vec<(String, Option<CellId>)>),
+    Widen,
 }
 
 pub(crate) enum Compatibility {
@@ -181,33 +199,61 @@ impl Domain {
             StaticType::Set(upper) => Self::of_cell(upper, &cell, fetch).map(Some)?,
             _ => None,
         };
-        let _ = cell.domains.elements.set(domain.clone().map(std::sync::Arc::new));
+        let _ = cell.domains.elements.set(domain.clone().map(Arc::new));
         Ok(domain)
     }
 
-    /// The input whose set contains every present value of a metric. The
-    /// operation alone decides this: a publication, an alias and a read by
-    /// path keep the values of the metric they select. A property is
-    /// declared on its target set.
-    fn value_input(cell: &crate::storage::GraphCell, fetch: &mut dyn crate::storage::ReadCells) -> Result<Option<CellId>> {
-        let formula = &cell.formula;
-        let slot = match &formula.operation {
-            Operation::SourceField { .. } | Operation::Formula { .. } => 1,
-            Operation::NamedValue { .. } | Operation::Refine(_) => 0,
-            Operation::Member(member) if !member.projection => {
-                return Ok(super::subject::member_inputs(formula, fetch)?.map(|(_, selected)| selected));
-            }
-            _ => return Ok(None),
-        };
-        Ok(match slot {
-            0 => formula.inputs.iter().find_map(|input| match input {
-                CellInput::Cell(id) => Some(*id),
-                CellInput::Name(_) => None,
-            }),
-            slot => match formula.inputs.get(slot) {
-                Some(CellInput::Cell(id)) => Some(*id),
-                _ => None,
+    fn transfer(formula: &CellFormula, fetch: &mut dyn crate::storage::ReadCells) -> Result<Transfer> {
+        let inputs = super::subject::cells(formula);
+        let input = |index: usize| inputs.get(index).map_or(Transfer::Widen, |id| Transfer::Input(*id));
+        Ok(match &formula.operation {
+            // The declared target set, or the body of a publication.
+            Operation::SourceField { .. } | Operation::Formula { .. } => match formula.inputs.get(1) {
+                Some(CellInput::Cell(id)) => Transfer::Input(*id),
+                _ => Transfer::Widen,
             },
+            Operation::NamedValue { .. } | Operation::Refine(_) => input(0),
+            Operation::Member(member) if member.projection => match (inputs.first(), &member.name) {
+                (Some(tuple), Some(role)) => Transfer::Role(*tuple, vec![role.clone()]),
+                _ => Transfer::Widen,
+            },
+            Operation::Member(_) => super::subject::member_inputs(formula, fetch)?
+                .map_or(Transfer::Widen, |(_, selected)| Transfer::Input(selected)),
+            Operation::PreparedProjection(path) => inputs
+                .first()
+                .map_or(Transfer::Widen, |image| Transfer::Role(*image, path.clone())),
+            Operation::Product { fields, .. } => Transfer::Tuple(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let role = field.name.clone().unwrap_or_else(|| (index + 1).to_string());
+                        (role, field.value.input().and_then(|index| inputs.get(index).copied()))
+                    })
+                    .collect(),
+            ),
+            Operation::DiscriminatedInverse => {
+                inputs.first().map_or(Transfer::Widen, |id| Transfer::Domain(*id))
+            }
+            Operation::Call { method, arguments } => match method {
+                // The label of the other categories is a second source.
+                Method::Top if arguments.iter().all(|options| {
+                    options.option("other").is_none_or(|other| other.is_null())
+                }) => input(0),
+                Method::At
+                | Method::Asof
+                | Method::First
+                | Method::Lag
+                | Method::Min
+                | Method::Max
+                | Method::WithInverse
+                | Method::InverseValue => input(0),
+                // The target set, proved to contain every value.
+                Method::AsType => input(1),
+                Method::Inverse => inputs.first().map_or(Transfer::Widen, |id| Transfer::Domain(*id)),
+                _ => Transfer::Widen,
+            },
+            _ => Transfer::Widen,
         })
     }
 
@@ -218,41 +264,128 @@ impl Domain {
         id: &CellId,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Self>> {
+        let cell = fetch.cell(id)?;
+        if !matches!(cell.result.r#type, StaticType::Metric(_)) {
+            return Self::dimension_cell(id, fetch);
+        }
+        Ok(Self::values(&cell, fetch)?.as_deref().cloned())
+    }
+
+    fn values(
+        cell: &Arc<GraphCell>,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Arc<Self>>> {
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
         // A chain of publications can be as long as the formula depth.
         let mut chain = Vec::new();
-        let mut next = *id;
+        let mut next = Arc::clone(cell);
         let mut found = loop {
             crate::interrupt::check()?;
-            let cell = fetch.cell(&next)?;
-            if let Some(values) = cell.domains.values.get() {
-                break values.as_deref().cloned();
+            if let Some(values) = next.domains.values.get() {
+                break values.clone();
             }
-            if !matches!(cell.result.r#type, StaticType::Metric(_)) {
-                break Self::dimension_cell(&next, fetch)?;
-            }
-            let input = Self::value_input(&cell, fetch)?;
-            chain.push(cell);
-            match input {
-                Some(input) => next = input,
-                None => break None,
+            let (input, path) = match Self::transfer(&next.formula, fetch)? {
+                Transfer::Input(input) => (input, Vec::new()),
+                Transfer::Role(input, path) => (input, path),
+                source => {
+                    let values = match source {
+                        Transfer::Domain(metric) => Self::metric_cell(&metric, fetch)?,
+                        Transfer::Tuple(roles) => Self::tuple(&next, roles, &null, fetch)?,
+                        _ => None,
+                    };
+                    chain.push((next, Vec::new()));
+                    break values.map(Arc::new);
+                }
+            };
+            chain.push((next, path));
+            next = fetch.cell(&input)?;
+            if !matches!(next.result.r#type, StaticType::Metric(_)) {
+                break Self::dimension_cell(&input, fetch)?.map(Arc::new);
             }
         };
-        let null = Type::builtin(super::identity::BuiltinKind::Null);
-        for cell in chain.into_iter().rev() {
-            if let (Some(values), StaticType::Metric(dtype)) = (&mut found, &cell.result.r#type) {
+        for (cell, path) in chain.into_iter().rev() {
+            if let (Some(values), StaticType::Metric(dtype)) = (&found, &cell.result.r#type) {
                 let upper = dtype.result.without_null(&null)?;
-                if upper != values.upper {
-                    if let Kind::Union(parts) = values.source.kind() {
-                        values.source = ResolvedSource::union_of(parts.iter().filter(|part| {
-                            part.nominal_domain() != Some(&null)
-                        }))?;
-                    }
-                    *values = values.clone().nonnull(upper);
+                if !path.is_empty() || values.upper != upper {
+                    let source = path.iter().try_fold(values.source.clone(), |tuple, role| tuple.role(role));
+                    found = source
+                        .map(|source| Self::present(source, upper, &null).map(Arc::new))
+                        .transpose()?;
                 }
             }
-            let _ = cell.domains.values.set(found.clone().map(std::sync::Arc::new));
+            let _ = cell.domains.values.set(found.clone());
         }
         Ok(found)
+    }
+
+    /// Without null, under the bound of the metric that returns these values.
+    fn present(mut source: ResolvedSource, upper: Type, null: &Type) -> Result<Self> {
+        if let Kind::Union(parts) = source.kind() {
+            source = ResolvedSource::union_of(
+                parts.iter().filter(|part| part.nominal_domain() != Some(null)),
+            )?;
+        }
+        Ok(Self { source, upper: upper.clone() }.nonnull(upper))
+    }
+
+    /// The product of the component sets. A null component stays a value of
+    /// its role. Without an exact component the static type says as much.
+    fn tuple(
+        cell: &GraphCell,
+        components: Vec<(String, Option<CellId>)>,
+        null: &Type,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Self>> {
+        let StaticType::Metric(dtype) = &cell.result.r#type else {
+            return Ok(None);
+        };
+        let mut parts = Vec::new();
+        let mut roles = Vec::new();
+        for (role, component) in components {
+            let Some(bound) = dtype.result.role_projection(&role, null)?.map(|role| role.dtype) else {
+                return Ok(None);
+            };
+            let exact = match component {
+                Some(component) => Self::metric_values(&component, fetch)?,
+                None => None,
+            };
+            let mut part = match exact {
+                Some(values) => values.source.clone(),
+                None => ResolvedSource::nominal(bound.without_null(null)?),
+            };
+            if !bound.disjoint(null)? {
+                part = ResolvedSource::union_of([part, ResolvedSource::nominal(null.clone())].iter())?;
+            }
+            parts.push((part, 1));
+            roles.push(role);
+        }
+        let source = ResolvedSource::new(Kind::Product { parts, roles })?;
+        Ok(source.dynamic(false).then(|| Self { source, upper: dtype.result.clone() }))
+    }
+
+    fn metric_values(
+        id: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Arc<Self>>> {
+        let cell = fetch.cell(id)?;
+        match &cell.result.r#type {
+            StaticType::Metric(_) => Self::values(&cell, fetch),
+            _ => Ok(None),
+        }
+    }
+
+    /// The set that contains every key of an image or of a group. The domain
+    /// of an aggregate in its hash and in the analysis is this one set.
+    fn key_values(
+        key: &Expr,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<ResolvedSource>> {
+        let Expr::Input(key) = key else {
+            return Ok(None);
+        };
+        Ok(Self::metric_values(key, fetch)?
+            .map(|values| values.source.clone())
+            .filter(|source| source.dynamic(false)))
     }
 
     /// The exact present facts an expression can supply as a receiver.
@@ -294,7 +427,7 @@ impl Domain {
         } else {
             None
         };
-        let _ = cell.domains.declaration.set(domain.clone().map(std::sync::Arc::new));
+        let _ = cell.domains.declaration.set(domain.clone().map(Arc::new));
         Ok(domain)
     }
 
@@ -324,14 +457,21 @@ impl Domain {
         })
     }
 
+    /// The own recipe of a set that its static type does not describe.
+    fn population_id(&self) -> Option<TypeId> {
+        Self::recipe_id(&self.source)
+    }
+
+    fn recipe_id(source: &ResolvedSource) -> Option<TypeId> {
+        source.dynamic(false).then(|| TypeId::from_bytes(*source.id().as_bytes()))
+    }
+
     /// Identity of the exact set. A whole static type is only its bound. An
     /// imported part and the same set written locally have equal recipes.
-    fn exact_id(&self) -> TypeId {
-        if self.source.dynamic(false) {
-            let population = TypeId::from_bytes(*self.source.id().as_bytes());
-            TypeId::tagged(b"exact", &[self.upper.identity(), population])
-        } else {
-            self.upper.identity()
+    fn exact_id(bound: &Type, exact: Option<TypeId>) -> TypeId {
+        match exact {
+            Some(exact) => TypeId::tagged(b"exact", &[bound.identity(), exact]),
+            None => bound.identity(),
         }
     }
 
@@ -339,38 +479,33 @@ impl Domain {
     /// a declaration and the target of a reference belong to the type. The
     /// observations of an aggregate belong only to its formula.
     pub(crate) fn signature_id(
-        cell: &crate::storage::GraphCell,
+        cell: &Arc<GraphCell>,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<TypeId> {
         Ok(match &cell.result.r#type {
-            StaticType::Set(upper) => TypeId::tagged(
-                b"dimension",
-                &[Self::of_cell(upper, cell, fetch)?.exact_id()],
-            ),
+            StaticType::Set(upper) => {
+                let set = Self::of_cell(upper, cell, fetch)?;
+                TypeId::tagged(b"dimension", &[Self::exact_id(&set.upper, set.population_id())])
+            }
             StaticType::Metric(dtype) => {
-                let domain = match Self::declaration_cell(&cell.formula) {
-                    Some(input) => Self::dimension_cell(&input, fetch)?,
-                    // The key type of `by` is the whole domain of an aggregate:
-                    // a key without observations has the value null.
-                    None if source::cell_source(cell, fetch)?
-                        .is_some_and(|source| matches!(source.kind(), Kind::Group { .. })) => None,
-                    None => Some(Self::of_cell(&dtype.domain, cell, fetch)?),
-                };
-                let domain = domain.map_or(dtype.domain.identity(), |domain| domain.exact_id());
-                let values = match Self::value_input(cell, fetch)? {
-                    Some(input) => Self::receiver_cell(&input, fetch)?,
-                    None => None,
-                };
-                let result = match values {
-                    // The bound of the reference itself keeps its Null.
-                    Some(values) if values.source.dynamic(false) => Self {
-                        upper: dtype.result.clone(),
-                        source: values.source,
+                let domain = if let Some(input) = Self::declaration_cell(&cell.formula) {
+                    Self::dimension_cell(&input, fetch)?.and_then(|set| set.population_id())
+                } else {
+                    match source::cell_source(cell, fetch)?.as_ref().map(ResolvedSource::kind) {
+                        // One without observations has the value null.
+                        Some(Kind::Group { key: Some(key), .. }) => {
+                            Self::key_values(key, fetch)?.as_ref().and_then(Self::recipe_id)
+                        }
+                        Some(Kind::Group { key: None, .. }) => None,
+                        _ => Self::of_cell(&dtype.domain, cell, fetch)?.population_id(),
                     }
-                    .exact_id(),
-                    _ => dtype.result.identity(),
                 };
-                TypeId::metric(domain, result)
+                let result = Self::values(cell, fetch)?.and_then(|values| values.population_id());
+                TypeId::metric(
+                    Self::exact_id(&dtype.domain, domain),
+                    // The bound of a reference keeps its Null.
+                    Self::exact_id(&dtype.result, result),
+                )
             }
             dtype => dtype.identity(),
         })
@@ -553,7 +688,26 @@ fn disjoint(a: &ResolvedSource, b: &ResolvedSource) -> Result<bool> {
     if a.id() == b.id() {
         return source_empty(a);
     }
+    // Observed keys belong to the set of their key.
+    if let Some(values) = a.key_values() {
+        return disjoint(values, b);
+    }
+    if let Some(values) = b.key_values() {
+        return disjoint(a, values);
+    }
     match (a.kind(), b.kind()) {
+        (Kind::Product { parts: a, roles: left }, Kind::Product { parts: b, roles: right }) => {
+            // Tuples of one layout differ when any of their factors does.
+            if left != right || !a.iter().map(|(_, width)| width).eq(b.iter().map(|(_, width)| width)) {
+                return Ok(false);
+            }
+            for ((a, _), (b, _)) in a.iter().zip(b) {
+                if disjoint(a, b)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         (Kind::Nominal(a), Kind::Nominal(b)) => a.disjoint(b),
         (Kind::Union(parts), _) | (_, Kind::Union(parts)) => {
             let other = if matches!(a.kind(), Kind::Union(_)) { b } else { a };
@@ -818,13 +972,18 @@ impl PopulationKeys<'_> {
                 };
                 Kind::Filter { input, predicate: normalized, proof }
             }
-            Kind::Image { input, key } => Kind::Image {
+            Kind::Image { input, key, .. } => Kind::Image {
                 input: self.resolved(input)?,
                 key: self.expression(key.clone())?,
+                values: Domain::key_values(key, self.fetch)?,
             },
-            Kind::Group { input, key } => Kind::Group {
+            Kind::Group { input, key, .. } => Kind::Group {
                 input: self.resolved(input)?,
                 key: key.as_ref().map(|key| self.expression(key.clone())).transpose()?,
+                values: match key {
+                    Some(key) => Domain::key_values(key, self.fetch)?,
+                    None => None,
+                },
             },
             Kind::Nominal(_) | Kind::Unit | Kind::Read(_) => return Ok(source.clone()),
         };

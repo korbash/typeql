@@ -3,20 +3,61 @@
 use super::case::{case, literal, result_type};
 use super::dates::temporal_types;
 use super::*;
+use crate::storage::{GraphCell, ReadCells};
 use reference::{Compare, Metric, Set, Value as Fact, World};
 
 #[path = "../../../../tests/reference/mod.rs"]
 mod reference;
+mod dependencies;
+mod exact;
+mod work;
 
 struct Model {
     types: crate::temporal::Types,
     cells: Cells,
+    /// The same cells with what is derived beside them, as in a saved graph.
+    graph: BTreeMap<CellId, std::sync::Arc<GraphCell>>,
     rows: CellId,
     /// p and q are nullable flags, r is a total one and n is a number.
     fields: [CellId; 4],
     /// Keep whole contexts instead of the part each value depends on.
     whole: bool,
     contexts: usize,
+    scale: Scale,
+}
+
+/// What the integers of a definition stand for in the field `n`. Only their
+/// order matters, so one reference world serves every ordered carrier.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scale { Integer, Fraction, Day, Instant }
+
+/// Reads one saved graph: a repeated read returns the same immutable cell.
+struct Saved<'a> {
+    cells: &'a Cells,
+    graph: &'a mut BTreeMap<CellId, std::sync::Arc<GraphCell>>,
+}
+
+impl ReadCells for Saved<'_> {
+    fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+        if let Some(cell) = self.graph.get(id) {
+            return Ok(cell.clone());
+        }
+        let (formula, value) = self.cells.get(id)
+            .ok_or_else(|| crate::CoreError::Internal("missing test cell".into()))?;
+        let cell = GraphCell::new(formula.clone(), value.clone());
+        self.graph.insert(*id, cell.clone());
+        Ok(cell)
+    }
+}
+
+impl Scale {
+    fn carrier(self) -> &'static str {
+        match self {
+            Self::Integer | Self::Fraction => "Number",
+            Self::Day => "Day",
+            Self::Instant => "Time",
+        }
+    }
 }
 
 const NAMES: [&str; 4] = ["p", "q", "r", "n"];
@@ -24,23 +65,51 @@ const NUMBERS: std::ops::RangeInclusive<i64> = 0..=6;
 
 impl Model {
     fn new(nullable_number: bool, whole: bool) -> Self {
+        Self::scaled(nullable_number, whole, Scale::Integer)
+    }
+
+    fn scaled(nullable_number: bool, whole: bool, scale: Scale) -> Self {
         let (types, item) = temporal_types();
         let mut cells = Cells::new();
         let rows = domain(&mut cells, &item);
         let null = &types["Null"];
-        let fields = [("Bool", true), ("Bool", true), ("Bool", false), ("Number", nullable_number)];
+        let fields = [("Bool", true), ("Bool", true), ("Bool", false), (scale.carrier(), nullable_number)];
         let fields = std::array::from_fn(|i| {
             let (carrier, optional) = fields[i];
             let dtype = if optional { types[carrier].union(null).unwrap() } else { types[carrier].clone() };
             super::application::field(&mut cells, &rows, &item, &dtype, NAMES[i], true, optional)
         });
-        Self { types, cells, rows, fields, whole, contexts: 0 }
+        Self { types, cells, graph: BTreeMap::new(), rows, fields, whole, contexts: 0, scale }
+    }
+
+    /// `n` compared with a literal of its carrier.
+    fn compared(&mut self, method: Method, bound: i64) -> CellId {
+        let n = self.fields[3];
+        let text = match self.scale {
+            Scale::Integer => return self.call(method, vec![Syntax::Scalar(bound.into())], &[n]),
+            Scale::Fraction => {
+                let bound = Datum::Number(bound as f64 / 4.);
+                return self.call(method, vec![Syntax::Scalar(bound)], &[n]);
+            }
+            Scale::Day => format!("2026-06-{:02}", bound + 1),
+            Scale::Instant => format!("2026-06-01T{:02}:30:00Z", bound),
+        };
+        let carrier = self.save(CellFormula {
+            operation: Operation::Set(cell_operation::SetRecipe::Structural(self.types[self.scale.carrier()].clone())),
+            inputs: vec![],
+        });
+        let literal = self.save(CellFormula {
+            operation: Operation::TypedLiteral { value: Datum::String(text), singleton: false, duration: false },
+            inputs: vec![CellInput::Cell(carrier)],
+        });
+        self.call(method, vec![Syntax::Input(1)], &[n, literal])
     }
 
     fn save(&mut self, formula: CellFormula) -> CellId {
         let mut evaluator = Evaluator::new(&self.types).unwrap();
         evaluator.branches.whole_context = self.whole;
-        let value = evaluate(&mut evaluator, &formula, &self.cells);
+        let saved = Saved { cells: &self.cells, graph: &mut self.graph };
+        let value = crate::cell_evaluation::evaluate(&mut evaluator, &formula, saved).unwrap();
         self.contexts += evaluator.branches.contexts();
         insert(&mut self.cells, formula, value)
     }
@@ -74,6 +143,15 @@ impl Model {
         self.contains(id, values)
             && dtype.disjoint(null).unwrap() != values.contains(&None)
             && count == Some(values.iter().flatten().count())
+    }
+
+    /// The finite values of a type, and whether it admits Null.
+    fn shown(&self, id: CellId) -> String {
+        let dtype = self.result(id);
+        let null = &self.types["Null"];
+        let literals = dtype.without_null(null).unwrap().finite_literals()
+            .map(|values| values.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
+        format!("{literals:?} null: {}", !dtype.disjoint(null).unwrap())
     }
 
     fn contains(&self, id: CellId, values: &[Option<i64>]) -> bool {
@@ -211,29 +289,6 @@ fn inferred_types_contain_every_value_and_do_not_depend_on_the_context_kept() {
     }
     eprintln!("{saved} expressions, {exact} exact types, contexts {} projected, {} whole", contexts[0], contexts[1]);
     assert!(contexts[0] <= contexts[1]);
-}
-
-/// Every level tests another flag, so nothing assumed at one level reaches
-/// the expression below it: each of the n + 1 expressions has one type.
-#[test]
-fn a_chain_of_independent_conditions_types_each_expression_once() {
-    let (types, item) = temporal_types();
-    for depth in [8, 64, 80] {
-        let mut model = Model::new(false, false);
-        let mut current = model.fields[3];
-        let one = model.number(Some(1));
-        let mut keys = std::collections::HashSet::from([current]);
-        for level in 0..depth {
-            let flag = super::application::field(
-                &mut model.cells, &model.rows, &item, &types["Bool"], &format!("p{level}"), true, false,
-            );
-            let next = model.save(add(&current, &one));
-            current = model.case(&[(flag, current)], next);
-            keys.insert(current);
-        }
-        assert_eq!((keys.len(), model.contexts), (depth + 1, 0));
-        assert_eq!(model.result(current), &types["Number"]);
-    }
 }
 
 /// The worst case keeps every condition: the innermost value reads them all.

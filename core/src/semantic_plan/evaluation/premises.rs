@@ -127,6 +127,12 @@ impl Interval {
         }
     }
 
+    /// The literal of a range that contains a single value.
+    pub(super) fn point(&self) -> Option<&Type> {
+        let (Some(lower), Some(upper)) = (&self.lower, &self.upper) else { return None };
+        (lower.inclusive && upper.inclusive && lower.literal == upper.literal).then_some(&lower.literal)
+    }
+
     pub(crate) fn unbounded(&self) -> bool {
         self.lower.is_none() && self.upper.is_none()
     }
@@ -323,7 +329,7 @@ impl Evaluator {
                             changed = true;
                         }
                     }
-                    Some(Implication::Range { subject, term, interval }) => {
+                    Some(Implication::Range { subject, term, interval, .. }) => {
                         facts.insert_range(term.clone(), interval.clone());
                         let combined = facts.range(term).expect("range just inserted");
                         impossible |= combined.is_empty();

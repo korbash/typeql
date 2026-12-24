@@ -189,6 +189,17 @@ impl Planner<'_> {
                     }
                 }
             }
+            // The rows of `current()` hold one state for each object. A set
+            // of the same keys contains the object and names it by the key.
+            if let (Some(domain), Some(own)) = (nominal, current.whole.as_ref()) {
+                if matches!(current.binding(own), Some(Binding::Projection(_)))
+                    && super::history::carries_key(&source, self.fetch())?
+                    && matches!(domain, crate::semantic_plan::Type::Base(base) if current.domain.as_ref() == Some(base))
+                {
+                    let fact = self.fact_of(own, rows)?;
+                    return self.apply_on_fact(function, &fact, rows);
+                }
+            }
             // A union one of whose members the rows hold, a set that contains
             // their recovered population, or a filter of such a set (where its
             // predicate holds; elsewhere the metric is null).
@@ -216,6 +227,27 @@ impl Planner<'_> {
                 if let Some(Binding::Product { fact }) = current.binding(population) {
                     if nominal.is_some() || membership == Some(true) {
                         return self.apply_on_fact(function, fact, rows);
+                    }
+                    // A filtered set has no rows of its own here: the metric
+                    // is read on the fact where the set contains it.
+                    if let (true, Some(_), Plan::Set { source: Some(set), .. }) =
+                        (current.symbolic_population.is_some(), source.filter(), &value.value)
+                    {
+                        let holds = match self.known_membership(formula, fact, &source)? {
+                            Some(holds) => holds,
+                            None => {
+                                let member = Expr::Node(Box::new(crate::formula::Expression {
+                                    meta: Default::default(),
+                                    kind: crate::formula::ExpressionKind::Field {
+                                        plan: set.clone(),
+                                        name: crate::model::FACT_IDENTITY.into(),
+                                    },
+                                }));
+                                self.membership(formula, fact, &member, set, rows)?
+                            }
+                        };
+                        let value = super::guard::guarded(self.apply_on_fact(function, fact, rows)?, &holds);
+                        return Ok(self.choice(vec![(holds, value)], Value::null()));
                     }
                 }
             }
@@ -322,7 +354,7 @@ impl Planner<'_> {
                         // physical recipe supplies the key, even for LEFT JOIN.
                         let held = match *at {
                             Some(found) => self.bind_symbolic(found, population, fact.clone()),
-                            None => self.bind_fact(rows, population, fact.clone()),
+                            None => self.bind_fact(rows, population, fact.clone())?,
                         };
                         let result = self.cell(function, held)?;
                         let result = super::guard::guarded(result, &holds);
@@ -414,10 +446,11 @@ impl Planner<'_> {
             if super::history::carries_key(&source, self.fetch())? {
                 // A typed fact already belongs to Known. Only enumeration
                 // (including an arbitrary inverse) needs incoming histories.
-                let held = self.bind_fact(rows, population, fact.clone());
+                let fact = self.fact_within(fact, &source)?;
+                let held = self.bind_fact(rows, population, fact.clone())?;
                 let value = self.cell(function, held)?;
                 if fact.sql.nullable() {
-                    return Ok(self.choice(vec![(super::layout::missing(fact, true), value)], Value::null()));
+                    return Ok(self.choice(vec![(super::layout::missing(&fact, true), value)], Value::null()));
                 }
                 return Ok(value);
             }
@@ -445,7 +478,8 @@ impl Planner<'_> {
                 }
                 return self.derived_metric(function, fact, &cell.formula, &plan.source, population);
             }
-            let held = self.bind_fact(rows, population, fact.clone());
+            let fact = self.fact_within(fact, &source)?;
+            let held = self.bind_fact(rows, population, fact)?;
             return self.cell(function, held);
         }
         self.derived_metric(function, fact, &cell.formula, &plan.source, population)
@@ -477,27 +511,65 @@ impl Planner<'_> {
         Ok(Some(self.derived_metric(function, fact, &cell.formula, &subset, &population)?))
     }
 
-    fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
-        // Part and base assumptions describe the current row's fact, not
-        // another fact found through a reference or a role of a product.
-        let same_fact = matches!(fact.shape, Access::Fact { rows: Some(at), .. } if at == rows)
+    /// An encoded identity carries its base beside its key. A set of one base
+    /// reads the bare key where the identity has that base.
+    fn fact_within(&mut self, fact: &Value, source: &ResolvedSource) -> Result<Value> {
+        let base = match source.nominal_domain().map(super::stored::nominal_domain).transpose()?.flatten() {
+            Some(base) if matches!(fact.shape, Access::EncodedIdentity) => base,
+            _ => return Ok(fact.clone()),
+        };
+        let carrier = match self.read_kind(&crate::semantic_plan::Type::Base(base.clone()))? {
+            Some(super::layout::ReadKind::Reference { key, .. }) => key,
+            _ => PhysicalType::Variant,
+        };
+        Ok(self.fact_of_base(fact, &base, carrier))
+    }
+
+    /// Whether `fact` is the one the rows enumerate: read on the same row, or
+    /// the value or the symbolic fact these rows already stand for.
+    fn own_fact(&mut self, fact: &Value, rows: RowsId) -> Result<bool> {
+        if let Some(at) = match &fact.shape {
+            Access::Fact { rows: Some(at), .. } => Some(*at),
+            _ => None,
+        } {
+            let (at, current) = (self.rows(at), self.rows(rows));
+            return Ok(at.relation == current.relation && at.access == current.access);
+        }
+        let current = self.rows(rows);
+        for key in [&current.symbolic_population, &current.whole].into_iter().flatten().cloned().collect::<Vec<_>>() {
+            if matches!(self.rows(rows).binding(&key), Some(Binding::Value { .. } | Binding::Product { .. }))
+                && self.fact_of(&key, rows)? == *fact
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The rows where `fact` is the current fact of `key`. The bindings of the
+    /// rows describe the fact they enumerate. They say nothing about another
+    /// fact found through a reference or a role, even one of the same set.
+    fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> Result<RowsId> {
+        let same_row = matches!(fact.shape, Access::Fact { rows: Some(at), .. } if at == rows)
             && !self.rows(rows).optional;
-        let rows = if same_fact {
+        let domain = match &fact.shape {
+            Access::Fact { base, .. } => base.clone(),
+            _ => None,
+        };
+        let rows = if same_row {
             rows
-        } else {
+        } else if self.own_fact(&fact, rows)? {
             let rows = self.without_part(rows);
             let rows = if self.rows(rows).premises.is_empty() && self.rows(rows).branch_start.is_none() {
                 rows
             } else {
                 self.derive(rows, super::RowChange::ClearSubject)
             };
-            let domain = match &fact.shape {
-                Access::Fact { base, .. } => base.clone(),
-                _ => None,
-            };
             self.derive(rows, super::RowChange::Domain(domain))
+        } else {
+            self.derive(rows, super::RowChange::Reach(domain))
         };
-        self.bind_symbolic(rows, key, fact)
+        Ok(self.bind_symbolic(rows, key, fact))
     }
 
     fn bind_symbolic(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
@@ -1119,6 +1191,13 @@ impl Planner<'_> {
                         let value = on.decode(self, &decoded)?;
                         let value = self.within_promised(formula, value)?;
                         return self.applicable_reference(field, rows, value);
+                    }
+                }
+                // A property of the fact these rows were reached for, declared
+                // on another set that holds it.
+                if let Some(symbolic) = &current.symbolic_population {
+                    if let Some(Binding::Product { fact }) = current.binding(symbolic) {
+                        return self.apply_on_fact(&field, fact, rows);
                     }
                 }
                 unsupported(format!("property {name}, which is not stored for this set"))

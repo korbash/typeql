@@ -17,7 +17,7 @@ use std::sync::Arc;
 mod graph;
 #[cfg(test)]
 mod tests;
-pub(super) use graph::{can_compute, current, derived, evidence, inputs, carries_key};
+pub(super) use graph::{can_compute, current, declares_rows, derived, evidence, inputs, carries_key};
 
 /// A projection has no new physical columns. Its values are evaluated on
 /// the selected state, so unused fields do not introduce reads or joins.
@@ -127,6 +127,47 @@ impl Planner<'_> {
             return defect("history without declared variants");
         }
         Ok(scopes)
+    }
+
+    /// One branch of a history whose states are stored together: the states
+    /// with its label. None when no table holds the whole history.
+    pub(super) fn branch_rows(&mut self, formula: &CellFormula, population: &str) -> Result<Option<Vec<Scope>>> {
+        let crate::storage::cell_operation::Operation::HistoryBranch(label) = formula.operation else {
+            return Ok(None);
+        };
+        let branch = formula.id()?;
+        let Some(family) = crate::history::domain(branch, self.fetch())?.map(|domain| domain.family) else {
+            return Ok(None);
+        };
+        let name = crate::storage::CellNameKey::object(family.namespace.as_str(), &family.name);
+        let Some(object) = self.store.cell_get_name(&name)? else {
+            return Ok(None);
+        };
+        let Some(history) = crate::history::domain(object.cell, self.fetch())? else {
+            return Ok(None);
+        };
+        if history.variants.get(&label) != Some(&branch) {
+            return Ok(None);
+        }
+        let whole = crate::semantic_plan::source::for_cell(&history.cell, self.fetch())?;
+        if self.attempt.recovery(whole.address())?.is_none() {
+            return Ok(None);
+        }
+        let projection = Arc::new(Projection {
+            fact: history.cell,
+            fields: history.fields.clone(),
+            branch: Some(label),
+        });
+        let mut scopes = self.populations(&history.cell)?;
+        for scope in &mut scopes {
+            let version = self.cell(&history.fields["version"], scope.rows)?.sql;
+            scope.conditions.push(match label {
+                Some(label) => Sql::compare(crate::sql::relation::Binary::NullSafe, version, Sql::int(label), true),
+                None => version.is_null(false),
+            });
+            scope.rows = self.bind(scope.rows, population, Binding::Projection(projection.clone()));
+        }
+        Ok(Some(scopes))
     }
 
     fn known_rows(

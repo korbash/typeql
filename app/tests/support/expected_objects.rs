@@ -3,6 +3,12 @@ use super::*;
 
 #[path = "expected_objects/deliveries.rs"]
 mod deliveries;
+#[path = "expected_objects/unions.rs"]
+mod unions;
+#[path = "expected_objects/branches.rs"]
+mod branches;
+#[path = "expected_objects/references.rs"]
+mod references;
 #[path = "expected_objects/first.rs"]
 mod first;
 
@@ -445,6 +451,24 @@ db.Notices=d"#,
             );
             run(&inspect(&all, name, waiting), &initial, expected.clone());
         }
+    }
+}
+
+/// The key column of a visit also stores its link. A deletion keeps that
+/// column, whatever set the live branch promises.
+#[test]
+fn a_shared_key_of_a_tombstone_is_no_evidence_for_any_promise() {
+    let deleted = routes(json!([{"R":123,"S":456,"revision":7,"V":null}]));
+    for promise in [
+        "n.Route",
+        "n.RouteStates:current()",
+        "n.RouteStates.key:image()",
+        "n.Route:filter(n.Route.latest:is_not())",
+        "n.RouteStates:current()|n.Route",
+    ] {
+        let source = ROUTES.replace(r#"v:declare("route",n.Route)"#, &format!(r#"v:declare("route",{promise})"#));
+        eprintln!("{promise}");
+        run(&inspect(&source, "Route", false), &deleted, json!([]));
     }
 }
 

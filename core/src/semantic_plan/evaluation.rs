@@ -29,7 +29,7 @@ pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;
 pub(crate) use case::{
-    current_fact_input, same_fact_population, Assumption, FilterBound, PartPopulation,
+    current_fact_input, same_fact_population, Assumption, CellSupport, FilterBound, PartPopulation,
     PredicateProof,
 };
 mod declarations;
@@ -48,6 +48,8 @@ mod support;
 mod top;
 mod union;
 mod window;
+#[cfg(test)]
+mod work;
 
 pub(crate) use declarations::{declaration_inputs, is_base_declaration, set_type, when_fields};
 #[cfg(test)]
@@ -217,6 +219,15 @@ impl Evaluator {
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
+        #[cfg(test)]
+        work::note(|work| {
+            work.rules += 1;
+            if work.inside == 0 {
+                work.calls += 1;
+                work.computed += 1;
+                work.solved.insert((formula.id().unwrap(), None));
+            }
+        });
         match &formula.operation {
             Defined | Witness => self.support(formula, &mut fetch),
             Image => self.image(formula, &mut fetch),

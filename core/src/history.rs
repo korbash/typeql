@@ -1152,7 +1152,7 @@ pub(crate) fn witnessed_arm(
 
 /// A projection shared by branches need not have one exact target set.
 fn shared_key(receiver: CellId, owner: CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
-    let Some(target) = domain(owner, fetch)?.filter(|d| d.kind == Kind::Identity) else {
+    let Some(target) = domain(owner, fetch)?.filter(Domain::carries_key) else {
         return Ok(false);
     };
     let StaticType::Metric(metric) = &fetch.cell(&receiver)?.result.r#type else {
@@ -1160,8 +1160,16 @@ fn shared_key(receiver: CellId, owner: CellId, fetch: &mut dyn ReadCells) -> Res
     };
     let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
     let value = metric.result.without_null(&null)?;
-    Ok(reference_type(&value)
-        && value.subtype(&target.key_type())?
+    if !reference_type(&value) {
+        return Ok(false);
+    }
+    if target.kind == Kind::Known {
+        // Known holds every object of the family, whichever set a branch
+        // promises. Its type is the bare carrier of the keys.
+        let carrier = Type::Base(BaseIdentity::Declared(role(&target.family, "key")));
+        return Ok(value.subtype(&carrier)?);
+    }
+    Ok(value.subtype(&target.key_type())?
         && total_key_image(&target.key_type(), &source::for_cell(&owner, fetch)?, fetch)?)
 }
 

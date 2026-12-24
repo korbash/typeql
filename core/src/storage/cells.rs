@@ -230,6 +230,7 @@ pub(crate) struct QueryFacts {
     pub recipe_dependencies: OnceLock<Arc<bindings::RecipeDependencies>>,
     pub stored_key: OnceLock<Option<Arc<CellId>>>,
     pub conditional_read: OnceLock<crate::semantic_plan::values::ConditionalRead>,
+    pub support: OnceLock<crate::semantic_plan::evaluation::CellSupport>,
     pub pointwise_field: OnceLock<crate::semantic_plan::values::PointwiseField>,
     pub stage_depth: OnceLock<crate::semantic_plan::values::StageDepth>,
     pub scalar_access: OnceLock<crate::semantic_plan::values::ScalarAccess>,
@@ -587,6 +588,15 @@ impl Store {
         })?;
         *self.graph.borrow_mut() = graph;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn result_row(&self, id: &CellId) -> Result<Vec<u8>> {
+        read!(self, tx, {
+            let results = tx.open_table(RESULTS).map_err(storage_error)?;
+            let row = results.get(&id.0).map_err(storage_error)?;
+            Ok(row.ok_or_else(|| missing_result(id))?.value().to_vec())
+        })
     }
 
     pub(crate) fn cell(&self, id: &CellId) -> Option<Arc<Cell>> {

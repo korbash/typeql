@@ -486,6 +486,74 @@ dwh.DEALS_HISTORY=d
     assert_eq!(broken(&known), [23]);
 }
 
+/// Two selections of the known users, neither inside the other, beside a live
+/// and a merely known user. Every format is held to its own promise only.
+#[test]
+fn a_selection_of_known_users_is_checked_for_its_own_format() {
+    let model = format!(
+        "{MODEL}{}",
+        r#"
+shop.User=history.User:current()
+local K=history.User:known()
+shop.Known=K
+local D=tq.history{id=tq.Integer,revision=tq.Integer}
+local D1,D2,D3,D4=D(1),D(2),D(3),D(4)
+D1:declare("buyer",shop.User)
+D2:declare("buyer",K)
+D3:declare("buyer",K:filter(K.latest:is()))
+D4:declare("buyer",K:filter(K.id.key[1]:gt(6)))
+history.Deal=tq.one_of{D1,D2,D3,D4,D("deleted")}
+local Deals=history.Deal
+local d=Deals:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
+d.id=Deals.key.id.key[1]
+d.revision=Deals.revision
+d.VERSION=Deals.version
+d.GENERATION=Deals.batch.generation
+d.BATCH_ID=Deals.batch.batch_id
+d.BUYER=Deals.buyer.id.key[1]
+dwh.DEALS_HISTORY=d
+"#
+    );
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    // User 5 is live, 6 is deleted, 7 and 4 have never arrived. Every format
+    // names each of them.
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         CREATE TABLE dwh.USERS_HISTORY(id,revision,VERSION,GENERATION,BATCH_ID);
+         INSERT INTO dwh.USERS_HISTORY VALUES(5,1,1,'g',1),(6,1,1,'g',1),(6,2,NULL,'g',1);
+         CREATE TABLE dwh.DEALS_HISTORY(id,revision,VERSION,BUYER,GENERATION,BATCH_ID);
+         INSERT INTO dwh.DEALS_HISTORY
+             SELECT 10*f.v+u.v,1,f.v,u.v,'g',1
+             FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) f,
+                  (SELECT 4 AS v UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7) u;",
+    )
+    .unwrap();
+    let broken = |parts: [&str; 2], key: &str| {
+        let checks = packet["checks"].as_array().unwrap();
+        let mut found = checks.iter().filter(|c| {
+            let guarantee = c["guarantee"].as_str().unwrap();
+            parts.iter().all(|part| guarantee.contains(part))
+        });
+        let check = found.next().unwrap_or_else(|| panic!("no {parts:?}"));
+        assert!(found.next().is_none(), "{parts:?}");
+        let sql = check["evidence"]["sql"].as_str().unwrap_or_else(|| panic!("{check}"));
+        let mut query = db.prepare(&format!("SELECT {key} FROM ({sql}) ORDER BY 1")).unwrap();
+        let ids = query.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+        ids.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    assert_eq!(broken(["(BUYER) в версиях 1", "живых ключей"], "id"), [14, 16, 17]);
+    let selected = "принадлежит объявленному подмножеству";
+    assert_eq!(broken(["buyer в версиях 3", selected], "source_key"), [35, 36]);
+    assert_eq!(broken(["buyer в версиях 4", selected], "source_key"), [44, 45, 46]);
+    // A plain known user is evidence itself and has nothing to violate.
+    let checks = packet["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|c| !c["guarantee"].as_str().unwrap().contains("в версиях 2")));
+}
+
 /// Unrelated scalar types of one column leave its table without evidence and
 /// do not stop the checks of the others.
 #[test]

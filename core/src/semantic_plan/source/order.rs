@@ -77,8 +77,8 @@ impl ResolvedSource {
         crate::interrupt::check()?;
         let node = match self.kind() {
             Kind::Read(binding) => Node::Read(canonical_key(binding)?),
-            Kind::Group { input, key } => Node::Group(input.order_key()?, canonical_key(key)?),
-            Kind::Image { input, key } => Node::Image(input.order_key()?, canonical_key(key)?),
+            Kind::Group { input, key, .. } => Node::Group(input.order_key()?, canonical_key(key)?),
+            Kind::Image { input, key, .. } => Node::Image(input.order_key()?, canonical_key(key)?),
             Kind::Input(id) => Node::Input(canonical_key(id)?),
             Kind::Union(parts) => {
                 let mut keys = parts

@@ -29,6 +29,12 @@ pub(in crate::sql::planner) fn derived(formula: &CellFormula) -> bool {
     matches!(formula.operation, Operation::Current | Operation::History | Operation::KnownKeys)
 }
 
+/// Sets whose rows follow from their declaration once the address of a
+/// recipe is all that is left of it.
+pub(in crate::sql::planner) fn declares_rows(formula: &CellFormula) -> bool {
+    derived(formula) || matches!(formula.operation, Operation::HistoryBranch(_))
+}
+
 pub(in crate::sql::planner) fn can_compute(
     mut id: CellId,
     fetch: &mut dyn ReadCells,

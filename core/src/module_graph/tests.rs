@@ -4,6 +4,7 @@ use crate::formula::ExpressionKind;
 
 mod facts;
 mod history;
+mod relative_types;
 mod transport;
 
 /// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`

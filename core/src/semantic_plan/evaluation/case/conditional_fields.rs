@@ -1,7 +1,6 @@
 //! A declaration keeps its full domain. Only the return type of a read
 //! depends on whether the current fact satisfies the field's condition.
 use super::{super::premises::Known, *};
-use crate::semantic_plan::values::metric_behind;
 
 /// A nominal child can read its parent's property directly. Such an
 /// application keeps the fact, even though its population is not just
@@ -219,7 +218,7 @@ impl PredicateEvidence {
         let known = known.without_null(null)?;
         Ok(if range.excludes(&known.restrict(&test.bound)?)? {
             Decision::Disproved
-        } else if range.excludes(&known.restrict(&test.bound.negate())?)? {
+        } else if range.excludes(&known.restrict(&self.rejected(&test.bound)?)?)? {
             Decision::Proved
         } else {
             Decision::Unknown
@@ -246,10 +245,8 @@ impl Interval {
         if self.is_empty() {
             return Ok(true);
         }
-        if let (Some(lower), Some(upper)) = (&self.lower, &self.upper) {
-            if lower.inclusive && upper.inclusive && lower.literal == upper.literal {
-                return dtype.disjoint(&lower.literal);
-            }
+        if let Some(point) = self.point() {
+            return dtype.disjoint(point);
         }
         if let Some(literals) = dtype.finite_literals() {
             for (primitive, value) in literals {
