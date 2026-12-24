@@ -4,7 +4,7 @@ use super::checks::{count, violation};
 use super::decoder::{Decoder, Rows};
 use super::*;
 use crate::{model::DocumentStorage, statistics::HistoryInput};
-use typeql_protocol::refresh::{Address, HistoryContract, PairScope, SchemaProfile, BATCH_COLUMN, DELETED, LABEL_COLUMN, MISFIT, PROBLEM_COLUMN};
+use typeql_protocol::refresh::{Address, HistoryContract, PairScope, Position, SchemaProfile, BATCH_COLUMN, DELETED, LABEL_COLUMN, MISFIT, PROBLEM_COLUMN};
 
 pub(crate) fn history_ingest(
     schema: &Schema<'_>,
@@ -97,8 +97,11 @@ pub(in crate::sql) fn decoded_prefix(
 }
 
 /// Re-check the entire staged archive after changing a definition. When the
-/// decoding itself changed, `decoded` is the last accepted delivery.
-pub(crate) fn validate_history(schema: &Schema<'_>, decoded: Option<u64>) -> Result<Vec<Job>> {
+/// decoding itself changed, `decoded` is the accepted position of the input.
+pub(crate) fn validate_history(
+    schema: &Schema<'_>,
+    decoded: Option<&Position>,
+) -> Result<Vec<Job>> {
     let layout = schema
         .source
         .as_ref()
@@ -121,7 +124,7 @@ pub(crate) fn validate_history(schema: &Schema<'_>, decoded: Option<u64>) -> Res
                 sql: relation::print_for(&ctes, &query, schema.dialect)?,
             });
         }
-        if let Some(last) = decoded.filter(|last| *last > 0) {
+        if let Some(last) = decoded.filter(|last| last.version > 0) {
             let mut ctes = vec![("baseline".into(), schema.baseline())];
             let query = history.redecoded(&mut ctes, last)?;
             jobs.push(Job {
@@ -229,13 +232,16 @@ impl<'s, 'a> History<'s, 'a> {
 
     /// Accepted states that the present rules read from the same input rows
     /// in another way. A revision never changes its meaning afterwards.
-    fn redecoded(&self, ctes: &mut Vec<(String, Query)>, last: u64) -> Result<Query> {
+    /// The loader keeps published rows, so every state still has its row. A
+    /// lost one is reported too, otherwise its meaning would stay unchecked.
+    fn redecoded(&self, ctes: &mut Vec<(String, Query)>, last: &Position) -> Result<Query> {
         let input = self.schema.contract.input.scan();
-        // A state keeps the generation under which it was accepted.
+        // A state keeps the generation under which it was accepted. States
+        // of a former input are not in this one.
         let rows = Decoder::new(self.schema, self.layout, input, DocumentStorage::Variant)?.rows(
             ctes,
             "input_",
-            Rows::Prefix(last),
+            Rows::Prefix(last.version),
             "",
         )?;
         ctes.push(("again".into(), rows));
@@ -248,10 +254,16 @@ impl<'s, 'a> History<'s, 'a> {
         let version = self.field(&self.layout.version)?;
         output.push(version.read("b").aliased(&format!("old_{}", version.name)));
         output.push(col("n", version.name, P::Int).aliased(&format!("new_{}", version.name)));
-        let mut problems = vec![(
-            exists(col("n", PROBLEM_COLUMN, P::Text)),
-            Sql::text("accepted state fits no declared format"),
-        )];
+        let mut problems = vec![
+            (
+                col("n", BATCH_COLUMN, P::Int).is_null(false),
+                Sql::text("accepted state is missing from the input"),
+            ),
+            (
+                exists(col("n", PROBLEM_COLUMN, P::Text)),
+                Sql::text("accepted state fits no declared format"),
+            ),
+        ];
         for field in &self.schema.fields {
             if field.name != self.layout.generation {
                 problems.push((
@@ -272,8 +284,13 @@ impl<'s, 'a> History<'s, 'a> {
                     null_safe: false,
                 })
                 .collect(),
-            inner: true,
+            inner: false,
         });
+        let generation = self.field(&self.layout.generation)?.read("b");
+        select.clauses.push(Clause::Where(vec![equal(
+            generation,
+            Sql::text(last.generation.as_str()),
+        )]));
         Ok(violation(select, problems))
     }
 

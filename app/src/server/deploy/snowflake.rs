@@ -16,7 +16,7 @@ use typeql_protocol::{
 mod placement;
 pub use placement::Layout;
 #[cfg(test)]
-mod tests;
+pub(in crate::server) mod tests;
 
 pub fn adapter(config: &Config) -> Result<impl PullRequests + '_> {
     adapter::Adapter::new(config)

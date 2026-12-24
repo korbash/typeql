@@ -120,14 +120,20 @@ fn validate_physical<'a>(
         let mut names = BTreeSet::from([profile.identifier("UPDATED_AT")]);
         if d.history.is_some() {
             histories.push(&d.address);
-            names.insert(profile.identifier("_batch_id"));
+            // An adapter puts these beside the slots of a decoded delivery.
+            for name in [BATCH_COLUMN, PROBLEM_COLUMN, LABEL_COLUMN] {
+                names.insert(profile.identifier(name));
+            }
         }
-        require(
-            d.slots
-                .iter()
-                .all(|s| names.insert(profile.identifier(&s.name))),
-            "reserved or duplicate physical refresh column",
-        )?;
+        for slot in &d.slots {
+            if !names.insert(profile.identifier(&slot.name)) {
+                return Err(format!(
+                    "{}: reserved or duplicate physical refresh column {}",
+                    d.address.scan(),
+                    slot.name
+                ));
+            }
+        }
     }
     profile.check_batch_addresses(histories, scans)
 }

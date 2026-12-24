@@ -109,6 +109,41 @@ fn history_roles_admit_primitive_carriers() {
     }
 }
 
+/// The adapters add these columns to a decoded delivery of the history. In
+/// SQLite another spelling is the same column, in Snowflake it is not.
+#[test]
+fn service_columns_of_a_delivery_cannot_name_a_slot() {
+    let named = |name: &str, dialect: &str| {
+        let (mut plan, _) = history(1);
+        let d = &mut plan.definition;
+        d.slots.iter_mut().find(|s| s.name == "VALUE").unwrap().name = name.into();
+        let h = d.history.as_mut().unwrap();
+        for branch in h.branches.values_mut() {
+            if let Some(field) = branch.remove("VALUE") {
+                branch.insert(name.into(), field);
+            }
+        }
+        for branch in h.branch_formulas.values_mut() {
+            if let Some(formula) = branch.remove("VALUE") {
+                branch.insert(name.into(), formula);
+            }
+        }
+        plan.request.dialect = dialect.into();
+        plan.seal();
+        plan.validate()
+    };
+    for name in ["_tq_problem", "_tq_label", "_batch_id", "UPDATED_AT"] {
+        for dialect in ["sqlite", "snowflake"] {
+            let error = named(name, dialect).unwrap_err();
+            assert!(error.contains(name), "{error}");
+        }
+        let other = if name == "UPDATED_AT" { "updated_at".into() } else { name.to_uppercase() };
+        let error = named(&other, "sqlite").unwrap_err();
+        assert!(error.contains(&other), "{error}");
+        named(&other, "snowflake").unwrap();
+    }
+}
+
 /// Checks of the archive read only these columns, never the stored documents.
 #[test]
 fn a_pair_is_read_without_its_payload() {

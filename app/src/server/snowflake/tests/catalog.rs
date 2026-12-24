@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
 mod explorer;
+mod slots;
 
 /// Bindings of the managed log. A direct input has only those of its key.
 const LOG: &str = "    log.revision=event.revision

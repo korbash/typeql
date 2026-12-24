@@ -130,7 +130,7 @@ fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
     }
 }
 
-fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
+pub(in crate::server) fn opened(build: &Build, spec: &Spec, generation: &str, batch: u64) -> Opened {
     let scope = &spec.request.scope;
     let mut snapshot = ReleaseSnapshot {
         version: VERSION,

@@ -315,6 +315,121 @@ fn a_new_decoding_order_cannot_move_accepted_states_to_another_branch() {
     rejected(&c, &["accepted state has another value for VERSION"]);
 }
 
+/// The two models read one input differently, so accepting both would give
+/// (42, 5) two meanings. The history that has it refuses the second one.
+#[test]
+fn a_format_declared_before_the_error_branch_cannot_claim_accepted_errors() {
+    let live = r#"
+local S = tq.history{id = tq.Integer, revision = tq.Integer}
+local V1 = S(1)
+V1:declare("buyer", identity.User)
+V1:declare("amount", tq.Number)
+"#;
+    let family = |more: &str| {
+        let bad = r#"
+local Bad = S("error")
+Bad:declare("buyer", identity.User)
+Bad:declare("amount", tq.Number | nil)
+"#;
+        let deals = DEALS.replace("deals.DISCOUNT = H.discount\n", "");
+        let current = CURRENT.replace("current.DISCOUNT = Deal.discount\n", "");
+        let total = r#"
+local buyers = identity.User
+buyers.spent = Deal.amount:sum{by = Deal.buyer}
+local spent = buyers.spent:defined()
+local totals = spent:materialized_as{database = "dwh", table = "TOTALS", refresh = {mode = "full"}}
+totals.ID = spent.id.key[1]
+totals.SPENT = spent.spent
+dwh.TOTALS = totals
+"#;
+        [USERS, live, more, bad, "history.Deal = tq.one_of{V1, NEXT Bad, S(\"deleted\")}\n",
+            &deals, "deals:with_inverse{V1, NEXT Bad}\n", &current, KNOWN, total]
+            .concat()
+            .replace("NEXT ", if more.is_empty() { "" } else { "V3, " })
+    };
+    let old = family("");
+    let new = family(
+        "local V3 = S(3)\nV3:declare(\"buyer\", identity.User)\nV3:declare(\"amount\", tq.Number)\n",
+    );
+    let document = Some(r#"{"buyer":17,"amount":100}"#);
+    let version = |c: &Case| rows(&c.dwh, "SELECT VERSION FROM DEALS_HISTORY WHERE id=42 AND revision=5");
+    for later in [false, true] {
+        let mut first = vec![(42, 5, 3, document), (7, 1, 1, document)];
+        if later {
+            // The state that would change is not the latest one of its key.
+            first.push((42, 6, 1, Some(r#"{"buyer":23,"amount":1}"#)));
+        }
+        let fresh = case(&new);
+        deliver(&fresh, 1, &first);
+        accept(&fresh);
+        assert_eq!(version(&fresh), [[Integer(3)]]);
+
+        let c = case(&old);
+        c.publish("USERS", 1, false);
+        deliver(&c, 1, &first);
+        accept(&c);
+        for target in ["BUYERS", "TOTALS"] {
+            c.run(target, &[]);
+        }
+        assert_eq!(version(&c), [[Integer(-2)]]);
+        let state = || {
+            ["DEALS_HISTORY", "DEALS", "BUYERS", "TOTALS"]
+                .map(|table| rows(&c.dwh, &format!("SELECT * FROM {table} ORDER BY 1,2")))
+        };
+        let before = state();
+        c.revise(&new);
+        rejected(&c, &["accepted state has another value for VERSION", "42", "5"]);
+        // The release that accepted these states continues to work.
+        c.revise(&old);
+        deliver(&c, 2, &[]);
+        accept(&c);
+        for target in ["BUYERS", "TOTALS"] {
+            c.run(target, &[]);
+        }
+        let after = state();
+        let values = |tables: &[Vec<Vec<Value>>; 4]| {
+            tables.each_ref().map(|t| {
+                t.iter().map(|r| r[..r.len() - 1].to_vec()).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(values(&after), values(&before));
+    }
+}
+
+/// Published rows are immutable by the contract of the loader. Losing one is
+/// still noticed when the history is decoded again.
+#[test]
+fn an_accepted_state_missing_from_the_input_blocks_a_new_decoding() {
+    let model = with_errors();
+    let c = case(&model);
+    let document = Some(r#"{"buyer":17,"amount":100}"#);
+    deliver(&c, 1, &[(1, 1, 1, document), (2, 1, 1, document)]);
+    accept(&c);
+    c.raw.execute("DELETE FROM DEALS WHERE id=2", []).unwrap();
+    c.revise(&model.replace(ORDER, "deals:with_inverse{V2, V1, Bad}\n"));
+    rejected(&c, &["DEALS"]);
+}
+
+#[test]
+fn service_columns_of_a_decoded_delivery_are_reserved_in_any_spelling() {
+    for name in ["_tq_problem", "_tq_label", "_TQ_PROBLEM", "_Tq_Label", "_BATCH_ID"] {
+        let model = without_errors().replace("deals.AMOUNT", &format!("deals[\"{name}\"]"));
+        let c = case(&model);
+        deliver(&c, 1, &[(1, 1, 1, Some(r#"{"buyer":17,"amount":100}"#))]);
+        rejected(&c, &["reserved", name]);
+    }
+    // Keys of a document live in another space.
+    let field = "_tq_label";
+    let model = without_errors()
+        .replace("\"amount\"", &format!("\"{field}\""))
+        .replace("H.amount", &format!("H.{field}"))
+        .replace("Deal.amount", &format!("Deal.{field}"));
+    let c = case(&model);
+    deliver(&c, 1, &[(1, 1, 1, Some(r#"{"buyer":17,"_tq_label":100}"#))]);
+    accept(&c);
+    assert_eq!(rows(&c.dwh, "SELECT AMOUNT FROM DEALS"), [[Integer(100)]]);
+}
+
 #[test]
 fn a_composite_reference_is_an_object_or_an_array() {
     let model = r#"

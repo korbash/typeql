@@ -382,8 +382,16 @@ impl Spec {
                     .get(&previous.target)
                     .ok_or("deploy: retiring a supplier requires a supplier pause")?;
                 expected.address = next.address.clone();
+                // The new slot decodes the accepted deliveries again and
+                // nothing compares them with the open one. Only the same
+                // definition proves that no accepted (key, revision) can
+                // change its branch or values.
                 if next != &expected || !inputs.remove(&input.scan()) {
-                    return Err("deploy: incompatible transition requires a supplier pause".into());
+                    return Err(format!(
+                        "deploy: {}: cannot prove that accepted revisions keep their meaning \
+                         under the changed history definition, it requires a supplier pause",
+                        previous.target
+                    ));
                 }
             }
         }
@@ -393,7 +401,7 @@ impl Spec {
         Ok(())
     }
 
-    pub(super) fn assign(
+    pub(in crate::server) fn assign(
         self,
         view: &View,
         proposal: &Proposal,
