@@ -383,7 +383,14 @@ impl Planner<'_> {
             .as_ref()
             .is_some_and(|r| r.definition != plan.definition);
         if changed {
-            plan.jobs.extend(refresh_input::validate_history(&schema)?);
+            let decoding = |d: &Definition| d.history.as_ref().map(|h| h.decoding.clone());
+            let decoded = state
+                .previous
+                .as_ref()
+                .filter(|r| decoding(&r.definition) != decoding(&plan.definition))
+                .and(raw.from.as_ref())
+                .map(|from| from.version);
+            plan.jobs.extend(refresh_input::validate_history(&schema, decoded)?);
             if self.target.reader_check.is_some() {
                 let readers = self.tables.reader_contracts(self.store, self.table)?;
                 plan.jobs.extend(refresh_integrity::readers(

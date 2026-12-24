@@ -298,6 +298,23 @@ fn overlapping_formats_need_a_declared_order() {
     }
 }
 
+/// An accepted revision keeps the branch and the values it was read with.
+#[test]
+fn a_new_decoding_order_cannot_move_accepted_states_to_another_branch() {
+    let model = with_errors();
+    let c = case(&model);
+    deliver(&c, 1, &[(1, 1, 2, Some(r#"{"buyer":17}"#)), (2, 1, -1, None)]);
+    accept(&c);
+    // The only state with a document belongs to the error branch either way.
+    let harmless = model.replace(ORDER, "deals:with_inverse{V2, V1, Bad}\n");
+    c.revise(&harmless);
+    accept(&c);
+    deliver(&c, 2, &[(3, 1, 1, Some(r#"{"buyer":17,"amount":100}"#))]);
+    accept(&c);
+    c.revise(&model.replace(ORDER, "deals:with_inverse{Bad, V1, V2}\n"));
+    rejected(&c, &["accepted state has another value for VERSION"]);
+}
+
 #[test]
 fn a_composite_reference_is_an_object_or_an_array() {
     let model = r#"

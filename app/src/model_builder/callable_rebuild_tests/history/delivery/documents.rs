@@ -70,6 +70,33 @@ n.Input=t
     }
 }
 
+/// A direct input binds only its key columns. A field whose branches promise
+/// different sets of one history still stores one key.
+#[test]
+fn a_direct_input_accepts_a_reference_to_different_sets_of_one_history() {
+    let source = r#"
+local n=tq.namespace("sensor")
+tq.use(n)
+tq.set_default_namespace(n)
+local U=tq.history{id=tq.Integer, revision=tq.Integer}
+n.Users=tq.one_of{U(1),U("deleted")}
+local users=n.Users:changes{input={database="A.IN",table="USERS"}}
+users.id=n.Users.key.id.key[1]
+n.UserInput=users
+local states=tq.history{id=tq.Integer, revision=tq.Integer}
+local V1,V2=states(1),states(2)
+V1:declare("who",n.Users:current())
+V2:declare("who",n.Users.key:image())
+n.Events=tq.one_of{V1,V2,states("deleted")}
+local t=n.Events:changes{input={database="A.IN",table="EVENTS"}}
+t.id=n.Events.key.id.key[1]
+n.Input=t
+"#;
+    let mut p = Project::new();
+    p.write("events.lua", Some(source));
+    accepted(&mut p);
+}
+
 /// The decoder is generated SQL, so run it. Every value must be written in
 /// the exact notation of its declared type.
 #[test]

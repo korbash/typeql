@@ -233,8 +233,19 @@ impl History<'_> {
             inputs: batch::inputs(store, rows.binding, rows.representation)?,
         };
         let mut required = vec![];
-        for claim in sql::accepted(store, rows, &self.contract)? {
-            required.push(record.append(batch, claim, vec![])?);
+        match sql::accepted(store, rows, &self.contract) {
+            Ok(claims) => {
+                for claim in claims {
+                    required.push(record.append(batch, claim, vec![])?);
+                }
+            }
+            // One column whose branches have unrelated scalar types cannot be
+            // read by an independent query. The other tables still can.
+            Err(error) => required.push(record.missing(
+                batch,
+                CheckKind::Coverage,
+                &error.data_test_reason()?,
+            )?),
         }
         let Some((pins, _)) = inputs.and_then(|pins| {
             pins.registries
@@ -510,6 +521,34 @@ pub(super) fn append(store: &Store, batch: &mut Batch, pins: Option<&Inputs<'_>>
     Ok(())
 }
 
+/// The sets that the branches of a field promise, each with the versions of
+/// its branches. One set for all of them needs no versions.
+fn promised(
+    store: &Store,
+    domain: &history::Domain,
+    field: &str,
+    metric: CellId,
+) -> Result<Vec<(history::Domain, Vec<i64>)>> {
+    let mut fetch = store.fetch();
+    if let Some(target) = history::reference(metric, &mut fetch)? {
+        return Ok(vec![(target, vec![])]);
+    }
+    let mut targets = BTreeMap::new();
+    for (&label, fields) in &domain.branches {
+        let Some(&declared) = fields.get(field) else {
+            continue;
+        };
+        if let Some(target) = history::reference(declared, &mut fetch)? {
+            targets
+                .entry(target.cell)
+                .or_insert_with(|| (target, vec![]))
+                .1
+                .push(label);
+        }
+    }
+    Ok(targets.into_values().collect())
+}
+
 fn reference(
     store: &Store,
     batch: &mut Batch,
@@ -530,97 +569,125 @@ fn reference(
         {
             continue;
         }
-        let Some(target) = history::reference(*metric, &mut store.fetch())? else {
-            continue;
-        };
-        if target.kind == Kind::Known {
-            // A direct field is evidence. A narrower target is verified by
-            // the logical reference assertion over its exact population.
-            continue;
-        }
-        let input = match target.kind {
-            Kind::Current | Kind::Identity => {
-                history::source_history(target.cell, &mut store.fetch())?
+        for (target, labels) in promised(store, &domain, field, *metric)? {
+            // Each group of versions has a check of its own.
+            let subject = match labels.as_slice() {
+                [] => field.clone(),
+                labels => {
+                    let labels = labels.iter().map(ToString::to_string).collect::<Vec<_>>();
+                    format!("{field} в версиях {}", labels.join(", "))
+                }
+            };
+            if target.kind == Kind::Known {
+                // A direct field is evidence. A narrower target is verified by
+                // the logical reference assertion over its exact population.
+                continue;
             }
-            Kind::History => Some(target.clone()),
-            _ => None,
-        };
-        let mut record = Record {
-            store,
-            rows,
-            inputs: batch::inputs(store, rows.binding, rows.representation)?,
-        };
-        let independent = ReadConstraint::excluding(rows.representation)?;
-        let Some(base) = sources.iter().find(|h| {
-            input.as_ref().is_some_and(|d| d.same_states(&h.domain))
-                && independent.allows(h.rows.representation)
-        }) else {
-            record.missing(
-                batch,
-                CheckKind::Reference,
-                &format!("{field} — нет независимой истории цели ссылки"),
-            )?;
-            continue;
-        };
-        let mut probes = vec![];
-        for mut path in crate::storage::bindings::history::key_paths(&target)? {
-            path.insert(0, field.clone());
-            if let Some((column, _)) = paths.iter().find(|(_, p)| **p == path) {
-                probes.push(column.clone());
+            let input = match target.kind {
+                Kind::Current | Kind::Identity => {
+                    history::source_history(target.cell, &mut store.fetch())?
+                }
+                Kind::History => Some(target.clone()),
+                _ => None,
+            };
+            let mut record = Record {
+                store,
+                rows,
+                inputs: batch::inputs(store, rows.binding, rows.representation)?,
+            };
+            let independent = ReadConstraint::excluding(rows.representation)?;
+            let Some(base) = sources.iter().find(|h| {
+                input.as_ref().is_some_and(|d| d.same_states(&h.domain))
+                    && independent.allows(h.rows.representation)
+            }) else {
+                record.missing(
+                    batch,
+                    CheckKind::Reference,
+                    &format!("{subject} — нет независимой истории цели ссылки"),
+                )?;
+                continue;
+            };
+            let mut probes = vec![];
+            for mut path in crate::storage::bindings::history::key_paths(&target)? {
+                path.insert(0, field.clone());
+                if let Some((column, _)) = paths.iter().find(|(_, p)| **p == path) {
+                    probes.push(column.clone());
+                }
             }
-        }
-        record.inputs.extend(batch::inputs(
-            store,
-            base.rows.binding,
-            base.rows.representation,
-        )?);
-        match sql::reference(
-            rows,
-            &probes,
-            &base.rows,
-            &base.contract,
-            target.kind,
-            &batch.previous,
-        ) {
-            Ok(claim) => {
-                let mut prerequisites = origin.to_vec();
-                prerequisites.extend_from_slice(&verified[base.rows.binding]);
-                prerequisites.sort();
-                prerequisites.dedup();
-                record.append(batch, claim, prerequisites)?;
-                // A single-key image can also witness the generic reference
-                // obligation. Do not elide subset or joint identity checks.
-                if let [column] = probes.as_slice() {
-                    // The selected base already proves same_states (same
-                    // family and complete set of branches). A filter over
-                    // an image/current, however, requires a separate proof.
-                    let exact =
-                        history::domain(target.cell, &mut store.fetch())?.is_some_and(|resolved| {
-                            resolved.kind == target.kind && resolved.cell == target.cell
-                        });
-                    if exact && batch.pinned.contains_key(base.rows.binding) {
-                        if let Some(checked) = batch.pinned.get_mut(rows.binding) {
-                            let domain = store
-                                .cell_dimension_domain(&target.cell)?
-                                .ok_or("missing history reference domain")?
-                                .key()?;
-                            for slot in &rows.equations {
-                                if slot.column.as_ref() == Some(column)
-                                    && checked.slots.contains(&slot.label)
-                                {
-                                    checked.references.insert(slot.label.clone(), domain);
+            record.inputs.extend(batch::inputs(
+                store,
+                base.rows.binding,
+                base.rows.representation,
+            )?);
+            let version = paths
+                .iter()
+                .find(|(_, path)| path.as_slice() == ["version"])
+                .map(|(column, _)| column.as_str());
+            let promise = match (labels.is_empty(), version) {
+                (true, _) => None,
+                (false, Some(version)) => Some((version, labels.as_slice())),
+                (false, None) => {
+                    record.missing(
+                        batch,
+                        CheckKind::Reference,
+                        &format!(
+                            "{subject} — ветви обещают разные множества, а колонки версии нет"
+                        ),
+                    )?;
+                    continue;
+                }
+            };
+            match sql::reference(
+                rows,
+                promise,
+                &probes,
+                &base.rows,
+                &base.contract,
+                target.kind,
+                &batch.previous,
+            ) {
+                Ok(claim) => {
+                    let mut prerequisites = origin.to_vec();
+                    prerequisites.extend_from_slice(&verified[base.rows.binding]);
+                    prerequisites.sort();
+                    prerequisites.dedup();
+                    record.append(batch, claim, prerequisites)?;
+                    // A single-key image can also witness the generic reference
+                    // obligation. Do not elide subset or joint identity checks.
+                    if let [column] = probes.as_slice() {
+                        // The selected base already proves same_states (same
+                        // family and complete set of branches). A filter over
+                        // an image/current, however, requires a separate proof.
+                        let exact = history::domain(target.cell, &mut store.fetch())?.is_some_and(
+                            |resolved| resolved.kind == target.kind && resolved.cell == target.cell,
+                        );
+                        if exact
+                            && promise.is_none()
+                            && batch.pinned.contains_key(base.rows.binding)
+                        {
+                            if let Some(checked) = batch.pinned.get_mut(rows.binding) {
+                                let domain = store
+                                    .cell_dimension_domain(&target.cell)?
+                                    .ok_or("missing history reference domain")?
+                                    .key()?;
+                                for slot in &rows.equations {
+                                    if slot.column.as_ref() == Some(column)
+                                        && checked.slots.contains(&slot.label)
+                                    {
+                                        checked.references.insert(slot.label.clone(), domain);
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            Err(error) => {
-                record.missing(
-                    batch,
-                    CheckKind::Reference,
-                    &format!("{field} — {}", error.data_test_reason()?),
-                )?;
+                Err(error) => {
+                    record.missing(
+                        batch,
+                        CheckKind::Reference,
+                        &format!("{subject} — {}", error.data_test_reason()?),
+                    )?;
+                }
             }
         }
     }

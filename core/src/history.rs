@@ -594,7 +594,7 @@ pub(crate) fn reference_leaves<
     context: &mut T,
     value: CellId,
 ) -> Result<Vec<CellId>> {
-    let Some(target) = reference(value, context)? else {
+    let Some(target) = keyed_reference(value, context)? else {
         return Ok(vec![value]);
     };
     let owner = unfiltered(target.cell, context)?;
@@ -642,39 +642,70 @@ fn keyed_reference(value: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Do
     }
 }
 
-/// The set whose key projection serves every one of `targets`. Branches may
-/// promise different sets of one history family (a live profile in one format,
-/// any known key in another): all of them share one carrier, so the widest set
-/// covers every branch. States also carry a revision and mix only with states
-/// of the same history.
-fn common_key(targets: BTreeMap<CellId, Domain>, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
-    let width = |target: &Domain| match target.kind {
-        Kind::Known => Some(2),
-        Kind::Identity => Some(1),
-        Kind::Current => Some(0),
-        _ => None,
-    };
-    let mut widest: Option<Domain> = None;
-    for target in targets.into_values() {
-        let Some(held) = &widest else {
-            widest = Some(target);
-            continue;
+/// How a set of keys of one family is enumerated.
+struct KeySet {
+    /// Known keys include those of the image, and these the live ones.
+    width: u8,
+    /// Whether every state of `states` takes part, not a selection of them.
+    complete: bool,
+    states: Domain,
+}
+
+impl KeySet {
+    fn of(target: &Domain, owner: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Self>> {
+        let width = match target.kind {
+            Kind::Known => 2,
+            Kind::Identity => 1,
+            Kind::Current => 0,
+            _ => return Ok(None),
         };
-        let owner = unfiltered(target.cell, fetch)?;
-        if unfiltered(held.cell, fetch)? == owner {
-            if target.cell == owner {
-                widest = Some(target);
-            }
-            continue;
-        }
-        if held.family != target.family || width(held).is_none() || width(&target).is_none() {
+        let Some(source) = source_history(owner, fetch)? else {
             return Ok(None);
-        }
-        if width(held) < width(&target) {
-            widest = Some(target);
+        };
+        let complete = source.kind == Kind::History;
+        let whole = unfiltered(source.cell, fetch)?;
+        Ok(domain(whole, fetch)?.map(|states| Self { width, complete, states }))
+    }
+
+    /// A selection of states has fewer keys, but the last of its states can
+    /// be live while the object is deleted. The live keys of a selection are
+    /// therefore covered only by a wider set.
+    fn covers(&self, other: &Self) -> bool {
+        let same = other.complete || other.width > 0;
+        self.complete
+            && self.states.same_states(&other.states)
+            && (self.width > other.width || self.width == other.width && same)
+    }
+}
+
+/// The target whose key projection is defined on every one of `targets`.
+/// Branches may promise different sets of one history (a live profile in one
+/// format, any known key in another). A projection is null outside its own
+/// set, so without a proof that one set covers the others there is no answer.
+fn common_key(targets: BTreeMap<CellId, Domain>, fetch: &mut dyn ReadCells) -> Result<Option<Domain>> {
+    // Filters stay on the receiver: a projection belongs to the set beneath.
+    let mut owners = BTreeMap::new();
+    for target in targets.into_values() {
+        let owner = unfiltered(target.cell, fetch)?;
+        if target.cell == owner || !owners.contains_key(&owner) {
+            owners.insert(owner, target);
         }
     }
-    Ok(widest)
+    if owners.len() < 2 {
+        return Ok(owners.into_values().next());
+    }
+    let mut sets = Vec::new();
+    for (owner, target) in owners {
+        let Some(keys) = KeySet::of(&target, owner, fetch)? else {
+            return Ok(None);
+        };
+        sets.push((keys, target));
+    }
+    let widest = (0..sets.len())
+        .max_by_key(|&index| (sets[index].0.complete, sets[index].0.width))
+        .expect("at least two sets");
+    let (keys, target) = sets.swap_remove(widest);
+    Ok(sets.iter().all(|(other, _)| keys.covers(other)).then_some(target))
 }
 
 /// The history sets joined by a dimension, beneath its filters. A computed

@@ -407,6 +407,7 @@ pub(crate) fn snapshot(
 /// references to current, never those to known keys or earlier states.
 pub(crate) fn reference(
     table: &TestRelation<'_>,
+    promise: Option<(&str, &[i64])>,
     probes: &[String],
     base: &TestRelation<'_>,
     contract: &HistoryContract,
@@ -456,14 +457,25 @@ pub(crate) fn reference(
                 })
                 .collect(),
         ));
-        rows.clauses.push(Clause::Where(vec![
+        let mut broken = vec![
             Sql::predicates(
                 false,
                 true,
                 probes.iter().map(|f| column("h", f).is_null(true)),
             ),
             column("linked", &states.keys[0]).is_null(false),
-        ]));
+        ];
+        let mut versions = String::new();
+        if let Some((version, labels)) = promise {
+            broken.push(Sql::in_list(
+                column("h", &field(table, version)?),
+                labels.iter().map(|label| Sql::int(*label)),
+                true,
+            ));
+            let labels = labels.iter().map(ToString::to_string).collect::<Vec<_>>();
+            versions = format!(" в версиях {}", labels.join(", "));
+        }
+        rows.clauses.push(Clause::Where(broken));
         let bad = scope::joined_rows(previous, &mut ctes, rows.query(), observed.keys.len())?;
         let population = match kind {
             Kind::Current => "живых ключей",
@@ -481,7 +493,7 @@ pub(crate) fn reference(
             CheckKind::Reference,
             Unit::Rows,
             format!(
-                "({names}) входит в образ {population} {}",
+                "({names}){versions} входит в образ {population} {}",
                 base.representation.name
             ),
         )

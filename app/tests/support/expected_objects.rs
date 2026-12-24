@@ -533,6 +533,36 @@ fn enumeration_grows_but_point_reads_do_not_follow_incoming_links() {
     }
 }
 
+/// The key projection of a set is null outside it. No single one of these
+/// sets contains the other, so neither may stand for the key of both.
+#[test]
+fn a_reference_to_incomparable_selections_has_no_common_key() {
+    let slice = |title: &str, set: &str| format!("H:filter(H.title:eq({title:?})){set}");
+    let bare = MODEL.replace("events.WHO=R.who.id.key[1]\n", "");
+    let read = "local n=tq.namespace(\"ledger\")\ntq.use(n)\nlocal q=tq.file_namespace(\"q\")\n\
+        local out=n.Receipts:with_namespace(q)\nout.who=n.Receipts.who.id.key[1]\nreturn out\n";
+    for (left, right, known) in [
+        (slice("a", ":current()"), slice("b", ":current()"), false),
+        (slice("a", ".key:image()"), "H:current()".into(), false),
+        // The last state among the selected ones may be live although the
+        // object is deleted.
+        (slice("a", ":current()"), "H:current()".into(), false),
+        (slice("a", ":current()"), "H.key:image()".into(), true),
+        ("H:current()".into(), "H.key:image()".into(), true),
+        (slice("a", ".key:image()"), "H.key:image()".into(), true),
+    ] {
+        let model = if known { MODEL } else { &bare };
+        let source = model.replace(r#"("who",P|nil)"#, &format!(r#"("who",{left}|{right}|nil)"#));
+        assert_ne!(source, model);
+        let model = Model::new(&[("model.lua", &source), ("read.lua", read)]);
+        model.rebuild();
+        let output = model.command(&["sql", "read.lua"]);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), known, "{left} | {right}: {error}");
+        assert!(known || error.contains("no metric @key"), "{left} | {right}: {error}");
+    }
+}
+
 #[test]
 fn filtered_known_reference_has_an_independent_counterexample() {
     let source = MODEL

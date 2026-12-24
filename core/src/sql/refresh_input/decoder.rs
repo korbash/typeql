@@ -17,7 +17,8 @@ use typeql_protocol::refresh::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rows {
     Batch(u64),
-    /// Every delivery up to and including this one, for an audit.
+    /// Every delivery from the first up to and including this one. Deliveries
+    /// are numbered from 1, rows under other numbers are never accepted.
     Prefix(u64),
     /// The input is itself the history. All of its rows were accepted.
     Accepted,
@@ -124,18 +125,20 @@ impl<'s, 'a> Decoder<'s, 'a> {
         }
         let mut select = Select::new(output);
         select.from = Some(From::aliased(RelationRef::Table(self.input.clone()), "r"));
-        let bound = match rows {
-            Rows::Batch(batch) => Some((Operator::Equal, batch)),
-            Rows::Prefix(last) => Some((Operator::LessEqual, last)),
-            Rows::Accepted => None,
+        let bounds = match rows {
+            Rows::Batch(batch) => vec![(Operator::Equal, batch)],
+            Rows::Prefix(last) => vec![(Operator::GreaterEqual, 1), (Operator::LessEqual, last)],
+            Rows::Accepted => vec![],
         };
-        if let Some((operator, batch)) = bound {
-            select.clauses.push(Clause::Where(vec![Sql::binary(
-                operator,
-                col("r", BATCH_COLUMN, P::Int),
-                Sql::int(batch),
-                false,
-            )]));
+        if !bounds.is_empty() {
+            select.clauses.push(Clause::Where(
+                bounds
+                    .into_iter()
+                    .map(|(operator, batch)| {
+                        Sql::binary(operator, col("r", BATCH_COLUMN, P::Int), Sql::int(batch), false)
+                    })
+                    .collect(),
+            ));
         }
         select.query()
     }

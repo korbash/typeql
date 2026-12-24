@@ -336,7 +336,7 @@ fn branch_properties_of_different_kinds_project_their_union() -> Result<()> {
         .expect("fixture declaration");
     late["returns"] = json!("string");
     syntax.extend(deal);
-    let mut engine = declarations(syntax)?;
+    let engine = declarations(syntax)?;
     engine.with(|| {
         let c = crate::context::current();
         let mut fetch = c.store.fetch();

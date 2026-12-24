@@ -96,8 +96,9 @@ pub(in crate::sql) fn decoded_prefix(
     )
 }
 
-/// Re-check the entire staged archive after changing a definition.
-pub(crate) fn validate_history(schema: &Schema<'_>) -> Result<Vec<Job>> {
+/// Re-check the entire staged archive after changing a definition. When the
+/// decoding itself changed, `decoded` is the last accepted delivery.
+pub(crate) fn validate_history(schema: &Schema<'_>, decoded: Option<u64>) -> Result<Vec<Job>> {
     let layout = schema
         .source
         .as_ref()
@@ -116,6 +117,15 @@ pub(crate) fn validate_history(schema: &Schema<'_>) -> Result<Vec<Job>> {
             }
             jobs.push(Job {
                 id: format!("state_{name}"),
+                role: JobRole::Check,
+                sql: relation::print_for(&ctes, &query, schema.dialect)?,
+            });
+        }
+        if let Some(last) = decoded.filter(|last| *last > 0) {
+            let mut ctes = vec![("baseline".into(), schema.baseline())];
+            let query = history.redecoded(&mut ctes, last)?;
+            jobs.push(Job {
+                id: "state_decoding".into(),
                 role: JobRole::Check,
                 sql: relation::print_for(&ctes, &query, schema.dialect)?,
             });
@@ -215,6 +225,56 @@ impl<'s, 'a> History<'s, 'a> {
             "baseline"
         };
         Ok(violation(read(rows, "d", output), problems))
+    }
+
+    /// Accepted states that the present rules read from the same input rows
+    /// in another way. A revision never changes its meaning afterwards.
+    fn redecoded(&self, ctes: &mut Vec<(String, Query)>, last: u64) -> Result<Query> {
+        let input = self.schema.contract.input.scan();
+        // A state keeps the generation under which it was accepted.
+        let rows = Decoder::new(self.schema, self.layout, input, DocumentStorage::Variant)?.rows(
+            ctes,
+            "input_",
+            Rows::Prefix(last),
+            "",
+        )?;
+        ctes.push(("again".into(), rows));
+        let mut output = vec![Sql::text(self.schema.contract.input.scan()).aliased("source")];
+        output.extend(
+            self.schema
+                .keys()
+                .map(|f| f.read("b").aliased(&format!("new_{}", f.name))),
+        );
+        let version = self.field(&self.layout.version)?;
+        output.push(version.read("b").aliased(&format!("old_{}", version.name)));
+        output.push(col("n", version.name, P::Int).aliased(&format!("new_{}", version.name)));
+        let mut problems = vec![(
+            exists(col("n", PROBLEM_COLUMN, P::Text)),
+            Sql::text("accepted state fits no declared format"),
+        )];
+        for field in &self.schema.fields {
+            if field.name != self.layout.generation {
+                problems.push((
+                    different(field.read("b"), col("n", field.name, field.carrier)),
+                    Sql::text(format!("accepted state has another value for {}", field.name)),
+                ));
+            }
+        }
+        let mut select = read("baseline", "b", output);
+        select.joins.push(JoinClause::Equal {
+            target: From::aliased(RelationRef::Cte("again".into()), "n"),
+            keys: self
+                .schema
+                .keys()
+                .map(|f| JoinKey {
+                    probe: f.read("b"),
+                    column: f.name.to_owned(),
+                    null_safe: false,
+                })
+                .collect(),
+            inner: true,
+        });
+        Ok(violation(select, problems))
     }
 
     // The pair is the complete key. Keep two branch witnesses even when

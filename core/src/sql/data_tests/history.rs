@@ -140,9 +140,14 @@ fn image(
             .collect(),
         inner: true,
     });
-    latest
-        .clauses
-        .push(Clause::Where(vec![column("h", version).is_null(true)]));
+    // Labels of live branches are positive. A deletion has none and the label
+    // of an error is negative (docs/history-input.md §4).
+    latest.clauses.push(Clause::Where(vec![Sql::binary(
+        Operator::Greater,
+        column("h", version),
+        Sql::int(0),
+        false,
+    )]));
     stage(ctes, latest.query())
 }
 

@@ -417,3 +417,91 @@ return history.User"#,
         );
     }
 }
+
+/// One format promises a live user, the other any known one. Every branch is
+/// verified against its own set.
+#[test]
+fn each_branch_of_a_reference_is_checked_against_the_set_it_promises() {
+    let users = MODEL.replace(
+        "history.User=tq.one_of{V,",
+        "local E=State(\"error\")\nhistory.User=tq.one_of{V, E,",
+    );
+    assert_ne!(users, MODEL);
+    let users = users.replace("dwh.USERS_HISTORY=h", "h:with_inverse{V, E}\ndwh.USERS_HISTORY=h");
+    let model = format!(
+        "{users}{}",
+        r#"
+local identity=tq.namespace("identity")
+identity.User=history.User.key:image()
+shop.User=history.User:current()
+local D=tq.history{id=tq.Integer,revision=tq.Integer}
+local D1,D2=D(1),D(2)
+D1:declare("buyer",shop.User)
+D2:declare("buyer",identity.User)
+history.Deal=tq.one_of{D1,D2,D("deleted")}
+local Deals=history.Deal
+local d=Deals:materialized_as{database="dwh",table="DEALS_HISTORY",changes={input={database="raw",table="DEALS"}}}
+d.id=Deals.key.id.key[1]
+d.revision=Deals.revision
+d.VERSION=Deals.version
+d.GENERATION=Deals.batch.generation
+d.BATCH_ID=Deals.batch.batch_id
+d.BUYER=Deals.buyer.id.key[1]
+dwh.DEALS_HISTORY=d
+"#
+    );
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let sql = |promise: &str| {
+        let checks = packet["checks"].as_array().unwrap();
+        let check = checks
+            .iter()
+            .find(|c| c["guarantee"].as_str().unwrap().contains(promise))
+            .unwrap_or_else(|| panic!("no {promise}"));
+        check["evidence"]["sql"].as_str().unwrap().to_owned()
+    };
+    let live = sql("(BUYER) в версиях 1 входит в образ живых ключей");
+    let known = sql("(BUYER) в версиях 2 входит в образ известных ключей");
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    // User 5 is live, 6 is deleted, 7 never arrived and the last state of 8
+    // is an error.
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         CREATE TABLE dwh.USERS_HISTORY(id,revision,VERSION);
+         INSERT INTO dwh.USERS_HISTORY VALUES(5,1,1),(6,1,1),(6,2,NULL),(8,1,1),(8,2,-2);
+         CREATE TABLE dwh.DEALS_HISTORY(id,revision,VERSION,BUYER);
+         INSERT INTO dwh.DEALS_HISTORY VALUES
+             (11,1,1,5),(12,1,1,6),(13,1,1,7),(21,1,2,5),(22,1,2,6),(23,1,2,7),(24,1,2,NULL),
+             (14,1,1,8),(25,1,2,8);",
+    )
+    .unwrap();
+    let broken = |sql: &str| {
+        let mut query = db.prepare(&format!("SELECT id FROM ({sql}) ORDER BY id")).unwrap();
+        let ids = query.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+        ids.map(Result::unwrap).collect::<Vec<_>>()
+    };
+    assert_eq!(broken(&live), [12, 13, 14]);
+    assert_eq!(broken(&known), [23]);
+}
+
+/// Unrelated scalar types of one column leave its table without evidence and
+/// do not stop the checks of the others.
+#[test]
+fn one_unreadable_column_does_not_stop_the_other_checks() {
+    let model = MODEL
+        .replace(
+            "history.User=tq.one_of{V,",
+            "local E=State(\"error\")\nV:declare(\"name\",tq.String)\n\
+             E:declare(\"name\",tq.Integer)\nhistory.User=tq.one_of{V, E,",
+        )
+        .replace("dwh.USERS_HISTORY=h", "h.NAME=H.name\ndwh.USERS_HISTORY=h");
+    assert!(model.contains("E:declare") && model.contains("h.NAME"));
+    let case = Case::new(&model);
+    let dir = Path::new(case.dwh.path().unwrap()).parent().unwrap();
+    let slice = json!({"receipt": {"plan_id": "facts"}});
+    let packet = success(cli(dir, &slice, &["data-tests", "--batch"]));
+    let checks = packet["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["evidence"]["kind"] == "no_evidence"));
+}

@@ -930,7 +930,7 @@ fn a_comparison_of_two_expressions_excludes_null_from_both() -> Result<()> {
     let z = super::application::field(&mut cells, &rows, &item, &optional, "z", true, true);
     let absent = scalar(&mut cells, &rows, &item, null, json!(null), true);
     let zero = literal(&mut e, &mut cells, json!(0));
-    let mut call = |cells: &mut Cells, method, inputs: &[CellId]| {
+    let call = |cells: &mut Cells, method, inputs: &[CellId]| {
         let formula = CellFormula {
             operation: Operation::Call { method, arguments: (1..inputs.len()).map(Syntax::Input).collect() },
             inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
@@ -1028,7 +1028,7 @@ fn a_negated_ordering_bounds_its_operand_and_keeps_both_arms() -> Result<()> {
     let number = &types["Number"];
     let optional = number.union(&types["Null"])?;
     let y = super::application::field(&mut cells, &rows, &item, &optional, "y", true, true);
-    let mut call = |cells: &mut Cells, method, arguments, inputs: &[CellId]| {
+    let call = |cells: &mut Cells, method, arguments, inputs: &[CellId]| {
         let formula = CellFormula {
             operation: Operation::Call { method, arguments },
             inputs: inputs.iter().copied().map(CellInput::Cell).collect(),
