@@ -231,6 +231,7 @@ struct Fixture {
     stop: Cell<Stop>,
     writes: Cell<u64>,
     checks: Cell<u64>,
+    redecoded: Cell<bool>,
 }
 
 impl Fixture {
@@ -253,6 +254,7 @@ impl Fixture {
             stop: Default::default(),
             writes: Default::default(),
             checks: Default::default(),
+            redecoded: Default::default(),
         }
     }
 
@@ -410,7 +412,12 @@ impl Storage for Fixture {
     }
     fn plan(&self, _: &View, p: &Proposal, release: &str) -> Result<Spec> {
         let layout = self.proposed.borrow()[&p.number].1.clone();
-        Ok(spec(&p.merge, release, layout))
+        let mut planned = spec(&p.merge, release, layout);
+        if self.redecoded.get() {
+            let input = planned.definitions.get_mut("dwh.Input").unwrap();
+            input.history.as_mut().unwrap().decoding = "another order".into();
+        }
+        Ok(planned)
     }
     fn stage(&self, c: &Candidate) -> Result<()> {
         let mut state = self.state.borrow_mut();
@@ -911,4 +918,28 @@ fn post_commit_confirmation_uses_the_opening_even_when_more_data_arrived() {
     assert_eq!(confirmed.intent.unwrap().inputs["RAW.CHANGES"], 1);
     assert_eq!(f.checks.get(), 1);
     assert_eq!(f.published.borrow().len(), 2);
+}
+
+/// The driver refuses the new reading before it writes to the new slot. The
+/// opened release, its position and the main branch stay as they are.
+#[test]
+fn another_decoding_of_accepted_rows_never_opens_through_the_driver() {
+    let f = Fixture::new();
+    f.batch();
+    let active = f.state.borrow().active.clone();
+    let inputs = f.state.borrow().inputs.clone();
+    f.redecoded.set(true);
+    f.propose(2, 2, "new");
+    f.driver().enqueue(2).unwrap();
+    let mut reports = vec![];
+    for _ in 0..4 {
+        reports.extend(f.driver().step().unwrap());
+    }
+    let refused = reports.iter().filter_map(|r| r.diagnostic.as_deref());
+    assert!(refused.clone().any(|d| d.contains("dwh.Input") && d.contains("supplier pause")), "{reports:?}");
+    assert!(reports.iter().all(|r| !matches!(r.phase, Phase::Verified | Phase::Deployed)));
+    assert_eq!((f.writes.get(), f.checks.get(), f.merges.borrow().len()), (0, 0, 0));
+    assert_eq!(f.state.borrow().active, active);
+    assert_eq!(f.state.borrow().inputs, inputs);
+    assert_eq!(f.published.borrow().len(), 1);
 }

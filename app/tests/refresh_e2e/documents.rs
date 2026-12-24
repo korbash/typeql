@@ -407,7 +407,7 @@ fn an_accepted_state_missing_from_the_input_blocks_a_new_decoding() {
     accept(&c);
     c.raw.execute("DELETE FROM DEALS WHERE id=2", []).unwrap();
     c.revise(&model.replace(ORDER, "deals:with_inverse{V2, V1, Bad}\n"));
-    rejected(&c, &["DEALS"]);
+    rejected(&c, &["DEALS", "accepted state is missing from the input", "new_id=2"]);
 }
 
 #[test]
