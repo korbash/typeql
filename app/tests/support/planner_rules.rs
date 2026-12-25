@@ -3744,7 +3744,6 @@ end
 s.FilteredEvents=V
 local v=s.FilteredEvents:with_namespace(s)
 local output=s.FilteredEvents:with_namespace(O)
-output.identifier=v.id.key[1]
 output.x=key(v,1)
 return output
 "#;
@@ -3771,7 +3770,6 @@ local V=E:filter(any)
 s.FilteredEvents=V
 local v=s.FilteredEvents:with_namespace(s)
 local output=s.FilteredEvents:with_namespace(O)
-output.identifier=v.id.key[1]
 for i=1,n do output['x'..i]=key(v,i) end
 return output
 "#;
@@ -4192,6 +4190,7 @@ for i = 1, K do
   stored.AT = Event.at
   stored.SCORE = Event.score
   stored.ID = stored.identifier.native
+  stored.KEY = Event.id.key[1]
   source['EVENT_'..i] = stored
   tables[#tables+1] = source['EVENT_'..i]
 end
@@ -4201,6 +4200,7 @@ if EXTRA then
   stored.SCORE = Event.score
   stored.O = stored.identifier.origin
   stored.ID = stored.identifier.native
+  stored.KEY = Event.id.key[1]
   source.EVENT_X = stored
   tables[#tables+1] = source.EVENT_X
 end
@@ -4221,7 +4221,7 @@ return v
     let profile = sql_execution::profile(query["sql"].as_str().unwrap());
     assert_eq!(profile.table_reads().len(), 128);
     assert!(profile.table_reads().values().all(|count| *count == 1));
-    let tables=(1..=128).map(|i|json!({"database":"fixture","name":format!("T{i}"),"fields":[{"name":"ID","kind":"integer"}],"rows":[{"ID":1}]})).collect::<Vec<_>>();
+    let tables=(1..=128).map(|i|json!({"database":"fixture","name":format!("T{i}"),"fields":[{"name":"ID","kind":"integer"},{"name":"KEY","kind":"integer"}],"rows":[{"ID":1,"KEY":i}]})).collect::<Vec<_>>();
     let expected = (1..=128)
         .map(|i| {
             let arm = if i % 4 == 0 || i % 4 == 3 { i - 2 } else { i };

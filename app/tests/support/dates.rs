@@ -194,12 +194,12 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     counters(
         &first,
         3,
-        121,
-        688,
+        123,
+        699,
         0,
         json!({
-            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 190,
-            "files": 24, "meta": 2, "modules": 3, "names": 81, "names.users": 59,
+            "cells.formulas": 92, "cells.refcount": 92, "cells.results": 92, "cells.users": 194,
+            "files": 24, "meta": 2, "modules": 3, "names": 82, "names.users": 59,
             "regions": 28, "regions.by_file": 28, "scopes": 3
         }),
     );

@@ -220,7 +220,8 @@ fn saved_top_requires_a_compatible_fallback_and_positive_limit() {
             {"database":"main","name":"sensors","fields":[{"name":"id","kind":"string"}],
             "rows":[{"id":"A"},{"id":"B"},{"id":"F"}]}],
         "queries":[{"name":"declared nominal fallback","sql":compiled["sql"],"parameters":compiled["parameters"],
-                    "expected":[{"key":1,"bucket":"A"},{"key":2,"bucket":"F"}]}]
+                    "expected":[{"key":1,"bucket":r#"{"type":{"@base":["rank_fixture","Sensor"]},"key":["A"]}"#},
+                                {"key":2,"bucket":r#"{"type":{"@base":["rank_fixture","Sensor"]},"key":["F"]}"#}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
 

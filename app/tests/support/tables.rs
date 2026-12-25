@@ -796,7 +796,6 @@ local dwh=tq.namespace('dwh')
 local t=ns.Item:materialized_as{database='main',table='ITEMS'}
 t.SOURCE=t.key.source; t.NATIVE=t.key.native
 dwh.ITEMS=t
-ns.Item:require_storage{from={dwh.ITEMS}}
 return true
 "#,
     )]);

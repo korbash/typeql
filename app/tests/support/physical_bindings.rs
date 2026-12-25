@@ -290,7 +290,7 @@ fn assert_party_orders(source: &str) {
                      "rows":[{"id":"o1","party_id":"p1"},{"id":"o2","party_id":"missing"}]}
                 ],
                 "queries":[{"name":"property of a fact found by key","sql":query["sql"],"parameters":query["parameters"],
-                            "expected":[{"identifier":"o1","party":"p1","party_label":"First party"},
+                            "expected":[{"identifier":"o1","party":r#"{"type":{"@base":["probe","Party"]},"key":["p1"]}"#,"party_label":"First party"},
                                         {"identifier":"o2","party":null,"party_label":null}]}]
             }),
             false

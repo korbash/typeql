@@ -20,7 +20,7 @@ return true\n";
 const GOOD: &str = "\n\
 local ns=tq.namespace('good');tq.use(ns);tq.set_default_namespace(ns)\n\
 ns.Safe=tq.dimension{key=tq.Number};ns.Safe:declare('safe',tq.Number,{inverse=true})\n\
-local source=tq.catalog{schema=ns.Safe,rows={{SAFE=1}}};source.SAFE=ns.Safe.safe\n\
+local source=tq.catalog{schema=ns.Safe,rows={{ID=1,SAFE=1}}};source.ID=ns.Safe.id.key[1];source.SAFE=ns.Safe.safe\n\
 tq.namespace('dwh').SAFE=source;ns.Safe:require_storage{from={tq.namespace('dwh').SAFE}}\n\
 local safe=ns.Safe.safe\nreturn ns.Safe\n";
 const ENTRY: &str = "local bad=tq.use('bad');return bad.Item\n";

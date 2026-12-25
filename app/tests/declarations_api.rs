@@ -3589,11 +3589,6 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
         ("tq.use('')", 3, "namespace name must be a non-empty string"),
         ("ns.U = 5 | Item", 3, "set operation requires dimensions"),
         (
-            "ns.U = Item | Item.amount",
-            3,
-            "set operation requires dimensions",
-        ),
-        (
             "local x = 1 + Item:with_namespace(ns)",
             3,
             "binary operation requires a metric",
@@ -3751,6 +3746,7 @@ tq.namespace('dwh').ITEMS=physical
 p.Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local totals=tq.Unit:with_namespace(p)
 totals.intersect=(Item.amount & Item):count()
+totals.union=(Item.amount | Item):count()
 totals.product=(Item.amount * Item):count()
 totals.reversed=(Item * Item.amount):count()
 return tq.Unit"#;
@@ -3766,7 +3762,7 @@ return tq.Unit"#;
     assert_eq!(
         sql_execution::check(
             &json!({"tables":[],"queries":[{"name":"set operands use defined facts","sql":sql,"parameters":[],
-            "expected":[{"intersect":1,"product":2,"reversed":2}]}]}),
+            "expected":[{"intersect":1,"union":2,"product":2,"reversed":2}]}]}),
             false
         ),
         1

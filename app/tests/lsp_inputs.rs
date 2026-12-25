@@ -469,7 +469,16 @@ return true
                     3
                 );
             }
-            assert_eq!(result(41), result(9));
+            // The same namespace under a loop variable: one description, each
+            // at its own token.
+            assert_eq!(result(41)["contents"], result(9)["contents"]);
+            assert!(!result(41)["contents"].is_null(), "{}", result(41));
+            assert_eq!(
+                [result(41), result(9)].map(|hover| hover["range"]["start"]["line"].as_u64()),
+                ["local short_value=short.Item", "local model=ns.Item"].map(|needle| {
+                    Some(model[..model.find(needle).unwrap()].matches('\n').count() as u64)
+                })
+            );
             assert_eq!(result(39), &json!({"isIncomplete":false,"items":[]}));
             assert_eq!(
                 result(47),
@@ -542,10 +551,24 @@ return true
                 replies.iter().find(|r| r["id"] == 13).unwrap()["result"],
                 replies.iter().find(|r| r["id"] == 20).unwrap()["result"]
             );
-            assert_eq!(
-                replies.iter().find(|r| r["id"] == 14).unwrap()["result"],
-                replies.iter().find(|r| r["id"] == 21).unwrap()["result"]
-            );
+            // Two aliases of one namespace: one description, each at its own token.
+            let hover = |id: u64| &replies.iter().find(|r| r["id"] == id).unwrap()["result"];
+            assert_eq!(hover(14)["contents"], hover(21)["contents"]);
+            for (id, declaration, token) in [
+                (14, "local file_value=file_alias.Item", "file_alias"),
+                (21, "local first_value=file.Item", "file"),
+            ] {
+                let start = model.find(declaration).unwrap();
+                let line = model[..start].matches('\n').count();
+                let column = "local ".len() + declaration["local ".len()..].find('=').unwrap() + 1;
+                assert_eq!(
+                    hover(id)["range"],
+                    json!({
+                        "start":{"line":line,"character":column},
+                        "end":{"line":line,"character":column + token.len()}
+                    })
+                );
+            }
             let definition = &replies.iter().find(|r| r["id"] == 22).unwrap()["result"];
             assert!(!definition.is_null(), "{definition}");
             assert_eq!(

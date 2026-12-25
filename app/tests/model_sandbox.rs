@@ -504,7 +504,7 @@ return true"#;
     model.write("demo/model.lua", invalid.as_bytes());
     assert_eq!(
         model.sites(),
-        ["demo/model.lua:6: dimension parent must be a built-in or declared base dimension"]
+        ["demo/model.lua:6: tq.dimension expects {key = type} for a root or a base dimension for a subset"]
     );
     let publish = source.replace(
         "return true",
@@ -531,7 +531,7 @@ ns.f=function() return D end
 return true"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.sites(), Vec::<String>::new());
-    model.write("demo/model.lua", source.replace("tq.Integer", "ns.A | ns.B").as_bytes());
+    model.write("demo/model.lua", source.replace("tq.dimension(tq.Integer)", "tq.dimension(ns.A | ns.B)").as_bytes());
     assert_eq!(
         model.sites(),
         ["demo/model.lua:4: dimension parent must be a built-in or declared base dimension"]

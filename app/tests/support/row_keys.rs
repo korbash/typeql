@@ -184,7 +184,6 @@ deal:require_storage{from={dwh.DEALS}}
 local items=ns.Item:materialized_as{database='main',table='ITEMS',key={'SOURCE','NATIVE'}}
 items.SOURCE=item.key.source;items.NATIVE=item.key.native
 dwh.ITEMS=items
-item:require_storage{from={dwh.ITEMS}}
 local copies=ns.Copy:materialized_as{database='main',table='COPIES'}
 copies.LOAD_ID=copy.id.key[1];copies.NATIVE_ID=copy.native_id
 dwh.COPIES=copies
@@ -222,7 +221,7 @@ return out
 local ns=tq.use('rows')
 local copy=ns.Copy:with_namespace(ns)
 local events=copy.native_id:image{'identifier'}
-events.copies=copy.load_id:count{by=copy.native_id}
+events.copies=copy.id.key[1]:count{by=copy.native_id}
 return events
 "#;
     let model = Model::new(&[
@@ -358,7 +357,6 @@ i:declare('code',tq.product{x=tq.String|nil},{inverse=true})
 local t=n.Item:materialized_as{database='main',table='ITEMS'}
 t.V=i.code.x
 tq.namespace('warehouse').Items=t
-i:require_storage()
 local out=n.Item:with_namespace(tq.file_namespace('output'))
 out.x=i.code.x
 return out

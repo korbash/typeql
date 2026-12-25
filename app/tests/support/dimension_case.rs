@@ -327,6 +327,7 @@ local function part(source)
   local stored = probe.Event:filter(Event.identifier.source:eq(source))
     :materialized_as{database = "fixture", table = source .. "_events", key = {"native_id"}}
   stored.native_id = Event.identifier.native_id
+  stored.event = Event.id.key[1]
   return stored
 end
 tables.ARCHIVE = part("archive")
@@ -370,8 +371,8 @@ return out
     assert_eq!(
         sql_execution::check(
             &json!({"tables":[
-              {"database":"fixture","name":"archive_events","fields":[{"name":"native_id","kind":"string"}],"rows":[{"native_id":"42"}]},
-              {"database":"fixture","name":"current_events","fields":[{"name":"native_id","kind":"string"}],"rows":[{"native_id":"42"}]}],
+              {"database":"fixture","name":"archive_events","fields":[{"name":"event","kind":"number"},{"name":"native_id","kind":"string"}],"rows":[{"event":1,"native_id":"42"}]},
+              {"database":"fixture","name":"current_events","fields":[{"name":"event","kind":"number"},{"name":"native_id","kind":"string"}],"rows":[{"event":2,"native_id":"42"}]}],
               "queries":[{"name":"case recovery preserves both native keys","sql":sql,"parameters":[],"expected":[
                 {"source":"archive","native_id":"42","archive":true,"current":false},
                 {"source":"current","native_id":"42","archive":false,"current":true}]}]}),

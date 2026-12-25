@@ -139,6 +139,35 @@ fn rebuild(root: &Path, store: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+/// The addresses of cells that fail while a file cannot be parsed. A
+/// formula is lowered by the type of its receiver (`x.id.key[1]` reads the key
+/// of a known base). A cold build never knew the type of the missing receiver,
+/// a warm one lowered the formula before the edit, so both fail with the same
+/// diagnostic at different addresses. The repaired step compares them exactly.
+fn failed_during_recovery(report: &Value) -> Vec<String> {
+    let errors = report["errors"].as_array().unwrap();
+    if !errors.iter().any(|error| error["code"] == "lua_syntax") {
+        return Vec::new();
+    }
+    // Every failed cell has a diagnostic name `<cell>:<location>`.
+    report["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[0]["kind"] == "diagnostic")
+        .map(|row| {
+            let name = row[0]["value"]["name"].as_str().unwrap();
+            name.split(':').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn without(cells: &[String], text: String) -> String {
+    cells
+        .iter()
+        .fold(text, |text, cell| text.replace(cell, "FAILED"))
+}
+
 fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) -> Snapshot {
     let names = if report["errors"]
         .as_array()
@@ -160,6 +189,7 @@ fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) ->
     } else {
         report["names"].clone()
     };
+    let failed = failed_during_recovery(report);
     let mut errors = report["errors"]
         .as_array()
         .unwrap_or_else(|| panic!("{report}"))
@@ -194,8 +224,8 @@ fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) ->
             .into_iter()
             .map(|(file, line, message)| format!("{file}:{line} {message}"))
             .collect(),
-        cells: pretty(&report["cells"]),
-        names: pretty(&names),
+        cells: without(&failed, pretty(&report["cells"])),
+        names: without(&failed, pretty(&names)),
         sql: text(&["sql", view]),
         schema: text(&["schema"]),
     }
@@ -493,7 +523,7 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
     // Party is assembled from two parts: a keyed table and an archive with
     // an explicit key; the source component of the identity comes from the
     // part filters (rule 7).
-    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension{key=tq.Integer}\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('identifier', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.identifier.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.identifier.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.identifier.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.identifier.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nprobe.Party = tq.dimension{key=PId}\nlocal Party = probe.Party:with_namespace(probe)\n\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.key.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.key.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.key.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.key.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
     let good = bad
         .replace("Party.broken = Party.label:nope()\n", "")
         .replace("parties.BROKEN = parties.broken\n", "");
@@ -948,6 +978,7 @@ user:declare('uid', tq.String, {inverse=true})
 user:declare('identifier', tq.Integer, {inverse=true})
 local dwh = tq.namespace('dwh')
 local u = deals.User:materialized_as{database='dwh', table='USERS'}
+u.ID = u.id.key[1]
 u.A = u.identifier
 u.B = u.uid
 dwh.USERS = u
