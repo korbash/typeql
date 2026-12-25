@@ -23,5 +23,5 @@ Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 n.F = Entry:filter(Entry.val:gt(1.6))
 local v = n.F:with_namespace(tq.file_namespace('o'))
 v.label = n.F.label
-v.src = n.F.id.key.source
+v.src = n.F.identifier.source
 return v

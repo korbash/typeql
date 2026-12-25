@@ -1480,9 +1480,9 @@
         "inline:21e4ed22c132": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 2,
+      "joins": 1,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },
@@ -1553,9 +1553,9 @@
         "inline:21e4ed22c132": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 2,
+      "joins": 1,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },
@@ -1626,9 +1626,9 @@
         "inline:21e4ed22c132": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 2,
+      "joins": 1,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },
@@ -1699,9 +1699,9 @@
         "inline:21e4ed22c132": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 2,
+      "joins": 1,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },
@@ -1772,9 +1772,9 @@
         "inline:21e4ed22c132": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 2,
+      "joins": 1,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },

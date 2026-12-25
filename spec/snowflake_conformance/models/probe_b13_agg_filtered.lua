@@ -21,7 +21,7 @@ b.ID = b.identifier.native_id; b.VAL = b.val; b.LABEL = b.id.key[1]
 dwh.STRINGS = b
 Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 local F = Entry:filter(Entry.val:gt(1))
-local k = F.id.key.source
+local k = F.identifier.source
 local img = k:image{"src"}
 img.s = F.val:sum{by = k}
 return img
