@@ -644,7 +644,8 @@ impl Evaluator {
             }
         }
         // A lookup of a state or profile can miss. The structural key of
-        // Known is already carried by a present reference. The composition
+        // Known is already carried by a present reference, and a present
+        // `K.latest` is a state found in the history itself. The composition
         // kernel still checks the receiver for null and domain coverage.
         if crate::history::reference_type(&metric_domain) {
             let lookup = match Domain::dimension_cell(receiver_id, fetch)? {
@@ -659,7 +660,10 @@ impl Evaluator {
                         })
                 }
             };
-            if lookup && !crate::history::is_known_key(selected_id, fetch)? {
+            if lookup
+                && !crate::history::is_known_key(selected_id, fetch)?
+                && !crate::history::is_latest_state(receiver_id, fetch)?
+            {
                 result = result.union(self.builtins.require("Null")?)?;
             }
         }

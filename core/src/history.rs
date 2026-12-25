@@ -188,6 +188,26 @@ pub(crate) fn is_known_key(metric: &CellId, fetch: &mut dyn ReadCells) -> Result
     ))
 }
 
+/// `K.latest` is computed from the states themselves (semantics §4.4):
+/// without a history of the key it is null, and a present value is an
+/// accepted state. Reading it through a reference keeps that.
+pub(crate) fn is_latest_state(cell: &CellId, fetch: &mut dyn ReadCells) -> Result<bool> {
+    let cell = unwrapped(*cell, fetch)?;
+    let node = fetch.cell(&cell)?;
+    match &node.formula.operation {
+        Operation::HistoryProjection(name) if name == "latest" => {
+            Ok(domain(input(&node.formula)?, fetch)?.is_some_and(|d| d.kind == Kind::Known))
+        }
+        Operation::Member(member) if !member.projection => {
+            match member_inputs(&node.formula, fetch)? {
+                Some((_, field)) => is_latest_state(&field, fetch),
+                None => Ok(false),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(crate) fn is_state_key(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result<bool> {
     let Some(CellInput::Cell(id)) = formula.inputs.first() else {
         return Ok(false);
