@@ -302,7 +302,7 @@ fn history(reader: Json) -> Vec<Json> {
 
 /// Every way to obtain a value of a reference: records that define `x`, the
 /// set it is published on, and whether the operation establishes its exact set.
-fn operations() -> Vec<(&'static str, Vec<Json>, &'static str, bool)> {
+fn operations(country: &str) -> Vec<(&'static str, Vec<Json>, &'static str, bool)> {
     let ordered = |by: &str| json!([table(json!({"s:by":arg(by),"s:order_by":arg("serial")}))]);
     let positive = call("positive", "serial", "gt", json!([{"value":0}]));
     let pair = |name: &str| sdk(name, "tuple", json!({"values":[arg("partner.0"),arg("serial")]}));
@@ -310,7 +310,7 @@ fn operations() -> Vec<(&'static str, Vec<Json>, &'static str, bool)> {
         sdk(name, "tuple", json!({"values":[table(json!({"s:who":arg("partner.0"),"s:n":arg("serial")}))]}))
     };
     let first_role = |tuple: &str| sdk("x", "position", json!({"receiver":at(tuple),"index":1}));
-    vec![
+    let mut operations = vec![
         ("property", vec![read("x", "Deal", "partner")], "Deal", true),
         ("nullable property", vec![read("x", "Deal", "helper")], "Deal", true),
         ("publication", vec![read("x", "Deal", "partner_2")], "Deal", true),
@@ -397,19 +397,165 @@ fn operations() -> Vec<(&'static str, Vec<Json>, &'static str, bool)> {
             },
             read("x", "buyer.0", "mate"),
         ], "Deal", false),
-        ("coalesce", vec![call("x", "helper.0", "coalesce", json!([arg("partner.0")]))], "Deal", false),
-        ("choose", vec![
-            positive.clone(),
-            call("x", "positive", "choose", json!([arg("partner.0"), arg("helper.0")])),
-        ], "Deal", false),
-        ("case", vec![
-            positive,
-            call("x", "Deal", "case", json!([table(json!({
-                "n:1":table(json!({"n:1":arg("positive"),"n:2":arg("partner.0")})),
-                "s:default":arg("helper.0")
-            }))])),
-        ], "Deal", false),
+    ];
+    operations.extend(choices(country).into_iter().map(|(name, records, exact, _)| (name, records, "Deal", exact)));
+    operations
+}
+
+/// Ways to choose a value between several references: records that define
+/// `x` on `Deal`, whether it keeps the selection, and whether it can be null.
+fn choices(country: &str) -> Vec<(&'static str, Vec<Json>, bool, bool)> {
+    let coalesce = |first: &str, rest: &[&str]| {
+        vec![call("x", first, "coalesce", rest.iter().map(|name| arg(name)).collect())]
+    };
+    let choose = |when: &str, yes: &str, no: &str| {
+        vec![call("x", when, "choose", json!([arg(yes), arg(no)]))]
+    };
+    let case = |name: &str, when: &str, value: &str, default: Option<&str>| {
+        let mut entries = json!({"n:1":table(json!({"n:1":arg(when),"n:2":arg(value)}))});
+        if let Some(default) = default {
+            entries["s:default"] = arg(default);
+        }
+        vec![call(name, "Deal", "case", json!([table(entries)]))]
+    };
+    let positive = || vec![call("positive", "serial", "gt", json!([{"value":0}]))];
+    // Every serial is an integer.
+    let always = || vec![call("always", "serial", "is", json!([{"dimension":"integer"}]))];
+    let absent = || vec![call("absent", "helper.0", "is", json!([{"value":null}]))];
+    let flag = || vec![
+        sdk("bool|null", "set_operation", json!({"operator":"public_union",
+            "left":{"dimension":"boolean"},"right":{"dimension":"null"}})),
+        field("flag", "Deal", json!(at("bool|null"))),
+        read("flag.0", "Deal", "flag"),
+    ];
+    // `Deal.other` refers to a user selected in another way.
+    let reference = |selected: Vec<Json>, set: &str| {
+        [selected, vec![field("other", "Deal", json!(at(set))), read("other.0", "Deal", "other")]].concat()
+    };
+    let other = || reference(vec![], "Other");
+    let senior = || reference(selection("Senior", "level", json!(7)), "Senior");
+    let again = || reference(selection("Again", "country", json!(country)), "Again");
+    vec![
+        ("coalesce", coalesce("helper.0", &["partner.0"]), true, false),
+        ("coalesce of publications", coalesce("helper.2", &["partner.1"]), true, false),
+        ("coalesce of nullable values", coalesce("helper.0", &["helper.2"]), true, true),
+        ("case", [positive(), case("x", "positive", "partner.0", Some("helper.0"))].concat(), true, true),
+        ("case of one value", [positive(), case("x", "positive", "partner.0", Some("partner.0"))].concat(), true, false),
+        ("case without a default", [positive(), case("x", "positive", "partner.0", None)].concat(), true, true),
+        ("case where the default is present",
+            [absent(), case("x", "absent", "partner.0", Some("helper.0"))].concat(), true, false),
+        ("choose", [positive(), choose("positive", "partner.0", "helper.0")].concat(), true, true),
+        ("choose of one value", [positive(), choose("positive", "partner.0", "partner.0")].concat(), true, false),
+        ("choose on a nullable condition", [flag(), choose("flag.0", "partner.0", "partner.0")].concat(), true, true),
+        ("nested choices", [
+            positive(),
+            case("inner", "positive", "partner.0", None),
+            coalesce("inner", &["helper.0", "partner.2"]),
+        ].concat(), true, false),
+        ("the same selection under another name",
+            [again(), coalesce("helper.0", &["other.0"])].concat(), true, false),
+        // The other selection is never reached.
+        ("an operand after a required one", [other(), coalesce("partner.0", &["other.0"])].concat(), true, false),
+        ("a third operand after a required one",
+            [other(), coalesce("helper.0", &["partner.0", "other.0"])].concat(), true, false),
+        ("a default after a certain branch",
+            [other(), always(), case("x", "always", "partner.0", Some("other.0"))].concat(), true, false),
+        ("the second arm of a certain condition",
+            [other(), always(), choose("always", "partner.0", "other.0")].concat(), true, false),
+        // One static bound, different selections.
+        ("coalesce that ends in the other selection",
+            [other(), coalesce("helper.0", &["helper.2", "other.0"])].concat(), false, false),
+        ("case with the other selection",
+            [other(), positive(), case("x", "positive", "partner.0", Some("other.0"))].concat(), false, false),
+        ("choose with the other selection",
+            [other(), positive(), choose("positive", "other.0", "partner.0")].concat(), false, false),
+        ("choose with the base", [positive(), choose("positive", "partner.0", "buyer.0")].concat(), false, false),
+        ("coalesce with an overlapping selection",
+            [senior(), coalesce("helper.0", &["other.0"])].concat(), false, false),
+        ("choose with an overlapping selection",
+            [senior(), positive(), choose("positive", "partner.0", "other.0")].concat(), false, false),
     ]
+}
+
+/// A choice between values of one selection is a value of it, and nothing
+/// but the operation makes it null (semantics §3.2, completeness).
+#[test]
+fn a_choice_between_values_of_one_selection_keeps_it() -> Result<()> {
+    let mut wrong = Vec::new();
+    for (index, (name, _, exact, optional)) in choices("DE").into_iter().enumerate() {
+        let build = |country: &str| -> Result<_> {
+            let saved = Saved::new("choices");
+            let mut engine = saved.open()?;
+            let mut records = model(country);
+            records.extend(choices(country).swap_remove(index).1);
+            records.extend([
+                publish("x_1", "Deal", "x"),
+                read("x.1", "Deal", "x_1"),
+                publish("x_2", "Deal", "x.1"),
+                read("x.2", "Deal", "x_2"),
+                read("x.2:tax", "x.2", "tax"),
+                publish("x_tax", "Deal", "x.2:tax"),
+            ]);
+            save(&mut engine, "model", records)?;
+            let check = || -> Result<_> {
+                let store = &crate::context::current().store;
+                let selected = values(object("Selected")?)?.unwrap();
+                let (first, second) = (metric("Deal", "x_1")?, metric("Deal", "x_2")?);
+                let tax = metric("Deal", "x_tax")?;
+                let mut found = Vec::new();
+                for cell in [body(first)?, first, body(second)?, second] {
+                    let kept = match values(cell)? {
+                        Some(values) => values.equivalent(&selected)?,
+                        None => false,
+                    };
+                    assert_eq!(derived_hash(cell)?, hash(cell)?, "{name}");
+                    found.push((kept, nullable(cell)?, hash(cell)?, store.result_row(&cell)?));
+                }
+                let StaticType::Metric(dtype) = &store.require_cell(&tax)?.result.r#type else {
+                    panic!("a metric")
+                };
+                let number = Type::builtin(BuiltinKind::Number);
+                let present = dtype.result.without_null(&Type::builtin(BuiltinKind::Null))?;
+                assert!(present.subtype(&number)?, "{name}: {:?}", dtype.result);
+                Ok((found, nullable(tax)?, store.result_row(&tax)?))
+            };
+            let built = engine.with(check)?;
+            // A reader of the value and of its selection changes no saved row.
+            let named = |mut record: Json, key: &str| {
+                record[key] = json!({"$typeql_name":CellNameKey::object("fixture", "Deal")});
+                record
+            };
+            save(&mut engine, "reader", vec![
+                named(read("x", "", "x_2"), "receiver"),
+                read("seen", "x", "level"),
+                publish("seen", "Deal", "seen"),
+            ])?;
+            assert_eq!(engine.with(check)?, built, "{name}: a reader changes the value");
+            drop(engine);
+            assert_eq!(saved.open()?.with(check)?, built, "{name}: another value after a reopen");
+            Ok(built)
+        };
+        let [german, french] = [build("DE")?, build("FR")?];
+        for (country, (cells, tax, _)) in [("DE", &german), ("FR", &french)] {
+            for (kept, nullable, _, _) in cells {
+                if (*kept, *nullable) != (exact, optional) {
+                    wrong.push(format!("{name}, {country}: keeps {kept}, null {nullable}"));
+                }
+            }
+            if *tax != (optional || !exact) {
+                wrong.push(format!("{name}, {country}: tax is null: {tax}"));
+            }
+        }
+        let hashes = |cells: &[(bool, bool, String, Vec<u8>)]| {
+            cells.iter().map(|cell| cell.2.clone()).collect::<std::collections::BTreeSet<_>>()
+        };
+        let (german, french) = (hashes(&german.0), hashes(&french.0));
+        if german.len() != 1 || french.len() != 1 || (german != french) != exact {
+            wrong.push(format!("{name}: hashes {german:?} and {french:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
 }
 
 /// The analysis and the saved hash follow one rule: an operation either keeps
@@ -417,13 +563,13 @@ fn operations() -> Vec<(&'static str, Vec<Json>, &'static str, bool)> {
 #[test]
 fn every_operation_keeps_or_widens_the_selection_in_the_analysis_and_the_hash() -> Result<()> {
     let mut wrong = Vec::new();
-    for (name, records, domain, exact) in operations() {
+    for (index, (name, records, domain, exact)) in operations("DE").into_iter().enumerate() {
         let mut hashes = Vec::new();
         for country in ["DE", "FR"] {
             let saved = Saved::new("operations");
             let mut engine = saved.open()?;
             let mut all = model(country);
-            all.extend(records.clone());
+            all.extend(operations(country).swap_remove(index).1);
             all.push(read("x.tax", "x", "tax"));
             if !domain.is_empty() {
                 all.extend([publish("x", domain, "x"), publish("x_tax", domain, "x.tax")]);

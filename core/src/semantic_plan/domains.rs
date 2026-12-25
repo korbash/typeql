@@ -2,7 +2,7 @@
 //! are temporary reads of immutable inputs, never another saved dependency graph.
 use super::{
     source::{self, Kind, ResolvedSource},
-    values::{Completed, Source, StaticType, Value},
+    values::{Completed, MetricType, Source, StaticType, Value},
     Expr, Type, TypeId,
 };
 use crate::formula::ExpressionKind;
@@ -13,7 +13,7 @@ use crate::{
         CellFormula, CellId, CellInput, GraphCell,
     },
 };
-use std::{cell::RefCell, sync::{Arc, OnceLock}};
+use std::{cell::RefCell, collections::HashMap, sync::{Arc, OnceLock}};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -45,9 +45,8 @@ pub(crate) struct Domain {
 }
 
 /// Where an operation takes its present values from. Name selection, typing
-/// and the saved hash all follow this one rule. The operation alone decides:
-/// each of these returns a value of the named source unchanged. An operation
-/// with several sources, such as `case` or `coalesce`, has only its static type.
+/// and the saved hash all follow this one rule: each of these returns a value
+/// of the named source unchanged. Any other operation has only its static type.
 enum Transfer {
     /// Facts of a dimension or present values of a metric.
     Input(CellId),
@@ -57,7 +56,21 @@ enum Transfer {
     Role(CellId, Vec<String>),
     /// The components by role. A literal one has only its type.
     Tuple(Vec<(String, Option<CellId>)>),
+    /// One of the values that can be reached and present. They have an exact
+    /// set only when all of theirs are proved to be the same one.
+    Choice(Vec<CellId>),
     Widen,
+}
+
+impl Transfer {
+    fn sources(&self) -> Vec<CellId> {
+        match self {
+            Self::Input(source) | Self::Role(source, _) => vec![*source],
+            Self::Tuple(roles) => roles.iter().filter_map(|(_, source)| *source).collect(),
+            Self::Choice(sources) => sources.clone(),
+            Self::Domain(_) | Self::Widen => Vec::new(),
+        }
+    }
 }
 
 pub(crate) enum Compatibility {
@@ -203,7 +216,8 @@ impl Domain {
         Ok(domain)
     }
 
-    fn transfer(formula: &CellFormula, fetch: &mut dyn crate::storage::ReadCells) -> Result<Transfer> {
+    fn transfer(cell: &GraphCell, fetch: &mut dyn crate::storage::ReadCells) -> Result<Transfer> {
+        let formula = &cell.formula;
         let inputs = super::subject::cells(formula);
         let input = |index: usize| inputs.get(index).map_or(Transfer::Widen, |id| Transfer::Input(*id));
         Ok(match &formula.operation {
@@ -232,6 +246,7 @@ impl Domain {
                     })
                     .collect(),
             ),
+            Operation::Case => Self::choice(cell, fetch)?,
             Operation::DiscriminatedInverse => {
                 inputs.first().map_or(Transfer::Widen, |id| Transfer::Domain(*id))
             }
@@ -250,11 +265,63 @@ impl Domain {
                 | Method::InverseValue => input(0),
                 // The target set, proved to contain every value.
                 Method::AsType => input(1),
+                Method::Coalesce | Method::Choose => Self::choice(cell, fetch)?,
                 Method::Inverse => inputs.first().map_or(Transfer::Widen, |id| Transfer::Domain(*id)),
                 _ => Transfer::Widen,
             },
             _ => Transfer::Widen,
         })
+    }
+
+    /// Only branches that can be taken enter the saved expression of a choice.
+    fn choice(cell: &GraphCell, fetch: &mut dyn crate::storage::ReadCells) -> Result<Transfer> {
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
+        let Value::Metric(plan) = &cell.result.value else {
+            return Ok(Transfer::Widen);
+        };
+        let mut chosen = Vec::new();
+        // The branches still to visit, in the order of the choice.
+        let mut pending = vec![&plan.expression];
+        while let Some(value) = pending.pop() {
+            match value {
+                Expr::Input(id) | Expr::Apply { function: id, .. } => {
+                    let dtype = match &fetch.cell(id)?.result.r#type {
+                        StaticType::Metric(dtype) => dtype.result.clone(),
+                        StaticType::Literal(dtype) => dtype.clone(),
+                        _ => return Ok(Transfer::Widen),
+                    };
+                    if !dtype.without_null(&null)?.is_empty()? && !chosen.contains(id) {
+                        chosen.push(*id);
+                    }
+                }
+                Expr::Node(node) => match &node.kind {
+                    ExpressionKind::Null {} => {}
+                    ExpressionKind::Case { branches, default } => {
+                        pending.push(default);
+                        pending.extend(branches.iter().rev().map(|branch| &branch.then_value));
+                    }
+                    ExpressionKind::Coalesce { arguments } => {
+                        // Nothing after an operand that is never null.
+                        let mut reached = arguments.len();
+                        for (index, argument) in arguments.iter().enumerate() {
+                            if let Expr::Input(id) = argument {
+                                let cell = fetch.cell(id)?;
+                                if let StaticType::Metric(MetricType { result: dtype, .. }) | StaticType::Literal(dtype) = &cell.result.r#type {
+                                    if dtype.disjoint(&null)? {
+                                        reached = index + 1;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        pending.extend(arguments[..reached].iter().rev());
+                    }
+                    _ => return Ok(Transfer::Widen),
+                },
+                _ => return Ok(Transfer::Widen),
+            }
+        }
+        Ok(Transfer::Choice(chosen))
     }
 
     /// The exact set of the present values of a metric, where its operation
@@ -276,46 +343,102 @@ impl Domain {
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Arc<Self>>> {
         let null = Type::builtin(super::identity::BuiltinKind::Null);
-        // A chain of publications can be as long as the formula depth.
-        let mut chain = Vec::new();
-        let mut next = Arc::clone(cell);
-        let mut found = loop {
+        // What a chain of formulas takes its values from can be as long as
+        // the formula depth, so the sources are solved before their readers.
+        let mut solved = HashMap::<CellId, Option<Arc<Self>>>::new();
+        let mut pending = vec![(None, Arc::clone(cell), None)];
+        loop {
             crate::interrupt::check()?;
-            if let Some(values) = next.domains.values.get() {
-                break values.clone();
+            let (id, cell, transfer) = pending.pop().expect("the metric itself is solved last");
+            if id.is_some_and(|id| solved.contains_key(&id)) {
+                continue;
             }
-            let (input, path) = match Self::transfer(&next.formula, fetch)? {
-                Transfer::Input(input) => (input, Vec::new()),
-                Transfer::Role(input, path) => (input, path),
-                source => {
-                    let values = match source {
-                        Transfer::Domain(metric) => Self::metric_cell(&metric, fetch)?,
-                        Transfer::Tuple(roles) => Self::tuple(&next, roles, &null, fetch)?,
-                        _ => None,
-                    };
-                    chain.push((next, Vec::new()));
-                    break values.map(Arc::new);
+            let values = if let Some(values) = cell.domains.values.get() {
+                values.clone()
+            } else if let Some(transfer) = transfer {
+                let values = Self::transferred(&cell, transfer, &solved, &null, fetch)?;
+                let _ = cell.domains.values.set(values.clone());
+                values
+            } else {
+                let transfer = Self::transfer(&cell, fetch)?;
+                let sources = transfer.sources();
+                pending.push((id, cell, Some(transfer)));
+                for source in sources {
+                    if solved.contains_key(&source) {
+                        continue;
+                    }
+                    let input = fetch.cell(&source)?;
+                    if matches!(input.result.r#type, StaticType::Metric(_)) {
+                        pending.push((Some(source), input, None));
+                    }
                 }
+                continue;
             };
-            chain.push((next, path));
-            next = fetch.cell(&input)?;
-            if !matches!(next.result.r#type, StaticType::Metric(_)) {
-                break Self::dimension_cell(&input, fetch)?.map(Arc::new);
-            }
-        };
-        for (cell, path) in chain.into_iter().rev() {
-            if let (Some(values), StaticType::Metric(dtype)) = (&found, &cell.result.r#type) {
-                let upper = dtype.result.without_null(&null)?;
-                if !path.is_empty() || values.upper != upper {
-                    let source = path.iter().try_fold(values.source.clone(), |tuple, role| tuple.role(role));
-                    found = source
-                        .map(|source| Self::present(source, upper, &null).map(Arc::new))
-                        .transpose()?;
-                }
-            }
-            let _ = cell.domains.values.set(found.clone());
+            match id {
+                Some(id) => solved.insert(id, values),
+                None => return Ok(values),
+            };
         }
-        Ok(found)
+    }
+
+    /// The set of one metric from the solved sets of its sources.
+    fn transferred(
+        cell: &GraphCell,
+        transfer: Transfer,
+        solved: &HashMap<CellId, Option<Arc<Self>>>,
+        null: &Type,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<Arc<Self>>> {
+        let mut path = Vec::new();
+        let mut source = |input: CellId| match solved.get(&input) {
+            Some(values) => Ok(values.clone()),
+            None => Ok::<_, crate::CoreError>(Self::dimension_cell(&input, fetch)?.map(Arc::new)),
+        };
+        let found = match transfer {
+            Transfer::Input(input) => source(input)?,
+            Transfer::Role(input, roles) => {
+                path = roles;
+                source(input)?
+            }
+            Transfer::Domain(metric) => Self::metric_cell(&metric, fetch)?.map(Arc::new),
+            Transfer::Tuple(roles) => Self::tuple(cell, roles, solved, null)?.map(Arc::new),
+            Transfer::Choice(sources) => Self::common(&sources, solved)?,
+            Transfer::Widen => None,
+        };
+        let (Some(values), StaticType::Metric(dtype)) = (&found, &cell.result.r#type) else {
+            return Ok(found);
+        };
+        let upper = dtype.result.without_null(null)?;
+        if path.is_empty() && values.upper == upper {
+            return Ok(found);
+        }
+        let source = path.iter().try_fold(values.source.clone(), |tuple, role| tuple.role(role));
+        source.map(|source| Self::present(source, upper, null).map(Arc::new)).transpose()
+    }
+
+    /// The one set of all these values. Neither a common carrier nor a common
+    /// bound proves it, and a set without an own recipe is its static type.
+    fn common(
+        sources: &[CellId],
+        solved: &HashMap<CellId, Option<Arc<Self>>>,
+    ) -> Result<Option<Arc<Self>>> {
+        let mut common: Option<&Arc<Self>> = None;
+        for source in sources {
+            let Some(Some(values)) = solved.get(source) else { return Ok(None) };
+            if !values.source.dynamic(false) {
+                return Ok(None);
+            }
+            common = match common {
+                None => Some(values),
+                Some(known) if known.equivalent(values)? => {
+                    // Equal sets can have different recipes. The order of
+                    // the branches does not choose between them.
+                    Some(if values.source.id() < known.source.id() { values } else { known })
+                }
+                Some(_) => return Ok(None),
+            };
+        }
+        Ok(common.cloned())
     }
 
     /// Without null, under the bound of the metric that returns these values.
@@ -333,8 +456,8 @@ impl Domain {
     fn tuple(
         cell: &GraphCell,
         components: Vec<(String, Option<CellId>)>,
+        solved: &HashMap<CellId, Option<Arc<Self>>>,
         null: &Type,
-        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Self>> {
         let StaticType::Metric(dtype) = &cell.result.r#type else {
             return Ok(None);
@@ -345,11 +468,7 @@ impl Domain {
             let Some(bound) = dtype.result.role_projection(&role, null)?.map(|role| role.dtype) else {
                 return Ok(None);
             };
-            let exact = match component {
-                Some(component) => Self::metric_values(&component, fetch)?,
-                None => None,
-            };
-            let mut part = match exact {
+            let mut part = match component.and_then(|component| solved.get(&component)?.as_ref()) {
                 Some(values) => values.source.clone(),
                 None => ResolvedSource::nominal(bound.without_null(null)?),
             };

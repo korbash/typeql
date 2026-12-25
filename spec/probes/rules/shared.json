@@ -3951,6 +3951,7 @@
   "cube_facts/g06_cube_constant_int": ["cube.lua"],
   "readable_names/n18_cube_names": ["cube.lua"],
   "column_facts/f08_cube_filter_const": ["cube.lua"],
+  "name_selection/choice_of_one_selection": ["support.lua"],
   "name_selection/union_read": ["support.lua","world.lua"],
   "name_selection/union_display": ["support.lua","world.lua"],
   "name_selection/union_aggregate": ["support.lua","world.lua"],
