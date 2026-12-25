@@ -91,8 +91,8 @@ impl FixedRoles {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowKey {
     pub rule: RowKeyRule,
-    /// Only a column holding the entire key makes a row absent on NULL.
-    /// A projected role is part of a present tuple, even if it is the only one.
+    /// NULL in the only key column makes the row absent, unless the column is
+    /// a tuple role that admits null: such a tuple is still a value of the key.
     pub null_excludes_row: bool,
     /// Key columns. Empty for a single-row representation and for a catalog,
     /// whose key is the record number.
@@ -449,15 +449,17 @@ pub(crate) fn infer_row_key(
             parts.push(part(index, vec![], None, fetch)?);
         }
         // The user promises uniqueness, not that a complete tuple encoded
-        // in its single role should lose the fact with a NULL role.
+        // in its single role should lose the fact with a NULL role. A role
+        // whose type has no null cannot be NULL on a row of a fact.
         let null_excludes_row = if let [key] = parts.as_slice() {
             let selected = [(key.name.clone(), key.metric)];
             let projected = dtype.has_product_type()
                 && fact_projections(dtype, &selected, fetch)?
                     .is_some_and(|paths| paths.iter().any(|(_, path)| !path.is_empty()));
-            !projected
-                && tuple_key(domain_cell, &selected, &|_, _, _, _| Ok(key.clone()), fetch)?
-                    .is_none()
+            !null.subtype(&key.dtype)?
+                || !projected
+                    && tuple_key(domain_cell, &selected, &|_, _, _, _| Ok(key.clone()), fetch)?
+                        .is_none()
         } else {
             false
         };
