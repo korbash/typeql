@@ -32,6 +32,8 @@ pub(in crate::storage) struct Wave {
     edited: BTreeSet<String>,
     // Pending providers whose parked readers were started without them.
     released: BTreeSet<String>,
+    // Modules whose closures the Lua process held at the last missing one.
+    loaded: BTreeSet<String>,
 }
 
 impl Wave {
@@ -142,15 +144,22 @@ impl Wave {
             },
         );
         if let Some(provider) = call.restore {
+            self.loaded = call.loaded.into_iter().collect();
             self.restore(db, provider)?;
-            // One missing closure can be the only one. After a second, the
-            // module starts once more, with every provider it called before.
-            // An edited module called them from another source: its new
-            // calls ask for their closures one at a time.
-            if !self.restored_for.insert(name.clone()) && !self.edited.contains(&name) {
-                for provider in self.providers.get(&name).cloned().unwrap_or_default() {
-                    self.restore(db, provider)?;
-                }
+            // An edited module called its providers from another source: its
+            // new calls ask for their closures one at a time. An unchanged
+            // module starts once more with the closures its saved execution
+            // ran. A function whose memo is lost needs one more: after a
+            // second missing closure every provider it called is restored.
+            if !self.edited.contains(&name) {
+                let saved = if self.restored_for.insert(name.clone()) {
+                    db.module_definition(&name)?
+                        .map(|row| row.closures)
+                        .unwrap_or_default()
+                } else {
+                    self.providers.get(&name).cloned().unwrap_or_default()
+                };
+                self.restore_missing(db, saved)?;
             }
         }
         // The function can be published at this address by another module
@@ -182,14 +191,26 @@ impl Wave {
         self.restorations.insert(provider.clone(), row.code);
         self.providers
             .insert(provider.clone(), row.inputs.callables.into_keys().collect());
-        self.order.push_back(provider.clone());
         self.ready.insert(
             provider.clone(),
             ModulePath {
-                name: provider,
+                name: provider.clone(),
                 path: row.path,
             },
         );
+        // Its saved execution ran the functions of these modules. They are
+        // executed first, so the provider itself starts only once.
+        self.restore_missing(db, row.closures)?;
+        self.order.push_back(provider);
+        Ok(())
+    }
+
+    fn restore_missing(&mut self, db: &Store, providers: BTreeSet<String>) -> Result<()> {
+        for provider in providers {
+            if !self.loaded.contains(&provider) {
+                self.restore(db, provider)?;
+            }
+        }
         Ok(())
     }
 

@@ -25,6 +25,10 @@ struct Saved {
 pub(super) struct Frame {
     arity: usize,
     key: String,
+    // The module of the called function, and the modules whose functions
+    // ran inside this call without leaving a memo.
+    module: String,
+    closures: BTreeSet<String>,
     caller: NameOwner,
     pub(super) inputs: modules::CodeInputs,
     // The slot belongs to the call's private outputs, never to a formula
@@ -92,6 +96,24 @@ impl Store {
         }
         Ok(frames.pop().unwrap())
     }
+
+    /// The bodies of these modules' functions ran and left no memo: the next
+    /// execution of the same caller runs them again and needs their closures.
+    /// A call that leaves a memo answers for the calls nested in it.
+    fn closures_needed(&self, modules: impl IntoIterator<Item = String>) {
+        let Some(wave) = self.rebuilding() else {
+            return;
+        };
+        if let Some(frame) = wave.call_frames.borrow_mut().last_mut() {
+            frame.closures.extend(modules);
+        } else if let Some((owner, _)) = self.saved_name_context() {
+            wave.module_closures
+                .borrow_mut()
+                .entry(owner)
+                .or_default()
+                .extend(modules);
+        }
+    }
     fn call_name_candidate(
         &self,
         key: &CellNameKey,
@@ -117,9 +139,13 @@ impl Store {
         resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
     ) -> Result<CallMemo> {
         let db = self;
-        let bypass = |reason: String| CallMemo::Bypass {
-            bypass: true,
-            reason,
+        let module = request.code.module.clone();
+        let bypass = |reason: String| {
+            db.closures_needed([module.clone()]);
+            CallMemo::Bypass {
+                bypass: true,
+                reason,
+            }
         };
         if let Some(reason) = request.reason {
             return Ok(bypass(reason));
@@ -264,6 +290,8 @@ impl Store {
         db.writer()?.call_frames.borrow_mut().push(Frame {
             arity,
             key: key.clone(),
+            module,
+            closures: BTreeSet::new(),
             caller,
             inputs: Default::default(),
             names: BTreeMap::new(),
@@ -274,7 +302,10 @@ impl Store {
     }
 
     pub(crate) fn cancel_exported_call(&self, key: &str) -> Result<()> {
-        self.call_cancel(key).map(|_| ())
+        let mut frame = self.call_cancel(key)?;
+        frame.closures.insert(frame.module);
+        self.closures_needed(frame.closures);
+        Ok(())
     }
     pub(crate) fn finish_exported_call(
         &self,

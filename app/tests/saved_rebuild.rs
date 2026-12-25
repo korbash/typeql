@@ -682,7 +682,7 @@ fn leaf_edit_after_owner_restart_with_four_hundred_readers() {
     write("leaf.lua", leaf(1002));
     assert_eq!(
         check("leaf edit, restarted owner"),
-        json!(["leaf", "hist", "fam", "hist", "leaf"])
+        json!(["leaf", "fam", "hist", "leaf"])
     );
     stop();
     fs::remove_dir_all(root).unwrap();

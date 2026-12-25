@@ -1072,6 +1072,9 @@ pub struct DeferredCall {
     pub name: String,
     pub location: DeclarationLocation,
     pub restore: Option<String>,
+    /// With `restore`: the modules whose closures the Lua process holds.
+    #[serde(default)]
+    pub loaded: Vec<String>,
     #[serde(default)]
     pub chain: Vec<DeclarationLocation>,
 }

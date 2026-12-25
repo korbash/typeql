@@ -72,6 +72,84 @@ fn assert_matches_cold(warm: &mut Project, description: &str) {
     assert_same_builds(warm, &mut cold, description);
 }
 
+const APPLY: &str = "h.apply=function(f) return f(v) end\n";
+const PROFILES: &str = "tq.namespace('p').owner=function(f) return f(2) end\n";
+// The top level runs unmemoized functions of two providers. Nothing reads
+// the dimension and its metric: only the names of this module keep them.
+const STATES: &str = "
+local h=tq.use('h')
+local s=tq.namespace('s')
+tq.set_default_namespace(s)
+tq.use(s)
+local function id(x) return x end
+local a=h.apply(id)
+local b=tq.use('p').owner(id)
+s.State=tq.dimension{key=tq.Integer}
+s.State:declare('number', tq.Number)
+s.State.twice=s.State.number*2
+s.get=function(x) return x+a+b end
+";
+const OTHER: &str = "
+local function id(x) return x end
+local v=tq.use('h').apply(id)
+tq.namespace('q').f=function(x) return x+v end
+";
+
+fn chain_leaf(function: &str, argument: u32) -> String {
+    let (namespace, name) = function.split_once('.').unwrap();
+    format!("local a=tq.use('{namespace}').{name}({argument}); return tq.Unit")
+}
+
+/// The cell and name rows written by the attempt.
+fn semantic_writes(report: &Value) -> BTreeMap<String, Value> {
+    let tables = report["attempt"]["write_tables"].as_object().unwrap();
+    let rows = tables
+        .iter()
+        .filter(|(table, _)| table.starts_with("cells") || table.starts_with("names"));
+    rows.map(|(table, count)| (table.clone(), count.clone())).collect()
+}
+
+#[test]
+fn a_restored_chain_executes_each_unchanged_provider_once() {
+    let mut project = Project::new();
+    project.write("fam.lua", Some(FAMILIES));
+    project.write("hist.lua", Some(&(HISTORY.to_owned() + APPLY)));
+    project.write("prof.lua", Some(PROFILES));
+    project.write("states.lua", Some(STATES));
+    project.write("q.lua", Some(OTHER));
+    project.write("project.lua", Some("return tq.Unit"));
+    project.write("leaf.lua", Some(&chain_leaf("s.get", 1)));
+    assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
+    project.write("leaf.lua", Some(&chain_leaf("s.get", 2)));
+    let (live, _) = rebuilt(&mut project);
+    assert_eq!(live["attempt"]["modules"], json!(["leaf"]), "live process");
+
+    project.restart();
+    project.write("leaf.lua", Some(&chain_leaf("s.get", 3)));
+    let (report, _) = rebuilt(&mut project);
+    eprintln!("live edit: {}\nedit after restart: {}", live["attempt"], report["attempt"]);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    // The saved execution of states ran functions of hist and prof, the one
+    // of hist a function of fam. Each closure is there when its caller starts.
+    assert_eq!(
+        report["attempt"]["modules"],
+        json!(["leaf", "fam", "hist", "prof", "states", "leaf"]),
+        "{report}"
+    );
+    // Recreating closures declares what is already saved: the attempt
+    // writes the cells and names of the edit alone.
+    assert_eq!(semantic_writes(&report), semantic_writes(&live), "{}", report["attempt"]);
+    assert_matches_cold(&mut project, "leaf edit, chain of restored providers");
+
+    // The process holds the closure of hist now. Another provider that ran
+    // its function is restored without it.
+    project.write("leaf.lua", Some(&chain_leaf("q.f", 1)));
+    let (report, _) = rebuilt(&mut project);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["modules"], json!(["leaf", "q", "leaf"]), "{report}");
+    assert_matches_cold(&mut project, "provider restored beside a live closure");
+}
+
 #[test]
 fn a_provider_waiting_for_its_own_closure_keeps_its_untouched_readers() {
     let mut project = history_project();
@@ -83,11 +161,11 @@ fn a_provider_waiting_for_its_own_closure_keeps_its_untouched_readers() {
     project.write("leaf.lua", Some(&leaf(1002)));
     let (report, _) = rebuilt(&mut project);
     assert_eq!(report["errors"], json!([]), "{report}");
-    // The restored provider itself waits for a closure. Its exports are
-    // withdrawn only for that wait: none of its 48 other readers runs.
+    // The restored provider ran a function of fam in its saved execution:
+    // that closure is recreated first. None of its 48 other readers runs.
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["leaf", "hist", "fam", "hist", "leaf"]),
+        json!(["leaf", "fam", "hist", "leaf"]),
         "{report}"
     );
     assert_eq!(report["attempt"]["new_cells"], 0, "{}", report["attempt"]);
@@ -172,15 +250,16 @@ fn providers_project() -> Project {
 }
 
 #[test]
-fn a_second_missing_closure_restores_the_remaining_saved_providers() {
+fn a_missing_closure_restores_the_closures_of_the_saved_execution() {
     let mut project = providers_project();
     project.restart();
     // The unchanged consumer starts again for the new function of p0.
     project.write("p0.lua", Some(&provider(0, 100)));
     let (report, runs) = rebuilt(&mut project);
     assert_eq!(report["errors"], json!([]), "{report}");
-    // Without the batch the module would start once per provider.
-    assert_eq!(runs["user"], 3, "{report}");
+    // Its saved execution ran a function of every provider: it stops at the
+    // first missing closure and starts once more with all of them.
+    assert_eq!(runs["user"], 2, "{report}");
     assert_eq!(runs.len(), PROVIDERS + 1, "{report}");
     assert!(runs.iter().all(|(module, count)| module == "user" || *count == 1), "{report}");
     assert_matches_cold(&mut project, "saved providers restored together");
@@ -265,8 +344,8 @@ fn a_restored_provider_that_fails_after_its_wait_reruns_the_readers_once() {
     project.write("leaf.lua", Some(&leaf(1001)));
     project.write("x.lua", Some(&CHECK.replace("return f(1)", "error('boom')")));
     let (report, runs) = rebuilt(&mut project);
-    // The provider is restored for the leaf, waits for the closure of fam
-    // and then fails in the new function of x. Both layers, the leaf and
+    // The provider starts for the new function of x, waits for the closure
+    // of fam and then fails in that function. Both layers, the leaf and
     // the view lose its function.
     let errors = report["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 2 * READERS + 3, "{report}");
@@ -299,11 +378,11 @@ fn readers_of_a_restored_provider_s_metric_are_not_executed() {
     project.write("leaf.lua", Some(&leaf(1001)));
     let (report, _) = rebuilt(&mut project);
     assert_eq!(report["errors"], json!([]), "{report}");
-    // The dimension and the metric of the provider are withdrawn only for
-    // its wait, like its function: none of their readers runs.
+    // The provider declares its dimension, metric and function again:
+    // none of their readers runs.
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["leaf", "hist", "fam", "hist", "leaf"]),
+        json!(["leaf", "fam", "hist", "leaf"]),
         "{report}"
     );
     assert_eq!(report["attempt"]["new_cells"], 0, "{}", report["attempt"]);
