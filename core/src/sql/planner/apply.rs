@@ -191,10 +191,12 @@ impl Planner<'_> {
             }
             // The rows of `current()` hold one state for each object. A set
             // of the same keys contains the object and names it by the key.
-            if let (Some(domain), Some(own)) = (nominal, current.whole.as_ref()) {
+            if let (Some(_), StaticType::Set(dtype), Some(own)) =
+                (&current.domain, &value.r#type, current.whole.as_ref())
+            {
                 if matches!(current.binding(own), Some(Binding::Projection(_)))
+                    && super::stored::nominal_domain(dtype)? == current.domain
                     && super::history::carries_key(&source, self.fetch())?
-                    && matches!(domain, crate::semantic_plan::Type::Base(base) if current.domain.as_ref() == Some(base))
                 {
                     let fact = self.fact_of(own, rows)?;
                     return self.apply_on_fact(function, &fact, rows);
