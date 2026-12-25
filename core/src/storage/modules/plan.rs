@@ -11,6 +11,7 @@ struct Waiting {
     call: DeferredCall,
 }
 
+#[derive(Default)]
 pub(in crate::storage) struct Wave {
     ready: BTreeMap<String, ModulePath>,
     order: VecDeque<String>,
@@ -19,19 +20,19 @@ pub(in crate::storage) struct Wave {
     before: BTreeMap<String, BTreeSet<Address>>,
     published: BTreeSet<String>,
     restorations: BTreeMap<String, String>,
+    // The providers each scheduled module called in its saved execution.
+    providers: BTreeMap<String, BTreeSet<String>>,
+    // Ready modules parked until the provider they are filed under ends its attempt.
+    held: BTreeMap<String, Vec<String>>,
+    // Modules whose attempt in this wave has ended.
+    finished: BTreeSet<String>,
+    // Modules that already waited for a restored closure in this wave.
+    restored_for: BTreeSet<String>,
 }
 
 impl Wave {
     pub(super) fn prepare(db: &Store, candidates: Vec<ModulePath>) -> Result<Self> {
-        let mut wave = Self {
-            ready: BTreeMap::new(),
-            order: VecDeque::new(),
-            waiting: BTreeMap::new(),
-            by_address: BTreeMap::new(),
-            before: BTreeMap::new(),
-            published: BTreeSet::new(),
-            restorations: BTreeMap::new(),
-        };
+        let mut wave = Self::default();
         let mut dirty = Vec::new();
         for module in candidates {
             crate::interrupt::check()?;
@@ -66,6 +67,7 @@ impl Wave {
             crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleSchedule);
             let name = module.name.clone();
             added.insert(name.clone());
+            self.finished.remove(&name);
             self.ready.insert(name.clone(), module);
             self.before
                 .entry(name.clone())
@@ -92,14 +94,16 @@ impl Wave {
                     } else if seen.insert(name.clone()) {
                         stack.push((name.clone(), true));
                         if let Some(row) = db.module_definition(&name)? {
+                            let providers = row.inputs.callables.into_keys();
+                            let providers = providers.collect::<BTreeSet<_>>();
                             stack.extend(
-                                row.inputs
-                                    .callables
-                                    .into_keys()
+                                providers
+                                    .iter()
                                     .rev()
-                                    .filter(|provider| added.contains(provider))
-                                    .map(|provider| (provider, false)),
+                                    .filter(|provider| added.contains(*provider))
+                                    .map(|provider| (provider.clone(), false)),
                             );
+                            self.providers.insert(name, providers);
                         }
                     }
                 }
@@ -123,9 +127,9 @@ impl Wave {
             .entry(address.clone())
             .or_default()
             .insert(module.name.clone());
-        self.published.insert(module.name.clone());
+        let name = module.name.clone();
         self.waiting.insert(
-            module.name.clone(),
+            name.clone(),
             Waiting {
                 module,
                 address,
@@ -133,24 +137,44 @@ impl Wave {
             },
         );
         if let Some(provider) = call.restore {
-            if !self.pending(&provider) && !self.restorations.contains_key(&provider) {
-                if let Some(row) = db.module_definition(&provider)? {
-                    // The stored version is still valid. Recreate this
-                    // closure for its requesting call without dirtying readers.
-                    self.before
-                        .insert(provider.clone(), db.module_callable_addresses(&provider)?);
-                    self.restorations.insert(provider.clone(), row.code);
-                    self.order.push_back(provider.clone());
-                    self.ready.insert(
-                        provider.clone(),
-                        ModulePath {
-                            name: provider,
-                            path: row.path,
-                        },
-                    );
+            self.restore(db, provider)?;
+            // One missing closure can be the only one. After a second, the
+            // module starts once more, with every provider it called before.
+            if !self.restored_for.insert(name.clone()) {
+                for provider in self.providers.get(&name).cloned().unwrap_or_default() {
+                    self.restore(db, provider)?;
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Execute an unchanged provider again to recreate its Lua closures.
+    fn restore(&mut self, db: &Store, provider: String) -> Result<()> {
+        if self.pending(&provider)
+            || self.finished.contains(&provider)
+            || self.restorations.contains_key(&provider)
+        {
+            return Ok(());
+        }
+        let Some(row) = db.module_definition(&provider)? else {
+            return Ok(());
+        };
+        // The stored version is still valid. Recreate this
+        // closure for its requesting call without dirtying readers.
+        self.before
+            .insert(provider.clone(), db.module_callable_addresses(&provider)?);
+        self.restorations.insert(provider.clone(), row.code);
+        self.providers
+            .insert(provider.clone(), row.inputs.callables.into_keys().collect());
+        self.order.push_back(provider.clone());
+        self.ready.insert(
+            provider.clone(),
+            ModulePath {
+                name: provider,
+                path: row.path,
+            },
+        );
         Ok(())
     }
 
@@ -160,12 +184,20 @@ impl Wave {
 
     pub(super) fn refresh_publications(&mut self, db: &Store) -> Result<()> {
         for module in std::mem::take(&mut self.published) {
-            self.finish(db, &module)?;
+            // A deferred attempt withdrew its exports only for the wait.
+            // Compare them when the module completes or stays unresolved.
+            if !self.waiting.contains_key(&module) {
+                self.finish(db, &module)?;
+            }
         }
         Ok(())
     }
 
     fn finish(&mut self, db: &Store, module: &str) -> Result<()> {
+        self.finished.insert(module.into());
+        for name in self.held.remove(module).unwrap_or_default().into_iter().rev() {
+            self.order.push_front(name);
+        }
         let before = self.before.remove(module).unwrap_or_default();
         let after = db.module_callable_addresses(module)?;
         let addresses = before.union(&after).cloned().collect::<BTreeSet<_>>();
@@ -237,8 +269,30 @@ impl Wave {
 
     pub(super) fn next(&mut self) -> Option<ModuleStep> {
         while let Some(name) = self.order.pop_front() {
-            if let Some(module) = self.ready.remove(&name) {
-                return Some(ModuleStep::Execute(module));
+            if !self.ready.contains_key(&name) {
+                continue;
+            }
+            // A provider this module called before has not finished its
+            // attempt. Starting now would only stop at that call.
+            let provider = self.providers.get(&name).and_then(|providers| {
+                providers
+                    .iter()
+                    .find(|provider| **provider != name && self.pending(provider))
+            });
+            if let Some(provider) = provider {
+                self.held.entry(provider.clone()).or_default().push(name);
+                continue;
+            }
+            return self.ready.remove(&name).map(ModuleStep::Execute);
+        }
+        // The remaining ready modules wait for each other, or for a provider
+        // that cannot start. Their own attempts decide what is unavailable.
+        while let Some((_, names)) = self.held.pop_first() {
+            self.order.extend(names);
+            while let Some(name) = self.order.pop_front() {
+                if let Some(module) = self.ready.remove(&name) {
+                    return Some(ModuleStep::Execute(module));
+                }
             }
         }
         let (name, wait) = self.waiting.pop_first()?;

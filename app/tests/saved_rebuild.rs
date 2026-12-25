@@ -608,3 +608,82 @@ fn three_thousand_one_line_publications_cold_check() {
     eprintln!("3000 one-line publications counters: {}", report["attempt"]);
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Measurement scenario beside the historical 2k and 20k fixtures: a shared
+/// provider with 400 readers in two layers. After the owner restarted, an
+/// edit of one leaf executes only the modules whose closures its call needs.
+/// It reports the times and counters and has no time budget yet.
+#[test]
+#[ignore = "measurement: leaf edit after an owner restart, 400 readers of one provider"]
+fn leaf_edit_after_owner_restart_with_four_hundred_readers() {
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("typeql-readers-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let write = |name: &str, source: String| fs::write(root.join(name), source).unwrap();
+    write("typeql.json", json!({"library": sdk}).to_string());
+    write(
+        "fam.lua",
+        "tq.namespace('h').families=function(f) return f(1) end\n".into(),
+    );
+    // A function argument is never memoized: every execution of this
+    // provider needs the closure published by fam.lua.
+    write(
+        "hist.lua",
+        "local h=tq.namespace('h')\ntq.use(h)\nlocal function family(x) return x+1 end\nlocal v=h.families(family)\nh.cur=function(x) return x+v end\n".into(),
+    );
+    for i in 0..200 {
+        write(
+            &format!("c{i:03}.lua"),
+            format!("local h=tq.use('h'); local a=h.cur({i})\ntq.namespace('c{i:03}').get=function(x) return a+x end\n"),
+        );
+        write(
+            &format!("d{i:03}.lua"),
+            format!("local a=tq.use('c{i:03}').get({i}); return tq.Unit\n"),
+        );
+    }
+    let leaf = |argument: u32| format!("local h=tq.use('h'); local a=h.cur({argument}); return tq.Unit\n");
+    write("leaf.lua", leaf(1000));
+    let check = |phase: &str| {
+        let started = Instant::now();
+        let output = std::process::Command::new(crate::lsp_binary::lsp_test_binary())
+            .arg("check")
+            .current_dir(&root)
+            .env("TYPEQL_SELECTED_LAUNCHER", "measurement")
+            .env("TYPEQL_EXPLORER_AUTOSTART", "0")
+            .env("TYPEQL_EDITOR_BRIDGE", "0")
+            .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_STORE_FILE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["errors"], json!([]), "{phase}");
+        let mut attempt = report["attempt"].clone();
+        let modules = attempt["modules"].take();
+        eprintln!("400 readers {phase}: {:?}, counters: {attempt}", started.elapsed());
+        modules
+    };
+    let stop = || {
+        let workspace = typeql_lsp::workspace::Workspace::load(&root).unwrap();
+        typeql_lsp::workspace_owner::stop(&workspace).unwrap();
+    };
+    let cold = check("cold");
+    let distinct = cold.as_array().unwrap().iter().map(|module| module.as_str().unwrap());
+    assert_eq!(distinct.collect::<BTreeSet<_>>().len(), 403);
+    write("leaf.lua", leaf(1001));
+    assert_eq!(check("leaf edit, live owner"), json!(["leaf"]));
+    stop();
+    write("leaf.lua", leaf(1002));
+    assert_eq!(
+        check("leaf edit, restarted owner"),
+        json!(["leaf", "hist", "fam", "hist", "leaf"])
+    );
+    stop();
+    fs::remove_dir_all(root).unwrap();
+}

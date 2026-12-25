@@ -10,6 +10,7 @@ mod handle_lifetime;
 mod history;
 mod projections;
 mod quick_evaluation;
+mod restored_providers;
 mod returned_views;
 mod revision_consistency;
 
