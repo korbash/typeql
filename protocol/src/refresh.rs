@@ -219,6 +219,11 @@ pub enum RefreshSemantics {
     /// Preserve observable numeric values and propagate changes through
     /// nested reads. A legacy publication cannot certify these properties.
     V2,
+    /// A field read through a link belongs to the object the link names, even
+    /// if the row that holds the link is in the same set. Earlier results may
+    /// have stored the field of that row. Only derived results are affected:
+    /// an accepted history stores direct projections of its input.
+    V3,
 }
 
 impl Definition {

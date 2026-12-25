@@ -503,19 +503,11 @@ impl Table {
         dialect: &str,
         tables: &Tables,
     ) -> Result<(Target, Result<()>)> {
-        use crate::sql::refresh_write::Dialect;
-
         let (mut target, layout) = self.proposal(store)?;
         if layout.is_err() {
             return Ok((target, layout));
         }
         let definition = &mut target.definition;
-        if definition.mode == Mode::Ingest
-            && dialect == Dialect::Sqlite.as_str()
-            && definition.slots.iter().any(Slot::has_numeric_classes)
-        {
-            definition.refresh_semantics = Some(RefreshSemantics::V2);
-        }
         let readers = tables.reader_contracts(store, self)?;
         if !readers.is_empty() {
             // A previous publication certifies only the predicates checked
@@ -878,7 +870,11 @@ impl Table {
         };
         let definition = Definition {
             target: rep.name.clone(),
-            refresh_semantics: Some(RefreshSemantics::V2),
+            refresh_semantics: Some(if mode == Mode::Ingest {
+                RefreshSemantics::V2
+            } else {
+                RefreshSemantics::V3
+            }),
             view: rep.fill.view(),
             history,
             address: self.address.clone(),

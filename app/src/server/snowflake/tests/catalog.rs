@@ -323,6 +323,19 @@ return active
         physical["result"]["reads"] = json!([]);
         f.write_owner(bad);
         assert!(server.spec(&model, &f.build, &"b".repeat(32)).is_err());
+        // The same definition compiled by another SDK proves nothing about the
+        // stored rows. The new slot gets its own table.
+        let mut older = value["owner"].clone();
+        for binding in older[0]["bindings"].as_array_mut().unwrap() {
+            if let Some(result) = binding.get_mut("result") {
+                result["compiler"] = json!("an earlier SDK");
+            }
+        }
+        f.write_owner(older);
+        let mut separate = value.clone();
+        super::super::routing::retain(&f.config, &mut separate, first.slot().unwrap()).unwrap();
+        assert_eq!(separate["slots"][1]["retained"], json!([]));
+        assert_eq!(separate["slots"][1]["tables"], value["slots"][1]["tables"]);
         f.write_owner(value["owner"].clone());
         let mut retained = value.clone();
         super::super::routing::retain(&f.config, &mut retained, first.slot().unwrap()).unwrap();

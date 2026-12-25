@@ -4,6 +4,7 @@
 use super::{fixture::Run, revisioned::producer, rows, Action, Case};
 use rusqlite::{types::Value, Connection};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use typeql_protocol::refresh::{RefreshPlan, RefreshReceipt};
 
 /// The model of theory §5.1.3 with its inputs and one table per question.
 const MODEL: &str = r#"
@@ -673,6 +674,140 @@ fn a_target_stores_the_fields_of_the_object_a_deal_names() {
         for name in ["DEALS", "NUMBERS"] {
             assert_eq!(refresh(&c, name, &["--full"]).receipt.counters.updated, 0, "{name} at {batch}");
         }
+        verify();
+    }
+}
+
+/// An aggregate over the fields of the named deals, recomputed as a whole.
+const LINKS: &str = r#"
+D.party_amount = D.party.deal_amount
+local link = D.parent.id.key[1]
+local Links = link:image{"link"}
+Links.received = D.party_amount:sum{by = link}
+shop.Links = Links
+t = shop.Links:materialized_as{database = "dwh", table = "LINKS", refresh = {mode = "full"}}
+t.ID = shop.Links.link
+t.RECEIVED = shop.Links.received
+dwh.LINKS = t
+"#;
+
+/// Rewrite the saved runs of derived tables as the earlier SDK wrote them. A
+/// run is sealed by its plan, so its receipt and head follow the new seal.
+fn record_earlier_semantics(c: &Case) {
+    let earlier = |json: &Value| {
+        let Value::Text(json) = json else { panic!("{json:?}") };
+        json.replace(r#""refresh_semantics":"v3""#, r#""refresh_semantics":"v2""#)
+    };
+    let runs = rows(
+        &c.dwh,
+        "SELECT plan_id,plan,receipt FROM _tq_runs
+         WHERE json_extract(receipt,'$.definition.mode')<>'ingest'",
+    );
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        let mut plan: RefreshPlan = serde_json::from_str(&earlier(&run[1])).unwrap();
+        let mut receipt: RefreshReceipt = serde_json::from_str(&earlier(&run[2])).unwrap();
+        plan.seal();
+        receipt.plan_id.clone_from(&plan.plan_id);
+        plan.accept(&receipt).unwrap();
+        let (id, plan, receipt) = (
+            plan.plan_id.clone(),
+            serde_json::to_string(&plan).unwrap(),
+            serde_json::to_string(&receipt).unwrap(),
+        );
+        for (sql, values) in [
+            ("UPDATE _tq_heads SET plan_id=?1 WHERE plan_id=?2", vec![&id]),
+            (
+                "UPDATE _tq_publications SET receipt=?1 WHERE json_extract(receipt,'$.plan_id')=?2",
+                vec![&receipt],
+            ),
+            ("UPDATE _tq_runs SET plan_id=?1,plan=?3,receipt=?4 WHERE plan_id=?2", vec![&id, &plan, &receipt]),
+        ] {
+            let mut values: Vec<_> = values.into_iter().cloned().map(Value::Text).collect();
+            values.insert(1, run[0].clone());
+            let changed = c.dwh.execute(sql, rusqlite::params_from_iter(values)).unwrap();
+            assert_eq!(changed, 1, "{sql}");
+        }
+    }
+}
+
+/// An earlier SDK stored the amount of the deal that holds the link. Neither
+/// the model nor the inputs change, so only the semantics recorded in the
+/// receipt tell such rows from the correct ones.
+#[test]
+fn results_of_an_earlier_reading_of_links_are_compared_before_reuse() {
+    let (people, _) = MODEL.split_once("local Order =").unwrap();
+    let amounts = "SELECT d.id,(SELECT o.amount FROM deal o WHERE o.id=s.parent) FROM deal d
+        JOIN links s ON s.id=d.id AND s.revision=d.revision";
+    let received = "SELECT s.parent,sum(o.amount) FROM deal d
+        JOIN links s ON s.id=d.id AND s.revision=d.revision LEFT JOIN deal o ON o.id=s.parent
+        WHERE s.parent IS NOT NULL GROUP BY s.parent";
+    for delivered in [false, true] {
+        let c = case(&format!("{people}{PARTIES}{LINKS}"));
+        c.raw
+            .execute_batch(
+                "CREATE TEMP VIEW links AS
+                    SELECT id,revision,json_extract(params,'$.parent') AS parent FROM DEALS",
+            )
+            .unwrap();
+        let verify = || {
+            c.compare("DEALS", "ID,PARTY_AMOUNT", 1, amounts);
+            c.compare("LINKS", "ID,RECEIVED", 1, received);
+        };
+        stage(&c, "USERS", 1, &[(1, 1, 1, Some(r#"{"name":"Ivan"}"#))]);
+        stage(
+            &c,
+            "DEALS",
+            1,
+            &[
+                (1, 1, 1, Some(r#"{"parent":2,"amount":10}"#)),
+                (2, 1, 1, Some(r#"{"parent":1,"amount":20}"#)),
+                (3, 1, 1, Some(r#"{"buyer":1,"amount":30}"#)),
+            ],
+        );
+        for name in ["USERS_HISTORY", "DEALS_HISTORY", "DEALS", "LINKS"] {
+            c.run(name, &[]);
+        }
+        verify();
+
+        // The rows and receipts the earlier SDK left behind.
+        c.dwh
+            .execute_batch("UPDATE DEALS SET PARTY_AMOUNT=30-PARTY_AMOUNT; UPDATE LINKS SET RECEIVED=30-RECEIVED;")
+            .unwrap();
+        record_earlier_semantics(&c);
+        let wrong = || (table(&c, "DEALS"), table(&c, "LINKS"));
+        let before = wrong();
+        let history = rows(&c.dwh, "SELECT * FROM DEALS_HISTORY ORDER BY id,revision");
+
+        if delivered {
+            // Neither of the linked deals changes.
+            stage(&c, "DEALS", 2, &[(3, 2, 1, Some(r#"{"buyer":1,"amount":31}"#))]);
+        }
+        let source = c.run("DEALS_HISTORY", &[]);
+        assert_eq!(source.plan.action, if delivered { Action::Ingest } else { Action::Verify });
+        let accepted = rows(&c.dwh, "SELECT * FROM DEALS_HISTORY ORDER BY id,revision");
+        assert!(history.iter().all(|state| accepted.contains(state)), "an accepted state was rewritten");
+
+        assert_eq!(c.preview("DEALS").action, Action::FullRequired);
+        c.reject("DEALS", None);
+        assert_eq!(wrong(), before);
+        // A target recomputed as a whole needs no permission to compare.
+        for (name, flags) in [("DEALS", &["--full"][..]), ("LINKS", &[])] {
+            let run = refresh(&c, name, flags);
+            assert_eq!((run.plan.action, run.receipt.counters.updated), (Action::Full, 2), "{name}");
+        }
+        verify();
+        let journal = rows(&c.dwh, "SELECT old_PARTY_AMOUNT,new_PARTY_AMOUNT FROM DEALS_CHANGES WHERE version=2 ORDER BY key_ID");
+        assert_eq!(journal.len(), 2, "readers of the journal see the correction");
+
+        // One successful comparison is enough.
+        for name in ["DEALS", "LINKS"] {
+            assert_eq!(refresh(&c, name, &[]).plan.action, Action::Verify, "{name}");
+        }
+        stage(&c, "DEALS", 3 - u64::from(!delivered), &[(2, 2, 1, Some(r#"{"parent":1,"amount":25}"#))]);
+        c.run("DEALS_HISTORY", &[]);
+        assert_eq!(refresh(&c, "DEALS", &[]).plan.action, Action::Incremental);
+        refresh(&c, "LINKS", &[]);
         verify();
     }
 }
