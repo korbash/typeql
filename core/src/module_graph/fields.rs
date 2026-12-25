@@ -351,7 +351,12 @@ impl Graph {
         } else {
             self.default_metric_namespace(&location.path)?
         };
-        let domain_ready = self.error_message(domain)?.is_none();
+        use crate::semantic_plan::values::Value;
+        let domain_error = match crate::context::with(|c| c.store.require_result(domain))?.value {
+            Value::Error(cause) => Some(cause),
+            _ => None,
+        };
+        let domain_ready = domain_error.is_none();
         let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(domain))? {
             Some(domain) => domain.key()?,
             None if !domain_ready => *domain,
@@ -372,8 +377,15 @@ impl Graph {
                     c.store.cell_check_metric_declaration(&key)?;
                     // The publication reports the error of a field that has
                     // no line of its own. The diagnostic is a user of the
-                    // cell and leaves with the error.
-                    if !reported.contains(name) {
+                    // cell and leaves with the error. A field that only
+                    // repeats the error of its failed domain has nothing of
+                    // its own to report: the cause is reported where the
+                    // domain fails.
+                    let own_error = match c.store.require_result(cell)?.value {
+                        Value::Error(cause) => domain_error.as_ref() != Some(&cause),
+                        _ => false,
+                    };
+                    if own_error && !reported.contains(name) {
                         c.store.cell_publish_error_subject_at(
                             cell,
                             DiagnosticSite::from(location.clone()),

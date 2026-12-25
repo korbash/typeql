@@ -448,6 +448,32 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
 }
 
 #[test]
+fn a_published_image_of_a_failed_value_reports_where_the_image_is_built() {
+    let core = |formula: &str| {
+        format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{{key=tq.Integer}}\ncore.User:declare('age', tq.Number)\ncore.User.bad = {formula}\nreturn core.User\n")
+    };
+    let (good, broken) = (core("core.User.age + 1"), core("core.User.nope + 1"));
+    // The cause is in another file: this file reports it once, where the image
+    // is built; the publication repeats it.
+    let main = "\nlocal core = tq.use('core')\nlocal User = core.User\nlocal out = User.bad:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
+    // The cause is in this file: the image and its publication repeat it.
+    let own = "\nlocal core = tq.use('core')\nlocal User = core.User\nUser:with_namespace(core).hit = User.nope2 + 1\nlocal out = User:with_namespace(core).hit:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
+    let inherited: &[&str] = &[
+        "core.lua:7 no metric nope",
+        "main.lua:4 no metric nope",
+    ];
+    assert_steps(
+        "main",
+        &[
+            (&[("main.lua", Some(main)), ("core.lua", Some(&broken))], inherited),
+            (&[("core.lua", Some(&good))], &[]),
+            (&[("main.lua", Some(own)), ("core.lua", Some(&good))], &["main.lua:4 no metric nope2"]),
+            (&[("main.lua", Some(main))], &[]),
+        ],
+    );
+}
+
+#[test]
 fn an_ambiguous_lookup_published_on_one_line_is_reported_once() {
     let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nshop.Purchase = tq.dimension{key=tq.Integer}\nshop.User.m2 = 1\nshop.Purchase.m2 = 2\nshop.UP = shop.User | shop.Purchase\nshop.UP.d = shop.UP.m2\nreturn shop.User\n";
     // A second function on User from another visible namespace. The same
