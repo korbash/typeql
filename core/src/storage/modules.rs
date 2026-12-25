@@ -21,7 +21,6 @@ pub(super) struct ModuleRecord {
     pub executed: bool,
     pub output: Option<ModuleOutput>,
     pub callables: BTreeMap<String, CallableCode>,
-    pub(super) unavailable_export: Option<(String, String)>,
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
     pub(super) inputs: CodeInputs,
@@ -359,7 +358,6 @@ impl Store {
         row.output = None;
         row.callables.clear();
         row.inputs = self.take_module_inputs(name);
-        row.unavailable_export = unavailable.clone();
         if let Some(address) = unavailable {
             // A wait can originate from a cached callable whose body could
             // not be restored. Subscribe to the unavailable address, even
@@ -483,7 +481,6 @@ impl Store {
         row.path = path.into();
         row.output = None;
         row.callables.clear();
-        row.unavailable_export = None;
         row.inputs = self.take_module_inputs(name);
         self.save_executed_module(row)?;
         Ok(true)

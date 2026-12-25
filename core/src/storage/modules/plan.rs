@@ -28,6 +28,10 @@ pub(in crate::storage) struct Wave {
     finished: BTreeSet<String>,
     // Modules that already waited for a restored closure in this wave.
     restored_for: BTreeSet<String>,
+    // Scheduled modules whose saved execution is that of another source.
+    edited: BTreeSet<String>,
+    // Pending providers whose parked readers were started without them.
+    released: BTreeSet<String>,
 }
 
 impl Wave {
@@ -50,6 +54,7 @@ impl Wave {
                         || saved.source_hash != source.and_then(|file| file.semantic_hash)
                 })
             {
+                wave.edited.insert(module.name.clone());
                 dirty.push(module);
             }
         }
@@ -132,7 +137,7 @@ impl Wave {
             name.clone(),
             Waiting {
                 module,
-                address,
+                address: address.clone(),
                 call: call.clone(),
             },
         );
@@ -140,10 +145,20 @@ impl Wave {
             self.restore(db, provider)?;
             // One missing closure can be the only one. After a second, the
             // module starts once more, with every provider it called before.
-            if !self.restored_for.insert(name.clone()) {
+            // An edited module called them from another source: its new
+            // calls ask for their closures one at a time.
+            if !self.restored_for.insert(name.clone()) && !self.edited.contains(&name) {
                 for provider in self.providers.get(&name).cloned().unwrap_or_default() {
                     self.restore(db, provider)?;
                 }
+            }
+        }
+        // The function can be published at this address by another module
+        // than the pending one that defines it. That module compares only its
+        // own exports when it completes, so it is given this address as well.
+        if let Some(key) = db.callable_selected(&address.0, &address.1)? {
+            if self.pending(&key.module) {
+                self.before.entry(key.module).or_default().insert(address);
             }
         }
         Ok(())
@@ -195,6 +210,9 @@ impl Wave {
 
     fn finish(&mut self, db: &Store, module: &str) -> Result<()> {
         self.finished.insert(module.into());
+        // The saved row is now the one of this attempt.
+        self.edited.remove(module);
+        self.released.remove(module);
         for name in self.held.remove(module).unwrap_or_default().into_iter().rev() {
             self.order.push_front(name);
         }
@@ -253,9 +271,9 @@ impl Wave {
                     continue;
                 }
                 if let Some(row) = db.module_definition(&caller)? {
-                    if row.unavailable_export.as_ref() == Some(&address)
-                        || row.inputs.calls.get(&address) != Some(&selected)
-                    {
+                    // A caller that failed at this address recorded no function
+                    // there: it starts again only when one is published.
+                    if row.inputs.calls.get(&address) != Some(&selected) {
                         dirty.push(ModulePath {
                             name: caller,
                             path: row.path,
@@ -268,32 +286,36 @@ impl Wave {
     }
 
     pub(super) fn next(&mut self) -> Option<ModuleStep> {
-        while let Some(name) = self.order.pop_front() {
-            if !self.ready.contains_key(&name) {
-                continue;
-            }
-            // A provider this module called before has not finished its
-            // attempt. Starting now would only stop at that call.
-            let provider = self.providers.get(&name).and_then(|providers| {
-                providers
-                    .iter()
-                    .find(|provider| **provider != name && self.pending(provider))
-            });
-            if let Some(provider) = provider {
-                self.held.entry(provider.clone()).or_default().push(name);
-                continue;
-            }
-            return self.ready.remove(&name).map(ModuleStep::Execute);
-        }
-        // The remaining ready modules wait for each other, or for a provider
-        // that cannot start. Their own attempts decide what is unavailable.
-        while let Some((_, names)) = self.held.pop_first() {
-            self.order.extend(names);
+        loop {
             while let Some(name) = self.order.pop_front() {
-                if let Some(module) = self.ready.remove(&name) {
-                    return Some(ModuleStep::Execute(module));
+                if !self.ready.contains_key(&name) {
+                    continue;
                 }
+                // A provider this module called before has not finished its
+                // attempt. Starting now would only stop at that call.
+                let provider = self.providers.get(&name).and_then(|providers| {
+                    providers.iter().find(|provider| {
+                        **provider != name
+                            && self.pending(provider)
+                            && !self.released.contains(*provider)
+                    })
+                });
+                if let Some(provider) = provider {
+                    crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleHolds);
+                    self.held.entry(provider.clone()).or_default().push(name);
+                    continue;
+                }
+                return self.ready.remove(&name).map(ModuleStep::Execute);
             }
+            // The remaining ready modules wait for each other, or for a
+            // provider that cannot start. Their own attempts decide what is
+            // unavailable: no reader is parked behind that provider again
+            // until its attempt ends.
+            let Some((provider, names)) = self.held.pop_first() else {
+                break;
+            };
+            self.released.insert(provider);
+            self.order.extend(names);
         }
         let (name, wait) = self.waiting.pop_first()?;
         let readers = self.by_address.get_mut(&wait.address).unwrap();

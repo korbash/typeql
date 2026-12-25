@@ -145,7 +145,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 85; // Physical contracts live only in the literals of their cells.
+const SCHEMA_VERSION: u32 = 86; // A module row no longer names the export its failed attempt waited for.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 70; // A history keeps the formulas of its local branches; a field in error is published as a cell.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");

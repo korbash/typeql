@@ -26,6 +26,12 @@ fn leaf(argument: u32) -> String {
 
 /// A provider, a wide layer of readers and a second layer calling the first.
 fn history_project() -> Project {
+    layered_project(&[], |i| format!("h.cur({i})"))
+}
+
+/// The same layers. Each reader of the first keeps the value of `value(i)`;
+/// `files` are added to the project or replace its files.
+fn layered_project(files: &[(&str, &str)], value: impl Fn(usize) -> String) -> Project {
     let mut project = Project::new();
     project.write("fam.lua", Some(FAMILIES));
     project.write("hist.lua", Some(HISTORY));
@@ -34,7 +40,8 @@ fn history_project() -> Project {
         project.write(
             &format!("c{i:02}.lua"),
             Some(&format!(
-                "local h=tq.use('h'); local a=h.cur({i})\ntq.namespace('c{i:02}').get=function(x) return a+x end"
+                "local h=tq.use('h'); local a={}\ntq.namespace('c{i:02}').get=function(x) return a+x end",
+                value(i)
             )),
         );
         project.write(
@@ -43,6 +50,9 @@ fn history_project() -> Project {
         );
     }
     project.write("leaf.lua", Some(&leaf(1000)));
+    for (path, source) in files {
+        project.write(path, Some(source));
+    }
     assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
     project
 }
@@ -134,33 +144,207 @@ fn a_restored_provider_that_withdraws_its_function_reruns_the_readers() {
     assert_matches_cold(&mut project, "function published again");
 }
 
-#[test]
-fn a_second_missing_closure_restores_the_remaining_saved_providers() {
-    const PROVIDERS: usize = 8;
-    let consumer = |argument: u32| {
-        let mut source = String::from("local s=0\n");
-        for i in 0..PROVIDERS {
-            source += &format!("s=s+tq.use('p{i}').f({argument})\n");
-        }
-        source + "return tq.Unit\n"
-    };
+const PROVIDERS: usize = 8;
+
+/// A function argument is never memoized: every execution of this module
+/// needs the closures of its first `providers` providers.
+fn consumer(providers: usize, result: u32) -> String {
+    let mut source = String::from("local function one() return 1 end\nlocal s=0\n");
+    for i in 0..providers {
+        source += &format!("s=s+tq.use('p{i}').f(one)\n");
+    }
+    source + &format!("local r={result}\nreturn tq.Unit\n")
+}
+
+fn provider(i: usize, add: usize) -> String {
+    format!("tq.namespace('p{i}').f=function(g) return g()+{add} end")
+}
+
+fn providers_project() -> Project {
     let mut project = Project::new();
     for i in 0..PROVIDERS {
-        project.write(
-            &format!("p{i}.lua"),
-            Some(&format!("tq.namespace('p{i}').f=function(x) return x+{i} end")),
-        );
+        project.write(&format!("p{i}.lua"), Some(&provider(i, i)));
     }
-    for j in 0..10 {
-        project.write(&format!("user{j}.lua"), Some(&consumer(j)));
-    }
+    project.write("user.lua", Some(&consumer(PROVIDERS, 0)));
+    project.write("project.lua", Some("return tq.Unit"));
     assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
+    project
+}
+
+#[test]
+fn a_second_missing_closure_restores_the_remaining_saved_providers() {
+    let mut project = providers_project();
     project.restart();
-    project.write("user0.lua", Some(&consumer(100)));
+    // The unchanged consumer starts again for the new function of p0.
+    project.write("p0.lua", Some(&provider(0, 100)));
     let (report, runs) = rebuilt(&mut project);
     assert_eq!(report["errors"], json!([]), "{report}");
     // Without the batch the module would start once per provider.
-    assert_eq!(runs["user0"], 3, "{report}");
+    assert_eq!(runs["user"], 3, "{report}");
     assert_eq!(runs.len(), PROVIDERS + 1, "{report}");
-    assert!(runs.iter().all(|(module, count)| module == "user0" || *count == 1), "{report}");
+    assert!(runs.iter().all(|(module, count)| module == "user" || *count == 1), "{report}");
+    assert_matches_cold(&mut project, "saved providers restored together");
+}
+
+#[test]
+fn an_edited_module_restores_only_the_providers_it_calls() {
+    let mut project = providers_project();
+    project.restart();
+    // The saved execution called eight providers. The new source calls two.
+    project.write("user.lua", Some(&consumer(2, 1)));
+    let (report, runs) = rebuilt(&mut project);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let expected = [("p0", 1), ("p1", 1), ("user", 3)].map(|(module, count)| (module.to_owned(), count));
+    assert_eq!(runs, BTreeMap::from(expected), "{report}");
+    assert_matches_cold(&mut project, "fewer providers after an edit");
+
+    // Every call of an edited module asks for its own closure.
+    project.restart();
+    project.write("user.lua", Some(&consumer(PROVIDERS, 2)));
+    let (report, runs) = rebuilt(&mut project);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(runs.len(), PROVIDERS + 1, "{report}");
+    assert!(runs.iter().all(|(module, count)| module == "user" || *count == 1), "{report}");
+    assert_matches_cold(&mut project, "all providers after an edit");
+}
+
+fn assert_unresolved(report: &Value, expected: usize) {
+    let errors = report["errors"].as_array().unwrap();
+    let unresolved = errors.iter().filter(|error| {
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("no exported Lua function "))
+    });
+    assert_eq!(unresolved.count(), expected, "{report}");
+}
+
+const SHARED: &str = "tq.namespace('g').x=function(x) return x end\n";
+
+#[test]
+fn readers_of_a_provider_that_never_publishes_start_once() {
+    let work = WorkCounters::default();
+    let _counts = work.enter();
+    let mut project = layered_project(&[("g.lua", SHARED)], |i| {
+        format!("tq.use('g').x({i})+h.cur({i})")
+    });
+    // The new function of g starts the first layer, while its other
+    // provider stops at a function that nobody publishes.
+    project.write("g.lua", Some(&SHARED.replace("return x", "return x+1")));
+    project.write("hist.lua", Some(&HISTORY.replace("h.families(", "h.familiez(")));
+    let holds = work.count(WorkKind::ModuleHolds);
+    let (report, runs) = rebuilt(&mut project);
+    let holds = work.count(WorkKind::ModuleHolds) - holds;
+    let executions = &report["attempt"]["modules_executed"];
+    eprintln!("misspelled call: readers={READERS} holds={holds} executions={executions}");
+    // A module is parked behind a pending provider once: the first layer,
+    // the leaf and the view behind the misspelled one, the second layer
+    // behind the first.
+    assert!(holds as usize <= runs.len(), "{holds} holds: {report}");
+    // The provider, both layers, the leaf and the view.
+    assert_eq!(report["errors"].as_array().unwrap().len(), 2 * READERS + 3, "{report}");
+    assert_unresolved(&report, 2 * READERS + 3);
+    assert_eq!(runs.len(), 2 * READERS + 4, "{report}");
+    assert!(runs.values().all(|count| *count == 1), "{report}");
+    assert_matches_cold(&mut project, "provider with a misspelled call");
+}
+
+fn assert_runs_once_except_twice(runs: &BTreeMap<String, usize>, twice: &str, report: &Value) {
+    for (module, count) in runs {
+        assert_eq!(*count, if module == twice { 2 } else { 1 }, "{module}: {report}");
+    }
+}
+
+#[test]
+fn a_restored_provider_that_fails_after_its_wait_reruns_the_readers_once() {
+    const CHECK: &str = "tq.namespace('x').check=function(f) return f(1) end\n";
+    let history = HISTORY.replace("h.cur=", "local w=tq.use('x').check(family)\nh.cur=");
+    let mut project = layered_project(&[("x.lua", CHECK), ("hist.lua", &history)], |i| {
+        format!("h.cur({i})")
+    });
+    project.restart();
+    project.write("leaf.lua", Some(&leaf(1001)));
+    project.write("x.lua", Some(&CHECK.replace("return f(1)", "error('boom')")));
+    let (report, runs) = rebuilt(&mut project);
+    // The provider is restored for the leaf, waits for the closure of fam
+    // and then fails in the new function of x. Both layers, the leaf and
+    // the view lose its function.
+    let errors = report["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2 * READERS + 3, "{report}");
+    assert_unresolved(&report, 2 * READERS + 2);
+    assert!(errors.iter().any(|error| error["message"].as_str().unwrap().contains("boom")), "{report}");
+    assert_eq!(runs.len(), 2 * READERS + 5, "{report}");
+    assert_runs_once_except_twice(&runs, "hist", &report);
+    assert_matches_cold(&mut project, "restored provider failed");
+}
+
+#[test]
+fn readers_of_a_restored_provider_s_metric_are_not_executed() {
+    let history = HISTORY.replace("tq.use(h)", "tq.set_default_namespace(h)\ntq.use(h)")
+        + "h.Deal=tq.dimension{key=tq.Integer}\nh.Deal:declare('amount', tq.Number)\nh.Deal.double=h.Deal.amount*2\n";
+    let mut project = Project::new();
+    project.write("fam.lua", Some(FAMILIES));
+    project.write("hist.lua", Some(&history));
+    for i in 0..8 {
+        project.write(
+            &format!("m{i}.lua"),
+            Some(&format!(
+                "local h=tq.use('h')\nlocal out=tq.file_namespace('out')\nh.Deal:with_namespace(out).more=h.Deal.double+{i}\nreturn h.Deal:with_namespace(out)\n"
+            )),
+        );
+    }
+    project.write("project.lua", Some("local h=tq.use('h')\nreturn h.Deal:with_namespace(h)\n"));
+    project.write("leaf.lua", Some(&leaf(1000)));
+    assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
+    project.restart();
+    project.write("leaf.lua", Some(&leaf(1001)));
+    let (report, _) = rebuilt(&mut project);
+    assert_eq!(report["errors"], json!([]), "{report}");
+    // The dimension and the metric of the provider are withdrawn only for
+    // its wait, like its function: none of their readers runs.
+    assert_eq!(
+        report["attempt"]["modules"],
+        json!(["leaf", "hist", "fam", "hist", "leaf"]),
+        "{report}"
+    );
+    assert_eq!(report["attempt"]["new_cells"], 0, "{}", report["attempt"]);
+    assert_matches_cold(&mut project, "leaf edit, provider with a metric");
+}
+
+#[test]
+fn a_removed_saved_provider_does_not_keep_the_parked_readers() {
+    const REMOVED: &str = "tq.namespace('p').f=function(x) return x end\n";
+    let mut project = layered_project(&[("p.lua", REMOVED)], |i| {
+        format!("tq.use('p').f({i})+h.cur({i})")
+    });
+    project.restart();
+    project.write("p.lua", None);
+    project.write("hist.lua", Some(&HISTORY.replace("x+v", "x+v+1")));
+    let (report, mut runs) = rebuilt(&mut project);
+    // The first layer starts for the removed function and is parked until
+    // the edited provider, which waits for the closure of fam, has published.
+    assert_eq!(report["errors"].as_array().unwrap().len(), 2 * READERS, "{report}");
+    assert_unresolved(&report, 2 * READERS);
+    runs.remove("p");
+    assert_eq!(runs.len(), 2 * READERS + 4, "{report}");
+    assert_runs_once_except_twice(&runs, "hist", &report);
+    assert_matches_cold(&mut project, "removed provider after restart");
+}
+
+#[test]
+fn a_function_published_by_another_module_wakes_its_caller_after_a_restart() {
+    let caller = |argument: u32| format!("local a=tq.use('ns2').g({argument}); return tq.Unit");
+    let mut project = Project::new();
+    project.write("fam.lua", Some(FAMILIES));
+    project.write("hist.lua", Some(HISTORY));
+    project.write("alias.lua", Some("tq.namespace('ns2').g=tq.use('h').cur\n"));
+    project.write("project.lua", Some(VIEW));
+    project.write("leaf.lua", Some(&caller(1000)));
+    assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
+    project.restart();
+    project.write("leaf.lua", Some(&caller(1001)));
+    let (report, runs) = rebuilt(&mut project);
+    // The closure belongs to hist, the awaited address to alias.
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert!(!runs.contains_key("alias"), "{report}");
+    assert_matches_cold(&mut project, "leaf edit, function published under another name");
 }

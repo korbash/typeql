@@ -134,6 +134,8 @@ pub enum WorkKind {
     SavedHashReads,
     SavedSourceReads,
     ModuleSchedule,
+    /// Ready modules parked behind a pending provider of their saved execution.
+    ModuleHolds,
     /// Full scans of the modules table, point lookups (including misses),
     /// and actual row decodes from either access path.
     ModuleScans,
