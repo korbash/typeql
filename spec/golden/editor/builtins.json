@@ -19057,7 +19057,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -19348,7 +19348,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -20834,7 +20834,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -21080,7 +21080,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22653,7 +22653,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Countries`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L24)\n\nDeclared at [`outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- `value`: `String` — full · value\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Asia`\n\nDeclared at [`outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7): `String` — full · builtin_schema.value\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22700,7 +22700,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22741,7 +22741,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22758,7 +22758,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22775,7 +22775,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22792,7 +22792,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22809,7 +22809,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22826,7 +22826,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22843,7 +22843,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22866,7 +22866,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Countries`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L24)\n\nDeclared at [`other`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43): `Null | String` — full · builtin_query.outside.country\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Asia`\n\nDeclared at [`other`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43): `String` — full · builtin_query.outside.country\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22910,7 +22910,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Countries`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L24)\n\nDeclared at [`outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- `value`: `String` — full · value\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Asia`\n\nDeclared at [`outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7): `String` — full · builtin_schema.value\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -22957,7 +22957,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -22998,7 +22998,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23015,7 +23015,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23032,7 +23032,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23049,7 +23049,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23066,7 +23066,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23083,7 +23083,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -23100,7 +23100,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -24033,7 +24033,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Countries`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L24)\n\nDeclared at [`other`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43): `Null | String` — full · builtin_query.outside.country\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Asia`\n\nDeclared at [`other`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Binding:** [`builtin_queries.outside`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L42)\n\n**Metrics**\n- [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43): `String` — full · builtin_query.outside.country\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -24055,7 +24055,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `Null | String`\n\n**Domain:** [`Countries`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L24) → `Null | String`\n\nDeclared at [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n**TypeQL**\n\n    builtin_objects.Asia:with_namespace(builtin_schema).value\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Asia`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n**TypeQL**\n\n    builtin_objects.Asia:with_namespace(builtin_schema).value\n\nInvertible on its image.\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `first()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -24078,7 +24078,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24105,7 +24105,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24126,7 +24126,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24147,7 +24147,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24168,7 +24168,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24189,7 +24189,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24210,7 +24210,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -24231,7 +24231,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Null | String · full · builtin_query.outside.country",
+            "detail": "String · full · builtin_query.outside.country",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_query.outside.country`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L43)"
@@ -25500,7 +25500,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -28846,7 +28846,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -32045,7 +32045,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -35237,7 +35237,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -35492,7 +35492,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -41791,7 +41791,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"
@@ -42080,7 +42080,7 @@
             "sortText": "1_nested"
           },
           {
-            "detail": "Countries",
+            "detail": "Asia",
             "kind": 7,
             "label": "outside",
             "sortText": "1_outside"

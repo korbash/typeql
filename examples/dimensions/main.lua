@@ -3,7 +3,7 @@
 
 local schema=tq.namespace('core')
 
-tq.use('core');tq.use('bots')
+tq.use('core');tq.use('bots',{prefix='bot_'})
 local core,bots=tq.namespace('core'),tq.namespace('bots')
 local User,Bot,Deal=schema.User,schema.Bot,schema.Deal
 local user,deal=User:with_namespace(core),Deal:with_namespace(core)
