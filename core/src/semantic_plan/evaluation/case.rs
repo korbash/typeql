@@ -1481,6 +1481,17 @@ pub(crate) fn same_fact_population(
     Ok(Some((source.address().into(), *method == Method::IsNot)))
 }
 
+/// The result of a cell under its narrowed type. A type beyond the limit on
+/// the size is the failure of the narrowing, never a value kept for readers
+/// (§3.2).
+fn narrowed_result(value: Completed) -> Result<Completed> {
+    let value = Completed::new(value.value, value.r#type)?;
+    match value.value {
+        Value::Error(cause) => Err(cause.into()),
+        _ => Ok(value),
+    }
+}
+
 /// A narrowing that a type error leaves undecided: under these assumptions
 /// the formula is ill-typed (a branch that is never taken), so the cell
 /// keeps its stored type (§3.2). Any other error stops the inference.
@@ -1969,7 +1980,7 @@ impl Evaluator {
         if let Some(bound) = bounds.types.get(id).filter(|_| bounds.assumed.contains(id)) {
             let narrowed = value_type(&value)?.restrict(bound)?;
             self.restrict_cell_result(&mut value, narrowed)?;
-            value = Completed::new(value.value, value.r#type)?;
+            value = narrowed_result(value)?;
             let changed = value.type_id() != unnarrowed || bounds.has_population_fact(&metric_behind(*id, fetch)?);
             self.branches
                 .narrowed
@@ -2209,7 +2220,7 @@ impl Evaluator {
             changed = true;
         }
         if changed {
-            value = Completed::new(value.value, value.r#type)?;
+            value = narrowed_result(value)?;
             // A narrowing that proves nothing new is no change: readers of this
             // cell keep their results instead of being evaluated again.
             changed = value.type_id() != unnarrowed;
@@ -3047,6 +3058,10 @@ impl Evaluator {
         let refined = narrowed.as_ref().unwrap_or(&value.value);
         let (Value::Metric(plan), StaticType::Metric(dtype)) = (&refined.value, &refined.r#type)
         else {
+            // A value that failed has its own error, not that of the case.
+            if let Value::Error(cause) = &refined.value {
+                return Err(cause.clone().into());
+            }
             return Err("case branch expects a scalar value or metric".into());
         };
         crate::metrics::require_scalar(plan.shape, "case branch")?;
@@ -3074,9 +3089,10 @@ impl Evaluator {
             Some(constraints),
             &mut *fetch,
         )?;
-        let (Value::Metric(plan), StaticType::Metric(dtype)) = (applied.value, applied.r#type)
-        else {
-            return Err("case branch application did not produce a metric".into());
+        let (plan, dtype) = match (applied.value, applied.r#type) {
+            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
+            (Value::Error(cause), _) => return Err(cause.into()),
+            _ => return Err(broken("case branch application did not produce a metric")()),
         };
         Ok((plan.expression, dtype.result, covered))
     }

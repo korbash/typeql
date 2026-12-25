@@ -91,6 +91,17 @@ pub(crate) enum StaticType {
 }
 /// Largest result type, in nodes written out as a tree.
 pub(crate) const MAX_TYPE_NODES: usize = 1 << 16;
+#[cfg(test)]
+thread_local! {
+    /// A smaller limit for a test: a type near the real one costs gigabytes.
+    pub(crate) static TYPE_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_TYPE_NODES) };
+}
+fn type_nodes() -> usize {
+    #[cfg(test)]
+    return TYPE_NODES.get();
+    #[cfg(not(test))]
+    MAX_TYPE_NODES
+}
 impl StaticType {
     pub(crate) fn tree_size(&self) -> usize {
         match self {
@@ -138,11 +149,12 @@ impl Completed {
         // A result type is stored as a tree. A formula whose type
         // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
         // it exponentially: such a result is an error instead (review 8, 4.5).
-        let (value, r#type) = if r#type.tree_size() > MAX_TYPE_NODES {
+        let limit = type_nodes();
+        let (value, r#type) = if r#type.tree_size() > limit {
             (
                 Value::Error(crate::error::SemanticError::new(
                     crate::error::SemanticErrorKind::TypeSize,
-                    format!("the result type has more than {MAX_TYPE_NODES} nodes"),
+                    format!("the result type has more than {limit} nodes"),
                 )),
                 StaticType::Error,
             )
@@ -1256,7 +1268,7 @@ pub(crate) fn is_parameter(
     let mut cell = cell.clone();
     loop {
         if !active.insert(cell.clone()) {
-            return Err("cycle in immutable parameter inputs".into());
+            return Err(crate::CoreError::Internal("cycle in immutable parameter inputs".into()));
         }
         let (formula, value) = fetch.read(&cell)?;
         value.validate_inputs(&formula)?;

@@ -163,3 +163,48 @@ fn a_nested_type_beyond_the_size_limit_is_a_diagnostic() {
     let limit = "the result type has more than 65536 nodes".to_owned();
     assert_eq!(results.last().unwrap().as_ref(), Some(&limit), "{results:?}");
 }
+
+/// The branch value is the very cell the condition tests. Its type fits the
+/// limit on the size and so does the tested set, but their common part does
+/// not: that is the diagnostic of the case, at the first level and below.
+/// The limit is lowered here: near the real one the common part of two
+/// products costs gigabytes before its size is checked.
+#[test]
+fn a_branch_value_narrowed_beyond_the_size_limit_is_a_diagnostic() {
+    const LIMIT: usize = 200;
+    let mut model = Model::new(false, false);
+    let number = model.types["Number"].clone();
+    // A pair whose two roles hold the same type, as `tq.tuple(x, x)` has.
+    let pair = |part: &Type| Type::product_from_roles(["1", "2"].map(|name| {
+        crate::sets::Component { name: name.into(), dtype: part.clone() }
+    }).to_vec());
+    let (mut value, mut tested) =
+        (number.union(&model.types["String"]).unwrap(), number.union(&model.types["Bool"]).unwrap());
+    while value.restrict(&tested).unwrap().tree_size() <= LIMIT {
+        (value, tested) = (pair(&value), pair(&tested));
+    }
+    let (rows, item) = (model.rows, super::super::setup().1);
+    let field = super::super::application::field(&mut model.cells, &rows, &item, &value, "wide", true, false);
+    let whole = model.cells[&field].1.r#type.tree_size().max(tested.tree_size());
+    assert!(whole < LIMIT, "{whole} nodes before the narrowing");
+    crate::semantic_plan::values::TYPE_NODES.set(LIMIT);
+    let set = model.save(CellFormula {
+        operation: Operation::Set(cell_operation::SetRecipe::Structural(tested)),
+        inputs: vec![],
+    });
+    let inside = model.call(Method::Is, vec![Syntax::Input(1)], &[field, set]);
+    let null = model.number(None);
+    let error = |model: &Model, id: CellId| match &model.cells[&id].1.value {
+        Value::Error(error) => Some(error.to_string()),
+        _ => None,
+    };
+    let limit = Some(format!("the result type has more than {LIMIT} nodes"));
+    let first = model.case(&[(inside, field)], null);
+    assert_eq!(error(&model, first), limit);
+    // Under an outer case the inner one does not keep its type either.
+    let flag = model.fields[2];
+    let inner = model.case(&[(flag, field)], null);
+    assert_eq!(error(&model, inner), None);
+    let outer = model.case(&[(inside, inner)], null);
+    assert_eq!(error(&model, outer), limit);
+}
