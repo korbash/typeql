@@ -147,7 +147,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 87; // A module row names the modules whose closures its execution ran.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 70; // A history keeps the formulas of its local branches; a field in error is published as a cell.
+pub(crate) const SEMANTICS_VERSION: u32 = 71; // A present K.latest reads the metrics of its history without the Null of a missing state.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
