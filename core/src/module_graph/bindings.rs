@@ -242,6 +242,24 @@ impl Graph {
         table: TableDeclaration,
         location: &DeclarationLocation,
     ) -> Result<CellId> {
+        let mut address = None;
+        self.publish_addressed_table(namespace, name, table, location, &mut address)
+            .map_err(|error| match address {
+                Some((storage, fill)) => storage.located(&fill, error),
+                None => error,
+            })
+    }
+
+    /// `address` is set once the storage options are read: later errors of
+    /// this declaration name the physical table.
+    fn publish_addressed_table(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        table: TableDeclaration,
+        location: &DeclarationLocation,
+        address: &mut Option<(Storage, Fill)>,
+    ) -> Result<CellId> {
         if let Some(previous) = &table.published {
             return Err(format!(
                 "таблица уже опубликована как {previous}; локальную таблицу публикуют один раз"
@@ -292,6 +310,7 @@ impl Graph {
         } else {
             "materialized_as expects a dimension"
         };
+        *address = Some((storage.clone(), fill.clone()));
         let domain = self.syntax_cell(table.domain.ok_or(message)?)?;
         if !fill.unmanaged() {
             if optional {
@@ -306,11 +325,13 @@ impl Graph {
             for column in &table.columns {
                 let Some(name) = column.name.as_deref() else {
                     // Intake may also read an existing input key as a direct
-                    // reference. The resolved equation is checked at publication.
+                    // reference (semantics §5.3.1). The resolved equation is
+                    // checked at publication; any other row expression is
+                    // refused there. A refresh writes every column it binds.
                     if matches!(fill, Fill::Changes(_)) {
                         continue;
                     }
-                    return Err("changes and refresh do not support full bindings t[expression]".into());
+                    return Err("refresh does not support full bindings t[expression]".into());
                 };
                 if column.unused {
                     return Err(format!("managed column {name} cannot be tq.unused").into());

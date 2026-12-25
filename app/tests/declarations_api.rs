@@ -908,7 +908,7 @@ return row
     assert_eq!(
         messages(&report["errors"]).collect::<Vec<_>>(),
         [
-            "physical column ACTOR needs a discriminator for facts from multiple nominal bases",
+            "table main.actors: physical column ACTOR needs a discriminator for facts from multiple nominal bases",
             "physical column ACTOR needs a discriminator for facts from multiple nominal bases",
         ],
         "{}",
@@ -982,7 +982,7 @@ return true
         let errors = report["errors"].as_array().unwrap();
         assert_eq!(
             messages(&report["errors"]).collect::<Vec<_>>(),
-            ["physical column ACTOR needs a discriminator for facts from multiple nominal bases",]
+            ["table main.source: physical column ACTOR needs a discriminator for facts from multiple nominal bases",]
         );
         assert_eq!(
             errors[0]["path"]
@@ -1009,7 +1009,7 @@ return true
         changed,
         json!([
             {"schema":"main","table":"source",
-             "skipped":"physical column ACTOR needs a discriminator for facts from multiple nominal bases"},
+             "skipped":"table main.source: physical column ACTOR needs a discriminator for facts from multiple nominal bases"},
             baseline[1].clone()
         ])
     );

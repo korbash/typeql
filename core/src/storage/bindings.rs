@@ -390,6 +390,24 @@ impl Storage {
         }
     }
 
+    /// An error of the table's own declaration names its physical address:
+    /// one builder line publishes many tables. `H:changes{input = ...}` has
+    /// no output table and is addressed by its input. A catalog has no
+    /// address, and an error of another kind is not a statement about it.
+    pub(crate) fn located(&self, fill: &crate::refresh::Fill, error: crate::CoreError) -> crate::CoreError {
+        let address = match (self.table(), fill) {
+            (Some(_), crate::refresh::Fill::Changes(changes)) if self.direct_input() => {
+                constraints::scan(&changes.input.database, &changes.input.table)
+            }
+            (Some((database, table)), _) => constraints::scan(database, table),
+            (None, _) => return error,
+        };
+        match error {
+            crate::CoreError::Invalid(message) => crate::CoreError::Invalid(format!("table {address}: {message}")),
+            other => other,
+        }
+    }
+
     /// The input of `H:changes`, which has no output table. The protocol
     /// binds everything except the key.
     pub(crate) fn direct_input(&self) -> bool {

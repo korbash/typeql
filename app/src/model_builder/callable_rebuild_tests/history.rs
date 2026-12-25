@@ -4,6 +4,7 @@ use typeql_core::read_model::ExplorerOutput;
 use typeql_core::{interrupt, PublishedModel};
 
 mod delivery;
+mod diagnostics;
 mod sql;
 mod storage;
 mod verification;

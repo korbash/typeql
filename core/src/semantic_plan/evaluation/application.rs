@@ -290,6 +290,20 @@ impl Evaluator {
         if arguments.len() != 1 || arguments[0].input() != Some(1) || inputs.len() != 2 {
             return Err("at needs one receiver".into());
         }
+        // `f:at(x)` names no metric: the argument is a key of the built
+        // expression. A key outside its domain is a mismatch of key types.
+        let passed = match &inputs[1].1.r#type {
+            StaticType::Metric(dtype) => Some(&dtype.result),
+            StaticType::Set(dtype) | StaticType::Literal(dtype) => Some(dtype),
+            _ => None,
+        };
+        if let (StaticType::Metric(function), Some(passed)) = (&inputs[0].1.r#type, passed) {
+            let null = self.builtins.require("Null")?;
+            let passed = passed.without_null(null)?;
+            if !passed.is_empty()? && passed.disjoint(&function.domain)? {
+                return Err(key_mismatch(&function.domain, &passed, null)?.into());
+            }
+        }
         self.application(
             &inputs[1].0,
             &inputs[1].1,
@@ -666,6 +680,34 @@ impl Evaluator {
             analysis,
         })
     }
+}
+
+/// The first role whose types cannot meet explains a mismatch of tuple keys.
+fn key_mismatch(expected: &Type, passed: &Type, null: &Type) -> Result<String> {
+    let mut message = format!(
+        "at: the key has type {}, the expression is defined on {}",
+        passed.qualified()?,
+        expected.qualified()?
+    );
+    if let (Some(expected), Some(passed)) =
+        (expected.product_layout(null)?, passed.product_layout(null)?)
+    {
+        for field in expected.iter() {
+            let Some(other) = passed.iter().find(|other| other.name == field.name) else {
+                continue;
+            };
+            if other.dtype.without_null(null)?.disjoint(&field.dtype)? {
+                message.push_str(&format!(
+                    "; role {} has type {}, expected {}",
+                    field.name,
+                    other.dtype.qualified()?,
+                    field.dtype.qualified()?
+                ));
+                break;
+            }
+        }
+    }
+    Ok(message)
 }
 
 fn defined_observation(

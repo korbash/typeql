@@ -186,7 +186,39 @@ pub(super) fn writer(formula: &CellFormula, fetch: &mut dyn ReadCells) -> Result
     Ok(checked)
 }
 
+/// The table's own error names its physical address. The error of an input
+/// (the domain, a column formula, a row expression or a condition) keeps its
+/// cause unchanged: it is reported where that input is declared.
 pub(super) fn representation(
+    formula: &CellFormula,
+    evidence: TypeEvidence<'_>,
+    fetch: &mut dyn ReadCells,
+) -> Result<Completed> {
+    let Operation::ImplementationRepresentation { storage, fill, .. } = &formula.operation else {
+        unreachable!("only a representation carries table equations")
+    };
+    let message = match checked_representation(formula, evidence, fetch) {
+        Err(crate::CoreError::Invalid(message)) => message,
+        result => return result,
+    };
+    let failed = |cell: &CellId, fetch: &mut dyn ReadCells| -> Result<bool> {
+        Ok(matches!(fetch.read(cell)?.1.value, Value::Error(cause) if cause.message == message))
+    };
+    let mut inherited = false;
+    for input in &formula.inputs {
+        let CellInput::Cell(cell) = input else { continue };
+        inherited |= failed(cell, fetch)?;
+        if let Value::Composition { members, .. } = fetch.read(cell)?.1.value {
+            for (_, member) in &members {
+                inherited |= failed(member, fetch)?;
+            }
+        }
+    }
+    let error = crate::CoreError::Invalid(message);
+    Err(if inherited { error } else { storage.located(fill, error) })
+}
+
+fn checked_representation(
     formula: &CellFormula,
     mut evidence: TypeEvidence<'_>,
     fetch: &mut dyn ReadCells,

@@ -308,7 +308,7 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     ]);
     assert_errors(
         &model.rebuild(),
-        &["ключ строки DEALS не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key"],
+        &["table dwh.DEALS: ключ строки DEALS не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key"],
     );
     // An explicit key is a trusted uniqueness condition; an unused column
     // cannot be one.
@@ -322,7 +322,7 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     ]);
     assert_errors(
         &model.rebuild(),
-        &["колонка RAW_FLAG помечена tq.unused и не может быть ключом строки"],
+        &["table dwh.DEALS: колонка RAW_FLAG помечена tq.unused и не может быть ключом строки"],
     );
 }
 

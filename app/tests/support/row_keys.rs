@@ -22,7 +22,7 @@ fn keyless_table_names_the_missing_fact_and_an_explicit_key_is_accepted() {
     let model = Model::new(&[("demo/model.lua", DEALS)]);
     assert_errors(
         &model.rebuild(),
-        &["ключ строки deals не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key"],
+        &["table main.deals: ключ строки deals не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key"],
     );
     // A column named id is not a key: only a declaration proves uniqueness.
     let declared = DEALS.replace(
@@ -35,7 +35,7 @@ fn keyless_table_names_the_missing_fact_and_an_explicit_key_is_accepted() {
     let unknown = DEALS.replace("table='deals'", "table='deals',key={'DEAL_ID'}");
     assert_errors(
         &model.save("demo/model.lua", &unknown),
-        &["row key column DEAL_ID is not a stored column of table deals"],
+        &["table main.deals: row key column DEAL_ID is not a stored column of table deals"],
     );
     let repeated = DEALS.replace("table='deals'", "table='deals',key={'ID','ID'}");
     assert_errors(
@@ -84,7 +84,7 @@ fn grouping_projections_form_a_composite_key_and_a_grand_total_has_the_empty_key
     let without_country = DAILY.replace("COUNTRY", "");
     assert_errors(
         &model.save("demo/model.lua", &without_country),
-        &["ключ строки daily не выведен: не сохранены роли ключа country множества { country: String, day: Day }; сохраните их или укажите key"],
+        &["table main.daily: ключ строки daily не выведен: не сохранены роли ключа country множества { country: String, day: Day }; сохраните их или укажите key"],
     );
 }
 
@@ -120,7 +120,7 @@ fn a_cube_is_keyed_by_its_roles_and_level() {
     let without_level = CUBE.replace("LEVEL", "");
     assert_errors(
         &model.save("demo/model.lua", &without_level),
-        &["ключ строки cube не выведен: не сохранены роли ключа level множества { country: String, level: \"country\" } | { country: Unit, level: \"\" }; сохраните их или укажите key"],
+        &["table main.cube: ключ строки cube не выведен: не сохранены роли ключа level множества { country: String, level: \"country\" } | { country: Unit, level: \"\" }; сохраните их или укажите key"],
     );
 }
 
@@ -146,7 +146,7 @@ fn a_union_of_bases_is_keyed_by_a_branch_discriminator_and_its_id() {
     // A user and a bot may share an ID: the ID alone does not key the rows.
     assert_errors(
         &model.rebuild(),
-        &["ключ строки actors не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
+        &["table main.actors: ключ строки actors не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
     );
     // A stored discriminator with the common ID is the inferred key.
     assert_errors(

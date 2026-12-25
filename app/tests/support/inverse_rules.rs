@@ -286,7 +286,7 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
     };
     assert_errors(
         &Model::new(&[("demo/model.lua", &actors(""))]).rebuild(),
-        &["ключ строки ACTORS не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
+        &["table main.ACTORS: ключ строки ACTORS не выведен: Bot | User имеют пересекающиеся ID; нужен различитель ветви или key"],
     );
     let report = Model::new(&[(
         "demo/model.lua",
