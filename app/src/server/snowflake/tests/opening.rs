@@ -5,6 +5,7 @@ use super::super::{
     Bridge,
 };
 use super::*;
+use crate::connectors::snowflake::reread::Slot;
 use typeql_core::{
     datum::Datum,
     statistics::{CompletedRun, HistoryInput, Outcome, StatisticsManifest},
@@ -138,6 +139,13 @@ impl Bridge for Memory {
             });
         }
         Ok(inputs)
+    }
+    fn reread(&self, old: Slot<'_>, new: Slot<'_>, last: u64) -> Result<Vec<Difference>> {
+        assert!(new.definition.rereads(old.definition));
+        let mut db = self.0.lock().unwrap();
+        let runs = |slot: Slot<'_>| slot.runs.map(str::to_owned);
+        db.compared.push((runs(old), runs(new), last));
+        Ok(db.differences.clone())
     }
     fn history_inputs(
         &self,
@@ -450,4 +458,69 @@ fn opting_in_keeps_the_open_release_and_rejects_a_sync_only_replica() {
     assert_eq!(upgraded.active, original.active);
     assert!(old.start().is_err());
     enabled.start().unwrap();
+}
+
+/// The open slot goes on accepting deliveries after its release, so the
+/// comparison covers its archive head and not the released position.
+#[test]
+fn changed_readings_are_compared_up_to_the_last_accepted_delivery() {
+    use crate::server::{
+        deploy::snowflake::tests::{opened, spec},
+        snowflake::authority,
+    };
+    let mut f = Fixture::new();
+    let mut second = f.layout().clone();
+    second.writer = "DATA_2".into();
+    second.reader = "READ_2".into();
+    second.runs_schema = Some("ARCHIVE_2".into());
+    f.config.snowflake.as_mut().unwrap().push(second.clone());
+    let service = f.server();
+    let (_, mut record) = service.initialized().unwrap();
+    let next = "d".repeat(32);
+    record.used.push(authority::slot(&second, &next));
+    let release = |layout: &Layout, id: &str, change: bool, sdk: &str, batch| {
+        let mut spec = spec(&f.build, id, layout.clone());
+        spec.manifest.sdk = sdk.into();
+        if change {
+            let input = spec.definitions.get_mut("dwh.Input").unwrap();
+            input.history.as_mut().unwrap().decoding = "another order".into();
+        }
+        opened(&f.build, &spec, id, batch)
+    };
+    record.active = Some(release(f.layout(), &f.generation, false, "sdk", 1));
+    let mut head = release(f.layout(), &f.generation, false, "sdk", 5).snapshot.heads;
+    head.retain(|h| h.definition.input.is_some());
+    f.db.change(|db| db.accepted = head.clone());
+    let keep = |change, sdk, batch| {
+        let new = release(&second, &next, change, sdk, batch);
+        service.keep_accepted(&record, &next, &new.manifest, &new.snapshot)
+    };
+    let compared = || f.db.0.lock().unwrap().compared.len();
+    // A new SDK on a shared generation has a new release but no new slot.
+    let shared = release(f.layout(), &"e".repeat(32), false, "next", 5);
+    service.keep_accepted(&record, &f.generation, &shared.manifest, &shared.snapshot).unwrap();
+
+    keep(false, "sdk", 5).unwrap();
+    assert_eq!(compared(), 0);
+    // Another compiler may decode the same definition in another way.
+    keep(false, "next", 5).unwrap();
+    keep(true, "sdk", 6).unwrap();
+    f.db.change(|db| {
+        let pair = (Some("ARCHIVE".to_owned()), Some("ARCHIVE_2".to_owned()), 5);
+        assert_eq!(db.compared, [pair.clone(), pair]);
+    });
+    assert!(keep(true, "sdk", 4).unwrap_err().starts_with("stale:"));
+    assert_eq!(compared(), 2);
+
+    f.db.change(|db| {
+        db.differences = vec![Difference { kind: "another branch".into(), states: 3, batch: 2 }]
+    });
+    let error = keep(true, "sdk", 5).unwrap_err();
+    for witness in ["dwh.Input", "another meaning", "another branch (3 from batch 2)"] {
+        assert!(error.contains(witness), "{error}");
+    }
+    assert!(!error.contains("stale:"));
+    // An unknown head of the open slot proves nothing.
+    f.db.change(|db| db.accepted.push(db.accepted[0].clone()));
+    assert!(keep(true, "sdk", 5).is_err());
 }

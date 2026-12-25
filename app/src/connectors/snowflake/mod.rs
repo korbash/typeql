@@ -13,6 +13,7 @@ pub(crate) mod provision;
 pub mod publish;
 pub(crate) mod queue;
 pub mod registry;
+pub(crate) mod reread;
 
 pub use db::query;
 use db::Db;

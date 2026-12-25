@@ -15,11 +15,13 @@ use typeql_protocol::refresh::{Batch, Definition, Job, JobRole, Stage};
 mod checks;
 mod decoder;
 mod history;
+mod reread;
 #[cfg(test)]
 mod tests;
 
 pub(super) use history::decoded_prefix;
 pub(crate) use history::{history_ingest, history_view, validate_history};
+pub(crate) use reread::differences;
 struct Field<'a> {
     name: &'a str,
     slot: String,

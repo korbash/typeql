@@ -7,7 +7,7 @@ use super::{
     Bridge, Build, Fenced, Record, Result, Server,
 };
 use crate::{
-    connectors::snowflake::publish::Release,
+    connectors::snowflake::{publish::Release, reread::Slot},
     release::Opened,
     server::deploy::{
         snowflake::{self, Candidate, Driver, Layout, Queue, Spec, Storage, View},
@@ -16,7 +16,10 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use typeql_protocol::refresh::{fingerprint, ReleaseRequest, SchemaProfile};
+use typeql_protocol::{
+    read_manifest::ReadManifest,
+    refresh::{fingerprint, Definition, ReleaseRequest, ReleaseSnapshot, SchemaProfile},
+};
 
 const MOVED: &str = "stale: Snowflake deployment state changed";
 
@@ -252,6 +255,90 @@ impl<B: Bridge> Server<B> {
     }
 }
 
+impl<B: Bridge> Server<B> {
+    /// A new slot decodes the accepted deliveries again. The meaning of an
+    /// accepted (key, revision) never changes, so compare both readings
+    /// before the slot can open. One compiler reads one definition in one way.
+    /// The writer is paused and accepted rows are immutable, so the result
+    /// holds until the switch.
+    pub(super) fn keep_accepted(
+        &self,
+        record: &Record,
+        generation: &str,
+        manifest: &ReadManifest,
+        snapshot: &ReleaseSnapshot,
+    ) -> Result<()> {
+        let active = record.active.as_ref().ok_or(MOVED)?;
+        // A reused generation keeps the same tables, nothing is read again.
+        if active.generation == generation {
+            return Ok(());
+        }
+        let runs = |generation: &str| -> Result<Option<&str>> {
+            let layout = api::layout(&self.config, record.writer(generation)?)?;
+            Ok(layout.runs_schema.as_deref())
+        };
+        let old_runs = runs(&active.generation)?;
+        let new_runs = runs(generation)?;
+        let mut changed = Vec::new();
+        for prior in &active.snapshot.heads {
+            let old = &prior.definition;
+            if old.history.is_none() {
+                continue;
+            }
+            let next = snapshot
+                .heads
+                .iter()
+                .find(|h| h.definition.target == old.target)
+                .ok_or(MOVED)?;
+            let new = &next.definition;
+            let kept = Definition { address: old.address.clone(), ..new.clone() } == *old;
+            if !kept || active.manifest.sdk != manifest.sdk {
+                changed.push((old, next));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(());
+        }
+        // The open slot has accepted deliveries since its own release.
+        let names = changed.iter().map(|(old, _)| old.target.as_str()).collect::<Vec<_>>();
+        let heads = self.bridge.ingest_heads(old_runs, &names)?;
+        for (old, next) in changed {
+            let mut current = heads.iter().filter(|h| h.definition == *old);
+            let (Some(head), None) = (current.next(), current.next()) else {
+                return Err(MOVED.into());
+            };
+            let ([before], [after]) = (head.positions.as_slice(), next.positions.as_slice()) else {
+                return Err("deploy: missing applied source position".into());
+            };
+            if before.address != after.address
+                || before.generation != after.generation
+                || before.version > after.version
+            {
+                return Err("stale: candidate has not applied the accepted prefix".into());
+            }
+            let slot = |runs, definition| Slot { runs, definition };
+            let differences = self.bridge.reread(
+                slot(old_runs, old),
+                slot(new_runs, &next.definition),
+                before.version,
+            )?;
+            if !differences.is_empty() {
+                let found = differences
+                    .iter()
+                    .map(|d| format!("{} ({} from batch {})", d.kind, d.states, d.batch))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(format!(
+                    "deploy: {}: the changed history definition gives accepted revisions \
+                     another meaning: {found}",
+                    old.target
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl<B: Bridge> Storage for Server<B> {
     fn load(&self) -> Result<View> {
         let (revision, record) = self.initialized()?;
@@ -393,6 +480,7 @@ impl<B: Bridge> Storage for Server<B> {
             &snapshot,
         )
         .map_err(|_| "stale: candidate views await matching owner attestation")?;
+        self.keep_accepted(&record, &candidate.generation, &spec.manifest, &snapshot)?;
         let cut = Cut {
             model: &model,
             build,

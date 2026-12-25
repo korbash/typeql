@@ -146,6 +146,35 @@ impl Definition {
     }
 }
 
+impl Definition {
+    /// Whether both definitions read one family from one input into columns
+    /// of the same meaning. Only then can the states accepted under `old` be
+    /// compared with this reading. Branches and the decoding may differ.
+    pub fn rereads(&self, old: &Self) -> bool {
+        let (Some(new), Some(previous)) = (&self.history, &old.history) else {
+            return false;
+        };
+        let mut expected = Self {
+            address: self.address.clone(),
+            contract: self.contract.clone(),
+            catalogs: self.catalogs.clone(),
+            slots: self.slots.clone(),
+            max_lag: self.max_lag,
+            ..old.clone()
+        };
+        expected.history = Some(HistoryContract {
+            branches: new.branches.clone(),
+            branch_formulas: new.branch_formulas.clone(),
+            decoding: new.decoding.clone(),
+            ..previous.clone()
+        });
+        expected == *self
+            && old.slots.iter().all(|slot| {
+                self.slots.iter().all(|next| next.name != slot.name || next == slot)
+            })
+    }
+}
+
 impl HistoryContract {
     pub(super) fn validate(&self, d: &Definition) -> Result<(), String> {
         require(

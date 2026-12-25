@@ -38,7 +38,7 @@ fn build(n: u64, formula: &str) -> Build {
     }
 }
 
-fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
+pub(in crate::server) fn spec(build: &Build, release: &str, layout: Layout) -> Spec {
     let scope = |role: &str| AccessScope {
         connection: "test".into(),
         role: role.into(),
@@ -214,6 +214,7 @@ enum Stop {
     Invalid,
     Project,
     Data,
+    Meaning,
     WrongTree,
     LostStatus,
     Busy,
@@ -231,7 +232,7 @@ struct Fixture {
     stop: Cell<Stop>,
     writes: Cell<u64>,
     checks: Cell<u64>,
-    redecoded: Cell<bool>,
+    redecoded: Cell<Option<&'static str>>,
 }
 
 impl Fixture {
@@ -413,9 +414,14 @@ impl Storage for Fixture {
     fn plan(&self, _: &View, p: &Proposal, release: &str) -> Result<Spec> {
         let layout = self.proposed.borrow()[&p.number].1.clone();
         let mut planned = spec(&p.merge, release, layout);
-        if self.redecoded.get() {
+        if let Some(change) = self.redecoded.get() {
             let input = planned.definitions.get_mut("dwh.Input").unwrap();
-            input.history.as_mut().unwrap().decoding = "another order".into();
+            let history = input.history.as_mut().unwrap();
+            match change {
+                "order" => history.decoding = "another order".into(),
+                "family" => history.identity = "others".into(),
+                other => panic!("unknown change {other}"),
+            }
         }
         Ok(planned)
     }
@@ -438,6 +444,9 @@ impl Storage for Fixture {
         self.checks.set(self.checks.get() + 1);
         if self.hit(Stop::Data) {
             return Err("Violation".into());
+        }
+        if self.hit(Stop::Meaning) {
+            return Err("deploy: dwh.Input: accepted revisions another meaning".into());
         }
         let mut result = opened(
             &c.proposal.merge,
@@ -568,8 +577,10 @@ fn named_slots_bind_logical_targets_without_reusing_a_writer() {
         .definitions
         .get_mut("dwh.Input")
         .unwrap()
-        .contract = "wrong".into();
-    assert!(incompatible.assign(&view, &p, b.slot().unwrap()).is_err());
+        .domain = "wrong".into();
+    view.queue.reserved.clear();
+    let refused = incompatible.assign(&view, &p, b.slot().unwrap()).unwrap_err();
+    assert!(refused.contains("cannot be compared"), "{refused}");
 }
 
 #[test]
@@ -885,7 +896,7 @@ fn placement_rejects_aliases_archive_collisions_and_incompatible_sources() {
         refuse(s);
     }
     let mut s = ok.clone();
-    s.definitions.get_mut("dwh.Input").unwrap().contract = "breaking".into();
+    s.definitions.get_mut("dwh.Input").unwrap().domain = "breaking".into();
     refuse(s);
     let mut s = ok;
     s.definitions.get_mut("dwh.Input").unwrap().input = Some(address("RAW", "NEW"));
@@ -920,26 +931,40 @@ fn post_commit_confirmation_uses_the_opening_even_when_more_data_arrived() {
     assert_eq!(f.published.borrow().len(), 2);
 }
 
-/// The driver refuses the new reading before it writes to the new slot. The
-/// opened release, its position and the main branch stay as they are.
+/// The opened release, its position and the main branch stay as they are,
+/// whether the definitions or the rows refuse the new reading.
 #[test]
-fn another_decoding_of_accepted_rows_never_opens_through_the_driver() {
-    let f = Fixture::new();
-    f.batch();
-    let active = f.state.borrow().active.clone();
-    let inputs = f.state.borrow().inputs.clone();
-    f.redecoded.set(true);
-    f.propose(2, 2, "new");
-    f.driver().enqueue(2).unwrap();
-    let mut reports = vec![];
-    for _ in 0..4 {
-        reports.extend(f.driver().step().unwrap());
+fn another_meaning_of_accepted_rows_never_opens_through_the_driver() {
+    for (change, writes) in [("family", 0), ("order", 1)] {
+        let f = Fixture::new();
+        f.batch();
+        let active = f.state.borrow().active.clone();
+        let inputs = f.state.borrow().inputs.clone();
+        f.redecoded.set(Some(change));
+        f.stop.set(Stop::Meaning);
+        f.propose(2, 2, "new");
+        f.driver().enqueue(2).unwrap();
+        let mut reports = vec![];
+        for _ in 0..4 {
+            reports.extend(f.driver().step().unwrap());
+        }
+        let last = reports.last().unwrap();
+        assert_eq!(last.phase, Phase::Rejected, "{reports:?}");
+        assert!(last.diagnostic.as_ref().unwrap().contains("dwh.Input"), "{reports:?}");
+        assert!(!reports.iter().any(|r| r.phase == Phase::Verified));
+        assert_eq!((f.writes.get(), f.merges.borrow().len()), (writes, 0));
+        assert_eq!(f.state.borrow().active, active);
+        assert_eq!(f.state.borrow().inputs, inputs);
+        assert_eq!(f.published.borrow().len(), 1);
+        assert!(!f.state.borrow().queue.paused());
     }
-    let refused = reports.iter().filter_map(|r| r.diagnostic.as_deref());
-    assert!(refused.clone().any(|d| d.contains("dwh.Input") && d.contains("supplier pause")), "{reports:?}");
-    assert!(reports.iter().all(|r| !matches!(r.phase, Phase::Verified | Phase::Deployed)));
-    assert_eq!((f.writes.get(), f.checks.get(), f.merges.borrow().len()), (0, 0, 0));
-    assert_eq!(f.state.borrow().active, active);
-    assert_eq!(f.state.borrow().inputs, inputs);
-    assert_eq!(f.published.borrow().len(), 1);
+}
+
+#[test]
+fn another_decoding_that_keeps_the_accepted_rows_opens() {
+    let f = Fixture::new();
+    f.redecoded.set(Some("order"));
+    f.next();
+    f.finish();
+    assert_eq!(f.published.borrow().len(), 2);
 }

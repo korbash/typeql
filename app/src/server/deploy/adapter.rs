@@ -108,6 +108,11 @@ fn reason(error: &str) -> &'static str {
         "stale"
     } else if error.starts_with("deploy adapter:") {
         "adapter_unavailable"
+    // These two name a history, which may itself contain a later word.
+    } else if error.contains("accepted revisions another meaning") {
+        "accepted_history_changed"
+    } else if error.contains("supplier pause") {
+        "supplier_pause_required"
     } else if error.contains("project tests") {
         "project_tests_failed"
     } else if error.contains("NoEvidence") {
@@ -116,8 +121,6 @@ fn reason(error: &str) -> &'static str {
         "violation"
     } else if error.contains("required data checks failed") {
         "data_checks_failed"
-    } else if error.contains("supplier pause") {
-        "supplier_pause_required"
     } else if error.contains("base or reviewed head") {
         "review_changed"
     } else if error.contains("withdrawn") {
@@ -428,6 +431,14 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    #[test]
+    fn a_history_name_does_not_choose_the_reason() {
+        let error = "deploy: moderation.Violation: accepted revisions another meaning";
+        assert_eq!(reason(error), "accepted_history_changed");
+        let error = "deploy: moderation.Violation: requires a supplier pause";
+        assert_eq!(reason(error), "supplier_pause_required");
+    }
 
     struct Local {
         directory: PathBuf,

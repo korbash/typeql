@@ -6,6 +6,8 @@ pub mod data_tests;
 mod dialect;
 #[cfg(test)]
 pub(crate) use dialect::fixture_database;
+#[cfg(test)]
+pub(crate) use dialect::prepare_inline;
 mod discovery;
 mod jobs;
 mod pins;

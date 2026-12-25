@@ -9,6 +9,7 @@ use super::{
 use crate::{
     connectors::snowflake::{
         publish::{Fence, Input, Release, Status},
+        reread::Difference,
         NO_COMMITTED_RUN,
     },
     release::Opened,
@@ -46,6 +47,10 @@ struct Database {
     drop_pointer: bool,
     drop_evidence: bool,
     evidence: std::collections::BTreeMap<String, String>,
+    /// The heads of the open slot and what the next one reads differently.
+    accepted: Vec<RefreshReceipt>,
+    differences: Vec<Difference>,
+    compared: Vec<(Option<String>, Option<String>, u64)>,
 }
 
 #[derive(Default, Clone)]
@@ -60,8 +65,12 @@ impl Memory {
 impl Store for Memory {
     fn ingest_heads(&self, runs: Option<&str>, targets: &[&str]) -> Result<Vec<RefreshReceipt>> {
         assert_eq!(runs, Some("ARCHIVE"));
-        assert_eq!(targets, ["shop.Events"]);
         let db = self.0.lock().unwrap();
+        if !db.accepted.is_empty() {
+            assert_eq!(targets, ["dwh.Input"]);
+            return Ok(db.accepted.clone());
+        }
+        assert_eq!(targets, ["shop.Events"]);
         Ok(vec![db
             .archive
             .as_ref()

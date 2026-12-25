@@ -757,6 +757,17 @@ pub(crate) fn prepare_data_test<'db>(
     Ok(statement)
 }
 
+/// A statement after the slot's views were expanded in place. Only there may
+/// relation operands be queries with their own WITH.
+#[cfg(test)]
+pub(crate) fn prepare_inline<'db>(
+    db: &'db Connection,
+    sql: &str,
+) -> rusqlite::Result<rusqlite::Statement<'db>> {
+    let statements = parse_sql(sql).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    db.prepare(&sqlite_query(statements))
+}
+
 pub(crate) fn json_cell(v: ValueRef<'_>) -> Json {
     match v {
         ValueRef::Null => Json::Null,
