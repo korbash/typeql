@@ -156,7 +156,8 @@ impl Planner<'_> {
                 None => lookup,
             };
             let rows_found = self.found(target, lookup.clone());
-            let mut identity = self.fact_of(&key, rows_found)?;
+            let witness = Sql::found(&lookup, &witness, carrier);
+            let mut identity = self.found_fact(&key, rows_found, witness.clone())?;
             // Keep the witness of a scalar image fact on the exact row
             // found by this inverse, just as for facts of declared bases.
             if self.rows(rows_found).scalar_image(identity.sql.physical()) {
@@ -166,7 +167,6 @@ impl Planner<'_> {
                     *rows = Some(rows_found);
                 }
             }
-            let witness = Sql::found(&lookup, &witness, carrier);
             let strict = identity.held_row().map_or(&identity.sql, |(_, key)| key)
                 .nulls_with(&witness);
             let present = witness.is_null(true);

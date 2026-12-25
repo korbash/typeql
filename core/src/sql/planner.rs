@@ -918,6 +918,7 @@ impl Planner<'_> {
                 // where it is declared.
                 let shown = self
                     .shown(root, column, &scope)
+                    .and_then(|value| self.require_key(&value).map(|()| value))
                     .map_err(|failure| match failure {
                         Failure::Unsupported(ref form, _) | Failure::Defect(ref form, _) => {
                             let form = match &context {
@@ -1347,6 +1348,18 @@ impl Planner<'_> {
             }
         }
         let reachable = reads.into_inner();
+        let live = stages.iter().filter(|(name, _)| reachable.contains(name)).map(|(_, query)| query);
+        for query in live.chain([&*root]) {
+            let mut checked = Ok(());
+            query.visit_selects(&mut |select| {
+                for value in select.expressions() {
+                    if checked.is_ok() {
+                        checked = self.require_key(value);
+                    }
+                }
+            });
+            checked?;
+        }
         if let Some(selected) = catalogs {
             self.reads.collect_catalogs(&reachable, selected);
         }

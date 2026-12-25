@@ -109,6 +109,15 @@ struct Probe {
     variants: usize,
 }
 
+/// The first fact found without its local key in this attempt: the recipe
+/// that found it and the failure a use of the key reports.
+struct MissingKey {
+    recipe: Option<CellId>,
+    message: String,
+    population: String,
+    definition: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct QueryRecoveries {
     // All accesses, including re-reads by binding, see the same read indices.
@@ -119,6 +128,7 @@ pub(crate) struct QueryRecoveries {
     probe: Probe,
     decoding: BTreeSet<CellId>,
     failed_recipe: Option<CellId>,
+    missing_key: Option<MissingKey>,
     excluded: BTreeSet<CellId>,
     reference_inputs: Option<std::sync::Arc<BTreeSet<String>>>,
 }
@@ -166,6 +176,7 @@ impl QueryRecoveries {
         self.records.clear();
         self.probe = Probe::default();
         self.failed_recipe = None;
+        self.missing_key = None;
     }
 
     fn expand_continuation(&mut self, request: CellId, stored: CellId) -> bool {
@@ -348,6 +359,7 @@ impl QueryRecoveries {
     }
 
     pub(super) fn retry(&mut self, successful: bool) -> bool {
+        self.missing_key = None;
         if successful {
             self.failed_recipe = None;
         }
@@ -475,11 +487,65 @@ impl Planner<'_> {
         {
             let mut query = self.attempt.recoveries.borrow_mut();
             query.decoding.remove(cell);
-            if matches!(result, Err(Failure::NoStorage { .. })) {
-                query.failed_recipe.get_or_insert(*cell);
+            match &result {
+                Err(Failure::NoStorage { .. }) => {
+                    query.failed_recipe.get_or_insert(*cell);
+                }
+                Ok(value) if value.sql.missing_key() => {
+                    if let Some(missing) = &mut query.missing_key {
+                        missing.recipe.get_or_insert(*cell);
+                    }
+                }
+                _ => {}
             }
         }
         result
+    }
+
+    /// The fact of the row a lookup found. Its metrics are read on that row,
+    /// so its local key is needed only where the fact itself is a value: any
+    /// injective key finds a fact (semantics §5.4.1, rule 4). `present` is
+    /// null exactly where the lookup found no row.
+    pub(super) fn found_fact(&mut self, key: &str, rows: RowsId, present: crate::sql::Sql) -> Result<Value> {
+        let failed = self.attempt.recoveries.borrow().failed_recipe;
+        // No formula asked for this read, so the demand pass cannot foresee
+        // it. A formula that reads the key demands it on its own.
+        let misses = self.materialization_misses;
+        let result = self.fact_of(key, rows);
+        self.materialization_misses = misses;
+        let Some(base) = self.rows(rows).domain.clone() else {
+            return result;
+        };
+        let Err(Failure::NoStorage { message, population, definition }) = result else {
+            return result;
+        };
+        let mut query = self.attempt.recoveries.borrow_mut();
+        query.failed_recipe = failed;
+        query.missing_key.get_or_insert(MissingKey { recipe: None, message, population, definition });
+        drop(query);
+        let part = self.rows(rows).part.clone();
+        let absent = crate::sql::Sql::value(crate::sql::relation::ValueOp::MissingKey, [present]);
+        Ok(Value::fact(absent, Some(base), Some(rows)).from_part(part.as_deref()))
+    }
+
+    /// A use of a local key that is not stored fails as a direct read of the
+    /// key does, and excludes the recipe that found the fact without it.
+    pub(super) fn require_key(&self, value: &crate::sql::Sql) -> Result<()> {
+        if !value.missing_key() {
+            return Ok(());
+        }
+        let mut query = self.attempt.recoveries.borrow_mut();
+        let Some(missing) = query.missing_key.take() else {
+            return super::defect("a missing local key without its lookup");
+        };
+        if let Some(recipe) = missing.recipe {
+            query.failed_recipe.get_or_insert(recipe);
+        }
+        Err(Failure::NoStorage {
+            message: missing.message,
+            population: missing.population,
+            definition: missing.definition,
+        })
     }
 }
 

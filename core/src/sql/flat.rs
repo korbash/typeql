@@ -2093,6 +2093,8 @@ fn operation(
             Value::Scalar(value, existing) => Value::Scalar(value, existing.or(Some(physical))),
             value => value,
         }),
+        // The planner has checked that only presence tests read it.
+        ValueOp::MissingKey => get(0),
         ValueOp::LookupDemand => Err(invalid("lookup demand was not resolved before lowering")),
         ValueOp::WindowResult => Ok(get(0)?.map_leaves(|value| Sql::value(op, [value]))),
         ValueOp::Product(shape) => {

@@ -148,7 +148,7 @@ impl Lookup {
         })
     }
 
-    fn probes(&self) -> Vec<&Sql> {
+    pub(in crate::sql) fn probes(&self) -> Vec<&Sql> {
         match &self.kind {
             LookupKind::Keys { keys, .. } => keys.iter().map(|key| &key.probe).collect(),
             LookupKind::Single => Vec::new(),

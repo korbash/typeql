@@ -93,6 +93,7 @@ struct Properties {
     nullable: bool,
     row_dependent: bool,
     failure: FailureProfile,
+    missing_key: bool,
     literal: Option<Arc<Literal>>,
 }
 
@@ -188,6 +189,10 @@ pub(super) enum ValueOp {
     /// The first operand is read only when the second holds. Removed when
     /// lookup demand has been collected, before scalar lowering.
     LookupDemand,
+    /// A fact found by another key: the operand is null exactly where the
+    /// fact is absent, but its local key is not stored here. Only a presence
+    /// test may read it (`Sql::missing_key`).
+    MissingKey,
     IsNull(bool),
     Equal(bool),
     Boolean {
@@ -304,6 +309,18 @@ impl Expression {
         profile
     }
 
+    /// Whether the value depends on a local key that is not stored.
+    fn missing_key(&self) -> bool {
+        match self {
+            Self::Value(ValueOp::MissingKey, _) => true,
+            Self::Value(ValueOp::IsNull(_), _) => false,
+            Self::Native(_, parts) | Self::Value(_, parts) => parts.iter().any(Sql::missing_key),
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => value.missing_key(),
+            Self::Found(lookup, _) => lookup.probes().into_iter().any(Sql::missing_key),
+            _ => false,
+        }
+    }
+
     /// Direct literal or a constant carried from a typed column.
     fn known_literal(&self, carrier: PhysicalType) -> Option<Arc<Literal>> {
         let literal = match self {
@@ -391,7 +408,7 @@ impl ValueOp {
             Self::TypeName | Self::Display { .. } => (P::Text, any_null()),
             Self::JsonScalar => (P::Text, false),
             Self::Count | Self::DistinctCount => (P::Int, true),
-            Self::Order { .. } | Self::WindowResult | Self::LookupDemand | Self::TypedLayout(_) => {
+            Self::Order { .. } | Self::WindowResult | Self::LookupDemand | Self::MissingKey | Self::TypedLayout(_) => {
                 (args[0].physical(), args[0].nullable())
             }
             Self::Window {
@@ -443,6 +460,7 @@ impl Sql {
                 nullable,
                 row_dependent,
                 failure: expression.failure(row_dependent),
+                missing_key: expression.missing_key(),
                 literal: expression.known_literal(physical),
             };
             let id = SqlId {
@@ -484,6 +502,10 @@ impl Sql {
     /// A failing expression made only of literals is independent of the row.
     pub(super) fn row_may_raise(&self) -> bool {
         self.local_failure() || self.has_fallible_lookup()
+    }
+
+    pub(super) fn missing_key(&self) -> bool {
+        self.2.missing_key
     }
 
     pub(super) fn nullable(&self) -> bool {
@@ -761,7 +783,7 @@ impl Sql {
             Expression::Alias { value, .. } => {
                 value.nulls_with(input)
             }
-            Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_), parts)
+            Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_) | ValueOp::MissingKey, parts)
             | Expression::Native(NativeOp::Cast(_), parts) => parts[0].nulls_with(input),
             _ => false,
         }
