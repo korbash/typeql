@@ -69,7 +69,8 @@ fn rows(p: &mut Project, db: &Connection, file: &str, columns: &str, order: &str
     };
     let sql = crate::web::bind_sql(&json!(projection.query), &json!({"lim":"100"})).unwrap();
     let sql = format!("SELECT json_array({columns}) FROM ({sql}) ORDER BY {order}");
-    let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    let mut statement = crate::connectors::sqlite::prepare_inline(db, &sql)
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"));
     let data = statement
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()

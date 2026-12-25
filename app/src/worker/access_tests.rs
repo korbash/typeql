@@ -526,7 +526,7 @@ fn split_declaration_tokens_keep_definition_and_source_on_the_same_publication()
     let fixture = Fixture::new();
     let file = fixture.root.join(FILE);
     let source = MODEL
-        .replace("dimension()\ns.Deal", "dimension(); s.Deal")
+        .replace("tq.Integer}\ns.Deal", "tq.Integer}; s.Deal")
         .replace("tq.Integer)\nUser", "tq.Integer); User")
         + r#"tq.set_default_namespace(s)
 tq.use(s)
