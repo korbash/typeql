@@ -454,7 +454,14 @@ impl Planner<'_> {
                     &current.domain
                 {
                     if let Some(metric) = self.store.cell_base_key(root)? {
-                        return Ok(self.cell(&metric, rows)?
+                        // No formula asked for this read, so the demand pass
+                        // cannot foresee it, while the search still compares
+                        // its suppliers. A formula that reads the key demands
+                        // it on its own.
+                        let misses = self.materialization_misses;
+                        let identity = self.cell(&metric, rows);
+                        self.materialization_misses = misses;
+                        return Ok(identity?
                             .as_fact(current.domain.clone(), Some(rows))
                             .from_part(current.part.as_deref()));
                     }

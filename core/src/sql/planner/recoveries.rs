@@ -508,11 +508,7 @@ impl Planner<'_> {
     /// null exactly where the lookup found no row.
     pub(super) fn found_fact(&mut self, key: &str, rows: RowsId, present: crate::sql::Sql) -> Result<Value> {
         let failed = self.attempt.recoveries.borrow().failed_recipe;
-        // No formula asked for this read, so the demand pass cannot foresee
-        // it. A formula that reads the key demands it on its own.
-        let misses = self.materialization_misses;
         let result = self.fact_of(key, rows);
-        self.materialization_misses = misses;
         let Some(base) = self.rows(rows).domain.clone() else {
             return result;
         };
