@@ -972,7 +972,7 @@ struct PopulationKeys<'a> {
 impl PopulationKeys<'_> {
     fn cell(&mut self, id: CellId) -> Result<CellId> {
         self.cell_key(id, false)?
-            .ok_or("missing population input".into())
+            .ok_or_else(|| crate::CoreError::Internal("missing population input".into()))
     }
 
     fn cell_key(&mut self, id: CellId, skip_scope: bool) -> Result<Option<CellId>> {

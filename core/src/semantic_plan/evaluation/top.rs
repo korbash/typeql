@@ -35,7 +35,7 @@ impl Evaluator {
         let source_key = self.basic_input(receiver, fetch)?.value.source_key;
         let mut operand = |syntax: &Syntax, name| {
             let input = if let Some(index) = syntax.input() {
-                let input = inputs.get(index).ok_or("top lost an input")?;
+                let input = inputs.get(index).ok_or_else(broken("top lost an input"))?;
                 let mut value = self.basic_input(input, fetch)?.value;
                 value.parameter = super::super::values::is_parameter(&input.cell, &mut *fetch)?;
                 value

@@ -401,7 +401,7 @@ impl Evaluator {
         let mut returns = Vec::new();
         let mut domains = Vec::new();
         for (function, value) in selected {
-            let exact = Domain::metric_cell(function, fetch)?.ok_or("missing branch domain")?;
+            let exact = Domain::metric_cell(function, fetch)?.ok_or_else(broken("missing branch domain"))?;
             // A case branch may narrow a previously selected function to
             // just part of its domain. Keep the saved selection, but never
             // apply a disjoint branch to this narrowed receiver.

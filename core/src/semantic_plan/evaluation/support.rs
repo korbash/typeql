@@ -149,7 +149,7 @@ impl Evaluator {
         } else if method == Method::KeyPick {
             // Insert a potentially absent leaf before a packed suffix.
             // If absent, keep its original position in the suffix.
-            let keep = inputs.get(1).ok_or("missing key position")?;
+            let keep = inputs.get(1).ok_or_else(broken("missing key position"))?;
             let shift = inputs.get(2);
             let mut ty = super::declarations::set_type(&keep.value)?;
             if keep.cell == first.cell {

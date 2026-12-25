@@ -97,7 +97,7 @@ impl Evaluator {
             let population = source::for_cell(&first.cell, fetch)?;
             let mut order_by = Vec::with_capacity(orders.len());
             for index in orders {
-                let input = inputs.get(index).ok_or("first lost an ordering key")?;
+                let input = inputs.get(index).ok_or_else(broken("first lost an ordering key"))?;
                 let (plan, dtype) = metric(input)?;
                 crate::metrics::require_scalar(plan.shape, "first order_by")?;
                 crate::metrics::require_ordered(&dtype.result, "first order_by", &self.builtins)?;
@@ -150,7 +150,7 @@ impl Evaluator {
         let cell_operation::Argument::Input(index) = by else {
             return Err("aggregation by requires a scalar key metric".into());
         };
-        let input = inputs.get(*index).ok_or("aggregation lost its key input")?;
+        let input = inputs.get(*index).ok_or_else(broken("aggregation lost its key input"))?;
         if !matches!(input.value.r#type, StaticType::Metric(_)) {
             return Err("aggregation by requires a scalar key metric".into());
         }

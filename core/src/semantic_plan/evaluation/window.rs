@@ -58,7 +58,7 @@ impl Evaluator {
             indexes
                 .into_iter()
                 .map(|index| {
-                    let input = inputs.get(index).ok_or("window lost a key input")?;
+                    let input = inputs.get(index).ok_or_else(broken("window lost a key input"))?;
                     let (key_plan, key_type) = metric(input)?;
                     require_scalar(key_plan.shape, clause)?;
                     null_partition |= clause == "partition_by" && key_plan.properties.nullable;
