@@ -895,31 +895,42 @@
     }
   },
   "rc_4": {
+    "status": "diagnostic",
+    "diagnostics": [
+      {
+        "line": 55,
+        "message": "metric lbl is not applicable to receiver domain",
+        "path": "project.lua"
+      }
+    ],
+    "oracle": "manual"
+  },
+  "rc_4_reachable": {
     "status": "ok",
     "rows": [
       {
         "identifier": 1,
-        "n": "Ben",
-        "l": null,
-        "m": false
+        "n": null,
+        "l": "q1",
+        "m": true
       },
       {
         "identifier": 2,
-        "n": "Ada",
-        "l": null,
-        "m": false
+        "n": null,
+        "l": "q1",
+        "m": true
       },
       {
         "identifier": 3,
-        "n": "Ada",
-        "l": null,
-        "m": false
+        "n": null,
+        "l": "q2",
+        "m": true
       },
       {
         "identifier": 4,
-        "n": "Cy",
-        "l": null,
-        "m": false
+        "n": null,
+        "l": "q2",
+        "m": true
       },
       {
         "identifier": 5,
@@ -976,6 +987,79 @@
         "inline:bb2511bc141f": 1
       },
       "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_4_rows": {
+    "status": "ok",
+    "rows": [
+      {
+        "identifier": 1,
+        "n": "Ben",
+        "m": false
+      },
+      {
+        "identifier": 2,
+        "n": "Ada",
+        "m": false
+      },
+      {
+        "identifier": 3,
+        "n": "Ada",
+        "m": false
+      },
+      {
+        "identifier": 4,
+        "n": "Cy",
+        "m": false
+      },
+      {
+        "identifier": 5,
+        "n": null,
+        "m": false
+      },
+      {
+        "identifier": 6,
+        "n": "Ada",
+        "m": false
+      },
+      {
+        "identifier": 7,
+        "n": "Dee",
+        "m": false
+      },
+      {
+        "identifier": 8,
+        "n": "Ben",
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "identifier",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:3b703e0c248f": 1,
+        "inline:6d47a92f81ee": 1
+      },
+      "joins": 2,
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0

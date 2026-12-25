@@ -51,6 +51,7 @@ v = D:case{{d.id.key[1]:gt(2), v}, default = person(d.sk)}
 v = D:case{{d.id.key[1]:gt(3), v}, default = qref(d.g)}
 v = D:case{{d.id.key[1]:gt(4), v}, default = person(d.sk)}
 o.n = v.name
+-- id > 4 implies every outer condition, so v never holds a fact of Q.
 o.l = v.lbl
 o.m = v:is(Q)
 return o

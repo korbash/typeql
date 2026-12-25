@@ -3448,7 +3448,8 @@ fn nested_case_arms_keep_the_same_lookup_keys_at_every_depth() {
             String::from_utf8_lossy(&result.stderr)
         );
         let sql = String::from_utf8(result.stdout).unwrap();
-        assert_eq!(structural_joins(&sql), 3, "{sql}");
+        // One join per target, no second search of the same user by the found key.
+        assert_eq!(structural_joins(&sql), 2, "{sql}");
         sql_execution::validate_verified_query(&sql);
         assert_eq!(
             sql_execution::check(

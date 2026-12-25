@@ -3555,6 +3555,8 @@
   "rvh/nc_32": ["support.lua"],
   "rvh/nc_64": ["support.lua"],
   "rvh/rc_4": ["support.lua"],
+  "rvh/rc_4_reachable": ["support.lua"],
+  "rvh/rc_4_rows": ["support.lua"],
   "rvh/rc_8": ["support.lua"],
   "rvh/rc_16": ["support.lua"],
   "rvh/rc_32": ["support.lua"],
