@@ -115,7 +115,9 @@ impl Graph {
             let invalid = matches!(store.require_result(&value)?.value, Value::Error(_));
             // The evaluator narrows ordinary legal values in place. A mixed
             // product projection also needs a branch-specific SQL carrier.
-            if !invalid && !Self::case_has_mixed_projection(value)? {
+            // A name with several definitions is selected again for the
+            // narrowed receiver (semantics §3.2, §7.5).
+            if !invalid && !Self::case_needs_branch_read(value)? {
                 return Ok(value);
             }
             let mut memo = BTreeMap::new();
@@ -174,7 +176,7 @@ impl Graph {
         ))
     }
 
-    fn case_has_mixed_projection(value: CellId) -> Result<bool> {
+    fn case_needs_branch_read(value: CellId) -> Result<bool> {
         use crate::semantic_plan::evaluation::current_fact_input;
         use crate::semantic_plan::values::StaticType;
         use crate::storage::CellInput::Cell;
@@ -190,6 +192,9 @@ impl Graph {
                     && Self::scalar_case(&c.store.require_result(&cell)?.r#type)?
                 {
                     continue;
+                }
+                if matches!(&formula.operation, Operation::PiecewiseMember(member) if member.scope.is_some()) {
+                    return Ok(true);
                 }
                 if matches!(&formula.operation, Operation::Member(member) if member.projection) {
                     if let StaticType::Metric(dtype) = c.store.require_result(&cell)?.r#type {
@@ -240,9 +245,14 @@ impl Graph {
             }
             let mut result = cell;
             if changed {
-                if matches!(&refined.operation, Operation::Member(member) if !member.projection)
-                    && matches!(before.r#type, StaticType::Error)
-                {
+                let reselected = match &refined.operation {
+                    Operation::Member(member) => {
+                        !member.projection && matches!(before.r#type, StaticType::Error)
+                    }
+                    Operation::PiecewiseMember(member) => member.scope.is_some(),
+                    _ => false,
+                };
+                if reselected {
                     refined = cell_evaluator()?
                         .select_decision(&refined, store.names(), fetch)?
                         .formula;
