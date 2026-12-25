@@ -1276,3 +1276,37 @@ return true";
         ],
     );
 }
+
+/// The key of a union is rebuilt when a branch changes its own key. A layout
+/// that the union cannot read is an error of the line reading the key, as on
+/// a cold build, and the read returns with the common layout.
+#[test]
+fn a_key_read_follows_the_changed_key_of_a_union_branch() {
+    let core = |key: &str| {
+        format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.A = tq.dimension{{key=tq.String}}\ncore.B = tq.dimension{{key={key}}}\ncore.AB = tq.one_of{{core.A, core.B}}\ncore.Deal = tq.dimension{{key=tq.Integer}}\ncore.Deal:declare('side', core.AB)\nreturn true\n")
+    };
+    let main = "\nlocal core = tq.use('core')\nlocal Deal = core.Deal\nlocal report = tq.file_namespace('report')\nDeal:with_namespace(report).code = Deal.side.id.key[1]\nreturn true\n";
+    let flat = core("tq.String");
+    let wide = core("tq.product{shop=tq.String, n=tq.Integer}");
+    let warm = root("main");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    for (step, (source, broken)) in
+        [(&flat, false), (&wide, true), (&flat, false), (&wide, true)].into_iter().enumerate()
+    {
+        write(&warm, &[("main.lua", Some(main)), ("core.lua", Some(source.as_str()))]);
+        let built = snapshot(&warm, &store, "main.lua");
+        let files = [("main.lua", main), ("core.lua", source.as_str())]
+            .map(|(path, source)| (path.to_owned(), source.to_owned()));
+        let cold = cold("main", &files);
+        assert_eq!(
+            cold.errors.iter().map(|error| error.starts_with("main.lua:5 ")).collect::<Vec<_>>(),
+            vec![true; usize::from(broken)],
+            "cold build of step {}: {:?}",
+            step + 1,
+            cold.errors
+        );
+        assert_eq!(built.errors, cold.errors, "warm rebuild of step {}", step + 1);
+        assert_eq!(built.cells, cold.cells, "cells of step {}", step + 1);
+    }
+    command(&warm, &["owner", "stop"], &store);
+}

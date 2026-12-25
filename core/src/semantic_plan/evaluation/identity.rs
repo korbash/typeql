@@ -16,7 +16,13 @@ use crate::storage::{
 
 pub(crate) trait IdentityProjection: ReadCells + Sized {
     fn complete(&mut self, formula: CellFormula) -> Result<CellId>;
-    fn key_selection(&self, receiver: CellId, roots: &[NominalDeclKey]) -> Result<Selection>;
+    /// `history` gives the key projection of each history family in `roots`.
+    fn key_selection(
+        &self,
+        receiver: CellId,
+        roots: &[NominalDeclKey],
+        history: &std::collections::BTreeMap<NominalDeclKey, CellId>,
+    ) -> Result<Selection>;
 
     fn result_type(&mut self, cell: CellId) -> Result<Type> {
         let result = &self.cell(&cell)?.result;
@@ -67,6 +73,10 @@ pub(crate) trait IdentityProjection: ReadCells + Sized {
     /// that storage recovery uses. No serialization or tuple round-trip.
     fn key_position(&mut self, receiver: CellId, index: usize) -> Result<Option<CellId>> {
         let cell = self.cell(&receiver)?;
+        if matches!(cell.result.value, Value::Error(_)) {
+            // A key without a layout has no positions: the read keeps its error.
+            return Ok(None);
+        }
         if matches!(
             cell.formula.operation,
             Operation::Call {
@@ -151,15 +161,7 @@ pub(crate) trait IdentityProjection: ReadCells + Sized {
             return self.identity_call(Method::IdType, receiver).map(Some);
         }
         let optional_id = !dtype.disjoint(&null)?;
-        let fact = match (&cell.formula.operation, cell.formula.inputs.first()) {
-            (
-                Operation::Call {
-                    method: Method::Id, ..
-                },
-                Some(CellInput::Cell(id)),
-            ) => *id,
-            _ => self.projection(receiver, ID_ROLE.into())?,
-        };
+        let fact = self.id_fact(receiver)?;
         let value_type = fields[0].dtype.without_null(&null)?;
         let key = if let Some(raw) = self.raw_key(fact, &value_type)? {
             self.wrap_key(raw, fact)?
@@ -184,19 +186,66 @@ pub(crate) trait IdentityProjection: ReadCells + Sized {
         }).map(Some)
     }
 
+    /// The fact whose system ID is `id`.
+    fn id_fact(&mut self, id: CellId) -> Result<CellId> {
+        let cell = self.cell(&id)?;
+        match (&cell.formula.operation, cell.formula.inputs.first()) {
+            (
+                Operation::Call {
+                    method: Method::Id, ..
+                },
+                Some(CellInput::Cell(fact)),
+            ) => Ok(*fact),
+            _ => self.projection(id, ID_ROLE.into()),
+        }
+    }
+
+    /// A key that the declarations do not give to `fact`. Keys are built
+    /// outside the evaluation of a cell, so a failure of the model would
+    /// otherwise leave the read without a cell. The cause becomes the value
+    /// of a key of the same fact: it is reported where the key is read, and
+    /// a later save rebuilds the key from the fact like any other.
+    fn unreadable_key(&mut self, cause: &crate::CoreError, fact: CellId) -> Result<CellId> {
+        let cause = self.complete(CellFormula {
+            operation: Operation::Error(cause.to_string()),
+            inputs: vec![],
+        })?;
+        self.complete(CellFormula {
+            operation: Operation::Call {
+                method: Method::KeyTuple,
+                arguments: vec![Argument::Input(1)],
+            },
+            inputs: vec![CellInput::Cell(cause), CellInput::Cell(fact)],
+        })
+    }
+
     fn raw_key(&mut self, fact: CellId, value_type: &Type) -> Result<Option<CellId>> {
         if let Some(roots) = value_type.nominal_roots() {
             if let Some(raw) = crate::history::history_key_metric(self, fact)? {
                 return Ok(Some(raw));
             }
-            let plan = self.key_selection(fact, &roots)?;
+            let mut history = std::collections::BTreeMap::new();
+            for (root, field) in crate::history::family_keys(fact, value_type, &roots, self)? {
+                history.insert(root, self.complete(field)?);
+            }
+            let plan = self.key_selection(fact, &roots, &history)?;
             return self.complete(plan.formula).map(Some);
         }
         Ok(None)
     }
 
+    /// The key tuple of a fact over its raw key. A raw key that is an error,
+    /// or has no common flat layout, stays the only position of the tuple.
+    /// The evaluation of the tuple reports it, and a change of the raw key
+    /// rebuilds the tuple.
     fn wrap_key(&mut self, raw: CellId, fact: CellId) -> Result<CellId> {
-        let dtype = self.result_type(raw)?;
+        let dtype = match self.result_type(raw) {
+            Ok(dtype) => dtype,
+            Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
+                return self.key_tuple(vec![raw], fact);
+            }
+            Err(error) => return Err(error),
+        };
         let null = Type::builtin(BuiltinKind::Null);
         if dtype.product_layout(&null)?.is_some() {
             if !dtype.disjoint(&null)? {
@@ -229,11 +278,6 @@ pub(crate) trait IdentityProjection: ReadCells + Sized {
                 },
                 inputs: vec![CellInput::Cell(raw), CellInput::Cell(fact)],
             });
-        }
-        if dtype.has_product_type() || !dtype.disjoint(&Type::builtin(BuiltinKind::Unit))? {
-            return Err(
-                "system key requires a common flat layout across the selected bases".into(),
-            );
         }
         self.key_tuple(vec![raw], fact)
     }

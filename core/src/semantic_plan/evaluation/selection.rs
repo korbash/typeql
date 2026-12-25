@@ -696,15 +696,26 @@ impl Evaluator {
         ))
     }
 
+    /// The key of a fact of one of `roots`, read by branches. A declared root
+    /// publishes its key under a Name. A history family has none: `history`
+    /// gives the stable key projection of each family among the roots.
     pub(crate) fn base_key_selection(
         receiver: CellId,
         roots: &[NominalDeclKey],
+        history: &BTreeMap<NominalDeclKey, CellId>,
         names: &mut dyn ReadNames,
     ) -> Result<Selection> {
         let mut inputs = vec![CellInput::Cell(receiver)];
         let mut addresses = Vec::new();
         let mut selected = Vec::new();
         for root in roots {
+            if let Some(field) = history.get(root) {
+                inputs.push(CellInput::Cell(*field));
+                continue;
+            }
+            if crate::history::key_family(root).is_some() {
+                continue;
+            }
             let key = CellNameKey::base_key(root)?;
             let bindings = names.bindings(&key)?;
             if let [field] = bindings.as_slice() {
@@ -713,7 +724,8 @@ impl Evaluator {
             }
             addresses.push(CellInput::Name(key));
         }
-        if selected.len() != roots.len() {
+        let complete = inputs.len() == roots.len() + 1;
+        if !complete {
             inputs.truncate(1);
         }
         inputs.extend(addresses);
@@ -722,7 +734,7 @@ impl Evaluator {
             path: Some(Vec::new()),
             ..Default::default()
         };
-        let operation = if roots.len() == 1 || selected.len() != roots.len() {
+        let operation = if roots.len() == 1 || !complete {
             Operation::Member(member)
         } else {
             Operation::PiecewiseMember(member)
@@ -780,7 +792,19 @@ impl Evaluator {
                 if let Ok(dtype) = super::declarations::set_type(&fact) {
                     let clean = dtype.without_null(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?;
                     if let Some(roots) = clean.nominal_roots() {
-                        let mut selection = Self::base_key_selection(*receiver, &roots, name)?;
+                        // The projection of a family exists once its key was
+                        // read. A missing one is rebuilt with the read itself.
+                        let mut history = BTreeMap::new();
+                        for (root, field) in
+                            crate::history::family_keys(*receiver, &clean, &roots, &mut fetch)?
+                        {
+                            let field = field.id()?;
+                            if fetch.cell(&field).is_ok() {
+                                history.insert(root, field);
+                            }
+                        }
+                        let mut selection =
+                            Self::base_key_selection(*receiver, &roots, &history, name)?;
                         if let (Operation::Member(old) | Operation::PiecewiseMember(old),
                                 Operation::Member(next) | Operation::PiecewiseMember(next)) =
                             (&formula.operation, &mut selection.formula.operation) {

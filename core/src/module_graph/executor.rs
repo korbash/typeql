@@ -274,7 +274,19 @@ impl Graph {
                             start: std::time::Instant::now(),
                             total: &evaluation,
                         });
-                        if let Some(read) = Self::normalized_read(&formula)? {
+                        // A read is rebuilt outside the evaluation of a cell,
+                        // which alone turns an error of the model into a value.
+                        let read = Self::normalized_read(&formula).map_err(|error| match error {
+                            CoreError::Invalid(_) | CoreError::Semantic(_) => {
+                                CoreError::Internal(format!(
+                                    "{error} (rebuilding the read {:?} of cell {})",
+                                    formula.operation,
+                                    previous.map_or_else(String::new, ToString::to_string),
+                                ))
+                            }
+                            error => error,
+                        })?;
+                        if let Some(read) = read {
                             return Ok(read);
                         }
                         if matches!(formula.operation, Operation::PreparedFields(_)) {

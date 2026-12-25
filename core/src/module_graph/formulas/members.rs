@@ -14,6 +14,20 @@ impl Graph {
             let receiver = self.syntax_cell(record.receiver)?;
             if record.name != "id" {
                 if let Some(selected) = Self::identity_part(receiver, &record.name)? {
+                    if let Some(location) = &record.site.location {
+                        // A key without a layout is an error of this read.
+                        crate::context::with(|c| {
+                            c.store.cell_publish_error_subject_at(
+                                &selected,
+                                DiagnosticSite::from(location.clone()),
+                                None,
+                                crate::storage::DiagnosticSubject::Site {
+                                    scope: String::new(),
+                                    name: record.name.clone(),
+                                },
+                            )
+                        })?;
+                    }
                     self.values
                         .insert(record.site.reference.clone(), AddressValue::Cell(selected));
                     return Ok(());
@@ -84,10 +98,16 @@ impl IdentityProjection for GraphProjection {
     fn complete(&mut self, formula: CellFormula) -> Result<CellId> {
         complete(formula)
     }
-    fn key_selection(&self, receiver: CellId, roots: &[NominalDeclKey]) -> Result<Selection> {
+    fn key_selection(
+        &self,
+        receiver: CellId,
+        roots: &[NominalDeclKey],
+        history: &std::collections::BTreeMap<NominalDeclKey, CellId>,
+    ) -> Result<Selection> {
         Evaluator::base_key_selection(
             receiver,
             roots,
+            history,
             &mut crate::context::current().store.names(),
         )
     }
@@ -114,7 +134,7 @@ impl Graph {
             return Ok(None);
         };
         let receiver = GraphProjection.identity_call(Method::Id, *fact)?;
-        let Some(key) = GraphProjection.identity_part(receiver, "key")? else {
+        let Some(key) = Self::identity_part(receiver, "key")? else {
             return Ok(None);
         };
         if !first {
@@ -168,10 +188,20 @@ impl Graph {
     ) -> Result<Option<CellId>> {
         GraphProjection.key_position(receiver, index)
     }
+    /// A constructor and the saved wave build the same key. One that the
+    /// model does not give is a value of the read, never a failed command.
     pub(in crate::module_graph) fn identity_part(
         receiver: CellId,
         name: &str,
     ) -> Result<Option<CellId>> {
-        GraphProjection.identity_part(receiver, name)
+        match GraphProjection.identity_part(receiver, name) {
+            Err(cause @ (CoreError::Invalid(_) | CoreError::Semantic(_))) if name == "key" => {
+                let Ok(fact) = GraphProjection.id_fact(receiver) else {
+                    return Err(cause);
+                };
+                GraphProjection.unreadable_key(&cause, fact).map(Some)
+            }
+            result => result,
+        }
     }
 }

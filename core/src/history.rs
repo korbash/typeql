@@ -765,6 +765,57 @@ fn joined_domain(value: CellId, fetch: &mut dyn ReadCells) -> Result<Option<Doma
     }
 }
 
+/// The stable key projections that read the keys of the history families
+/// among the nominal roots of `value`. A union of several families, or of a
+/// family with ordinary dimensions, has no single target set, so its key is
+/// read by branches: each family contributes the projection of one of its
+/// key sets found beneath the value. Every key set of a family reads the
+/// same stable key. Known covers the whole carrier of the keys, and any
+/// other set must itself cover the facts of its family among the values.
+pub(crate) fn family_keys(
+    value: CellId,
+    dtype: &Type,
+    roots: &[NominalDeclKey],
+    fetch: &mut dyn ReadCells,
+) -> Result<BTreeMap<NominalDeclKey, CellFormula>> {
+    let mut wanted = BTreeMap::new();
+    for root in roots {
+        if let Some(family) = key_family(root) {
+            let carrier = Type::Base(BaseIdentity::Declared(root.clone()));
+            wanted.insert(family, (root, dtype.intersection(&carrier)?, None::<(CellId, bool)>));
+        }
+    }
+    let mut pending = if wanted.is_empty() { vec![] } else { vec![value] };
+    let mut seen = BTreeSet::new();
+    let mut missing = wanted.len();
+    while let Some(next) = pending.pop().filter(|_| missing > 0) {
+        if !seen.insert(next) {
+            continue;
+        }
+        crate::interrupt::charge(1)?;
+        let cell = fetch.cell(&next)?;
+        if matches!(
+            cell.formula.operation,
+            Operation::KnownKeys | Operation::Current | Operation::Image
+        ) {
+            if let (Some(d), StaticType::Set(set)) = (domain(next, fetch)?, &cell.result.r#type) {
+                if let Some((_, part, owner)) = wanted.get_mut(&d.family) {
+                    let known = d.kind == Kind::Known;
+                    if owner.is_none_or(|(_, known)| !known) && (known || part.subtype(set)?) {
+                        missing -= usize::from(known);
+                        *owner = Some((d.cell, known));
+                    }
+                }
+            }
+        }
+        pending.extend(cells(&cell.formula));
+    }
+    Ok(wanted
+        .into_values()
+        .filter_map(|(root, _, owner)| Some((root.clone(), field(owner?.0, "id"))))
+        .collect())
+}
+
 /// Lower a history's flat key to its existing structural metrics. Never look
 /// up a current row just to recover the key already carried by a state.
 /// The caller wraps scalar or empty keys in their canonical tuple layout.

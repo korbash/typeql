@@ -185,8 +185,16 @@ impl Evaluator {
             let mut operands = Vec::new();
             let mut shorter = Vec::new();
             let mut layouts = Vec::new();
+            let unit = Type::builtin(super::super::identity::BuiltinKind::Unit);
             for (i, input) in inputs[..n].iter().enumerate() {
                 let dtype = super::declarations::set_type(&input.value)?;
+                // A position is one primitive. Bases whose keys differ in
+                // length or roles have no key with common positions.
+                if dtype.has_product_type() || !dtype.disjoint(&unit)? {
+                    return Err(
+                        "system key requires a common flat layout across the selected bases".into(),
+                    );
+                }
                 if !dtype.disjoint(&null)? {
                     shorter.push((input.cell, key_product(operands.clone())));
                     layouts.push(Type::from(crate::sets::Node::Product {

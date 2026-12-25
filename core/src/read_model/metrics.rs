@@ -384,9 +384,13 @@ impl IdentityProjection for Reader<'_> {
         &self,
         receiver: CellId,
         roots: &[crate::semantic_plan::identity::NominalDeclKey],
+        history: &std::collections::BTreeMap<
+            crate::semantic_plan::identity::NominalDeclKey,
+            CellId,
+        >,
     ) -> Result<Selection, CoreError> {
         crate::semantic_plan::evaluation::Evaluator::base_key_selection(
-            receiver, roots, &mut self.store.names(),
+            receiver, roots, history, &mut self.store.names(),
         )
     }
 }
