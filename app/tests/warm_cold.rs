@@ -321,6 +321,79 @@ fn assert_steps(entry: &str, steps: &[Step]) {
     );
 }
 
+/// The diagnostics of `typeql check`, which also prepares every returned
+/// view, as sorted `file:line message`.
+fn checked(root: &Path, store: &str) -> Vec<String> {
+    let output = command(root, &["check"], store);
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let mut errors = report["errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{report}"))
+        .iter()
+        .map(|error| {
+            let file = Path::new(error["path"].as_str().unwrap()).file_name().unwrap();
+            let message = error["message"].as_str().unwrap();
+            format!("{}:{} {message}", file.to_string_lossy(), error["line"])
+        })
+        .collect::<Vec<_>>();
+    errors.sort();
+    errors
+}
+
+/// `return ns.NAME` builds no formula: the name is read when the view is
+/// shown. While nobody publishes it, the file reports a missing export of
+/// that namespace at its `return`; a publication by another module is seen
+/// without an edit of the view.
+#[test]
+fn a_returned_object_nobody_publishes_is_a_missing_export_until_it_is_published() {
+    let view = "local ns = tq.namespace('history_errors')\nreturn ns.USERS:with_namespace(tq.namespace('history_USERS'))\n";
+    let publisher = "local ns = tq.namespace('history_errors')\nns.USERS = tq.Unit\nreturn true\n";
+    let verify = |errors: &[String], published: bool, what: &str| {
+        if published {
+            assert!(errors.is_empty(), "{what}: {errors:?}");
+            return;
+        }
+        assert_eq!(errors.len(), 1, "{what}: {errors:?}");
+        let error = &errors[0];
+        assert!(
+            error.starts_with("view.lua:2 ")
+                && error.contains("namespace")
+                && error.contains("history_errors.USERS"),
+            "{what}: {error}"
+        );
+    };
+    let steps: [(&str, Option<&str>, bool); 3] = [
+        ("view.lua", Some(view), false),
+        ("publisher.lua", Some(publisher), true),
+        ("publisher.lua", None, false),
+    ];
+    let warm = root("view");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let mut current = std::collections::BTreeMap::new();
+    for (index, (path, source, published)) in steps.into_iter().enumerate() {
+        write(&warm, &[(path, source)]);
+        match source {
+            Some(source) => current.insert(path, source),
+            None => current.remove(path),
+        };
+        let cold = root("view");
+        for (path, source) in &current {
+            write(&cold, &[(path, Some(source))]);
+        }
+        let cold_store = cold.join("cold.redb").to_string_lossy().into_owned();
+        verify(&checked(&cold, &cold_store), published, &format!("cold check of step {}", index + 1));
+        verify(&checked(&warm, &store), published, &format!("warm check of step {}", index + 1));
+        assert_same(
+            &snapshot(&warm, &store, "view.lua"),
+            &snapshot(&cold, &cold_store, "view.lua"),
+            &format!("warm rebuild of step {}", index + 1),
+        );
+    }
+    command(&warm, &["owner", "stop"], &store);
+    verify(&checked(&warm, &store), false, "check after an owner restart");
+}
+
 const CORE_USER: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\nreturn core.User\n";
 const CORE_USER_K: &str = "\nlocal core = tq.namespace('core')\ncore.User = tq.dimension{key=tq.Integer}\ncore.User:with_namespace(core).k = 1\nreturn core.User\n";
 const B_K: &str = "\nlocal core = tq.namespace('core')\ncore.User:with_namespace(core).k = 2\nreturn true\n";

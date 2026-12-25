@@ -169,8 +169,17 @@ fn resolve_returned(
     Ok(match &returned.input {
         CellInput::Name(key) => {
             let Some(name) = store.cell_get_name(key)? else {
+                // A returned `ns.NAME` is read here, when the view is shown:
+                // the file builds no formula that would read it earlier.
+                let message = match key {
+                    crate::storage::CellNameKey::Object { .. } => {
+                        format!("no namespace export {key}")
+                    }
+                    _ => crate::ReadFailure::MISSING_RETURNED_NAME.into(),
+                };
                 return Err(CoreError::Read(crate::ReadFailure::MissingReturnedName {
                     location: returned.location(),
+                    message,
                 }));
             };
             name.cell
@@ -257,10 +266,10 @@ pub(crate) fn check_returned(
     let mut scope = DisplayScope::default();
     let root = match resolve_returned(store, returned, &mut scope) {
         Ok(root) => root,
-        Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location })) => {
+        Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location, message })) => {
             return Ok(Some(crate::CellDiagnostic {
                 site: crate::storage::DiagnosticSite::from(location),
-                message: crate::ReadFailure::MISSING_RETURNED_NAME.into(),
+                message,
             }));
         }
         Err(error) => return Err(error),

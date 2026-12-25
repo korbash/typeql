@@ -33,7 +33,10 @@ pub enum ReadFailure {
         location: Option<crate::lua_boundary::DeclarationLocation>,
     },
     NoReturnedDimension,
-    MissingReturnedName { location: crate::lua_boundary::DeclarationLocation },
+    MissingReturnedName {
+        location: crate::lua_boundary::DeclarationLocation,
+        message: String,
+    },
     AmbiguousMetric {
         name: String,
         context: AmbiguityContext,
@@ -146,13 +149,9 @@ impl fmt::Display for ReadFailure {
                 f.write_str(message)
             }
             Self::NoReturnedDimension => f.write_str("saved file has no returned dimension"),
-            Self::MissingReturnedName { location } => write!(
-                f,
-                "{}:{}: {}",
-                location.path,
-                location.line,
-                Self::MISSING_RETURNED_NAME
-            ),
+            Self::MissingReturnedName { location, message } => {
+                write!(f, "{}:{}: {message}", location.path, location.line)
+            }
             Self::AmbiguousMetric {
                 name,
                 context,
