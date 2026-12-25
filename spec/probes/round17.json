@@ -3404,28 +3404,26 @@
     "oracle": "manual",
     "columns": [
       {
-        "name": "__row",
+        "name": "id",
         "nullable": false,
-        "type": "Integer"
+        "type": "String"
       }
     ],
     "rows": [
       [
-        1
+        "{\"type\":{\"@base\":[\"tv\",\"Rows\"]},\"key\":[1]}"
       ],
       [
-        1
+        "{\"type\":{\"@base\":[\"tv\",\"Rows\"]},\"key\":[2]}"
       ],
       [
-        1
+        "{\"type\":{\"@base\":[\"tv\",\"Rows\"]},\"key\":[3]}"
       ]
     ],
     "metrics": {
       "joins": 0,
       "grouping_sets": 0,
-      "reads": {
-        "inline:9f27c5b6c1ff": 1
-      }
+      "reads": {"inline:5a4e6a5977a9":1}
     }
   },
   "s_lag_16": {
@@ -5207,14 +5205,14 @@
       ],
       [
         14,
-        "{\"native\":1,\"source\":\"t1\"}",
-        "{\"native\":1,\"source\":\"t1\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
         1001
       ],
       [
         15,
-        "{\"native\":2,\"source\":\"t2\"}",
-        "{\"native\":2,\"source\":\"t2\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
         2002
       ],
       [
@@ -5355,14 +5353,14 @@
       ],
       [
         14,
-        "{\"native\":1,\"source\":\"t1\"}",
-        "{\"native\":1,\"source\":\"t1\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
         1001
       ],
       [
         15,
-        "{\"native\":2,\"source\":\"t2\"}",
-        "{\"native\":2,\"source\":\"t2\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
         2002
       ],
       [
@@ -5501,20 +5499,20 @@
       ],
       [
         14,
-        "{\"native\":1,\"source\":\"t1\"}",
-        "{\"native\":1,\"source\":\"t1\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t1\"]}",
         1001
       ],
       [
         15,
-        "{\"native\":2,\"source\":\"t2\"}",
-        "{\"native\":2,\"source\":\"t2\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[2,\"t2\"]}",
         2002
       ],
       [
         16,
-        "{\"native\":1,\"source\":\"t5\"}",
-        "{\"native\":1,\"source\":\"t5\"}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t5\"]}",
+        "{\"type\":{\"@base\":[\"u16\",\"Target\"]},\"key\":[1,\"t5\"]}",
         5001
       ],
       [

@@ -54,6 +54,5 @@ local of = Fact:with_namespace(O)
 of.identifier = f.id.key[1]
 s.K = Fact:filter(Fact:case{{f.raw_date:is(tq.String(tq.Date)), f.raw_date:to_date():to_year():eq(f.raw_date:to_date():to_year())}, default = true})
 local o = s.K:with_namespace(O)
-o.identifier = s.K:with_namespace(s).id.key[1]
 o.a = Fact:case{{f.raw_date:is(tq.String(tq.Date)), f.raw_date:to_date()}}
 return o

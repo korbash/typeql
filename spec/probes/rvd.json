@@ -1461,9 +1461,9 @@
         "inline:4b0bbe524dff": 1,
         "inline:40ed1ddb35d3": 1
       },
-      "joins": 5,
+      "joins": 4,
       "grouping_sets": 0,
-      "aggregations": 2,
+      "aggregations": 1,
       "windows": 1
     }
   },
@@ -1755,9 +1755,9 @@
         "inline:f84d8ffcc985": 1,
         "inline:8fbfcc0183c8": 1
       },
-      "joins": 3,
+      "joins": 2,
       "grouping_sets": 0,
-      "aggregations": 1,
+      "aggregations": 0,
       "windows": 0
     }
   },
@@ -2096,7 +2096,7 @@
       },
       {
         "name": "d",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       },
       {
@@ -2106,7 +2106,7 @@
       },
       {
         "name": "y",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       }
     ],

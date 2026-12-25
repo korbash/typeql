@@ -14,5 +14,23 @@
    "joins": {"expected": 0, "observed": 1},
    "reads": {"expected": {"\"fixture\".\"R_DEALS\"": 1}, "observed": {"\"fixture\".\"R_DAILY_B\"": 1, "\"fixture\".\"R_DEALS\"": 1}}
   }
+ },
+ "real_sources/s01_chain_one_source": {
+  "reason": "The key of each `from_sale.buyout` is looked up in the stored source once for the group (an inner join, null keys leave) and once for the row that reads the group (a left join). Both joins find the same row by the same key; the joins of a stage input and of its reader are not shared across the inner and outer kind. Each source is still read once.",
+  "metrics": {
+   "joins": {"expected": 8, "observed": 9}
+  }
+ },
+ "real_sources/s02_chain_two_sources": {
+  "reason": "The key of each `from_sale.buyout` is looked up in the stored source once for the group (an inner join, null keys leave) and once for the row that reads the group (a left join). Both joins find the same row by the same key; the joins of a stage input and of its reader are not shared across the inner and outer kind. Each source is still read once.",
+  "metrics": {
+   "joins": {"expected": 16, "observed": 18}
+  }
+ },
+ "real_sources/s03_chain_unrestricted": {
+  "reason": "The key of each `from_sale.buyout` is looked up in the stored source once for the group (an inner join, null keys leave) and once for the row that reads the group (a left join). Both joins find the same row by the same key; the joins of a stage input and of its reader are not shared across the inner and outer kind. Each source is still read once.",
+  "metrics": {
+   "joins": {"expected": 32, "observed": 36}
+  }
  }
 }

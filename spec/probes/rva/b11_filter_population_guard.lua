@@ -55,7 +55,6 @@ of.identifier = f.id.key[1]
 s.Ok = Fact:filter(f.raw_date:is(tq.String(tq.Date)))
 local ok = s.Ok:with_namespace(s)
 local o = s.Ok:with_namespace(O)
-o.identifier = ok.id.key[1]
 o.a = ok.raw_date:to_date()
 o.b = ok.raw_date:to_date():to_year()
 o.c = ok.raw_date:to_date():to_month()

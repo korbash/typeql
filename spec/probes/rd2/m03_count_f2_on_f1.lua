@@ -15,7 +15,6 @@ local F2 = P:filter(p.ok2)
 local f2 = F2:with_namespace(m.s)
 m.s.F1V = F1
 local o = m.s.F1V:with_namespace(m.O)
-o.identifier = p.id.key[1]
 o.c = f2.d:to_date():count{by = f2.g}:at(p.g)
 o.v = f1.d:to_date()
 return o

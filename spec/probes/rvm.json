@@ -91,12 +91,12 @@
     "columns": [
       {
         "name": "a",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       },
       {
         "name": "b",
-        "nullable": true,
+        "nullable": false,
         "type": "Day"
       },
       {

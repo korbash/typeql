@@ -265,7 +265,7 @@
     "diagnostics": [
       {
         "code": "module_failure",
-        "line": 559,
+        "line": 558,
         "message": "formula nesting depth exceeds 1024",
         "path": "project.lua"
       }
