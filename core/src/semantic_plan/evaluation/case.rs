@@ -554,9 +554,11 @@ pub(super) struct BranchMemo {
     /// add to them instead of starting from none.
     ambient: Option<(Vec<CellInput>, BranchBounds)>,
     nesting: Nesting,
-    /// Key every branch by its whole context, to compare the results.
+    /// Take none of the shortcuts, to compare the results: every branch is
+    /// keyed by its whole context and every nested case within the limit is
+    /// typed again.
     #[cfg(test)]
-    pub(super) whole_context: bool,
+    pub(super) exhaustive: bool,
 }
 
 /// The base metrics an expression reads, directly or through any input,
@@ -1481,11 +1483,15 @@ pub(crate) fn same_fact_population(
 
 /// A narrowing that a type error leaves undecided: under these assumptions
 /// the formula is ill-typed (a branch that is never taken), so the cell
-/// keeps its stored type. Any other error stops the narrowing.
+/// keeps its stored type (§3.2). Any other error stops the inference.
 fn decided<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => Ok(None),
+        Err(error) if error.is_ill_typed() => {
+            #[cfg(test)]
+            super::work::note(|work| work.undecided.push(error.to_string()));
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -1901,7 +1907,7 @@ impl Evaluator {
         let mut narrowed = self.branch_cell(id, bounds, key, fetch);
         let mut used = nesting;
         if nesting.level == 0 && nesting.limit > CHECKED_CASES
-            && matches!(narrowed, Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)))
+            && narrowed.as_ref().is_err_and(crate::CoreError::is_ill_typed)
         {
             used.limit = CHECKED_CASES;
             self.branches.nesting = used;
@@ -1951,6 +1957,10 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<bool> {
         let nesting = self.branches.nesting;
+        #[cfg(test)]
+        super::work::note(|work| {
+            work.keys.insert((*id, key.to_owned(), nesting.level, nesting.limit));
+        });
         let (formula, mut value) = fetch.read(id)?;
         let unnarrowed = value.type_id();
         // A cell the assumption types directly has the assumed type: its
@@ -1970,12 +1980,12 @@ impl Evaluator {
         // A nested case that no decision of its tests can change is not
         // opened, nor is one beyond the limit.
         let opaque = case && (nesting.level >= nesting.limit
-            || bounds.leaves(id, value_type(&value)?, nesting.left(), fetch)?);
+            || !self.exhaustive() && bounds.leaves(id, value_type(&value)?, nesting.left(), fetch)?);
         // Facts can decide a condition together with an earlier rejection,
         // so a case they reach is inferred again. Otherwise it is only when
         // they turn out to narrow an input. An opaque nested case retains its
         // stored (wider) type.
-        let mut changed = case && !opaque && bounds.reach(id, nesting.left(), fetch)?;
+        let mut changed = case && !opaque && (self.exhaustive() || bounds.reach(id, nesting.left(), fetch)?);
         // A case narrows its own conditions and values, each under what is
         // known where it is read.
         let deferred = matches!(formula.operation, Operation::Case);
@@ -2263,7 +2273,7 @@ impl Evaluator {
         };
         let fetch = fetch;
         let inputs = self.check_inputs(&condition.formula, &mut *fetch)?;
-        let subject = inputs.first().ok_or("case membership has no subject")?;
+        let subject = inputs.first().ok_or_else(broken("case membership has no subject"))?;
         let ancestors = projection_parents(subject, fetch)?;
         if matches!(method, Method::Eq | Method::Ne) {
             let [argument] = arguments.as_slice() else {
@@ -3071,6 +3081,14 @@ impl Evaluator {
         Ok((plan.expression, dtype.result, covered))
     }
 
+    /// Whether shortcuts are off. Only tests turn them off.
+    fn exhaustive(&self) -> bool {
+        #[cfg(test)]
+        return self.branches.exhaustive;
+        #[cfg(not(test))]
+        false
+    }
+
     /// Narrow a branch value under the part of the assumptions it depends on.
     /// `None`: nothing assumed here reaches the value.
     fn projected_branch(
@@ -3080,8 +3098,7 @@ impl Evaluator {
         key: &str,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<Completed>> {
-        #[cfg(test)]
-        if self.branches.whole_context && !bounds.unconstrained() {
+        if self.exhaustive() && !bounds.unconstrained() {
             return self.branch_value(value, bounds, key, fetch).map(Some);
         }
         match bounds.project(value, self.branches.nesting.left(), fetch)? {

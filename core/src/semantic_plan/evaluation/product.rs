@@ -15,7 +15,7 @@ impl Evaluator {
                 CellInput::Cell(cell) => Some(cell),
                 _ => None,
             })
-            .ok_or("projection has no parent")?;
+            .ok_or_else(broken("projection has no parent"))?;
         let (parent_formula, parent) = fetch.read(cell)?;
         parent.validate_inputs(&parent_formula)?;
         self.require_public_fact(cell, &parent, fetch)?;
@@ -104,7 +104,7 @@ impl Evaluator {
                 names.push(field.name.clone().ok_or("missing field name")?);
             }
             let value = if let Some(index) = field.value.input() {
-                let input = inputs.get(index).ok_or("product lost an input")?;
+                let input = inputs.get(index).ok_or_else(broken("product lost an input"))?;
                 match (&input.value.value, &input.value.r#type) {
                     (Value::Metric(_), StaticType::Metric(_))
                     | (Value::Literal { .. }, StaticType::Literal(_)) => {
@@ -123,7 +123,7 @@ impl Evaluator {
             Some(id) => match &inputs
                 .iter()
                 .find(|input| &input.cell == id)
-                .ok_or("product source is not an input")?
+                .ok_or_else(broken("product source is not an input"))?
                 .value
                 .r#type
             {

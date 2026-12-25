@@ -5,13 +5,13 @@ use super::*;
 
 /// The fields of `Model`, two conditional ones and the sets and metrics
 /// that connect them.
-struct Linked {
-    model: Model,
+pub(super) struct Linked {
+    pub model: Model,
     /// `fee` when `p`, and `rate` when `n > 2`.
     fee: CellId,
     rate: CellId,
     /// `paid = rows:filter(p)` and a metric declared on it only.
-    paid: CellId,
+    pub paid: CellId,
     net: CellId,
     flags: Vec<(CellId, Metric)>,
     numbers: Vec<(CellId, Metric)>,
@@ -26,7 +26,7 @@ fn number(value: i64) -> Metric {
 }
 
 impl Linked {
-    fn new(whole: bool) -> Self {
+    pub(super) fn new(whole: bool) -> Self {
         let mut model = Model::new(true, whole);
         let [p, q, r, n] = model.fields;
         let paid = model.call(Method::Filter, vec![Syntax::Input(1)], &[model.rows, p]);
@@ -73,7 +73,7 @@ impl Linked {
         })
     }
 
-    fn formula(model: &mut Model, domain: CellId, body: CellId) -> CellId {
+    pub(super) fn formula(model: &mut Model, domain: CellId, body: CellId) -> CellId {
         model.save(CellFormula {
             operation: Operation::Formula { unique: false },
             inputs: vec![CellInput::Cell(domain), CellInput::Cell(body)],
@@ -81,12 +81,12 @@ impl Linked {
     }
 
     /// `rows.name` of a published metric.
-    fn read(&mut self, metric: CellId) -> CellId {
+    pub(super) fn read(&mut self, metric: CellId) -> CellId {
         self.model.save(CellFormula::application(self.model.rows, metric))
     }
 
     /// Publish an expression on all rows and read it by name.
-    fn named(&mut self, body: CellId) -> CellId {
+    pub(super) fn named(&mut self, body: CellId) -> CellId {
         let rows = self.model.rows;
         let published = Self::formula(&mut self.model, rows, body);
         self.read(published)
@@ -100,11 +100,11 @@ impl Linked {
         Metric::On(Self::paid_set(), Box::new(Metric::Add(Box::new(Metric::Field("fee")), Box::new(number(1)))))
     }
 
-    fn test(&mut self, method: Method, subject: CellId, value: Datum) -> CellId {
+    pub(super) fn test(&mut self, method: Method, subject: CellId, value: Datum) -> CellId {
         self.model.call(method, vec![Syntax::Scalar(value)], &[subject])
     }
 
-    fn present(&mut self, subject: CellId) -> CellId {
+    pub(super) fn present(&mut self, subject: CellId) -> CellId {
         self.model.call(Method::IsNot, vec![], &[subject])
     }
 
@@ -122,7 +122,7 @@ impl Linked {
         assert!(self.model.is_exactly(id, values), "{values:?}: {}", self.model.shown(id));
     }
 
-    fn condition(&mut self, random: &mut Random) -> (CellId, Metric) {
+    pub(super) fn condition(&mut self, random: &mut Random) -> (CellId, Metric) {
         let flag = self.flags[random.below(self.flags.len() as u64) as usize].clone();
         let value = self.numbers[random.below(self.numbers.len() as u64) as usize].clone();
         match random.below(12) {
@@ -162,7 +162,7 @@ impl Linked {
         }
     }
 
-    fn value(&mut self, random: &mut Random, depth: usize) -> (CellId, Metric) {
+    pub(super) fn value(&mut self, random: &mut Random, depth: usize) -> (CellId, Metric) {
         match random.below(if depth == 0 { 4 } else { 10 }) {
             0 => {
                 let value = random.below(4) as i64;
@@ -585,7 +585,7 @@ struct History {
 }
 
 impl History {
-    fn new(model: &mut Model) -> Self {
+    pub(super) fn new(model: &mut Model) -> Self {
         use crate::semantic_plan::identity::{MetricDeclKey, NominalDeclKey};
         let ty = |model: &mut Model, name: &str| model.save(CellFormula {
             operation: Operation::Set(cell_operation::SetRecipe::Structural(model.types[name].clone())),

@@ -14,6 +14,11 @@ pub(super) struct Work {
     pub rules: usize,
     /// Solved expressions with their context; `None` is the cell's own type.
     pub solved: HashSet<(CellId, Option<String>)>,
+    /// Full keys of the solved branch contexts: the pair and the nesting it was
+    /// solved at. One pair is solved again where fewer cases may be opened.
+    pub keys: HashSet<(CellId, String, usize, usize)>,
+    /// Errors under assumptions that left a type as it was.
+    pub undecided: Vec<String>,
     /// Input edges followed to find what an expression reads.
     pub support_edges: usize,
     /// Restrictions, range intersections and population changes.

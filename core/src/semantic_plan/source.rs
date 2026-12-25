@@ -448,7 +448,7 @@ impl Resolver<'_> {
                 None => formula.inputs.iter().any(|input| matches!(input, CellInput::Cell(cell) if cell == id)),
             };
             if !present {
-                return Err("source reference outside formula inputs".into());
+                return Err(crate::CoreError::Internal("source reference outside formula inputs".into()));
             }
             let cell = self.fetch.source_cell(id)?;
             if let Some(resolved) = cell.source.get() {
@@ -457,7 +457,7 @@ impl Resolver<'_> {
             }
             crate::interrupt::check()?;
             if !self.active.insert(*id) {
-                return Err("cycle in immutable source inputs".into());
+                return Err(crate::CoreError::Internal("cycle in immutable source inputs".into()));
             }
             let resolved = self.cell(&cell)?.ok_or("input has no logical source")?;
             self.active.remove(id);

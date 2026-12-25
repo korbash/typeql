@@ -415,7 +415,7 @@ impl Evaluator {
                 inputs
                     .iter()
                     .find(|i| i.cell == *id)
-                    .ok_or("binary source is not an input")?,
+                    .ok_or_else(broken("binary source is not an input"))?,
             )?
             .1
             .domain
@@ -446,6 +446,11 @@ impl Evaluator {
 #[cfg(test)]
 mod tests;
 
+/// A formula and its inputs always agree, so this is no error of the model.
+fn broken(invariant: &'static str) -> impl FnOnce() -> crate::CoreError {
+    move || crate::CoreError::Internal(invariant.into())
+}
+
 /// Names the domains of operands whose facts differ, instead of the kernel's
 /// anonymous source keys (for example `Deal.amount / Deal.amount:sum()`).
 fn source_mismatch(
@@ -467,16 +472,18 @@ fn source_mismatch(
         else {
             continue;
         };
-        let Ok(resolved) = source::for_cell(&input.cell, fetch) else {
-            return error;
+        let resolved = match source::for_cell(&input.cell, fetch) {
+            Ok(resolved) => resolved,
+            Err(failure) if failure.is_ill_typed() => return error,
+            Err(failure) => return failure,
         };
         let key = resolved.comparison_key();
-        if key.is_unit()
-            || matches!(
-                super::values::is_parameter(&input.cell, &mut *fetch),
-                Ok(true)
-            )
-        {
+        let parameter = match super::values::is_parameter(&input.cell, &mut *fetch) {
+            Ok(parameter) => parameter,
+            Err(failure) if failure.is_ill_typed() => false,
+            Err(failure) => return failure,
+        };
+        if key.is_unit() || parameter {
             continue;
         }
         match &receiver {

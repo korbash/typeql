@@ -47,7 +47,7 @@ impl Evaluator {
         };
         let window_type = metric(window)?.1.result.clone();
         let candidate = if let Some(index) = candidate.input() {
-            self.check_operand(inputs.get(index).ok_or("missing window candidate")?, fetch)?
+            self.check_operand(inputs.get(index).ok_or_else(broken("missing window candidate"))?, fetch)?
         } else {
             self.basic_literal(candidate, Some(&window_type))?.value
         };
@@ -155,7 +155,7 @@ impl Evaluator {
             Some(id) => match &inputs
                 .iter()
                 .find(|i| &i.cell == id)
-                .ok_or("check source is not an input")?
+                .ok_or_else(broken("check source is not an input"))?
                 .value
                 .r#type
             {
@@ -318,7 +318,7 @@ impl Evaluator {
         for argument in flat {
             targets.push(match argument {
                 Syntax::Input(index) | Syntax::Dimension(index) => self.membership_target(
-                    inputs.get(*index).ok_or("is lost a target input")?,
+                    inputs.get(*index).ok_or_else(broken("is lost a target input"))?,
                     fetch,
                 )?,
                 _ => (self.basic_literal(argument, None)?.value.value_type, None),

@@ -141,7 +141,7 @@ impl Completed {
         let (value, r#type) = if r#type.tree_size() > MAX_TYPE_NODES {
             (
                 Value::Error(crate::error::SemanticError::new(
-                    crate::error::SemanticErrorKind::General,
+                    crate::error::SemanticErrorKind::TypeSize,
                     format!("the result type has more than {MAX_TYPE_NODES} nodes"),
                 )),
                 StaticType::Error,
@@ -168,7 +168,7 @@ impl Completed {
             if allowed.contains(id) {
                 Ok(())
             } else {
-                Err(format!("result refers to cell {} outside its formula inputs", id).into())
+                Err(crate::CoreError::Internal(format!("result refers to cell {id} outside its formula inputs")))
             }
         })
     }

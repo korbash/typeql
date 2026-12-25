@@ -65,13 +65,20 @@ impl Chain {
         measured(|| self.model.save(formula)).1
     }
 
+    /// Every level up to `depth` has the type of its values.
+    fn assert_numbers(&self, depth: usize) {
+        for level in &self.levels[..=depth] {
+            assert_eq!(result_type(&self.model.cells[level].1), &self.model.types["Number"]);
+        }
+    }
+
     fn report(&mut self, name: &str) -> [Work; 2] {
         let depth = self.levels.len() - 1;
         let queries = [self.query(true), self.query(false)];
         for (what, work) in [("build", &self.built), ("query", &queries[0]), ("reopened query", &queries[1])] {
             eprintln!(
-                "{name} {depth} {what}: calls {} computed {} hits {} rules {} unique {} of levels {} support edges {} condition ops {} context {}",
-                work.calls, work.computed, work.hits, work.rules, work.solved.len(), self.solved(work),
+                "{name} {depth} {what}: calls {} computed {} hits {} rules {} unique {} keys {} of levels {} support edges {} condition ops {} context {}",
+                work.calls, work.computed, work.hits, work.rules, work.solved.len(), work.keys.len(), self.solved(work),
                 work.support_edges, work.condition_operations, work.largest_context,
             );
         }
@@ -96,45 +103,55 @@ fn a_chain_of_independent_conditions_types_each_expression_once() {
         let queries = chain.report("independent");
         assert_eq!(chain.solved(&chain.built), depth + 1);
         assert_eq!(chain.solved(&queries[0]), 1);
-        assert_eq!(chain.model.result(*chain.levels.last().unwrap()), &chain.model.types["Number"]);
+        chain.assert_numbers(depth);
         // What an expression reads is found once for each saved cell.
         assert!(chain.built.support_edges <= 16 * depth, "{} edges", chain.built.support_edges);
         assert!(queries[0].support_edges == 0, "{} edges", queries[0].support_edges);
     }
 }
 
+/// Chains whose levels depend on each other: `contexts` bounds the contexts
+/// a level is solved in, its own type included. A test decides the levels
+/// below that repeat it, so nothing passes through them further down.
+fn dependent_chain(name: &str, contexts: usize, condition: impl Fn(&mut Model, usize) -> CellId) {
+    let mut before: Option<(usize, usize, usize)> = None;
+    for depth in [8, 64, 80, 256] {
+        let mut chain = Chain::new(depth, &condition, increment);
+        let [saved, reopened] = chain.report(name);
+        chain.assert_numbers(depth);
+        let (pairs, keys) = (chain.solved(&chain.built), chain.built.keys.len());
+        assert!(pairs <= contexts * depth, "{pairs} pairs of a level and a context");
+        // A longer chain adds the same work for every level.
+        if let Some((shorter, old_pairs, old_keys)) = before {
+            let levels = depth - shorter;
+            assert_eq!((pairs - old_pairs) % levels, 0, "{name} {depth}: {pairs} after {old_pairs}");
+            assert_eq!((keys - old_keys) % levels, 0, "{name} {depth}: {keys} after {old_keys}");
+            assert!(keys - old_keys <= 2 * contexts * levels, "{name} {depth}: {keys} after {old_keys}");
+        }
+        before = Some((depth, pairs, keys));
+        // The top alone does not go down the chain, reopened or not.
+        for work in [saved, reopened] {
+            assert!(work.keys.len() <= 2 * contexts, "{name} {depth}: {} keys", work.keys.len());
+        }
+    }
+}
+
 /// The same flag at every level: the lower levels are typed again under it.
 #[test]
 fn a_chain_of_one_repeated_condition_grows_with_its_depth() {
-    for depth in [8, 64, 80, 256] {
-        let mut chain = Chain::new(depth, |model, _| model.fields[2], increment);
-        chain.report("repeated");
-    }
+    dependent_chain("repeated", 3, |model, _| model.fields[2]);
 }
 
 /// Three flags in turn: a level meets each of them again below it.
 #[test]
-fn a_chain_of_three_conditions_in_turn_stays_bounded() {
-    for depth in [8, 64, 80, 256] {
-        let mut chain = Chain::new(depth, |model, level| model.fields[level % 3], increment);
-        chain.report("in turn");
-    }
+fn a_chain_of_three_conditions_in_turn_grows_with_its_depth() {
+    dependent_chain("in turn", 3, |model, level| model.fields[level % 3]);
 }
 
 /// Nested ranges of one number: every level depends on all the levels above.
 #[test]
-fn a_chain_of_dependent_ranges_stays_bounded() {
-    for depth in [8, 64, 80, 256] {
-        let mut chain = Chain::new(
-            depth,
-            |model, level| {
-                let number = model.fields[3];
-                model.call(Method::Gt, vec![Syntax::Scalar((level as i64).into())], &[number])
-            },
-            increment,
-        );
-        chain.report("ranges");
-    }
+fn a_chain_of_dependent_ranges_grows_with_its_depth() {
+    dependent_chain("ranges", 3, |model, level| model.compared(Method::Gt, level as i64));
 }
 
 /// The longest chain the formula depth admits ends in its diagnostic, and
@@ -147,53 +164,87 @@ fn a_chain_beyond_the_formula_depth_is_a_diagnostic() {
         increment,
     );
     chain.report("independent");
-    let types = chain.levels.iter().map(|id| &chain.model.cells[id].1.r#type).collect::<Vec<_>>();
-    let first = types.iter().position(|dtype| matches!(dtype, StaticType::Error)).unwrap();
-    eprintln!("first diagnostic at level {first}");
-    assert!(first > 256 && types[first..].iter().all(|dtype| matches!(dtype, StaticType::Error)));
+    // A case and the sum below it are two levels of a formula.
+    let first = crate::semantic_plan::depth::MAX_FORMULA_DEPTH / 2;
+    chain.assert_numbers(first - 1);
+    for level in &chain.levels[first..] {
+        let Value::Error(error) = &chain.model.cells[level].1.value else { panic!("deeper than the limit") };
+        assert_eq!(error, &crate::semantic_plan::depth::depth_error());
+        assert_eq!(error.to_string(), "formula nesting depth exceeds 1024");
+    }
 }
 
 /// Cases nested to the limit with several branches each. Every condition
-/// tests a field of its own and the bottom reads all the fields.
-fn wide(name: &str, branches: usize, depth: usize, condition: impl Fn(&mut Model, CellId) -> CellId) -> Vec<Work> {
-    let mut model = Model::new(name == "presence", false);
-    let (item, dtype) = (super::super::setup().1, model.result(model.fields[3]).clone());
-    let nullable = !dtype.disjoint(&model.types["Null"]).unwrap();
-    let fields = (0..depth * branches).map(|i| super::super::application::field(
-        &mut model.cells, &model.rows, &item, &dtype, &format!("a{i}"), true, nullable,
-    )).collect::<Vec<_>>();
-    let mut terms = fields.clone();
-    while terms.len() > 1 {
-        terms = terms.chunks(2).map(|pair| match pair {
-            [left, right] => model.save(add(left, right)),
-            _ => pair[0],
+/// tests a field of its own and the bottom reads all the fields. All values
+/// of a case are the case below it.
+struct Wide {
+    model: Model,
+    fields: Vec<CellId>,
+    /// Each level with the work of its evaluation.
+    levels: Vec<(CellId, Work)>,
+}
+
+impl Wide {
+    fn new(name: &str, branches: usize, depth: usize, exhaustive: bool, condition: impl Fn(&mut Model, CellId) -> CellId) -> Self {
+        let mut model = Model::new(name == "presence", exhaustive);
+        let (item, dtype) = (super::super::setup().1, model.result(model.fields[3]).clone());
+        let nullable = !dtype.disjoint(&model.types["Null"]).unwrap();
+        let fields = (0..depth * branches).map(|i| super::super::application::field(
+            &mut model.cells, &model.rows, &item, &dtype, &format!("a{i}"), true, nullable,
+        )).collect::<Vec<_>>();
+        let mut terms = fields.clone();
+        while terms.len() > 1 {
+            terms = terms.chunks(2).map(|pair| match pair {
+                [left, right] => model.save(add(left, right)),
+                _ => pair[0],
+            }).collect();
+        }
+        let mut current = terms[0];
+        let levels = (0..depth).map(|level| {
+            let pairs = fields[level * branches..][..branches].iter()
+                .map(|field| (condition(&mut model, *field), current)).collect::<Vec<_>>();
+            let started = std::time::Instant::now();
+            let (next, work) = measured(|| model.case(&pairs, current));
+            current = next;
+            // No level fails, and each has the type of the sum below it.
+            assert_eq!(result_type(&model.cells[&next].1), &dtype, "level {}", level + 1);
+            eprintln!(
+                "wide {name} {branches}{} level {}: calls {} unique {} keys {} condition ops {} context {} edges {} in {:?}",
+                if exhaustive { " exhaustive" } else { "" }, level + 1, work.calls, work.solved.len(), work.keys.len(),
+                work.condition_operations, work.largest_context, work.support_edges, started.elapsed(),
+            );
+            (next, work)
         }).collect();
+        Self { model, fields, levels }
     }
-    let mut current = terms[0];
-    (0..depth).map(|level| {
-        let pairs = fields[level * branches..][..branches].iter()
-            .map(|field| (condition(&mut model, *field), current)).collect::<Vec<_>>();
-        let started = std::time::Instant::now();
-        let (next, work) = measured(|| model.case(&pairs, current));
-        current = next;
-        eprintln!(
-            "wide {name} {branches} level {}: calls {} unique {} condition ops {} context {} in {:?}",
-            level + 1, work.calls, work.solved.len(), work.condition_operations, work.largest_context,
-            started.elapsed(),
-        );
-        work
-    }).collect()
+
+    fn calls(&self) -> Vec<usize> {
+        self.levels.iter().map(|(_, work)| work.calls).collect()
+    }
+
+    fn values(&self) -> Vec<(CellId, Vec<u8>)> {
+        self.levels.iter().map(|(id, _)| (*id, crate::canonical::key(&self.model.cells[id].1).unwrap())).collect()
+    }
+}
+
+fn above_five(model: &mut Model, field: CellId) -> CellId {
+    model.call(Method::Gt, vec![Syntax::Scalar(5.into())], &[field])
+}
+
+fn present(model: &mut Model, field: CellId) -> CellId {
+    model.call(Method::IsNot, vec![], &[field])
 }
 
 /// An order of a required number changes no type the bottom reads and
-/// decides no test below, so a level costs the same at any depth.
+/// decides no test below, so a level adds the same work at any depth.
 #[test]
 fn wide_cases_that_decide_nothing_below_cost_the_same_at_every_level() {
     for branches in [1, 4, 8] {
-        let work = wide("order", branches, NESTED_CASES + 2, |model, field| {
-            model.call(Method::Gt, vec![Syntax::Scalar(5.into())], &[field])
-        });
-        assert!(work.last().unwrap().calls <= 4 * work[1].calls.max(work[0].calls));
+        let calls = Wide::new("order", branches, NESTED_CASES + 2, false, above_five).calls();
+        let step = calls[2] - calls[1];
+        assert!((2..=NESTED_CASES).all(|level| calls[level] - calls[level - 1] == step), "{calls:?}");
+        assert!(calls[NESTED_CASES] <= 4 * calls[1], "{calls:?}");
+        assert!(calls[NESTED_CASES + 1] <= calls[0], "{calls:?}");
     }
 }
 
@@ -202,14 +253,77 @@ fn wide_cases_that_decide_nothing_below_cost_the_same_at_every_level() {
 /// on nesting: at most one more context for each branch and level.
 #[test]
 fn wide_cases_that_narrow_the_bottom_multiply_by_their_branches() {
-    for (branches, depth) in [(1, NESTED_CASES + 2), (4, 3), (8, 2)] {
-        let work = wide("presence", branches, depth, |model, field| {
-            model.call(Method::IsNot, vec![], &[field])
-        });
-        for pair in work.windows(2) {
-            assert!(pair[1].calls <= (branches + 2) * pair[0].calls);
+    for (branches, depth) in [(1, NESTED_CASES + 1), (4, 3), (8, 2)] {
+        let calls = Wide::new("presence", branches, depth, false, present).calls();
+        for pair in calls.windows(2) {
+            assert!(pair[1] > branches * pair[0] && pair[1] <= (branches + 1) * pair[0] + 1, "{calls:?}");
         }
     }
+}
+
+/// The field a level tests is read at the bottom only. One level above the
+/// bound, no case that may be opened reads it, so its test changes nothing
+/// below and nothing is typed again. That is no failure: the result is the
+/// one of the inference without shortcuts, and a test of a field that is
+/// read within the bound is followed down as before.
+#[test]
+fn a_test_of_a_field_read_only_beyond_the_nesting_bound_opens_no_case() {
+    let depth = NESTED_CASES + 2;
+    let mut wide = Wide::new("presence", 1, depth, false, present);
+    let calls = wide.calls();
+    assert_eq!((calls[depth - 1], wide.levels[depth - 1].1.keys.len()), (1, 0), "{calls:?}");
+    let below = wide.levels[depth - 2].0;
+    // `a1` is tested by the lowest case that may still be opened here, `a0`
+    // by the case below that one.
+    for (field, reached) in [(1, true), (0, false)] {
+        let when = present(&mut wide.model, wide.fields[field]);
+        let (top, work) = measured(|| wide.model.case(&[(when, below)], below));
+        eprintln!("a{field} tested again above {} levels: calls {}", depth - 1, work.calls);
+        assert_eq!(work.calls > 1, reached, "a{field}");
+        assert_eq!(result_type(&wide.model.cells[&top].1), wide.model.result(below));
+    }
+}
+
+/// The same types and plans at every level when nothing is left out.
+#[test]
+fn wide_cases_have_the_same_results_without_shortcuts() {
+    type Condition = fn(&mut Model, CellId) -> CellId;
+    for (name, branches, depth, condition) in [
+        ("order", 1, NESTED_CASES + 2, above_five as Condition),
+        ("order", 4, 3, above_five),
+        ("presence", 1, NESTED_CASES + 2, present),
+        ("presence", 4, 3, present),
+    ] {
+        let [normal, exhaustive] = [false, true].map(|mode| Wide::new(name, branches, depth, mode, condition));
+        assert_eq!(normal.values(), exhaustive.values());
+        let (normal, exhaustive) = (normal.calls(), exhaustive.calls());
+        assert!(normal.iter().zip(&exhaustive).all(|(normal, all)| normal <= all), "{normal:?} {exhaustive:?}");
+    }
+}
+
+/// All values of a case can be one expression and the case still says more
+/// than that expression alone: either outcome of `p` decides the test inside
+/// `value`, while without an outcome the test stays open. And under its own
+/// condition a value must be well typed, although alone it is.
+#[test]
+fn equal_branch_values_are_not_the_type_of_that_value() {
+    let mut model = Model::new(false, false);
+    let p = model.fields[2];
+    let [one, null] = [Some(1), None].map(|value| model.number(value));
+    let not = model.call(Method::Not, vec![], &[p]);
+    let either = model.call(Method::Or, vec![Syntax::Input(1)], &[p, not]);
+    let value = model.case(&[(either, one)], null);
+    assert!(model.is_exactly(value, &[Some(1), None]), "{}", model.shown(value));
+    let same = model.case(&[(p, value)], value);
+    assert!(model.is_exactly(same, &[Some(1)]), "{}", model.shown(same));
+
+    let References { bases, fields: [person, thing], numbers: [tier, _] } = references(&mut model);
+    let chosen = model.case(&[(p, person)], thing);
+    let read = model.save(CellFormula::application(chosen, tier));
+    let is_thing = model.call(Method::Is, vec![Syntax::Input(1)], &[chosen, bases[1]]);
+    let refused = model.case(&[(is_thing, read)], read);
+    let Value::Error(error) = &model.cells[&refused].1.value else { panic!("a metric of the other base applies") };
+    assert!(error.message.contains("not applicable to receiver domain"), "{error}");
 }
 
 /// A nominal base with its set.
@@ -226,13 +340,13 @@ fn reference_base(model: &mut Model, name: &str) -> (CellId, Type) {
 }
 
 /// References of the current row to two bases, and a number of each target.
-struct References {
-    bases: [CellId; 2],
-    fields: [CellId; 2],
-    numbers: [CellId; 2],
+pub(super) struct References {
+    pub bases: [CellId; 2],
+    pub fields: [CellId; 2],
+    pub numbers: [CellId; 2],
 }
 
-fn references(model: &mut Model) -> References {
+pub(super) fn references(model: &mut Model) -> References {
     let (rows, item) = (model.rows, super::super::setup().1);
     let (null, number) = (model.types["Null"].clone(), model.types["Number"].clone());
     let targets = [("Person", "person", "tier"), ("Thing", "thing", "size")].map(|(base, reference, metric)| {

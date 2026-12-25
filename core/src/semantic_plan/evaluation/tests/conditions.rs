@@ -10,6 +10,8 @@ use reference::{Compare, Metric, Set, Value as Fact, World};
 mod reference;
 mod dependencies;
 mod exact;
+mod failures;
+mod shortcuts;
 mod work;
 
 struct Model {
@@ -20,8 +22,8 @@ struct Model {
     rows: CellId,
     /// p and q are nullable flags, r is a total one and n is a number.
     fields: [CellId; 4],
-    /// Keep whole contexts instead of the part each value depends on.
-    whole: bool,
+    /// Infer without shortcuts.
+    exhaustive: bool,
     contexts: usize,
     scale: Scale,
 }
@@ -64,11 +66,11 @@ const NAMES: [&str; 4] = ["p", "q", "r", "n"];
 const NUMBERS: std::ops::RangeInclusive<i64> = 0..=6;
 
 impl Model {
-    fn new(nullable_number: bool, whole: bool) -> Self {
-        Self::scaled(nullable_number, whole, Scale::Integer)
+    fn new(nullable_number: bool, exhaustive: bool) -> Self {
+        Self::scaled(nullable_number, exhaustive, Scale::Integer)
     }
 
-    fn scaled(nullable_number: bool, whole: bool, scale: Scale) -> Self {
+    fn scaled(nullable_number: bool, exhaustive: bool, scale: Scale) -> Self {
         let (types, item) = temporal_types();
         let mut cells = Cells::new();
         let rows = domain(&mut cells, &item);
@@ -79,7 +81,7 @@ impl Model {
             let dtype = if optional { types[carrier].union(null).unwrap() } else { types[carrier].clone() };
             super::application::field(&mut cells, &rows, &item, &dtype, NAMES[i], true, optional)
         });
-        Self { types, cells, graph: BTreeMap::new(), rows, fields, whole, contexts: 0, scale }
+        Self { types, cells, graph: BTreeMap::new(), rows, fields, exhaustive, contexts: 0, scale }
     }
 
     /// `n` compared with a literal of its carrier.
@@ -107,7 +109,7 @@ impl Model {
 
     fn save(&mut self, formula: CellFormula) -> CellId {
         let mut evaluator = Evaluator::new(&self.types).unwrap();
-        evaluator.branches.whole_context = self.whole;
+        evaluator.branches.exhaustive = self.exhaustive;
         let saved = Saved { cells: &self.cells, graph: &mut self.graph };
         let value = crate::cell_evaluation::evaluate(&mut evaluator, &formula, saved).unwrap();
         self.contexts += evaluator.branches.contexts();
