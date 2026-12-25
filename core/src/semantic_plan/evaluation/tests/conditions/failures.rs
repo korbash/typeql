@@ -167,44 +167,53 @@ fn a_nested_type_beyond_the_size_limit_is_a_diagnostic() {
 /// The branch value is the very cell the condition tests. Its type fits the
 /// limit on the size and so does the tested set, but their common part does
 /// not: that is the diagnostic of the case, at the first level and below.
-/// The limit is lowered here: near the real one the common part of two
-/// products costs gigabytes before its size is checked.
+/// One level of nesting less and the same case is built.
 #[test]
 fn a_branch_value_narrowed_beyond_the_size_limit_is_a_diagnostic() {
-    const LIMIT: usize = 200;
-    let mut model = Model::new(false, false);
-    let number = model.types["Number"].clone();
-    // A pair whose two roles hold the same type, as `tq.tuple(x, x)` has.
-    let pair = |part: &Type| Type::product_from_roles(["1", "2"].map(|name| {
-        crate::sets::Component { name: name.into(), dtype: part.clone() }
-    }).to_vec());
-    let (mut value, mut tested) =
-        (number.union(&model.types["String"]).unwrap(), number.union(&model.types["Bool"]).unwrap());
-    while value.restrict(&tested).unwrap().tree_size() <= LIMIT {
-        (value, tested) = (pair(&value), pair(&tested));
-    }
-    let (rows, item) = (model.rows, super::super::setup().1);
-    let field = super::super::application::field(&mut model.cells, &rows, &item, &value, "wide", true, false);
-    let whole = model.cells[&field].1.r#type.tree_size().max(tested.tree_size());
-    assert!(whole < LIMIT, "{whole} nodes before the narrowing");
-    crate::semantic_plan::values::TYPE_NODES.set(LIMIT);
-    let set = model.save(CellFormula {
-        operation: Operation::Set(cell_operation::SetRecipe::Structural(tested)),
-        inputs: vec![],
-    });
-    let inside = model.call(Method::Is, vec![Syntax::Input(1)], &[field, set]);
-    let null = model.number(None);
+    use crate::semantic_plan::values::MAX_TYPE_NODES as LIMIT;
     let error = |model: &Model, id: CellId| match &model.cells[&id].1.value {
         Value::Error(error) => Some(error.to_string()),
         _ => None,
     };
+    // The errors of the case at the first level, of a case that does not
+    // narrow the value, and of that one under the narrowing case.
+    let cases = |levels: usize| {
+        let mut model = Model::new(false, false);
+        let number = model.types["Number"].clone();
+        let pair = |left: &Type, right: &Type| Type::product_from_roles(
+            [("1", left), ("2", right)]
+                .map(|(name, part)| crate::sets::Component { name: name.into(), dtype: part.clone() })
+                .to_vec(),
+        );
+        // The large part is the same on both sides and the test reads only
+        // the last role: a check of every leaf of two different products
+        // would take a tree of formula nodes many times the size of the type.
+        let mut shared = number.union(&model.types["String"]).unwrap();
+        for _ in 0..levels {
+            shared = pair(&shared, &shared);
+        }
+        let value = pair(&shared, &number.union(&model.types["String"]).unwrap());
+        let tested = pair(&shared, &number.union(&model.types["Bool"]).unwrap());
+        let narrowed = value.restrict(&tested).unwrap().tree_size();
+        let (rows, item) = (model.rows, super::super::setup().1);
+        let field = super::super::application::field(&mut model.cells, &rows, &item, &value, "wide", true, false);
+        let whole = model.cells[&field].1.r#type.tree_size().max(tested.tree_size());
+        assert!(whole < LIMIT, "{whole} nodes before the narrowing");
+        let set = model.save(CellFormula {
+            operation: Operation::Set(cell_operation::SetRecipe::Structural(tested)),
+            inputs: vec![],
+        });
+        let inside = model.call(Method::Is, vec![Syntax::Input(1)], &[field, set]);
+        let null = model.number(None);
+        let first = model.case(&[(inside, field)], null);
+        let flag = model.fields[2];
+        let inner = model.case(&[(flag, field)], null);
+        let outer = model.case(&[(inside, inner)], null);
+        (narrowed, [first, inner, outer].map(|id| error(&model, id)))
+    };
+    let levels = (1..).find(|levels| cases(*levels).0 > LIMIT).unwrap();
     let limit = Some(format!("the result type has more than {LIMIT} nodes"));
-    let first = model.case(&[(inside, field)], null);
-    assert_eq!(error(&model, first), limit);
     // Under an outer case the inner one does not keep its type either.
-    let flag = model.fields[2];
-    let inner = model.case(&[(flag, field)], null);
-    assert_eq!(error(&model, inner), None);
-    let outer = model.case(&[(inside, inner)], null);
-    assert_eq!(error(&model, outer), limit);
+    assert_eq!(cases(levels).1, [limit.clone(), None, limit]);
+    assert_eq!(cases(levels - 1).1, [None, None, None]);
 }

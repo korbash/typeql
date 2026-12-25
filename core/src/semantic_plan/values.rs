@@ -91,17 +91,6 @@ pub(crate) enum StaticType {
 }
 /// Largest result type, in nodes written out as a tree.
 pub(crate) const MAX_TYPE_NODES: usize = 1 << 16;
-#[cfg(test)]
-thread_local! {
-    /// A smaller limit for a test: a type near the real one costs gigabytes.
-    pub(crate) static TYPE_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_TYPE_NODES) };
-}
-fn type_nodes() -> usize {
-    #[cfg(test)]
-    return TYPE_NODES.get();
-    #[cfg(not(test))]
-    MAX_TYPE_NODES
-}
 impl StaticType {
     pub(crate) fn tree_size(&self) -> usize {
         match self {
@@ -149,7 +138,7 @@ impl Completed {
         // A result type is stored as a tree. A formula whose type
         // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
         // it exponentially: such a result is an error instead (review 8, 4.5).
-        let limit = type_nodes();
+        let limit = MAX_TYPE_NODES;
         let (value, r#type) = if r#type.tree_size() > limit {
             (
                 Value::Error(crate::error::SemanticError::new(
