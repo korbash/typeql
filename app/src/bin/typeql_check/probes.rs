@@ -1263,6 +1263,16 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
             ) => {}
         "execution_error"
             if expected["error"].is_string() && expected["error"] == actual["error"] => {}
+        // A failure without a diagnostic is never an intended result: record
+        // one only as the observation of a known debt.
+        "runner_error"
+            if expected["error"].is_string() && expected["error"] == actual["error"] => {}
+        "runner_error" => {
+            return Err(format!(
+                "expected runner error {}, got {}",
+                expected["error"], actual["error"]
+            ))
+        }
         "diagnostic" => {
             return Err(format!(
                 "expected diagnostics {}, got {}",
