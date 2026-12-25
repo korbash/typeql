@@ -1024,7 +1024,10 @@ impl Store {
     }
 
     fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
-        self.cell_park(key, value, Some(holder), false)
+        // The local key belongs to its root: the duplicate object of that
+        // root is reported once, the key waits without a second diagnostic.
+        let reported = !matches!(key, NameKey::Project(ProjectName::BaseKey(_)));
+        self.cell_park(key, value, reported.then_some(holder), false)
     }
 
     /// A publication of the holder's module on another receiver whose domain

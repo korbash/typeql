@@ -651,10 +651,10 @@ impl NameProvenance {
                     }
                 }
             }
-            Self::MetricValidation(location) => {
-                // A validation follows its declaration when all tokens on
+            Self::MetricValidation(location) | Self::BaseKey(location) => {
+                // Either follows its declaration when all tokens on
                 // this line moved together. Preserve the ordinary fallback
-                // if trivia split the line and no token identifies the check.
+                // if trivia split the line and no token identifies it.
                 let mut anchor = PublicationAnchor::Line;
                 publication_site(location, &mut anchor)?;
                 if anchor == PublicationAnchor::Unresolved {
