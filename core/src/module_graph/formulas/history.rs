@@ -90,7 +90,44 @@ impl Graph {
         };
         let prepared = Self::select_history_schema(&mut formula, &mut store.fetch())?;
         if matches!(formula.operation, Operation::History) {
-            return self.prepare_history(site, formula, "history");
+            // The history is a union of its branches like any other: besides
+            // the projections of declared properties it takes the formulas
+            // prepared on its local branches.
+            let cell = complete(formula.clone())?;
+            let fields = match self.error_message(&cell)? {
+                Some(_) => Vec::new(),
+                None => self.union_fields(cell, site)?,
+            };
+            // One name is one function. The projection of a declared property
+            // covers every branch (null where the branch does not declare it),
+            // so a formula of a branch under the same name would be a second
+            // function on the states of the history.
+            if let Some((name, _)) = fields.iter().find(|(name, _)| {
+                Self::history_projections(cell).is_ok_and(|declared| declared.iter().any(|(field, _)| field == name))
+            }) {
+                let label = |label: &i64| match *label {
+                    crate::history::ERROR => "error".to_owned(),
+                    label => label.to_string(),
+                };
+                let history = crate::history::domain(cell, &mut store.fetch())?
+                    .ok_or("a history without its domain")?;
+                let declared = history
+                    .branches
+                    .iter()
+                    .filter(|(_, fields)| fields.contains_key(name))
+                    .map(|(branch, _)| label(branch))
+                    .collect::<Vec<_>>();
+                let side = match declared.is_empty() {
+                    true => "a field of every state of the history".to_owned(),
+                    false => format!("a property declared on its branch {}", declared.join(", ")),
+                };
+                return Err(format!(
+                    "field {name} is both a formula prepared on a branch of this history and \
+                     {side}; one name is one function: rename the formula or the property"
+                )
+                .into());
+            }
+            return self.prepare_history_with(site, formula, "history", fields);
         }
         // A local one_of can be nested inside a metric or another union.
         // Keep the original assertion (including repetitions) independently
@@ -259,6 +296,33 @@ impl Graph {
         Ok(Some(complete(recipe(Operation::Image, [key]))?))
     }
 
+    /// A local branch as the history holds it: the branch with the formulas
+    /// its author prepared on it before the union. They are the fields the
+    /// union takes from the branch (semantics §4.2). The generated projections
+    /// of declared properties follow the branch and are never kept here.
+    fn local_branch(variant: CellId, branch: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+        let Some((_, fields)) = cell_operation::prepared_descriptor(
+            fetch.cell(&variant)?.formula.clone(),
+            |id| Ok(fetch.cell(id)?.formula.clone()),
+        )?
+        else {
+            return Ok(branch);
+        };
+        let mut explicit = Vec::new();
+        for (name, field) in fields {
+            if !matches!(
+                fetch.cell(&field)?.formula.operation,
+                Operation::HistoryProjection(_)
+            ) {
+                explicit.push((name, field));
+            }
+        }
+        if explicit.is_empty() {
+            return Ok(branch);
+        }
+        complete(descriptor(branch, explicit))
+    }
+
     /// Schema reads subscribe to each exact domain, including branches
     /// without any properties yet. A property can be added or withdrawn by
     /// another file without re-executing the file that called one_of.
@@ -266,7 +330,6 @@ impl Graph {
         formula: &mut CellFormula,
         fetch: &mut dyn ReadCells,
     ) -> Result<bool> {
-        let store = &crate::context::current().store;
         let mut variants = Vec::new();
         let mut subscriptions = Vec::new();
         let alternatives = if matches!(formula.operation, Operation::History) {
@@ -308,7 +371,7 @@ impl Graph {
             else {
                 continue;
             };
-            variants.push((label, if named { *variant } else { branch }, *owner));
+            variants.push((label, if named { *variant } else { Self::local_branch(*variant, branch, fetch)? }, *owner));
             subscriptions.push(CellInput::Name(CellNameKey::Project(
                 ProjectName::BranchFields(domain.key()?),
             )));
@@ -329,45 +392,8 @@ impl Graph {
         // Old cells can still have users during replacement of a module.
         let mut properties = BTreeMap::new();
         for (label, variant, _) in &variants {
-            let mut owners = vec![logical::unwrapped(*variant, fetch)?];
-            while let Some(branch) = owners.pop() {
-                for user in store.cell_users(&branch)? {
-                    let CellUser::Cell(id) = user else {
-                        continue;
-                    };
-                    let node = fetch.cell(&id)?;
-                    if matches!(node.formula.operation, Operation::NamedValue { .. }) {
-                        owners.push(id);
-                        continue;
-                    }
-                    let Operation::SourceField { key, .. } = &node.formula.operation else {
-                        continue;
-                    };
-                    if !matches!(node.formula.inputs.first(), Some(CellInput::Cell(owner)) if *owner == branch)
-                    {
-                        continue;
-                    }
-                    let publication = key.name_key();
-                    let Some(binding) = store.cell_get_name(&publication)? else {
-                        continue;
-                    };
-                    if binding.cell == id {
-                        // A forward type reference may resolve via the keys
-                        // of this very union. Its declaration keeps its own
-                        // diagnostic until the Name and field are repaired.
-                        if let Some(result) = node.formula.source_declared_type() {
-                            let target = fetch.cell(&result)?;
-                            if matches!(
-                                target.result.r#type,
-                                crate::semantic_plan::values::StaticType::Error
-                            ) && Self::field_reference(result, None, fetch)?.is_some()
-                            {
-                                continue;
-                            }
-                        }
-                        properties.insert((*label, key.namespace.clone(), key.name.clone()), id);
-                    }
-                }
+            for (namespace, name, id) in Self::declared_properties(*variant, fetch)? {
+                properties.insert((*label, namespace, name), id);
             }
         }
         formula.operation = Operation::History;
@@ -378,6 +404,57 @@ impl Graph {
             .chain(subscriptions)
             .collect();
         Ok(true)
+    }
+
+    /// The properties currently declared on a history branch, with the
+    /// namespace of each declaration.
+    pub(in crate::module_graph) fn declared_properties(
+        variant: CellId,
+        fetch: &mut dyn ReadCells,
+    ) -> Result<Vec<(String, String, CellId)>> {
+        let store = &crate::context::current().store;
+        let mut properties = Vec::new();
+        let mut owners = vec![logical::unwrapped(variant, fetch)?];
+        while let Some(branch) = owners.pop() {
+            for user in store.cell_users(&branch)? {
+                let CellUser::Cell(id) = user else {
+                    continue;
+                };
+                let node = fetch.cell(&id)?;
+                if matches!(node.formula.operation, Operation::NamedValue { .. }) {
+                    owners.push(id);
+                    continue;
+                }
+                let Operation::SourceField { key, .. } = &node.formula.operation else {
+                    continue;
+                };
+                if !matches!(node.formula.inputs.first(), Some(CellInput::Cell(owner)) if *owner == branch)
+                {
+                    continue;
+                }
+                let publication = key.name_key();
+                let Some(binding) = store.cell_get_name(&publication)? else {
+                    continue;
+                };
+                if binding.cell == id {
+                    // A forward type reference may resolve via the keys
+                    // of this very union. Its declaration keeps its own
+                    // diagnostic until the Name and field are repaired.
+                    if let Some(result) = node.formula.source_declared_type() {
+                        let target = fetch.cell(&result)?;
+                        if matches!(
+                            target.result.r#type,
+                            crate::semantic_plan::values::StaticType::Error
+                        ) && Self::field_reference(result, None, fetch)?.is_some()
+                        {
+                            continue;
+                        }
+                    }
+                    properties.push((key.namespace.clone(), key.name.clone(), id));
+                }
+            }
+        }
+        Ok(properties)
     }
 
     pub(super) fn known_keys(
@@ -413,6 +490,16 @@ impl Graph {
         formula: CellFormula,
         name: &str,
     ) -> Result<()> {
+        self.prepare_history_with(site, formula, name, Vec::new())
+    }
+
+    fn prepare_history_with(
+        &mut self,
+        site: &ExpressionSite,
+        formula: CellFormula,
+        name: &str,
+        own: Vec<(String, CellId)>,
+    ) -> Result<()> {
         let cell = complete(formula.clone())?;
         if self.error_message(&cell)?.is_some() {
             if matches!(formula.operation, Operation::KnownKeys | Operation::Current | Operation::History) {
@@ -421,7 +508,8 @@ impl Graph {
             }
             return self.complete_expression(site, name, formula);
         }
-        let fields = Self::history_projections(cell)?;
+        let mut fields = Self::history_projections(cell)?;
+        fields.extend(own);
         self.complete_expression(site, name, descriptor(cell, fields))?;
         self.record_local_dimension(site, site.location.clone())
     }
@@ -558,4 +646,20 @@ impl Graph {
         }
         Ok(fields)
     }
+}
+
+/// The namespace of the property that a history branch declares under `name`.
+pub(super) fn declared_on_branch(
+    domain: CellId,
+    name: &str,
+    fetch: &mut dyn ReadCells,
+) -> Result<Option<String>> {
+    let branch = logical::unwrapped(domain, fetch)?;
+    if !matches!(fetch.cell(&branch)?.formula.operation, Operation::HistoryBranch(_)) {
+        return Ok(None);
+    }
+    Ok(Graph::declared_properties(branch, fetch)?
+        .into_iter()
+        .find(|(_, declared, _)| declared == name)
+        .map(|(namespace, _, _)| namespace))
 }

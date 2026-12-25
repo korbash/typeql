@@ -178,6 +178,16 @@ impl Planner<'_> {
                     return self.apply_on_fact(function, &fact, rows);
                 }
             }
+            // The rows of a stored history hold the states of each of its
+            // branches: a metric of a branch reads the state where it has the
+            // label of the branch, and is null on the other states.
+            if !self.grouped(function)? {
+                if let Some(branch) = self.held_branch(formula.id()?, rows)? {
+                    let held = self.bind(rows, key, Binding::Projection(branch.projection));
+                    let value = super::guard::guarded(self.cell(function, held)?, &branch.holds);
+                    return Ok(self.choice(vec![(branch.holds, value)], Value::null()));
+                }
+            }
             // Rows recovered for a declared set that contains this one hold
             // its facts among others: the metric reads the fact where it
             // belongs to the set.
@@ -417,6 +427,22 @@ impl Planner<'_> {
         {
             if self.rows(*found).binding(population).is_some() {
                 return self.cell(function, *found);
+            }
+            // A state on the rows of its stored history is a state of a
+            // branch where it has the label of the branch: a formula or a
+            // property of the branch reads it there, and nothing is looked up.
+            if let (
+                crate::storage::cell_operation::Operation::Formula { .. }
+                | crate::storage::cell_operation::Operation::SourceField { .. },
+                Some(crate::storage::CellInput::Cell(domain)),
+            ) = (&cell.formula.operation, cell.formula.inputs.first())
+            {
+                if let Some(branch) = self.held_branch(*domain, *found)? {
+                    let held = self.bind(*found, population, Binding::Projection(branch.projection));
+                    let holds = Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds]);
+                    let value = super::guard::guarded(self.cell(function, held)?, &holds);
+                    return Ok(self.choice(vec![(holds, value)], Value::null()));
+                }
             }
             // An inverse may have found the fact in a separately stored
             // subset. Its rows bind the subset alone, even when they already
@@ -1170,6 +1196,9 @@ impl Planner<'_> {
                     let value = self.promised_field(formula, &decoded, FieldRows::direct(rows))?;
                     return self.applicable_reference(field, rows, value);
                 }
+                if let Some(value) = self.branch_field(formula, name, rows)? {
+                    return Ok(value);
+                }
                 Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(
                         self.attempt.request.max_lag,
@@ -1194,6 +1223,9 @@ impl Planner<'_> {
                         let value = self.within_promised(formula, value)?;
                         return self.applicable_reference(field, rows, value);
                     }
+                }
+                if let Some(value) = self.branch_field(formula, name, rows)? {
+                    return Ok(value);
                 }
                 // A property of the fact these rows were reached for, declared
                 // on another set that holds it.

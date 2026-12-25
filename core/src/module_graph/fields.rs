@@ -338,6 +338,7 @@ impl Graph {
         &self,
         domain: &CellId,
         fields: impl Iterator<Item = (&'a str, &'a CellId)>,
+        reported: &BTreeSet<String>,
         namespace: Option<&str>,
         location: &DeclarationLocation,
     ) -> Result<Vec<(MetricDeclKey, CellId)>> {
@@ -359,19 +360,27 @@ impl Graph {
         crate::context::with(|c| {
             fields
                 .map(|(name, cell)| {
-                    if domain_ready {
-                        if let crate::semantic_plan::values::Value::Error(cause) =
-                            c.store.require_result(cell)?.value
-                        {
-                            return Err(cause.into());
-                        }
-                    }
+                    // A field in error is published like any other: its cell
+                    // keeps the inputs and the names it checked, so the error
+                    // follows a later declaration of a missing name
+                    // (architecture §3.8). Its readers get the same cause.
                     let key = MetricDeclKey {
                         namespace: namespace.clone(),
                         name: name.into(),
                         domain: domain_key.clone(),
                     };
                     c.store.cell_check_metric_declaration(&key)?;
+                    // The publication reports the error of a field that has
+                    // no line of its own. The diagnostic is a user of the
+                    // cell and leaves with the error.
+                    if !reported.contains(name) {
+                        c.store.cell_publish_error_subject_at(
+                            cell,
+                            DiagnosticSite::from(location.clone()),
+                            None,
+                            crate::storage::DiagnosticSubject::Name(key.name_key()),
+                        )?;
+                    }
                     Ok((key, cell.clone()))
                 })
                 .collect()

@@ -212,6 +212,21 @@ impl Graph {
             if fields.iter().any(|(existing, _)| existing == &name) {
                 return Err(format!("duplicate prepared field {name}").into());
             }
+            // A property declared on a history branch is a function of its
+            // states under that name already.
+            let declared = super::history::declared_on_branch(
+                domain,
+                &name,
+                &mut crate::context::current().store.fetch(),
+            )?;
+            if let Some(namespace) = declared {
+                return Err(format!(
+                    "field {name} is prepared as a formula on a history branch that declares the \
+                     property {namespace}.{name}; one name is one function: rename the formula \
+                     or the property"
+                )
+                .into());
+            }
             let field = complete_at(
                 self.lift_totals(CellFormula {
                     operation: Operation::Formula { unique: false },

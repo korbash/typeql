@@ -543,7 +543,10 @@ impl Evaluator {
                 continue;
             };
             let union = crate::history::unwrapped(*domain, fetch)?;
-            if !matches!(fetch.read(&union)?.0.operation, Operation::OneOf) {
+            if !matches!(
+                fetch.read(&union)?.0.operation,
+                Operation::OneOf | Operation::History
+            ) {
                 continue;
             }
             let body = fetch.read(body)?.0;

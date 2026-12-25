@@ -28,6 +28,13 @@ pub(super) struct Projection {
     branch: Option<Option<i64>>,
 }
 
+/// A branch on the rows of its stored history (`Planner::held_branch`).
+pub(super) struct HeldBranch {
+    pub projection: Arc<Projection>,
+    declared: BTreeMap<String, CellId>,
+    pub holds: Sql,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Current {
     pub input: CellId,
@@ -129,16 +136,15 @@ impl Planner<'_> {
         Ok(scopes)
     }
 
-    /// One branch of a history whose states are stored together: the states
-    /// with its label. None when no table holds the whole history.
-    pub(super) fn branch_rows(&mut self, formula: &CellFormula, population: &str) -> Result<Option<Vec<Scope>>> {
-        let crate::storage::cell_operation::Operation::HistoryBranch(label) = formula.operation else {
+    /// The published history of a branch and the label of the branch in it.
+    fn branch_history(&mut self, branch: CellId) -> Result<Option<(crate::history::Domain, Option<i64>)>> {
+        let Some(domain) = crate::history::domain(branch, self.fetch())? else {
             return Ok(None);
         };
-        let branch = formula.id()?;
-        let Some(family) = crate::history::domain(branch, self.fetch())?.map(|domain| domain.family) else {
+        let crate::history::Kind::Branch(label) = domain.kind else {
             return Ok(None);
         };
+        let family = domain.family;
         let name = crate::storage::CellNameKey::object(family.namespace.as_str(), &family.name);
         let Some(object) = self.store.cell_get_name(&name)? else {
             return Ok(None);
@@ -146,9 +152,34 @@ impl Planner<'_> {
         let Some(history) = crate::history::domain(object.cell, self.fetch())? else {
             return Ok(None);
         };
-        if history.variants.get(&label) != Some(&branch) {
+        if history.variants.get(&label) != Some(&domain.cell) {
             return Ok(None);
         }
+        Ok(Some((history, label)))
+    }
+
+    /// Whether `rows` hold a state with the label of a branch. A deleted
+    /// state has no label, and neither has a row that found no state.
+    fn has_label(&mut self, history: &crate::history::Domain, label: Option<i64>, rows: RowsId) -> Result<Sql> {
+        let version = self.cell(&history.fields["version"], rows)?.sql;
+        Ok(match label {
+            Some(label) => Sql::compare(crate::sql::relation::Binary::NullSafe, version, Sql::int(label), true),
+            None => {
+                let present = self.cell(&history.fields["revision"], rows)?.sql.is_null(true);
+                Sql::predicates(true, true, [present, version.is_null(false)])
+            }
+        })
+    }
+
+    /// One branch of a history whose states are stored together: the states
+    /// with its label. None when no table holds the whole history.
+    pub(super) fn branch_rows(&mut self, formula: &CellFormula, population: &str) -> Result<Option<Vec<Scope>>> {
+        if !matches!(formula.operation, crate::storage::cell_operation::Operation::HistoryBranch(_)) {
+            return Ok(None);
+        }
+        let Some((history, label)) = self.branch_history(formula.id()?)? else {
+            return Ok(None);
+        };
         let whole = crate::semantic_plan::source::for_cell(&history.cell, self.fetch())?;
         if self.attempt.recovery(whole.address())?.is_none() {
             return Ok(None);
@@ -160,14 +191,60 @@ impl Planner<'_> {
         });
         let mut scopes = self.populations(&history.cell)?;
         for scope in &mut scopes {
-            let version = self.cell(&history.fields["version"], scope.rows)?.sql;
-            scope.conditions.push(match label {
-                Some(label) => Sql::compare(crate::sql::relation::Binary::NullSafe, version, Sql::int(label), true),
-                None => version.is_null(false),
-            });
+            let holds = self.has_label(&history, label, scope.rows)?;
+            scope.conditions.push(holds);
             scope.rows = self.bind(scope.rows, population, Binding::Projection(projection.clone()));
         }
         Ok(Some(scopes))
+    }
+
+    /// A branch of the stored history whose states `rows` hold: the state
+    /// read as a state of the branch, the properties the branch declares,
+    /// and whether the state has the label of the branch. The states of the
+    /// other branches are outside it. Rows that hold the history were already
+    /// chosen with its storage, so this asks for no recovery.
+    pub(super) fn held_branch(&mut self, branch: CellId, rows: RowsId) -> Result<Option<HeldBranch>> {
+        let Some((history, label)) = self.branch_history(branch)? else {
+            return Ok(None);
+        };
+        let whole = crate::semantic_plan::source::for_cell(&history.cell, self.fetch())?;
+        if !matches!(self.rows(rows).binding(whole.address()), Some(Binding::Recovered(_))) {
+            return Ok(None);
+        }
+        let holds = self.has_label(&history, label, rows)?;
+        let declared = label
+            .and_then(|label| history.branches.get(&label).cloned())
+            .unwrap_or_default();
+        let projection = Arc::new(Projection {
+            fact: history.cell,
+            fields: history.fields,
+            branch: Some(label),
+        });
+        Ok(Some(HeldBranch { projection, declared, holds }))
+    }
+
+    /// A declared property of a branch read on rows that hold the stored
+    /// history of the branch: the projection of the history on the states of
+    /// the branch, null on the others.
+    pub(super) fn branch_field(&mut self, formula: &CellFormula, name: &str, rows: RowsId) -> Result<Option<Value>> {
+        let (crate::storage::cell_operation::Operation::SourceField { .. }, Some(crate::storage::CellInput::Cell(owner))) =
+            (&formula.operation, formula.inputs.first())
+        else {
+            return Ok(None);
+        };
+        let Some(HeldBranch { projection, declared, holds }) = self.held_branch(*owner, rows)? else {
+            return Ok(None);
+        };
+        // The projection of this very declaration: another namespace may
+        // declare a different property of the branch under the same name.
+        if declared.get(name) != Some(&formula.id()?) {
+            return Ok(None);
+        }
+        let Some(field) = projection.fields.get(name) else {
+            return Ok(None);
+        };
+        let value = super::guard::guarded(self.cell(field, rows)?, &holds);
+        Ok(Some(self.choice(vec![(holds, value)], Value::null())))
     }
 
     fn known_rows(

@@ -561,6 +561,11 @@ impl Planner<'_> {
                 if cell == owner && matches!(self.fetch().read(cell)?.1.value, Plan::Set { .. })
         );
         if set_fact || self.fact_identity(formula, candidate)? {
+            if let Source::Input(set) = candidate_source {
+                if let Some(holds) = self.branch_membership(*set, &found)? {
+                    return Ok(holds);
+                }
+            }
             let source = crate::semantic_plan::source::resolve(candidate_source, formula, self.fetch())?;
             if let Some(condition) = self.known_membership(formula, &found, &source)? {
                 return Ok(condition);
@@ -584,6 +589,29 @@ impl Planner<'_> {
             super::layout::Access::Routes(routes) => routes.arms().iter().all(|(_, v)| held(v)),
             _ => held(fact),
         }
+    }
+
+    /// A state read on the rows of its stored history belongs to a branch of
+    /// the history where it has the label of the branch.
+    fn branch_membership(&mut self, set: CellId, fact: &Value) -> Result<Option<Sql>> {
+        // A formula or a property named as a set stands for its population
+        // here: the test asks whether the function applies to the fact.
+        let named = self.fetch().cell(&set)?;
+        let set = match (&named.formula.operation, named.formula.inputs.first()) {
+            (
+                crate::storage::cell_operation::Operation::Formula { .. }
+                | crate::storage::cell_operation::Operation::SourceField { .. },
+                Some(crate::storage::CellInput::Cell(domain)),
+            ) => *domain,
+            _ => set,
+        };
+        let super::layout::Access::Fact { rows: Some(at), .. } = &fact.shape else {
+            return Ok(None);
+        };
+        let Some(branch) = self.held_branch(set, *at)? else {
+            return Ok(None);
+        };
+        Ok(Some(Sql::predicates(true, true, [fact.sql.clone().is_null(true), branch.holds])))
     }
 
     /// The same evidence serves both a membership test and the domain check

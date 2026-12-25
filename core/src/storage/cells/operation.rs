@@ -417,8 +417,8 @@ pub(crate) struct LocalField {
 }
 
 /// The fields a name read finds on a local dimension besides the visible
-/// metrics: its own prepared fields, or, on a bare `one_of`, the fields of its
-/// local branches, each on its own domain. A published object has no local
+/// metrics: its own prepared fields, or, on a bare `one_of` or history, the
+/// fields of its local branches, each on its own domain. A published object has no local
 /// fields: its metrics are visible by the ordinary rule.
 pub(crate) fn local_fields(
     formula: super::Formula,
@@ -443,6 +443,36 @@ pub(crate) fn local_fields(
                 name: name.to_owned(),
                 cell: *cell,
             }));
+            continue;
+        }
+        if matches!(formula.operation, Operation::History) {
+            // The family is followed by one input for each branch, as many as
+            // the schema subscriptions. A local branch is kept with the
+            // formulas prepared on it; the projections of declared properties
+            // are the history's own.
+            let branches = formula
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, super::Input::Name(_)))
+                .count();
+            for input in formula.inputs.iter().skip(1).take(branches) {
+                let super::Input::Cell(branch) = input else {
+                    continue;
+                };
+                let branch = fetch(branch)?;
+                let Some((domain, own)) = prepared_fields(&branch) else {
+                    continue;
+                };
+                for (name, cell) in own {
+                    if !matches!(fetch(cell)?.operation, Operation::HistoryProjection(_)) {
+                        fields.insert(LocalField {
+                            domain: *domain,
+                            name: name.to_owned(),
+                            cell: *cell,
+                        });
+                    }
+                }
+            }
             continue;
         }
         if matches!(formula.operation, Operation::OneOf) {
