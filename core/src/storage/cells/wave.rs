@@ -64,11 +64,28 @@ impl DiagnosticUpdates {
                 .cell_get_name(&key)?
                 .filter(|name| name.metadata.owner() == module)
             {
-                store.cell_publish_error(
-                    &name.cell,
-                    &name.metadata,
-                    DiagnosticSubject::Name(key),
-                )?;
+                // A dimension built on one line and published on another
+                // fails where it is built: the module that executes that
+                // line reports the operation there, and the publication
+                // only repeats it.
+                let built = name
+                    .metadata
+                    .construction()
+                    .filter(|site| name.metadata.definition().is_some_and(|line| line != *site));
+                if let Some(site) = built {
+                    store.cell_publish_error_subject_at(
+                        &name.cell,
+                        DiagnosticSite::from(site.clone()),
+                        Some(name.metadata.owner_origin()),
+                        DiagnosticSubject::Unnamed,
+                    )?;
+                } else {
+                    store.cell_publish_error(
+                        &name.cell,
+                        &name.metadata,
+                        DiagnosticSubject::Name(key),
+                    )?;
+                }
             }
         }
         Ok(())

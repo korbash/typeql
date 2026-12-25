@@ -447,30 +447,62 @@ fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
     );
 }
 
+fn core_with_bad(formula: &str) -> String {
+    format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{{key=tq.Integer}}\ncore.User:declare('age', tq.Number)\ncore.User.bad = {formula}\nreturn core.User\n")
+}
+// The cause is in another file: this file reports it once, where the image
+// is built; the publication repeats it.
+const IMAGE_OF_BAD: &str = "\nlocal core = tq.use('core')\nlocal User = core.User\nlocal out = User.bad:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
+const INHERITED: &[&str] = &["core.lua:7 no metric nope", "main.lua:4 no metric nope"];
+
 #[test]
 fn a_published_image_of_a_failed_value_reports_where_the_image_is_built() {
-    let core = |formula: &str| {
-        format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.User = tq.dimension{{key=tq.Integer}}\ncore.User:declare('age', tq.Number)\ncore.User.bad = {formula}\nreturn core.User\n")
-    };
+    let core = core_with_bad;
     let (good, broken) = (core("core.User.age + 1"), core("core.User.nope + 1"));
-    // The cause is in another file: this file reports it once, where the image
-    // is built; the publication repeats it.
-    let main = "\nlocal core = tq.use('core')\nlocal User = core.User\nlocal out = User.bad:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
+    let main = IMAGE_OF_BAD;
     // The cause is in this file: the image and its publication repeat it.
     let own = "\nlocal core = tq.use('core')\nlocal User = core.User\nUser:with_namespace(core).hit = User.nope2 + 1\nlocal out = User:with_namespace(core).hit:image{'t'}\nlocal report = tq.file_namespace('report')\nreport:with_fields_in(report).Rows = out\nreturn report.Rows:with_namespace(report)\n";
-    let inherited: &[&str] = &[
-        "core.lua:7 no metric nope",
-        "main.lua:4 no metric nope",
-    ];
     assert_steps(
         "main",
         &[
-            (&[("main.lua", Some(main)), ("core.lua", Some(&broken))], inherited),
+            (&[("main.lua", Some(main)), ("core.lua", Some(&broken))], INHERITED),
             (&[("core.lua", Some(&good))], &[]),
             (&[("main.lua", Some(own)), ("core.lua", Some(&good))], &["main.lua:4 no metric nope2"]),
             (&[("main.lua", Some(main))], &[]),
         ],
     );
+}
+
+/// The file of the image is not executed when its dependency fails again.
+/// The wave reports the published image on the line that builds it, where
+/// a build that executes the file reports the failed operation. The reported
+/// lines, the cells, the SQL and the schema equal a cold build. The
+/// diagnostic Names do not: a cold build names every failed operation of the
+/// file (the read of `bad`), and the site of an operation without a Name of
+/// its own is known only while the file executes.
+#[test]
+fn a_dependency_failing_again_reports_the_lines_of_a_cold_build() {
+    let good = core_with_bad("core.User.age + 1");
+    let broken = core_with_bad("core.User.nope + 1");
+    let warm = root("main");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let none: &[&str] = &[];
+    for (step, (source, expected)) in [(&broken, INHERITED), (&good, none), (&broken, INHERITED)]
+        .into_iter()
+        .enumerate()
+    {
+        write(&warm, &[("main.lua", Some(IMAGE_OF_BAD)), ("core.lua", Some(source.as_str()))]);
+        let built = snapshot(&warm, &store, "main.lua");
+        let files = [("main.lua", IMAGE_OF_BAD), ("core.lua", source.as_str())]
+            .map(|(path, source)| (path.to_owned(), source.to_owned()));
+        let cold = cold("main", &files);
+        assert_eq!(cold.errors, expected, "cold build of step {}", step + 1);
+        assert_eq!(built.errors, cold.errors, "warm rebuild of step {}", step + 1);
+        assert_eq!(built.cells, cold.cells, "cells of step {}", step + 1);
+        assert_eq!(built.sql, cold.sql, "sql of step {}", step + 1);
+        assert_eq!(built.schema, cold.schema, "schema of step {}", step + 1);
+    }
+    command(&warm, &["owner", "stop"], &store);
 }
 
 #[test]
