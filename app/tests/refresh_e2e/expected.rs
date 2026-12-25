@@ -742,8 +742,13 @@ fn results_of_an_earlier_reading_of_links_are_compared_before_reuse() {
     let received = "SELECT s.parent,sum(o.amount) FROM deal d
         JOIN links s ON s.id=d.id AND s.revision=d.revision LEFT JOIN deal o ON o.id=s.parent
         WHERE s.parent IS NOT NULL GROUP BY s.parent";
-    for delivered in [false, true] {
-        let c = case(&format!("{people}{PARTIES}{LINKS}"));
+    // The stored link lets the aggregate be computed from DEALS alone.
+    let published = "dwh.DEALS = t\n";
+    assert_eq!(PARTIES.matches(published).count(), 1);
+    let parties = PARTIES.replace(published, &format!("t.PARENT = D.parent.id.key[1]\n{published}"));
+    for (delivered, consumer_first) in [(false, false), (true, false), (false, true), (true, true)] {
+        eprintln!("delivered: {delivered}, consumer first: {consumer_first}");
+        let c = case(&format!("{people}{parties}{LINKS}"));
         c.raw
             .execute_batch(
                 "CREATE TEMP VIEW links AS
@@ -765,9 +770,11 @@ fn results_of_an_earlier_reading_of_links_are_compared_before_reuse() {
                 (3, 1, 1, Some(r#"{"buyer":1,"amount":30}"#)),
             ],
         );
-        for name in ["USERS_HISTORY", "DEALS_HISTORY", "DEALS", "LINKS"] {
+        for name in ["USERS_HISTORY", "DEALS_HISTORY", "DEALS"] {
             c.run(name, &[]);
         }
+        let reads_deals = |run: &Run| run.plan.reads.iter().any(|read| read.table == "DEALS");
+        assert!(reads_deals(&c.run("LINKS", &[])), "the aggregate must depend on the stored amounts");
         verify();
 
         // The rows and receipts the earlier SDK left behind.
@@ -792,14 +799,33 @@ fn results_of_an_earlier_reading_of_links_are_compared_before_reuse() {
         c.reject("DEALS", None);
         assert_eq!(wrong(), before);
         // A target recomputed as a whole needs no permission to compare.
-        for (name, flags) in [("DEALS", &["--full"][..]), ("LINKS", &[])] {
+        let mut order = [("DEALS", &["--full"][..]), ("LINKS", &[])];
+        if consumer_first {
+            order.reverse();
+        }
+        for (name, flags) in order {
             let run = refresh(&c, name, flags);
             assert_eq!((run.plan.action, run.receipt.counters.updated), (Action::Full, 2), "{name}");
+            if name == "LINKS" {
+                // Wrong amounts are never an input of a certified result.
+                assert_eq!(reads_deals(&run), !consumer_first);
+                c.compare("LINKS", "ID,RECEIVED", 1, received);
+                if consumer_first {
+                    assert_eq!(table(&c, "DEALS"), before.0);
+                }
+            }
         }
         verify();
         let journal = rows(&c.dwh, "SELECT old_PARTY_AMOUNT,new_PARTY_AMOUNT FROM DEALS_CHANGES WHERE version=2 ORDER BY key_ID");
         assert_eq!(journal.len(), 2, "readers of the journal see the correction");
 
+        if consumer_first {
+            // The repaired table is an input again. Changing the input
+            // recomputes the consumer once and finds the same rows.
+            let run = refresh(&c, "LINKS", &[]);
+            assert!(reads_deals(&run));
+            assert_eq!((run.plan.action, run.receipt.counters.updated), (Action::Full, 0));
+        }
         // One successful comparison is enough.
         for name in ["DEALS", "LINKS"] {
             assert_eq!(refresh(&c, name, &[]).plan.action, Action::Verify, "{name}");
