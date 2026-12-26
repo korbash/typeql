@@ -23,6 +23,15 @@ fn reselect(
 ) -> Result<CellFormula> {
     use crate::storage::{bindings::fact, CellInput, CellNameKey, ProjectName};
 
+    if matches!(formula.operation, Operation::KnownKeys)
+        && formula.inputs.iter().any(|i| matches!(i, CellInput::Name(CellNameKey::Project(ProjectName::Families))))
+    {
+        let Some(CellInput::Cell(states)) = formula.inputs.first() else {
+            return Err("missing states of known objects".into());
+        };
+        return crate::history::known(*states, &mut names, &mut fetch);
+    }
+
     if let Operation::ImplementationRepresentation { storage, .. } = &formula.operation {
         let mut selected = formula.clone();
         bindings::select_input_slots(storage, &mut selected.inputs, &mut fetch)?;
@@ -141,6 +150,7 @@ pub(crate) fn stage_saved_bindings() -> Result<()> {
     })
 }
 pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
+    c.module_graph.borrow_mut().finish_families()?;
     let outer = c.store.cell_names_outermost();
     // Nested Lua calls may still bind their anonymous results.
     if outer {
