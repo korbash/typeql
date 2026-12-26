@@ -10,6 +10,8 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+mod family_contract;
+
 fn named(namespace: &str, name: &str) -> Value {
     json!({"$typeql_name":CellNameKey::object(namespace, name)})
 }
@@ -116,6 +118,51 @@ fn declare_in(
             "records":records
         })),
     )
+}
+
+#[test]
+fn field_guards_substitute_the_candidate_not_an_inferred_version_bound() -> Result<()> {
+    let mut syntax = family("Event", "code", json!("string"));
+    let states = named("past", "Event");
+    syntax.extend([
+        member("version", states.clone(), "version"),
+        member("revision", states.clone(), "revision"),
+        json!({"kind":"call","ref":"@typeql:recent","callee":"@typeql:revision",
+            "method":"eq","arguments":[{"value":7}]}),
+        json!({"kind":"call","ref":"@typeql:filtered","callee":states,
+            "method":"filter","arguments":[{"reference":"@typeql:recent"}]}),
+        member("filtered_v", json!("@typeql:filtered"), "version"),
+        json!({"kind":"call","ref":"@typeql:invalid","callee":"@typeql:filtered_v",
+            "method":"eq","arguments":[{"value":1}]}),
+        json!({"kind":"call","ref":"@typeql:included","callee":"@typeql:version",
+            "method":"is","arguments":[{"kind":"table","entries":{
+                "n:1":{"value":1},"n:2":{"value":4}
+            }}]}),
+        json!({"kind":"call","ref":"@typeql:older","callee":"@typeql:version",
+            "method":"lt","arguments":[{"value":4}]}),
+        json!({"kind":"call","ref":"@typeql:modern","callee":"@typeql:older",
+            "method":"not_","arguments":[]}),
+        json!({"kind":"call","ref":"@typeql:guard","callee":"@typeql:included",
+            "method":"and_","arguments":[{"reference":"@typeql:modern"}]}),
+    ]);
+    let mut engine = declarations(syntax)?;
+    engine.with(|| {
+        let c = crate::context::current();
+        let graph = c.module_graph.borrow();
+        let id = |suffix: &str| reference(&graph, &json!(format!("@typeql:{suffix}")));
+        let family = id("Event:family")?;
+        let mut fetch = c.store.fetch();
+        for (label, expected) in [(1, false), (4, true), (5, false)] {
+            let actual = history::predicate::applies(id("guard")?, label, family, &mut fetch)?;
+            assert_eq!(actual, expected, "candidate {label}");
+        }
+        for name in ["recent", "invalid"] {
+            let error = history::predicate::applies(id(name)?, 1, family, &mut fetch).unwrap_err();
+            assert!(error.to_string().contains("when"), "{error}");
+        }
+        Ok::<(), crate::CoreError>(())
+    })?;
+    engine.command(Transaction::Abort)
 }
 
 #[test]

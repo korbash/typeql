@@ -146,7 +146,7 @@ impl Evaluator {
         let mut result = self.history_alternatives(
             name,
             &domain.branches,
-            matches!(domain.kind, Kind::History | Kind::Filtered),
+            domain.contract.is_none() && matches!(domain.kind, Kind::History | Kind::Filtered),
             tag,
             projected,
             fetch,

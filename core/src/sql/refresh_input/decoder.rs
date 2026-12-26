@@ -346,7 +346,7 @@ impl<'s, 'a> Decoder<'s, 'a> {
                 )?,
                 crate::history::FieldSource::Key(roles) => self.schema.keys()
                     .find(|key| self.paths.get(key.name).is_some_and(|p|
-                        matches!(p.as_slice(), [id, tail..] if id == "id" && tail == roles.as_slice())
+                        matches!(p.as_slice(), [id, tail @ ..] if id == "id" && tail == roles.as_slice())
                     ))
                     .ok_or("missing stable key projection of family input")?
                     .read("r"),

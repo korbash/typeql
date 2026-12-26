@@ -16,16 +16,24 @@ enum PublicationKind {
 
 impl Graph {
     pub(super) fn publish_field(&mut self, field: FieldPublication) -> Result<()> {
+        let site = crate::lua_boundary::ExpressionSite {
+            reference: field.declaration.reference.clone(),
+            location: Some(field.declaration.location.clone()),
+        };
+        match self.family_field(&field) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) if !error.invalidates_command() => {
+                return self.constructor_error(&site, &field.declaration.name, error.to_string());
+            }
+            Err(error) => return Err(error),
+        }
         let FieldPublication {
             declaration,
             returns,
             domain_location,
             options,
         } = field;
-        let site = crate::lua_boundary::ExpressionSite {
-            reference: declaration.reference.clone(),
-            location: Some(declaration.location.clone()),
-        };
         let options = (|| -> Result<_> {
             let mut result = self.syntax_cell(
                 returns.ok_or("source metric requires a declared result dimension")?,

@@ -2,6 +2,7 @@
 //! file, use ordinary object and metric names and the usual prepared fields.
 use super::images::descriptor;
 use super::*;
+mod family;
 use crate::{
     history::{self as logical, recipe},
     lua_boundary::{DimensionInput, ExpressionSite, LuaArgument},
@@ -278,6 +279,12 @@ impl Graph {
         else {
             return Ok(None);
         };
+        if input.contract.is_some() {
+            if logical::domain(cell, fetch)?.is_some_and(|d| d.kind == logical::Kind::Known) {
+                return Ok(Some(complete(recipe(Operation::ObjectType, [input.declaration]))?));
+            }
+            return Ok(None);
+        }
         let history = complete(recipe(
             Operation::History,
             std::iter::once(input.declaration).chain(input.variants.values().copied()),
@@ -467,7 +474,9 @@ impl Graph {
             return Err("known expects no arguments".into());
         }
         let receiver = self.syntax_cell(receiver)?;
-        self.prepare_history(site, recipe(Operation::KnownKeys, [receiver]), "known")
+        let store = &crate::context::current().store;
+        let known = logical::known(receiver, &mut store.names(), &mut store.fetch())?;
+        self.prepare_history(site, known, "known")
     }
 
     pub(super) fn history_current(
@@ -577,7 +586,7 @@ impl Graph {
         let node = store.require_cell(&cell)?;
         if !matches!(
             node.formula.operation,
-            Operation::Image | Operation::KnownKeys | Operation::Current | Operation::History | Operation::OneOf
+            Operation::Image | Operation::KnownKeys | Operation::Current | Operation::History | Operation::FamilyHistory(_) | Operation::OneOf
         ) {
             return Ok(());
         }

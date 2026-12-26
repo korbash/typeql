@@ -346,6 +346,8 @@ fn nullable_state_reference_is_all_or_none_including_revision() -> Result<()> {
             fields: BTreeMap::new(),
             branches: BTreeMap::new(),
             variants: BTreeMap::new(),
+            contract: None,
+            own_history: None,
             state_key: None,
         };
         let key = reference_key(&target, true)?.unwrap();

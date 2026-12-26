@@ -24,6 +24,9 @@ mod identity_tests;
 #[derive(Default)]
 pub(crate) struct Graph {
     values: BTreeMap<String, AddressValue>,
+    /// Local family descriptors accept input fields until their declaring
+    /// Lua scope closes. Only the final immutable histories are published.
+    families: BTreeMap<String, (crate::lua_boundary::ExpressionSite, usize)>,
     // Transient output addresses partitioned by module and exported call.
     pending_reads: Vec<Vec<String>>,
     catalog_dependencies: std::cell::RefCell<BTreeSet<crate::storage::CellNameKey>>,
@@ -47,6 +50,7 @@ impl Graph {
     /// and recomputation wave have separate lifetimes, often spanning units.
     pub(crate) fn finish_transport(&mut self) {
         self.values.clear();
+        self.families.clear();
         self.pending_reads.clear();
         self.reaches.borrow_mut().clear();
         self.taken.borrow_mut().clear();
