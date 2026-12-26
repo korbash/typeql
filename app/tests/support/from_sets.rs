@@ -1136,7 +1136,7 @@ return true
     )]);
     assert_errors(
         &model.rebuild(),
-        &["Event: не доказано, что части dwh.A и dwh.B не пересекаются"],
+        &["Event: не доказано, что части dwh.A, dwh.B покрывают Event"],
     );
 }
 
