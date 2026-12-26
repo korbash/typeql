@@ -4,7 +4,10 @@ use super::checks::{count, violation};
 use super::decoder::{Decoder, Rows};
 use super::*;
 use crate::{model::DocumentStorage, statistics::HistoryInput};
-use typeql_protocol::refresh::{Address, HistoryContract, PairScope, Position, SchemaProfile, BATCH_COLUMN, DELETED, LABEL_COLUMN, MISFIT, PROBLEM_COLUMN};
+use typeql_protocol::refresh::{
+    Address, HistoryContract, PairScope, Position, SchemaProfile, BATCH_COLUMN, DELETED,
+    LABEL_COLUMN, MISFIT, PROBLEM_COLUMN,
+};
 
 pub(crate) fn history_ingest(
     schema: &Schema<'_>,
@@ -22,7 +25,11 @@ pub(crate) fn history_ingest(
         .ok_or("missing published history contract")?;
     relation::with_interning(|| {
         let history = History::new(schema, layout)?;
-        let mut jobs = vec![history.decode(batch, generation)?];
+        let mut jobs = Vec::new();
+        if layout.family {
+            jobs.extend(history.envelope(batch, &definition.address)?);
+        }
+        jobs.push(history.decode(batch, generation)?);
         jobs.extend(history.accept(batch, generation, &definition.address)?);
         Ok(jobs)
     })
@@ -402,6 +409,63 @@ impl<'s, 'a> History<'s, 'a> {
             .map(|f| (f.name.to_owned(), typed_null(f.carrier), f.read("d"), false));
         let (output, _) = patch(Sql::bool(false), Sql::bool(true), values, false);
         read("delivery", "d", output).query()
+    }
+
+    /// Validate the raw bag before attempting *any* candidate, including
+    /// catch-all error formats. The sealed protocol separately verifies the
+    /// pair checks on the delivery actually materialized by the adapter.
+    fn envelope(&self, batch: &Batch, address: &Address) -> Result<Vec<Job>> {
+        let schema = self.schema;
+        let input = schema.contract.input.scan();
+        let decoder = Decoder::new(schema, self.layout, input.clone(), DocumentStorage::Variant)?;
+        let raw = decoder.input(Rows::Batch(batch.batch_id));
+        let ctes = vec![("raw".to_owned(), raw)];
+        let job = |id: &str, query: Query, steps: &[(String, Query)]| -> Result<Job> {
+            Ok(Job {
+                id: format!("batch_{}_envelope_{id}", batch.batch_id),
+                role: JobRole::Check,
+                sql: relation::print_for(steps, &query, schema.dialect)?,
+            })
+        };
+        let mut diagnostics = vec![Sql::text(input).aliased("source")];
+        let mut problems = vec![(
+            not(schema.valid_type(col("r", "params", P::Variant))),
+            Sql::text("invalid type for params"),
+        )];
+        for key in schema.keys() {
+            let value = key.read("r");
+            diagnostics.push(value.clone().aliased(&format!("new_{}", key.name)));
+            problems.push((
+                not(and([exists(value.clone()), schema.valid_type(value)])),
+                Sql::text(format!("invalid type for {}", key.name)),
+            ));
+        }
+        let document = col("r", "document", P::Variant);
+        problems.extend(crate::sql::document::misfit(document, None, &[])?);
+        let invalid = violation(read("raw", "r", diagnostics.clone()), problems);
+        let mut collision = read("raw", "r", diagnostics);
+        collision.joins.push(JoinClause::Equal {
+            target: From::aliased(RelationRef::Table(address.scan()), "p"),
+            keys: schema
+                .keys()
+                .map(|field| JoinKey {
+                    probe: field.read("r"),
+                    column: field.name.to_owned(),
+                    null_safe: false,
+                })
+                .collect(),
+            inner: true,
+        });
+        collision
+            .projection
+            .push(Sql::text("duplicate history key and revision").aliased("violation"));
+        let mut grouped = ctes.clone();
+        grouped.push(("keys".into(), schema.group_keys("raw")));
+        Ok(vec![
+            job("row", invalid, &ctes)?,
+            job("duplicates", schema.duplicates(), &grouped)?,
+            job("archive", collision.query(), &ctes)?,
+        ])
     }
 
     /// The adapter keeps this result as the delivery that later jobs read.

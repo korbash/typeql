@@ -138,12 +138,12 @@ pub(in crate::sql) fn shape(
         "missing generation".into(),
     ));
     let version = column(&history.version)?;
-    // Deleted has a label only in the input. Its state has a NULL version
-    // and no payload.
+    // Only the legacy history protocol stores NULL for deletion. A family's
+    // deletion has an ordinary payload and the non-null label -1.
     let mut known = Vec::new();
     let mut payload = std::collections::BTreeSet::<&String>::new();
     for (&tag, fields) in &history.branches {
-        if tag == DELETED {
+        if !history.family && tag == DELETED {
             if !fields.is_empty() {
                 return Err("Deleted cannot declare a payload".into());
             }

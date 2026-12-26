@@ -92,6 +92,28 @@ fn unit_witness(ctes: &mut Ctes, source: &RelationRef) -> RelationRef {
     stage(ctes, observed.query())
 }
 
+/// A required reference to Unit has no physical components. Its presence
+/// follows from the selected version. An empty target contributes exactly
+/// one row to this cross join, so the referring row is never lost.
+pub(in crate::sql) fn missing_unit(
+    ctes: &mut Ctes,
+    rows: &mut Select,
+    target: &RelationRef,
+) -> Sql {
+    let total = Sql::call(Call::Count, [Sql::int(1)])
+        .group_aggregate()
+        .aliased("n");
+    let count = stage(ctes, select(target, vec![total]).query());
+    rows.joins
+        .push(JoinClause::Cross(From::aliased(count, "linked")));
+    Sql::binary(
+        Operator::Equal,
+        Sql::column("linked", "n", PhysicalType::Int, false),
+        Sql::int(0),
+        false,
+    )
+}
+
 /// Identity and current are keyed by precisely the same roles. Only the
 /// latter reads the payload of the greatest revision, even if it is Deleted.
 fn image(

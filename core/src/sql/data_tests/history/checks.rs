@@ -435,7 +435,7 @@ pub(crate) fn reference(
             .iter()
             .map(|f| f.1)
             .ne(states.keys.iter().map(|f| f.1))
-            || probes.is_empty()
+            || probes.is_empty() && (kind != Kind::Known || promise.is_none())
         {
             return Err(CoreError::UnavailableReference(
                 "для проверки ссылки необходимы все роли ключа".into(),
@@ -444,27 +444,31 @@ pub(crate) fn reference(
         let mut projection = project(&observed.keys, "h");
         projection.extend(project(&probes, "h"));
         let mut rows = select(&observed.source, projection);
-        rows.joins.push(JoinClause::keys(
-            target,
-            "linked",
-            probes
-                .iter()
-                .zip(&states.keys)
-                .map(|(probe, key)| JoinKey {
-                    probe: column("h", probe),
-                    column: key.0.clone(),
-                    null_safe: false,
-                })
-                .collect(),
-        ));
-        let mut broken = vec![
-            Sql::predicates(
-                false,
-                true,
-                probes.iter().map(|f| column("h", f).is_null(true)),
-            ),
-            column("linked", &states.keys[0]).is_null(false),
-        ];
+        let mut broken = if let Some(first) = states.keys.first() {
+            rows.joins.push(JoinClause::keys(
+                target,
+                "linked",
+                probes
+                    .iter()
+                    .zip(&states.keys)
+                    .map(|(probe, key)| JoinKey {
+                        probe: column("h", probe),
+                        column: key.0.clone(),
+                        null_safe: false,
+                    })
+                    .collect(),
+            ));
+            vec![
+                Sql::predicates(
+                    false,
+                    true,
+                    probes.iter().map(|f| column("h", f).is_null(true)),
+                ),
+                column("linked", first).is_null(false),
+            ]
+        } else {
+            vec![missing_unit(&mut ctes, &mut rows, &target)]
+        };
         let mut versions = String::new();
         if let Some((version, labels)) = promise {
             broken.push(Sql::in_list(

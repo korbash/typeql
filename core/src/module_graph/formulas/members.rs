@@ -12,6 +12,13 @@ impl Graph {
                 return Err(crate::module_graph::REMOVED_VALUE.into());
             }
             let receiver = self.syntax_cell(record.receiver)?;
+            if record.scope.namespace.is_none() && record.scope.views.is_none() {
+                if let Some(selected) = Self::local_batch_role(receiver, &record.name)? {
+                    self.values
+                        .insert(record.site.reference.clone(), AddressValue::Cell(selected));
+                    return Ok(());
+                }
+            }
             if record.name != "id" {
                 if let Some(selected) = Self::identity_part(receiver, &record.name)? {
                     if let Some(location) = &record.site.location {
@@ -113,6 +120,29 @@ impl IdentityProjection for GraphProjection {
     }
 }
 impl Graph {
+    // A local family exposes its batch before any metric namespace has been
+    // published. Named member reads still use the published batch metrics.
+    fn local_batch_role(receiver: CellId, name: &str) -> Result<Option<CellId>> {
+        use crate::history;
+        use crate::storage::ReadCells;
+        let Some((_, role)) = history::BATCH_FIELDS.into_iter().find(|(public, _)| *public == name)
+        else {
+            return Ok(None);
+        };
+        let cell = GraphProjection.cell(&receiver)?;
+        if !matches!(&cell.formula.operation, Operation::HistoryProjection(field) if field == "batch") {
+            return Ok(None);
+        }
+        let Some((domain, _)) = history::projection(receiver, &mut GraphProjection)?
+            .filter(|(domain, _)| domain.contract.is_some())
+        else {
+            return Ok(None);
+        };
+        let batch = complete(history::recipe(Operation::HistoryBatch, [domain.declaration]))?;
+        let field = complete(history::field(batch, role))?;
+        GraphProjection.apply_id_key(receiver, field).map(Some)
+    }
+
     // The local-key layout is a property of the current declaration.
     // Reconstruct selection from the fact so a save changing arity or roles
     // has exactly the same projection as a fresh build of the reader.
