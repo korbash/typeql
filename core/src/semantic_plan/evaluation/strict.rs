@@ -34,6 +34,7 @@ impl Evaluator {
                 }
             }
         }
+        let empty = domain.is_empty()?;
         Ok(Some(Completed::new(
             Value::Metric(MetricPlan {
                 shape: crate::model::MetricShape::Scalar,
@@ -42,12 +43,12 @@ impl Evaluator {
                     meta: Default::default(),
                     kind: crate::formula::ExpressionKind::Null {},
                 })),
-                properties: crate::metric_properties::Properties { nullable: true },
+                properties: crate::metric_properties::Properties { nullable: !empty },
                 unique: false,
             }),
             StaticType::Metric(MetricType {
                 domain,
-                result: null.clone(),
+                result: if empty { Type::empty() } else { null.clone() },
             }),
         )?))
     }

@@ -61,21 +61,32 @@ pub(crate) fn apply(
         return Err(format!("{name} requires a numeric metric{hint}").into());
     }
     // A non-nullable metric says nothing about the number of source facts.
-    // An ungrouped, unfiltered Unit source is known to contain its one fact.
-    let nullable = key.is_some() || !receiver.source_key.is_unit() || receiver.nullable;
+    // Both singleton sources have one row. A filter may lose that row, so
+    // use source identity here, never just the static bound of the input.
+    let singleton = receiver.source_key.is_unit()
+        || (count_facts
+            && receiver.dtype == *types.require("Null")?
+            && receiver.source_key
+                == super::source::ResolvedSource::nominal(receiver.dtype.clone()).comparison_key());
+    let nullable = key.is_some() || !singleton || receiver.nullable;
     let temporal = if matches!(method, Method::Sum | Method::Avg) && !no_observations {
         crate::temporal::operation(method, &receiver.value_type, &receiver.dtype, types)?
     } else {
         None
     };
-    let returns = result_type(
-        method,
-        &receiver.dtype,
-        temporal.as_ref(),
-        types.require("Integer")?,
-        types.require("Number")?,
-        types.require("Null")?,
-    )?;
+    let returns = if count_facts && !receiver.dtype.is_empty()? {
+        // COUNT observes the literal 1 per fact, including the null fact.
+        types.require("Integer")?.clone()
+    } else {
+        result_type(
+            method,
+            &receiver.dtype,
+            temporal.as_ref(),
+            types.require("Integer")?,
+            types.require("Number")?,
+            types.require("Null")?,
+        )?
+    };
     let (domain, group) = group(receiver.source, &receiver.source_key, domain, key, types)?;
     let operation = Aggregate::from_method(method)?;
     let plan = |value| {

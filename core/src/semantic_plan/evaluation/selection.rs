@@ -925,11 +925,8 @@ impl Evaluator {
             _ => return Err("member has no receiver type".into()),
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-        let nonnull = dtype.without_null(&null)?;
-        let exact_receiver = match Domain::receiver_cell(receiver, &mut fetch)? {
-            Some(domain) => domain.nonnull(nonnull),
-            None => Domain::typed(nonnull),
-        };
+        let exact_receiver = Domain::receiver_cell(receiver, &mut fetch)?
+            .unwrap_or_else(|| Domain::typed(dtype.clone()));
         // Named product and image dimensions expose their role declarations
         // through normal selection. Tuple values remain structural.
         let prepared_roles = matches!(&value.r#type, StaticType::Set(Type::Set(node))

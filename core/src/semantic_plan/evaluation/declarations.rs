@@ -189,15 +189,18 @@ impl Evaluator {
                         }))
                     }
                     SetOperator::PublicUnion => {
-                        // Only the type is normalized. The source retains both
-                        // populations even when their static types coincide.
-                        let union = dtype(0)?.join(&dtype(1)?)?;
-                        let source = Source::Union(
-                            inputs
-                                .iter()
-                                .map(|(cell, _)| Source::Input(cell.clone()))
-                                .collect(),
-                        );
+                        // Keep both populations even when their bounds coincide.
+                        let (left, right) = (dtype(0)?, dtype(1)?);
+                        let union = left.join(&right)?;
+                        // Empty contributes no rows. In particular Empty | nil
+                        // enumerates the singleton Null, even without storage.
+                        let source = if left.is_empty()? {
+                            Source::Input(input(1)?.0)
+                        } else if right.is_empty()? {
+                            Source::Input(input(0)?.0)
+                        } else {
+                            Source::Union(inputs.iter().map(|(id, _)| Source::Input(*id)).collect())
+                        };
                         (union, Some(source))
                     }
                     SetOperator::Intersection => {
@@ -235,11 +238,17 @@ impl Evaluator {
                 static_set(key, source)
             }
             Set(recipe) => {
-                use crate::sets::Node;
+                use crate::{semantic_plan::identity::BuiltinKind, sets::Node};
                 use cell_operation::SetRecipe;
                 let mut source = None;
                 let dtype = match recipe {
-                    SetRecipe::Base(identity) => Type::Base(identity.clone()),
+                    SetRecipe::Base(identity) => {
+                        let dtype = Type::Base(identity.clone());
+                        if matches!(identity, BaseIdentity::Builtin(BuiltinKind::Null)) {
+                            source = Some(Source::Nominal { domain: dtype.clone() });
+                        }
+                        dtype
+                    }
                     SetRecipe::Subset(declaration) => {
                         Type::subset(declaration.clone(), set_type(&input(0)?.1)?)
                     }

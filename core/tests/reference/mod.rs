@@ -141,24 +141,19 @@ impl World {
     }
 
     pub fn at(&self, metric: &Metric, x: &Value) -> Value {
-        // Checks answer for a missing value and for a missing receiver.
+        // A publication restricts the argument before the body is evaluated.
+        // Inside it each operation handles null according to its own rule.
         match metric {
-            Metric::This => return x.clone(),
-            Metric::Constant(value) if *x != Null => return value.clone(),
-            Metric::Is(value, set) => {
-                return Bool(self.set(set).contains(&self.at(value, x)));
-            }
+            Metric::This => x.clone(),
+            Metric::Constant(value) => value.clone(),
+            Metric::Is(value, set) => Bool(self.set(set).contains(&self.at(value, x))),
             Metric::Coalesce(a, b) => {
                 let value = self.at(a, x);
-                return if value == Null { self.at(b, x) } else { value };
+                if value == Null { self.at(b, x) } else { value }
             }
-            _ if *x == Null => return Null,
-            _ => {}
-        }
-        match metric {
-            Metric::This | Metric::Constant(_) | Metric::Is(..) | Metric::Coalesce(..) => unreachable!(),
             Metric::Field(name) => self.fields.get(&(*name, x.clone())).cloned().unwrap_or(Null),
             Metric::KeyPart(n) => match x {
+                Null => Null,
                 Fact(_, key) => key[n - 1].clone(),
                 other => panic!("no local key in {other:?}"),
             },
@@ -211,6 +206,7 @@ impl World {
                 Bool(false) => self.at(no, x),
                 _ => Null,
             },
+            Metric::Aggregate { .. } if *x == Null => Null,
             Metric::Aggregate { reduction, source, value, by } => {
                 let observed = self
                     .set(source)
@@ -307,6 +303,29 @@ mod tests {
         let both = Set::Union(vec![users.clone(), Set::Carrier("Company"), users.clone()]);
         assert_eq!(world.set(&both).len(), 3);
         assert_eq!(world.set(&Set::Minus(Box::new(both), Box::new(users))), [fact("Company", 1)].into());
+    }
+
+    #[test]
+    fn a_published_check_can_observe_the_null_fact_but_only_on_its_domain() {
+        let world = sample();
+        let null = Set::Values(vec![Null]);
+        let absent = Metric::Is(Box::new(Metric::This), null.clone());
+        let published = Metric::On(null.clone(), Box::new(absent));
+        let through_buyer = Metric::Path(field("buyer"), Box::new(published.clone()));
+        assert_eq!(world.at(&published, &Null), Bool(true));
+        assert_eq!(world.at(&through_buyer, &fact("Deal", 4)), Bool(true));
+        assert_eq!(world.at(&through_buyer, &fact("Deal", 1)), Null);
+        assert_eq!(world.set(&Set::Image(Box::new(null.clone()), Box::new(published.clone()))),
+            [Bool(true)].into());
+        let defined = Set::Defined(Box::new(null), Box::new(published));
+        assert_eq!(world.set(&defined), [Null].into());
+        let count = Metric::Aggregate {
+            reduction: Reduction::Count,
+            source: defined,
+            value: Box::new(Metric::Constant(Int(1))),
+            by: Box::new(Metric::Constant(Unit)),
+        };
+        assert_eq!(world.at(&count, &Unit), Int(1));
     }
 
     #[test]

@@ -11,6 +11,17 @@ local function row(name)
   return receiver
 end
 describe('Lua nil semantics',function()
+  it('keeps the null fact when a check is published and applied',function()
+    local A=tq.Empty|nil
+    local out=A:with_namespace(ns)
+    local p=A:is()
+    out.is_missing=p
+    for _,check in ipairs{p,out.is_missing,p:at(nil),out.is_missing:at(nil)} do
+      check:as_type(tq.True)
+    end
+    A:is_not():as_type(tq.False)
+    out.is_missing:defined():count():as_type(tq.Integer)
+  end)
   it('uses nil as the only public null spelling and as a nullable type operand',function()
     expect.raises_exact('tq.null is not part of the API',function() local absent=tq.null end)
     expect.raises_exact('tq.Null is not part of the API',function() local absent=tq.Null end)
