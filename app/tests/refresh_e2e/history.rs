@@ -10,7 +10,8 @@ use std::{
 
 #[test]
 fn family_formats_follow_priority_on_every_delivery_and_reject_bad_envelopes() {
-    let c = Case::new(r#"
+    let c = Case::new(
+        r#"
 local n = tq.namespace("profiles")
 local db = tq.namespace("dwh")
 tq.use(n)
@@ -37,9 +38,14 @@ t.C=H.country
 t.RN=H.raw_name
 t.RC=H.raw_country
 db.PROFILES_HISTORY=t
-"#);
-    c.raw.execute_batch("CREATE TABLE PROFILES(_batch_id INTEGER NOT NULL,
-        id TEXT NOT NULL, revision INTEGER NOT NULL, params JSON NOT NULL)").unwrap();
+"#,
+    );
+    c.raw
+        .execute_batch(
+            "CREATE TABLE PROFILES(_batch_id INTEGER NOT NULL,
+        id TEXT NOT NULL, revision INTEGER NOT NULL, params JSON NOT NULL)",
+        )
+        .unwrap();
     for (i, (revision, doc, expected, latest)) in [
         (8, r#"{"name":"Ada","country":"DE","version":77}"#, 2, 2),
         (9, r#"{"name":"Ada","country":7}"#, 1, 1),
@@ -49,44 +55,80 @@ db.PROFILES_HISTORY=t
         (6, r#"{"country":"CA"}"#, -3, -1),
         (12, r#"{"name":"","country":"FR","deleted":false}"#, 2, 2),
         (4, r#"{}"#, -4, 2),
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let batch = i as u64 + 1;
-        c.raw.execute("INSERT INTO PROFILES VALUES(?,'42',?,?)",
-            rusqlite::params![batch, revision, doc]).unwrap();
+        c.raw
+            .execute(
+                "INSERT INTO PROFILES VALUES(?,'42',?,?)",
+                rusqlite::params![batch, revision, doc],
+            )
+            .unwrap();
         c.publish("PROFILES", batch, false);
-        let value: i64 = c.dwh.query_row("SELECT V FROM PROFILES_HISTORY WHERE revision=?",
-            [revision], |r| r.get(0)).unwrap();
+        let value: i64 = c
+            .dwh
+            .query_row(
+                "SELECT V FROM PROFILES_HISTORY WHERE revision=?",
+                [revision],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(value, expected, "{doc}");
-        let winner: i64 = c.dwh.query_row(
-            "SELECT V FROM PROFILES_HISTORY ORDER BY revision DESC LIMIT 1", [], |r| r.get(0)
-        ).unwrap();
+        let winner: i64 = c
+            .dwh
+            .query_row(
+                "SELECT V FROM PROFILES_HISTORY ORDER BY revision DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(winner, latest);
     }
-    let stale: i64 = c.dwh.query_row(
-        "SELECT count(*) FROM PROFILES_HISTORY WHERE
+    let stale: i64 = c
+        .dwh
+        .query_row(
+            "SELECT count(*) FROM PROFILES_HISTORY WHERE
            (V<>2 AND C IS NOT NULL) OR (V<=0 AND N IS NOT NULL)
            OR (V=-2 AND (RN IS NOT 0 OR RC IS NOT NULL))
            OR (V=-3 AND RC IS NOT 'CA') OR (V<>-1 AND D IS NOT NULL)",
-        [], |r| r.get(0)).unwrap();
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(stale, 0);
 
     // Even a catch-all error version must not mask a malformed envelope.
     for bad in ["'[]'", "'{'", "'null'", "'42'"] {
-        c.raw.execute_batch(&format!(
-            "DELETE FROM PROFILES WHERE _batch_id=9;
+        c.raw
+            .execute_batch(&format!(
+                "DELETE FROM PROFILES WHERE _batch_id=9;
              INSERT INTO PROFILES VALUES(9,'42',13,'{{}}'),(9,'43',14,{bad});"
-        )).unwrap();
-        if bad == "'[]'" { c.draft("PROFILES", 9, false); }
+            ))
+            .unwrap();
+        if bad == "'[]'" {
+            c.draft("PROFILES", 9, false);
+        }
         c.reject("PROFILES_HISTORY", None);
     }
-    for row in ["(9,'42',13,'{}')", "(9,'42',9,'{}')", "(9,'44','oops','{}')"] {
-        c.raw.execute_batch(&format!(
-            "DELETE FROM PROFILES WHERE _batch_id=9;
+    for row in [
+        "(9,'42',13,'{}')",
+        "(9,'42',9,'{}')",
+        "(9,'44','oops','{}')",
+    ] {
+        c.raw
+            .execute_batch(&format!(
+                "DELETE FROM PROFILES WHERE _batch_id=9;
              INSERT INTO PROFILES VALUES(9,'42',13,'{{\"deleted\":true}}'),{row};"
-        )).unwrap();
+            ))
+            .unwrap();
         c.reject("PROFILES_HISTORY", None);
     }
-    let total: i64 = c.dwh.query_row("SELECT count(*) FROM PROFILES_HISTORY", [], |r| r.get(0)).unwrap();
+    let total: i64 = c
+        .dwh
+        .query_row("SELECT count(*) FROM PROFILES_HISTORY", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(total, 8);
 }
 

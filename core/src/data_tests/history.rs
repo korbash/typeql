@@ -324,7 +324,9 @@ impl TestRelation<'_> {
         let mut columns = BTreeMap::new();
         let mut fetch = store.fetch();
         for equation in &self.equations {
-            let Some(name) = &equation.column else { continue };
+            let Some(name) = &equation.column else {
+                continue;
+            };
             if let Some((_, path)) = history::projection(equation.target, &mut fetch)? {
                 columns.entry(path).or_insert_with(|| name.clone());
             }
@@ -583,7 +585,8 @@ fn reference(
     let columns = rows.history_columns(store)?;
     for (field, metric) in &domain.fields {
         if history::structural_role(field)
-            || (domain.contract.is_none() && !columns.keys().any(|path| path.first() == Some(field)))
+            || (domain.contract.is_none()
+                && !columns.keys().any(|path| path.first() == Some(field)))
         {
             continue;
         }
@@ -604,8 +607,13 @@ fn reference(
             }
             let input = match target.kind {
                 Kind::Known => {
-                    let history = crate::storage::bindings::history::family_history(store, &target)?;
-                    if history.contract.as_ref().is_some_and(|c| c.allows_waiting()) {
+                    let history =
+                        crate::storage::bindings::history::family_history(store, &target)?;
+                    if history
+                        .contract
+                        .as_ref()
+                        .is_some_and(|c| c.allows_waiting())
+                    {
                         continue;
                     }
                     Some(history)
@@ -648,7 +656,9 @@ fn reference(
                 base.rows.binding,
                 base.rows.representation,
             )?);
-            let version = columns.get(["version".to_owned()].as_slice()).map(String::as_str);
+            let version = columns
+                .get(["version".to_owned()].as_slice())
+                .map(String::as_str);
             let promise = match (labels.is_empty(), version) {
                 (true, _) => None,
                 (false, Some(version)) => Some((version, labels.as_slice())),

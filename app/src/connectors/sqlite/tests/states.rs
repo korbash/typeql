@@ -41,6 +41,8 @@ INSERT INTO _TQ_DRAFTS VALUES('raw.EVENTS',1,0,'2026-01-01T00:00:00.000000007Z',
         slot("VER"),
     ]);
     plan.definition.history = Some(HistoryContract {
+        family: false,
+        targets: Vec::new(),
         identity: "events".into(),
         key: vec!["id".into()],
         revision: "revision".into(),
@@ -153,6 +155,36 @@ fn discovery_checks_the_registry_and_the_shape_of_the_input() -> Result<()> {
         f.source()?.execute_batch(sql)?;
         assert!(f.discover(plan).is_err(), "{sql}");
         assert!(!f.0.path.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn family_discovery_needs_no_loader_version_and_misfits_have_no_label() -> Result<()> {
+    let (f, mut plan) = fixture()?;
+    let raw = f.source()?;
+    raw.execute_batch(
+        "DROP TABLE EVENTS;
+         CREATE TABLE EVENTS(_batch_id INTEGER NOT NULL, id INTEGER NOT NULL,
+                             revision INTEGER NOT NULL, params JSON NOT NULL);
+         INSERT INTO EVENTS VALUES(1,10,1,'{}');",
+    )?;
+    assert!(f.discover(plan.clone()).is_err());
+    let d = &mut plan.definition;
+    let h = d.history.as_mut().unwrap();
+    h.family = true;
+    h.branches.remove(&DELETED);
+    h.branch_formulas.remove(&DELETED);
+    d.slots.iter_mut().find(|s| s.name == "VER").unwrap().nullable = false;
+    plan.seal();
+    f.discover(plan.clone())?;
+
+    let d = &plan.definition;
+    for (column, expected) in [("NULL", None), ("-1", Some(-1)), ("-4", Some(-4))] {
+        let query = format!("SELECT 'missing V' violation, 10 new_id, 1 new_revision, {column} new_VER");
+        let error = jobs::check_row(&raw, "test", &query, &d.key, Some(d)).unwrap_err();
+        let row = &error.downcast_ref::<jobs::FailedCheck>().unwrap().violation;
+        assert_eq!(row.version, expected);
     }
     Ok(())
 }

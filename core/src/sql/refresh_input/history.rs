@@ -4,7 +4,10 @@ use super::checks::{count, violation};
 use super::decoder::{Decoder, Rows};
 use super::*;
 use crate::{model::DocumentStorage, statistics::HistoryInput};
-use typeql_protocol::refresh::{Address, HistoryContract, PairScope, Position, SchemaProfile, BATCH_COLUMN, DELETED, LABEL_COLUMN, MISFIT, PROBLEM_COLUMN};
+use typeql_protocol::refresh::{
+    Address, HistoryContract, PairScope, Position, SchemaProfile, BATCH_COLUMN, DELETED,
+    LABEL_COLUMN, MISFIT, PROBLEM_COLUMN,
+};
 
 pub(crate) fn history_ingest(
     schema: &Schema<'_>,
@@ -443,14 +446,19 @@ impl<'s, 'a> History<'s, 'a> {
         let mut collision = read("raw", "r", diagnostics);
         collision.joins.push(JoinClause::Equal {
             target: From::aliased(RelationRef::Table(address.scan()), "p"),
-            keys: schema.keys().map(|field| JoinKey {
-                probe: field.read("r"),
-                column: field.name.to_owned(),
-                null_safe: false,
-            }).collect(),
+            keys: schema
+                .keys()
+                .map(|field| JoinKey {
+                    probe: field.read("r"),
+                    column: field.name.to_owned(),
+                    null_safe: false,
+                })
+                .collect(),
             inner: true,
         });
-        collision.projection.push(Sql::text("duplicate history key and revision").aliased("violation"));
+        collision
+            .projection
+            .push(Sql::text("duplicate history key and revision").aliased("violation"));
         let mut grouped = ctes.clone();
         grouped.push(("keys".into(), schema.group_keys("raw")));
         Ok(vec![

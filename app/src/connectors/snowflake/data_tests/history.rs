@@ -106,6 +106,8 @@ mod tests {
             })
             .to_vec();
         d.history = Some(HistoryContract {
+            family: false,
+            targets: Vec::new(),
             identity: "family".into(),
             key: vec!["id".into()],
             revision: "revision".into(),

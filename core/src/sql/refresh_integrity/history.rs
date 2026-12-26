@@ -6,10 +6,10 @@ use crate::{
 };
 use std::collections::BTreeMap;
 mod delivery;
-mod witnesses;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+mod witnesses;
 type Column = (String, P);
 struct Archive {
     address: Address,

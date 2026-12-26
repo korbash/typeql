@@ -195,7 +195,11 @@ pub(super) fn required(
                 "family references without version 0 require atomic SQLite delivery".into(),
             ));
         }
-        let target = &group.first().ok_or("missing family reference")?.link.address;
+        let target = &group
+            .first()
+            .ok_or("missing family reference")?
+            .link
+            .address;
         jobs.push(Job {
             id: typeql_protocol::refresh::family_reference_id(target),
             role: JobRole::Check,

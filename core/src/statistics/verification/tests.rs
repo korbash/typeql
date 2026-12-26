@@ -40,6 +40,8 @@ fn publication() -> Publication {
     let source = position("raw", 8);
     let definition = wire::Definition {
         history: Some(wire::HistoryContract {
+            family: false,
+            targets: Vec::new(),
             identity: "deals".into(),
             key: vec!["id".into()],
             revision: "revision".into(),

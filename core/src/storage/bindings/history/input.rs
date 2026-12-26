@@ -83,7 +83,8 @@ pub(super) fn fingerprint(
         formats.push((branch.label, fields));
     }
     if let Some(contract) = &domain.contract {
-        let sources = branches.iter()
+        let sources = branches
+            .iter()
             .flat_map(|branch| branch.fields.iter().map(|field| &field.source))
             .collect::<Vec<_>>();
         digest(&("family input", &contract.versions, formats, sources))
@@ -105,9 +106,12 @@ pub(super) fn branches(
         for (name, &field) in fields {
             let mut wire = input_field(name, field, fetch)?;
             if domain.contract.is_some() {
-                let source = &domain.input_field(label, name)
-                    .ok_or("missing family field source")?.source;
-                if matches!(source, history::FieldSource::Json(key) if !crate::semantics::identifier(key)) {
+                let source = &domain
+                    .input_field(label, name)
+                    .ok_or("missing family field source")?
+                    .source;
+                if matches!(source, history::FieldSource::Json(key) if !crate::semantics::identifier(key))
+                {
                     return Err(format!("invalid JSON key for {name}").into());
                 }
                 wire.source = source.clone();
@@ -118,7 +122,9 @@ pub(super) fn branches(
     }
     let labels = if let Some(contract) = &domain.contract {
         if !order.is_empty() {
-            return Err("tq.family defines the format order with versions, remove with_inverse".into());
+            return Err(
+                "tq.family defines the format order with versions, remove with_inverse".into(),
+            );
         }
         contract.candidates().collect()
     } else if order.is_empty() {
@@ -131,10 +137,14 @@ pub(super) fn branches(
     };
     labels
         .into_iter()
-        .map(|label| Ok(InputBranch {
-            label,
-            fields: formats.remove(&label).ok_or("missing history input branch")?,
-        }))
+        .map(|label| {
+            Ok(InputBranch {
+                label,
+                fields: formats
+                    .remove(&label)
+                    .ok_or("missing history input branch")?,
+            })
+        })
         .collect()
 }
 

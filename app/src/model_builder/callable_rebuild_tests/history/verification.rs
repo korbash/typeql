@@ -12,7 +12,10 @@ use typeql_protocol::refresh::{Address, Batch, Position, SchemaProfile};
 #[test]
 fn expected_object_selects_minimum_historical_address_including_late_revisions() {
     let mut project = Project::new();
-    project.write("witnesses.lua", Some(r#"
+    project.write(
+        "witnesses.lua",
+        Some(
+            r#"
 local n = tq.namespace("shop")
 local db = tq.namespace("dwh")
 tq.use(n)
@@ -40,29 +43,55 @@ db.ORDERS=orders
 local tasks=input("TASKS",Tasks.states)
 tasks.OWNER=Tasks.states.owner.id.key[1]
 db.TASKS=tasks
-"#));
+"#,
+        ),
+    );
     let model = accepted(&mut project);
     let queries = interrupt::with_engine_work(|| model.expected_object_queries("sqlite")).unwrap();
-    let [(name, sql)] = queries.as_slice() else { panic!("{queries:?}") };
+    let [(name, sql)] = queries.as_slice() else {
+        panic!("{queries:?}")
+    };
     assert_eq!(name, "shop.Person");
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("ATTACH ':memory:' AS dwh;
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
         CREATE TABLE dwh.PERSON(id,revision,V);
         CREATE TABLE dwh.ORDERS(id,revision,V,BUYER,SELLER);
         CREATE TABLE dwh.TASKS(id,revision,V,OWNER);
         INSERT INTO dwh.TASKS VALUES (1,1,1,42);
-        INSERT INTO dwh.ORDERS VALUES (9,2,1,42,NULL),(7,8,1,NULL,42),(7,9,1,NULL,NULL);").unwrap();
+        INSERT INTO dwh.ORDERS VALUES (9,2,1,42,NULL),(7,8,1,NULL,42),(7,9,1,NULL,NULL);",
+    )
+    .unwrap();
     let witness = || {
-        db.prepare(&format!("SELECT target_0,source,key_0_0,revision_0,path FROM ({sql})"))
-            .unwrap_or_else(|e| panic!("{e}\n{sql}"))
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,r.get::<_, i64>(3)?,r.get::<_, String>(4)?)))
-            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        db.prepare(&format!(
+            "SELECT target_0,source,key_0_0,revision_0,path FROM ({sql})"
+        ))
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"))
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
     };
-    assert_eq!(witness(), [(42,"shop.Orders".into(),7,8,"seller".into())]);
-    db.execute_batch("INSERT INTO dwh.ORDERS VALUES (7,3,1,42,42)").unwrap();
-    assert_eq!(witness(), [(42,"shop.Orders".into(),7,3,"buyer".into())]);
-    db.execute_batch("INSERT INTO dwh.PERSON VALUES (42,6,1)").unwrap();
+    assert_eq!(
+        witness(),
+        [(42, "shop.Orders".into(), 7, 8, "seller".into())]
+    );
+    db.execute_batch("INSERT INTO dwh.ORDERS VALUES (7,3,1,42,42)")
+        .unwrap();
+    assert_eq!(
+        witness(),
+        [(42, "shop.Orders".into(), 7, 3, "buyer".into())]
+    );
+    db.execute_batch("INSERT INTO dwh.PERSON VALUES (42,6,1)")
+        .unwrap();
     assert!(witness().is_empty());
 }
 

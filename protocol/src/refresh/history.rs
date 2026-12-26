@@ -3,6 +3,21 @@
 use super::{acceptance::require, *};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A reference must resolve against this family at its published address.
+/// The ordered physical key also describes an empty, as yet absent history.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryTarget {
+    pub address: Address,
+    pub key: Vec<String>,
+    pub identity: String,
+}
+
+/// Stable per-target check ID shared by the compiler and executor.
+pub fn family_reference_id(target: &Address) -> String {
+    format!("family_reference_{}", target.stage_suffix())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryContract {
@@ -16,13 +31,20 @@ pub struct HistoryContract {
     pub generation: String,
     pub batch_id: String,
     /// Branch -> payload slot -> nullable on this branch, before union.
-    /// Deleted has an empty payload. The version slot stores the label of
-    /// each branch, except for NULL on Deleted.
+    /// Families store every selected label, including -1. Only a legacy
+    /// history represents Deleted by NULL and an empty payload.
     pub branches: BTreeMap<i64, BTreeMap<String, bool>>,
     /// Equations on each branch, independent of projections on other versions.
     pub branch_formulas: BTreeMap<i64, BTreeMap<String, String>>,
     /// How rows of the input are decoded into these branches.
     pub decoding: String,
+    /// tq.family selects a version from the document. Omit both new
+    /// fields on legacy contracts to preserve sealed plan fingerprints.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub family: bool,
+    /// Accepted histories needed to check references on the common cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<HistoryTarget>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -119,6 +141,7 @@ impl Definition {
             return false;
         };
         new.identity == previous.identity
+            && new.family == previous.family
             && old.domain == self.domain
             && old.refresh_semantics == self.refresh_semantics
             && new.key == previous.key
@@ -230,22 +253,52 @@ impl HistoryContract {
                         | "time"
                         | "duration"
                 )
-                && role(&self.version, Some("int"), true)
+                && role(&self.version, Some("int"), !self.family)
                 && role(&self.generation, Some("text"), false)
                 && role(&self.batch_id, Some("int"), false),
             "invalid history identity, row key, revision or batch roles",
         )?;
+        let mut targets = BTreeSet::new();
+        let mut identities = BTreeSet::new();
+        require(
+            self.targets.iter().all(|target| {
+                let mut key = BTreeSet::new();
+                self.family
+                    && target.address.valid()
+                    && targets.insert(&target.address)
+                    && !target.identity.trim().is_empty()
+                    && identities.insert(&target.identity)
+                    && target
+                        .key
+                        .iter()
+                        .all(|s| !s.trim().is_empty() && key.insert(s))
+                    && (target.address == d.address) == (target.identity == self.identity)
+                    && (target.address != d.address || target.key == self.key)
+            }),
+            "invalid or duplicate family reference target",
+        )?;
         require(
             self.branches.keys().any(|label| *label > 0)
-                && self
-                    .branches
-                    .keys()
-                    .all(|label| *label > 0 || matches!(*label, DELETED | ERROR))
-                && self.branches.get(&DELETED).is_some_and(BTreeMap::is_empty)
+                && !self.branches.contains_key(&0)
                 && !self.decoding.trim().is_empty()
                 && self.branches.keys().eq(self.branch_formulas.keys()),
-            "history requires live branches and an empty Deleted branch",
+            "history requires a live branch, nonzero labels and a complete decoder",
         )?;
+        if self.family {
+            // The compiler verifies the singleton type of the JSON marker.
+            require(
+                self.branches
+                    .get(&DELETED)
+                    .is_none_or(|fields| fields.values().any(|nullable| !nullable)),
+                "family deletion requires a non-null marker",
+            )?;
+        } else {
+            require(
+                self.branches.keys().all(|label| *label >= ERROR)
+                    && self.branches.get(&DELETED).is_some_and(BTreeMap::is_empty),
+                "legacy history requires an empty Deleted branch and at most one error format",
+            )?;
+        }
         let mut payload = BTreeSet::new();
         for (version, fields) in &self.branches {
             let equations = &self.branch_formulas[version];
@@ -258,11 +311,22 @@ impl HistoryContract {
                 require(
                     slots
                         .get(name)
-                        .is_some_and(|s| s.nullable && !formulas.contains(&s.formula)),
-                    "unknown, required or reserved slot in history payload",
+                        .is_some_and(|s| !formulas.contains(&s.formula)),
+                    "unknown or reserved slot in history payload",
                 )?;
                 payload.insert(name);
             }
+        }
+        for name in &payload {
+            // A slot omitted from even one format must represent absence.
+            require(
+                slots[name].nullable
+                    || self
+                        .branches
+                        .values()
+                        .all(|fields| fields.get(*name) == Some(&false)),
+                "required history payload slot missing or nullable in a branch",
+            )?;
         }
         require(
             d.slots.iter().all(|s| {
