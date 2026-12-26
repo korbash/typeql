@@ -220,6 +220,7 @@ pub(super) enum CteRows {
     Observation { stage: usize, column: usize },
     SetParameter { name: String, carrier: PhysicalType },
     Members { population: String, rows: RowsId, key: Sql },
+    NullWitness { population: String, rows: RowsId, test: Sql },
     TopInput { population: String, values: Vec<(RowsId, Sql, Sql)> },
     Top { input: Box<Self>, limit: u64 },
 }

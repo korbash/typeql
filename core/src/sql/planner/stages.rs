@@ -19,6 +19,8 @@ use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
 
 mod first;
+#[cfg(test)]
+mod images;
 
 /// The facts of a population grouped by a key (or kept, for a window), with
 /// the columns computed on them; its CTE is built when the query is
@@ -541,7 +543,8 @@ impl Planner<'_> {
 
     /// The rows a stage groups and the key of its groups: the one select of
     /// the input, or the selects of its parts. A part whose key is always
-    /// null has no group; several remaining parts meet in a union whose
+    /// null has no aggregate group. A full image does retain that fact,
+    /// while :image() filters it out explicitly. Several parts meet in a union whose
     /// columns are the values each part gives. The groups of an image are
     /// its rows, so its key is never replaced by the stored key behind it.
     /// When every reader of the stage knows the key it reads only within a
@@ -586,7 +589,7 @@ impl Planner<'_> {
             let group = match key {
                 Some(key) => {
                     let group = self.candidate_operand(formula, key, &scope)?;
-                    if always_null(&group.sql) {
+                    if !image && always_null(&group.sql) {
                         scope.conditions.push(Sql::bool(false));
                         if empty.is_none() {
                             empty = Some((scope, group));

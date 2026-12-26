@@ -259,6 +259,14 @@ impl Planner<'_> {
                 let rows = Rows::new(relation, &alias, vec![(key.to_owned(), Binding::Read { binding: binding.clone() })]);
                 Ok(vec![Scope::new(self.add_rows(rows))])
             }
+            Kind::Nominal(Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
+                crate::semantic_plan::identity::BuiltinKind::Null,
+            ))) => Ok(vec![self.null_fact(key.to_owned())]),
+            Kind::Nominal(domain) if domain == &Type::empty() => {
+                let mut scope = self.null_fact(key.to_owned());
+                scope.conditions.push(Sql::bool(false));
+                Ok(vec![scope])
+            }
             Kind::Unit
             | Kind::Nominal(Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
                 crate::semantic_plan::identity::BuiltinKind::Unit,
@@ -1055,6 +1063,14 @@ impl Planner<'_> {
             &mut self.fetch,
         )?;
         self.part_rows(key, &recovery, parts)
+    }
+
+    /// Null has one fact. Its SQL value is not evidence that the row
+    /// exists: the same non-null marker as for Unit witnesses the row.
+    fn null_fact(&mut self, key: String) -> Scope {
+        let mut scope = self.unit(key.clone());
+        scope.rows = self.bind(scope.rows, &key, Binding::Product { fact: Value::null() });
+        scope
     }
 
     /// The one row of the Unit population.

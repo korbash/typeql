@@ -105,6 +105,21 @@ impl Attempt<'_> {
             let Some(proof) = path.applicability(&mut records.overlay())? else {
                 continue;
             };
+            // The suffix proof is for present references only. If the
+            // first declaration can observe a null argument, keep the
+            // original application and its exact domain test on that path.
+            let null = crate::semantic_plan::Type::builtin(
+                crate::semantic_plan::identity::BuiltinKind::Null,
+            );
+            if !proof.declaration.upper().disjoint(&null)? {
+                if let crate::semantic_plan::values::StaticType::Metric(receiver) =
+                    &records.overlay().cell(&path.receiver)?.result.r#type
+                {
+                    if !receiver.result.disjoint(&null)? {
+                        continue;
+                    }
+                }
+            }
             // Search on the declaration population, but keep the exact receiver.
             // Its recovery still checks membership before applying the suffix.
             let Some((binding, key)) =

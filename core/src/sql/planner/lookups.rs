@@ -539,6 +539,83 @@ impl Planner<'_> {
             }
         }
         let found = self.expr(formula, probe, rows)?;
+        // A missing value and a missing row are different. On a domain
+        // admitting null, membership of that fact is an existence test on
+        // the exact population, even if its only value is SQL NULL.
+        if found.sql.nullable() {
+            if let Some(target) = self.candidate_type(candidate)? {
+                let null = crate::semantic_plan::Type::builtin(
+                    crate::semantic_plan::identity::BuiltinKind::Null,
+                );
+                if !target.disjoint(&null)? {
+                    let witness = self.null_witness(formula, candidate, candidate_source)?;
+                    if found.always_null() {
+                        return Ok(witness);
+                    }
+                    let present = if target.subtype(&null)? {
+                        Sql::bool(false)
+                    } else {
+                        self.present_in_query(formula, probe, &found, candidate, candidate_source, rows)?
+                    };
+                    return Ok(Sql::case([(super::layout::missing(&found, false), witness)], present));
+                }
+            }
+        }
+        self.present_in_query(formula, probe, &found, candidate, candidate_source, rows)
+    }
+
+    fn candidate_type(&mut self, candidate: &Expr) -> Result<Option<crate::semantic_plan::Type>> {
+        use crate::semantic_plan::values::StaticType;
+        if let Expr::Node(node) = candidate {
+            if let ExpressionKind::Field { plan: Source::Input(id), name } = &node.kind {
+                if name == crate::model::FACT_IDENTITY {
+                    return Ok(match self.fetch().read(id)?.1.r#type {
+                        StaticType::Metric(metric) => Some(metric.domain),
+                        StaticType::Set(dtype) => Some(dtype),
+                        _ => None,
+                    });
+                }
+            }
+        }
+        self.operand_type(candidate, None)
+    }
+
+    /// One match at most per part. The column tested for presence is
+    /// the two-valued test itself, never the nullable candidate key.
+    fn null_witness(
+        &mut self,
+        formula: &CellFormula,
+        candidate: &Expr,
+        source: &Source,
+    ) -> Result<Sql> {
+        let population = self.population_key(source, formula)?;
+        let mut witnesses = Vec::new();
+        for scope in self.rows_of(formula, source, &[])? {
+            let member = self.expr(formula, candidate, scope.rows)?;
+            let test = super::layout::missing(&member, false);
+            let identity = CteRows::NullWitness {
+                population: population.clone(),
+                rows: scope.rows,
+                test: test.clone(),
+            };
+            let select = Select::new(vec![test.clone().aliased("has_null")]);
+            let query = self.select_from(select, scope, vec![Clause::Group(vec![test])])?;
+            let relation = self.row_cte(identity, &query, "null_witnesses");
+            let lookup = Lookup::equal(relation, Sql::bool(true), "has_null", false, "member_");
+            witnesses.push(Sql::found(&lookup, "has_null", PhysicalType::Bool).is_null(true));
+        }
+        Ok(Sql::predicates(false, true, witnesses))
+    }
+
+    fn present_in_query(
+        &mut self,
+        formula: &CellFormula,
+        probe: &Expr,
+        found: &Value,
+        candidate: &Expr,
+        candidate_source: &Source,
+        rows: RowsId,
+    ) -> Result<Sql> {
         // Compare fact types before looking at storage. A nominal fact, its
         // scalar key and a tuple containing that key are distinct values.
         // The probe can narrow on this part, the candidate lives on its own
@@ -549,7 +626,7 @@ impl Planner<'_> {
         ) {
             if !super::reads::inverse_keys_overlap(&candidate_type, &probe_type)? {
                 return Ok(Sql::case(
-                    [(super::layout::missing(&found, false), Sql::null())],
+                    [(super::layout::missing(found, false), Sql::null())],
                     Sql::bool(false),
                 ));
             }
@@ -562,21 +639,21 @@ impl Planner<'_> {
         );
         if set_fact || self.fact_identity(formula, candidate)? {
             if let Source::Input(set) = candidate_source {
-                if let Some(holds) = self.branch_membership(*set, &found, rows)? {
+                if let Some(holds) = self.branch_membership(*set, found, rows)? {
                     return Ok(holds);
                 }
             }
             let source = crate::semantic_plan::source::resolve(candidate_source, formula, self.fetch())?;
-            if let Some(condition) = self.known_membership(formula, &found, &source)? {
+            if let Some(condition) = self.known_membership(formula, found, &source)? {
                 return Ok(condition);
             }
             if found.tagged() {
                 if let Some(crate::semantic_plan::Type::Base(base)) = source.nominal_domain() {
-                    return self.of_base(&found, base);
+                    return self.of_base(found, base);
                 }
             }
         }
-        self.membership(formula, &found, candidate, candidate_source, rows)
+        self.membership(formula, found, candidate, candidate_source, rows)
     }
 
     /// For a choice, every branch must carry an actual lookup of the

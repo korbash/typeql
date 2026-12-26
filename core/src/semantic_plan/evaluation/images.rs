@@ -1,5 +1,14 @@
 use super::*;
 
+impl Source {
+    /// Im(key, input). The key is evaluated on each input assignment,
+    /// including its extension by null outside the metric's domain.
+    /// Excluding null belongs to the caller, not to the grouping operation.
+    pub(crate) fn full_image(input: Source, key: Expr) -> Self {
+        Self::Image { input: Box::new(input), key }
+    }
+}
+
 impl Evaluator {
     pub(super) fn image(
         &mut self,
@@ -46,10 +55,7 @@ impl Evaluator {
         Completed::new(
             Value::Set {
                 plan: super::super::values::SetPlan::Static(dtype.clone()),
-                source: Some(Source::Image {
-                    input: Box::new(input),
-                    key: Expr::Input(*key),
-                }),
+                source: Some(Source::full_image(input, Expr::Input(*key))),
             },
             StaticType::Set(dtype),
         )
