@@ -29,6 +29,9 @@ impl NameIndex {
     fn index_prefix(key: &NameKey) -> Vec<u8> {
         match key {
             NameKey::Project(ProjectName::Recovery { .. }) => vec![7],
+            NameKey::Project(ProjectName::Parked { key, .. }) if key.public_export() => {
+                key.competing_claims()
+            }
             _ => key.ordered_prefix(),
         }
     }

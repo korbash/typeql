@@ -453,7 +453,9 @@ impl Store {
         select: &mut impl FnMut(&Formula) -> Result<Formula>,
         complete: &mut impl FnMut(Formula) -> Result<CellId>,
     ) -> Result<BTreeSet<NameKey>> {
-        let mut keys = self.cell_name_dependents(keys.iter().cloned())?;
+        let mut keys = self.cell_name_dependents(keys.iter().flat_map(|key| {
+            std::iter::once(key.clone()).chain(key.subscriptions())
+        }))?;
         let mut changed = BTreeSet::new();
         // Name users cover both direct aliases and an exact metric slot that
         // was occupied when its existing declaration changed domain.

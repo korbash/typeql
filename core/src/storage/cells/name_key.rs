@@ -256,8 +256,22 @@ impl NameKey {
         matches!(self, Self::Project(ProjectName::CallOutput { .. }))
     }
 
+    /// An exact metric is available only if its family registered.
+    pub(crate) fn registration_group(&self) -> Option<Self> {
+        let Self::Metric { namespace, name, .. } = self else { return None };
+        Some(Self::MetricFamily { namespace: namespace.clone(), name: name.clone() })
+    }
+
     pub(crate) fn subscriptions(&self) -> impl Iterator<Item = Self> {
-        let (members, family) = match self {
+        // A parked claim changes availability even if the primary row and
+        // its type stay the same. Include exact and range subscriptions.
+        let exact = match self {
+            Self::Project(ProjectName::Parked { key, .. }) if key.public_export() => Some(&**key),
+            _ => None,
+        };
+        let key = exact.unwrap_or(self);
+        let (members, family) = match key {
+            Self::MetricValidation { namespace, name: Some(name), .. } |
             Self::Metric {
                 namespace, name, ..
             } => (
@@ -296,11 +310,21 @@ impl NameKey {
             }
             _ => (None, None),
         };
-        let fields = self
+        let fields = key
             .domain()
             .copied()
             .map(|domain| Self::Project(ProjectName::BranchFields(domain)));
-        members.into_iter().chain(family).chain(fields)
+        exact.cloned().into_iter().chain(members).chain(family).chain(fields)
+    }
+
+    pub(super) fn competing_claims(&self) -> Vec<u8> {
+        let mut prefix = vec![12];
+        if let Some((namespace, name)) = self.member() {
+            push_segment(&mut prefix, namespace.as_str());
+            prefix.push(u8::from(self.domain().is_some()));
+            push_segment(&mut prefix, name);
+        }
+        prefix
     }
 
     pub(super) fn namespace_prefix(namespace: &NameNamespace) -> Vec<u8> {

@@ -840,6 +840,7 @@ impl Evaluator {
                 .cloned()
                 .map(CellInput::Cell)
                 .chain(std::iter::once(CellInput::Name(key.clone())))
+                .chain(key.registration_group().map(CellInput::Name))
                 .collect();
             if unique.len() > 1 {
                 result

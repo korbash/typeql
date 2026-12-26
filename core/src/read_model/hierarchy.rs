@@ -141,7 +141,7 @@ pub(super) fn populate(
             let Some((namespace, name)) = key.member() else {
                 continue;
             };
-            let Some(binding) = store.cell_get_name(key)? else {
+            let Some(binding) = store.published_name(key)? else {
                 continue;
             };
             if !disabled.is_empty()
@@ -157,7 +157,7 @@ pub(super) fn populate(
             let address = SavedAddress {
                 name: name.into(),
                 namespace: namespace.to_string(),
-                cell: binding.cell.to_string(),
+                cell: store.resolved_id(&binding.cell)?.to_string(),
                 domain: None,
             };
             if address.validate().is_err() {
@@ -170,7 +170,7 @@ pub(super) fn populate(
                 display_name: Some(format!("{}.{name}", address.namespace)),
                 saved: Some(address),
                 reference: Some(node_id.clone()),
-                semantic_id: Some(binding.cell.to_string()),
+                semantic_id: Some(store.resolved_id(&binding.cell)?.to_string()),
                 named: Some(true),
                 kind: Some(LinkKind::Dimension),
                 definition: binding.metadata.definition().cloned().map(Into::into),

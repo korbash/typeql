@@ -310,13 +310,14 @@ impl Name {
         }
     }
 
-    fn dependencies(&self) -> impl Iterator<Item = &NameKey> {
-        self.source.iter().chain(
-            self.metadata
-                .blocked_metric_key
-                .iter()
-                .filter(|key| self.source.as_ref() != Some(*key)),
-        )
+    fn dependencies(&self) -> impl Iterator<Item = NameKey> + '_ {
+        self.source
+            .iter()
+            .chain(self.metadata.blocked_metric_key.iter().filter(|key| {
+                self.source.as_ref() != Some(*key)
+            }))
+            .cloned()
+            .chain(self.source.as_ref().and_then(NameKey::registration_group))
     }
 }
 

@@ -73,6 +73,134 @@ fn path() -> std::path::PathBuf {
 }
 
 #[test]
+fn conflicting_claims_survive_reopen_and_withdrawing_either_restores_the_other() -> Result<()> {
+    let metric = NameKey::metric("shop", "price", CellId::fixture("Deal"));
+    let object = NameKey::object("shop", "Deal");
+    for (key, withdraw_first) in [(&metric, true), (&metric, false), (&object, true), (&object, false)] {
+        let path = path();
+        let parked = NameKey::Project(ProjectName::Parked {
+            module: "b".into(),
+            key: Box::new(key.clone()),
+        });
+        assert!(parked.subscriptions().any(|affected| &affected == key));
+        let mut definitions = BTreeMap::new();
+        {
+            let db = Store::open(&path)?;
+            // Register before there is a single reader, in reverse owner order.
+            for (module, value) in [("b", 20), ("a", 10)] {
+                let cell = literal(&db, value);
+                definitions.insert(module, cell);
+                let site = DeclarationLocation { path: format!("{module}.lua"), line: 3 };
+                let metadata = NameMetadata::fixture(module, Some(site), None);
+                db.cell_put_name(key, &Name { cell, source: None, metadata })?;
+            }
+            assert!(db.published_name(key)?.is_none());
+            assert_eq!(db.cell_diagnostic_names(Some("b"))?.len(), 1);
+            db.commit()?;
+        }
+        {
+            let db = Store::open(&path)?;
+            let check_conflict = || -> Result<()> {
+                assert!(db.published_name(key)?.is_none());
+                assert_eq!(db.cell_get_name(key)?.unwrap().cell, definitions["a"]);
+                assert_eq!(db.cell_get_name(&parked)?.unwrap().cell, definitions["b"]);
+                let cause = db.cell_selector_bindings(key)?[0].cell;
+                assert!(db.cell_error(&cause)?.unwrap().as_str().contains("duplicate export"));
+                if key.domain().is_some() {
+                    let group = NameKey::MetricFamily { namespace: "shop".into(), name: "price".into() };
+                    assert_eq!(db.cell_selector_bindings(&group)?[0].cell, cause);
+                    assert_eq!(db.metric_validation_bindings(&group)?[0].cell, definitions["a"]);
+                }
+                Ok(())
+            };
+            check_conflict()?;
+            let removed = if withdraw_first { key } else { &parked };
+            let survivor = definitions[if withdraw_first { "b" } else { "a" }];
+            let restore = || -> Result<()> {
+                db.cell_delete_name(removed)?;
+                let mut changed = BTreeSet::from([removed.clone()]);
+                changed.extend(removed.subscriptions());
+                db.cell_substitute(
+                    BTreeMap::new(),
+                    &changed,
+                    |_, _| panic!("the remaining declaration has no readers"),
+                    |_, _| panic!("promotion requires no evaluation"),
+                )?;
+                assert_eq!(db.published_name(key)?.unwrap().cell, survivor);
+                assert_eq!(db.cell_selector_bindings(key)?[0].cell, survivor);
+                assert!(db.cell_diagnostic_names(Some("b"))?.is_empty());
+                Ok(())
+            };
+            restore()?;
+            db.abort()?;
+            db.begin()?;
+            check_conflict()?;
+            restore()?;
+            db.commit()?;
+            drop(db);
+            let reopened = Store::open(&path)?;
+            assert_eq!(reopened.published_name(key)?.unwrap().cell, survivor);
+            assert!(reopened.cell_get_name(&parked)?.is_none());
+            reopened.abort()?;
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_family_verdict_reselects_a_metric_alias_even_when_its_exact_row_is_unchanged() -> Result<()> {
+    use crate::error::{SemanticError, SemanticErrorKind};
+    use crate::semantic_plan::{evaluation::Evaluator, values::{Completed, StaticType, Value}};
+    let db = Store::memory()?;
+    let key = NameKey::metric("shop", "price", CellId::fixture("Deal"));
+    let group = key.registration_group().unwrap();
+    let object = NameKey::object("report", "total");
+    let target = literal(&db, 1);
+    db.cell_put_name(&key, &candidate(&target))?;
+    let mut alias = candidate(&target);
+    alias.source = Some(key.clone());
+    db.cell_put_name(&object, &alias)?;
+    assert_eq!(db.name_users(&group)?, vec![User::Name {
+        key: object.clone(),
+        declared_by: "fixture".into(),
+    }]);
+    let verdict = NameKey::MetricValidation {
+        module: "fixture".into(),
+        namespace: "shop".into(),
+        name: Some("price".into()),
+    };
+    let cause = SemanticError::new(
+        SemanticErrorKind::MetricFamily("price".into()),
+        "incompatible metric domains shop.price".into(),
+    );
+    let error = db.save_cell(
+        Formula { operation: operation::Operation::Error(cause.message.clone()), inputs: vec![] },
+        Completed::new(Value::Error(cause), StaticType::Error)?,
+    )?;
+    let wave = || -> Result<()> {
+        let mut evaluator = Evaluator::new(&db.sdk_types())?;
+        db.cell_substitute(
+            BTreeMap::new(),
+            &BTreeSet::from([verdict.clone()]),
+            |formula, _| Ok(evaluator.select_decision(formula, db.names(), db.fetch())?.formula),
+            |_, _| panic!("the alias reuses the selected definition"),
+        )?;
+        assert_eq!(db.cell_get_name(&key)?.unwrap().cell, target);
+        Ok(())
+    };
+    db.cell_put_name(&verdict, &candidate(&error))?;
+    wave()?;
+    assert!(db.published_name(&key)?.is_none());
+    assert!(db.published_name(&object)?.is_none());
+    assert_eq!(db.cell_get_name(&object)?.unwrap().cell, error);
+    db.cell_delete_name(&verdict)?;
+    wave()?;
+    assert_eq!(db.published_name(&object)?.unwrap().cell, target);
+    Ok(())
+}
+
+#[test]
 fn name_keys_survive_the_builder_codec_in_scopes_and_conflicts() {
     use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
     use operation::{Member, Operation};

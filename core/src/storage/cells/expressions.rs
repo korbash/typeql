@@ -440,6 +440,14 @@ mod tests {
             readers.push((missing, id));
         }
         assert_eq!(store.cell_refcount(&target)?, 2);
+        let publication = |label: &str| User::Name {
+            key: NameKey::object("out", label),
+            declared_by: label.to_owned(),
+        };
+        assert_eq!(
+            store.definition_users(&target)?,
+            vec![publication("finance"), publication("shop")]
+        );
         store.cell_unbind("out", "shop")?;
         store.cell_collect_garbage()?;
         assert!(store.name_users(&readers[0].0)?.is_empty());
@@ -448,6 +456,7 @@ mod tests {
             vec![User::Cell(readers[1].1)]
         );
         assert_eq!(store.cell_refcount(&target)?, 1);
+        assert_eq!(store.definition_users(&target)?, vec![publication("finance")]);
         assert_eq!(store.resolved_id(&readers[1].1)?, target);
         store.cell_unbind("out", "finance")?;
         store.cell_collect_garbage()?;

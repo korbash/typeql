@@ -1137,7 +1137,7 @@ impl Store {
         }
         let mut value = candidate.clone();
         value.metadata.blocked_metric_key = None;
-        self.cell_delete_name(parked)?;
+        self.set_name(parked, None)?;
         self.cell_put_name(key, &value)?;
         let mut moved = self.cell_remove_parked_diagnostics(parked)?;
         moved.extend([parked.clone(), (**key).clone()]);
@@ -1332,6 +1332,9 @@ impl Store {
     }
 
     pub(crate) fn cell_delete_name(&self, key: &NameKey) -> Result<()> {
+        if matches!(key, NameKey::Project(ProjectName::Parked { .. })) {
+            self.cell_remove_parked_diagnostics(key)?;
+        }
         self.set_name(key, None)
     }
 
@@ -1378,7 +1381,7 @@ impl Store {
                             || !other.dependencies().any(|key| key == *source)
                     })
                 }) {
-                    self.cell_transition_user(&Input::Name(source.clone()), &user, adding)?;
+                    self.cell_transition_user(&Input::Name(source), &user, adding)?;
                 }
             }
         }
@@ -2089,6 +2092,83 @@ impl Store {
         Ok(false)
     }
 
+    // The row at the exact address is the deterministic storage location of
+    // one declaration. Other claimants keep their own roots, even when both
+    // formulas are identical. A shared namespace or system role waits without
+    // a duplicate diagnostic and therefore does not block the publication.
+    fn registration_error(&self, key: &NameKey, holder: &Name) -> Result<Option<CellId>> {
+        if !key.public_export() {
+            return Ok(None);
+        }
+        for (claim, _) in self.raw_names(&key.competing_claims(), None, None) {
+            let NameKey::Project(ProjectName::Parked { module, .. }) = &claim else {
+                continue;
+            };
+            for (_, diagnostic) in self.raw_names(&NameKey::diagnostic_prefix(Some(module)), None, None) {
+                if matches!(
+                    diagnostic.metadata.diagnostic_subject(),
+                    Some(DiagnosticSubject::Name(subject)) if subject == &claim
+                ) {
+                    return Ok(Some(diagnostic.cell));
+                }
+            }
+        }
+        if let NameKey::Metric { namespace, name, .. } = key {
+            let verdict = NameKey::MetricValidation {
+                module: owner(holder).into(),
+                namespace: namespace.clone(),
+                name: Some(name.clone()),
+            };
+            if let Some(check) = self.current_candidate(&verdict) {
+                if matches!(
+                    self.cell_error(&check.cell)?.map(|error| error.kind),
+                    Some(crate::error::SemanticErrorKind::MetricFamily(ref family)) if family == name
+                ) {
+                    return Ok(Some(check.cell));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn available_publication(&self, key: &NameKey, holder: &Name) -> Result<bool> {
+        if matches!(key, NameKey::Project(ProjectName::Parked { .. })) {
+            return Ok(false);
+        }
+        Ok(!key.public_export() || (self.cell_error(&holder.cell)?.is_none()
+            && self.registration_error(key, holder)?.is_none()))
+    }
+
+    pub(crate) fn registration_failure(
+        &self,
+        key: &NameKey,
+        holder: &Name,
+    ) -> Result<Option<crate::error::SemanticError>> {
+        match self.registration_error(key, holder)? {
+            Some(id) => self.cell_error(&id),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn published_name(&self, key: &NameKey) -> Result<Option<Name>> {
+        let Some(holder) = self.cell_get_name(key)? else { return Ok(None) };
+        Ok(self.available_publication(key, &holder)?.then_some(holder))
+    }
+
+    fn selectable_binding(
+        &self,
+        key: NameKey,
+        mut name: Name,
+    ) -> Result<crate::semantic_plan::evaluation::NameBinding> {
+        // A failed read must keep its exact and family subscriptions and
+        // propagate the registration error instead of following the holder.
+        if let Some(error) = self.registration_error(&key, &name)? {
+            name.cell = error;
+            name.source = None;
+        }
+        Ok(Self::selection_binding(key, name))
+    }
+
     /// Read an exact key or its typed range from the current name revision.
     pub(crate) fn cell_selector_bindings(
         &self,
@@ -2120,12 +2200,15 @@ impl Store {
                 }
                 return Ok(Vec::new());
             }
-            _ => return Ok(self.current_selector_binding(key).into_iter().collect()),
+            _ => return self.current_candidate(key)
+                .into_iter()
+                .map(|name| self.selectable_binding(key.clone(), name))
+                .collect(),
         };
-        Ok(rows
+        rows
             .into_iter()
-            .map(|(key, name)| Self::selection_binding(key, name))
-            .collect())
+            .map(|(key, name)| self.selectable_binding(key, name))
+            .collect()
     }
 
     pub(crate) fn nominal_selection_bindings(
@@ -2156,8 +2239,8 @@ impl Store {
                     && !self.raw_names(&prefix, None, None).is_empty();
                 return Ok((
                     rows.into_iter()
-                        .map(|(key, name)| Self::selection_binding(key, name))
-                        .collect(),
+                        .map(|(key, name)| self.selectable_binding(key, name))
+                        .collect::<Result<Vec<_>>>()?,
                     other,
                 ));
             }
@@ -2169,8 +2252,8 @@ impl Store {
         };
         Ok((
             rows.into_iter()
-                .map(|(key, name)| Self::selection_binding(key, name))
-                .collect(),
+                .map(|(key, name)| self.selectable_binding(key, name))
+                .collect::<Result<Vec<_>>>()?,
             false,
         ))
     }
@@ -2259,6 +2342,11 @@ impl Store {
         &self,
         key: &NameKey,
     ) -> Option<crate::semantic_plan::evaluation::NameBinding> {
+        self.current_candidate(key)
+            .map(|name| Self::selection_binding(key.clone(), name))
+    }
+
+    fn current_candidate(&self, key: &NameKey) -> Option<Name> {
         let draft = self.draft();
         let name = draft
             .as_ref()
@@ -2267,7 +2355,6 @@ impl Store {
             .unwrap_or_else(|| self.saved_name(key));
         drop(draft);
         name.filter(|name| !self.cell_declaration_retiring(owner(name), key))
-            .map(|name| Self::selection_binding(key.clone(), name))
     }
 
     fn selection_binding(

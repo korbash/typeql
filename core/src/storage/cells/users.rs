@@ -8,6 +8,43 @@ pub(in crate::storage) const REFCOUNT: TableDefinition<&[u8; 32], u64> =
     TableDefinition::new("cells.refcount");
 
 impl Store {
+    /// External graph inspection is in definition coordinates. Collapse the
+    /// reader retaining the definition, keeping each declaration's owner.
+    pub(crate) fn definition_users(&self, id: &CellId) -> Result<Vec<User>> {
+        let mut users = BTreeSet::new();
+        for user in self.cell_users(id)? {
+            let reader = match user {
+                User::Resolution(reader) => reader,
+                User::Cell(child) => match self.require_cell(&child)?.resolved.get() {
+                    Some(target) if target == id => child,
+                    Some(_) => continue, // Its definition already has a direct edge.
+                    None => {
+                        users.insert(User::Cell(child));
+                        continue;
+                    }
+                },
+                other => {
+                    users.insert(other);
+                    continue;
+                }
+            };
+            users.extend(self.cell_users(&reader)?.into_iter().filter(|user| {
+                matches!(user, User::Name { .. } | User::Module(_))
+            }));
+        }
+        let mut visible = Vec::new();
+        for user in users {
+            if let User::Name { key, .. } = &user {
+                let Some(holder) = self.published_name(key)? else { continue };
+                if self.definition_id(holder.cell) != *id {
+                    continue;
+                }
+            }
+            visible.push(user);
+        }
+        Ok(visible)
+    }
+
     pub(crate) fn cell_refcount(&self, id: &CellId) -> Result<u64> {
         read!(self, tx, {
             Ok(tx

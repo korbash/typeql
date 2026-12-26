@@ -80,7 +80,10 @@ impl NameReader<'_> {
                     if let Value::Scope(scope) = self.0.require_result(&cell)?.value {
                         includes.extend(scope.imports);
                     }
-                } else if key.member().is_some() && (!objects || key.domain().is_none()) {
+                } else if key.member().is_some()
+                    && (!objects || key.domain().is_none())
+                    && !matches!(self.0.require_cell(&cell)?.result.value, Value::Error(_))
+                {
                     members.push(key);
                 }
             }
@@ -106,11 +109,11 @@ impl NameReader<'_> {
         let mut visible = BTreeMap::<String, BTreeSet<CellId>>::new();
         let mut options = Vec::new();
         for (key, name) in names {
-            if let Some(binding) = self.0.cell_get_name(&key)? {
+            if let Some(binding) = self.0.published_name(&key)? {
                 visible
                     .entry(name.clone())
                     .or_default()
-                    .insert(binding.cell);
+                    .insert(self.0.resolved_id(&binding.cell)?);
                 options.push((name, binding));
             }
         }
@@ -147,7 +150,7 @@ impl NameReader<'_> {
         // describe from the exact saved file Scope. No global alias search.
         let named_definition =
             |namespace: &str, name: &str| -> Result<Option<DeclarationLocation>> {
-                let Some(binding) = self.0.cell_get_name(&Key::object(namespace, name))? else {
+                let Some(binding) = self.0.published_name(&Key::object(namespace, name))? else {
                     return Ok(None);
                 };
                 let StaticType::Set(actual) = self.0.require_result(&binding.cell)?.r#type else {

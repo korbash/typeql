@@ -74,6 +74,13 @@ impl Reads {
         for key in &self.names {
             poll()?;
             digest.update(crate::canonical::key(&("name", cell(key)))?);
+            // A second claim can withdraw a publication without changing the
+            // formula held at this exact key. Old choices no longer apply.
+            if key.public_export() {
+                if let Some(Some(holder)) = index.names.get(key) {
+                    digest.update([u8::from(store.available_publication(key, holder)?)]);
+                }
+            }
         }
         let mut pending = self.bindings.clone();
         for (prefix, root) in &self.catalogs {

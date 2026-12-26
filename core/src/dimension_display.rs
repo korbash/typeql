@@ -85,8 +85,8 @@ fn resolve_target(
             address.validate().map_err(CoreError::Invalid)?;
             let key = crate::read_model::saved_name_key(&address)?;
             let candidate = store
-                .cell_get_name(&key)?
-                .filter(|candidate| candidate.cell.to_string() == address.cell)
+                .published_name(&key)?
+                .filter(|candidate| store.definition_id(candidate.cell).to_string() == address.cell)
                 .ok_or("saved dimension name changed; open its current name")?;
             if scope.path.is_none() {
                 return Err("dimension display requires the request file scope".into());
@@ -96,8 +96,8 @@ fn resolve_target(
         DisplayTarget::Declaration { declaration } => {
             declaration.validate().map_err(CoreError::Invalid)?;
             let key = crate::read_model::saved_name_key(&declaration)?;
-            let candidate = store.cell_get_name(&key)?
-                .filter(|candidate| candidate.cell.to_string() == declaration.cell)
+            let candidate = store.published_name(&key)?
+                .filter(|candidate| store.definition_id(candidate.cell).to_string() == declaration.cell)
                 .ok_or("Сохранённое имя удалено или изменено. Откройте актуальное объявление.")?;
             let path = &candidate.metadata.definition()
                 .ok_or("Нет файла объявления для показа данных")?.path;
@@ -568,7 +568,7 @@ pub(crate) fn project(
             nullable: false,
             applicability: Applicability::Full,
             binding: BindingView {
-                cell: cell.to_string(),
+                cell: store.definition_id(*cell).to_string(),
                 namespace: String::new(),
                 domain: None,
                 exported_name: "id".into(),
