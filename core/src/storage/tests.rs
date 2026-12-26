@@ -105,7 +105,6 @@ fn incompatible_schema_leaves_every_table_untouched() -> Result<()> {
 }
 #[test]
 fn non_typeql_databases_are_never_claimed_or_cleared() {
-    use redb::ReadableTable;
     const FOREIGN: TableDefinition<u64, u64> = TableDefinition::new("other.data");
     for corrupt_meta in [false, true] {
         let path = std::env::temp_dir().join(format!(
@@ -1001,7 +1000,15 @@ fn rollback_removes_formulas_names_users_and_refcounts() {
             },
         )
         .unwrap();
-    assert_eq!(store.cell_refcount(&input).unwrap(), 1);
+    let selected = store.resolved_id(&output).unwrap();
+    assert_ne!(selected, output);
+    assert_eq!(store.cell_refcount(&input).unwrap(), 2);
+    assert_eq!(
+        store.cell_users(&input).unwrap().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([CellUser::Cell(output), CellUser::Cell(selected)]),
+    );
+    assert_eq!(store.cell_refcount(&selected).unwrap(), 1);
+    assert_eq!(store.cell_users(&selected).unwrap(), [CellUser::Resolution(output)]);
     assert_eq!(store.cell_refcount(&output).unwrap(), 1);
     assert_eq!(
         store.name_users(&name).unwrap(),
@@ -1011,6 +1018,9 @@ fn rollback_removes_formulas_names_users_and_refcounts() {
     store.begin().unwrap();
     assert!(store.formula(&input).unwrap().is_none());
     assert!(store.formula(&output).unwrap().is_none());
+    assert!(store.formula(&selected).unwrap().is_none());
+    assert!(store.cell_users(&selected).unwrap().is_empty());
+    assert_eq!(store.cell_refcount(&selected).unwrap(), 0);
     assert!(store.cell_name("test", "value").unwrap().is_none());
     assert!(store.cell_users(&input).unwrap().is_empty());
     assert!(store.name_users(&name).unwrap().is_empty());

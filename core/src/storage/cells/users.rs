@@ -142,10 +142,12 @@ impl Store {
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::FormulaWrites);
                 tx.open_table(RESULTS)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                crate::interrupt::count_work(crate::interrupt::WorkKind::ResultWrites);
                 tx.open_table(REFCOUNT)
                     .map_err(|e| crate::CoreError::Storage(e.to_string()))?
                     .remove(&id.0)
@@ -349,21 +351,34 @@ mod tests {
                 Input::Name(miss.clone()),
             ],
         );
-        assert_eq!(db.cell_refcount(&base).unwrap(), 1);
-        assert_eq!(
-            db.cell_users(&base).unwrap(),
-            vec![User::Cell(child.clone())]
-        );
-        assert_eq!(
-            db.name_users(&miss).unwrap(),
-            vec![User::Cell(child.clone())]
-        );
+        // The two repeated input slots are shared within each owner. A
+        // definition uses the operand and its reader must follow replacement
+        // of the lexical operand without redirecting unrelated readers.
+        let selected = db.resolved_id(&child).unwrap();
+        assert_ne!(selected, child);
+        let check_edges = || {
+            assert_eq!(db.cell_refcount(&base).unwrap(), 2);
+            assert_eq!(
+                db.cell_users(&base).unwrap().into_iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([User::Cell(child), User::Cell(selected)]),
+            );
+            assert_eq!(db.cell_users(&selected).unwrap(), [User::Resolution(child)]);
+            assert_eq!(db.name_users(&miss).unwrap(), [User::Cell(child)]);
+        };
+        check_edges();
         // Reusing an identical formula never duplicates its users.
         assert_eq!(
             cell(&db, 2, db.formula(&child).unwrap().unwrap().inputs),
             child
         );
-        assert_eq!(db.cell_refcount(&base).unwrap(), 1);
+        check_edges();
+        db.cell_collect_garbage().unwrap();
+        assert!(db.name_users(&miss).unwrap().is_empty());
+        for id in [base, selected, child] {
+            assert!(db.cell_users(&id).unwrap().is_empty());
+            assert_eq!(db.cell_refcount(&id).unwrap(), 0);
+            assert!(db.formula(&id).unwrap().is_none());
+        }
     }
     #[test]
     fn rebinding_one_alias_keeps_the_other_then_collects_the_whole_unrooted_chain() {

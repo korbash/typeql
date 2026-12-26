@@ -21,6 +21,29 @@ fn candidate(cell: &CellId) -> Name {
 }
 
 #[test]
+fn cell_work_counts_row_operations_across_reload_and_collection() -> Result<()> {
+    use crate::interrupt::{WorkCounters, WorkKind::*};
+
+    let db = Store::memory()?;
+    let work = WorkCounters::default();
+    let _scope = work.enter();
+    let counts = || {
+        [FormulaReads, ResultReads, FormulaWrites, ResultWrites].map(|kind| work.count(kind))
+    };
+    let id = literal(&db, 1);
+    assert_eq!(literal(&db, 1), id);
+    assert_eq!(counts(), [0, 0, 1, 1]);
+    db.load_cells()?;
+    assert!(db.formula(&id)?.is_some());
+    assert!(db.result(&id)?.is_some());
+    assert_eq!(counts(), [1, 1, 1, 1]);
+    db.cell_collect_garbage()?;
+    assert!(db.result(&id)?.is_none());
+    assert_eq!(counts(), [1, 1, 2, 2]);
+    Ok(())
+}
+
+#[test]
 fn nested_plan_records_missing_names_for_each_reader_snapshot() -> Result<()> {
     let db = Store::memory()?;
     let publish = || -> Result<_> {
@@ -628,7 +651,6 @@ fn schema_or_engine_mismatch_preserves_old_key_types_without_decoding_rows() {
         let error = Store::open(&path).err().unwrap().to_string();
         assert!(error.contains("new empty database"), "{error}");
         {
-            use redb::ReadableTable;
             let db = Database::open(&path).unwrap();
             let tx = db.begin_read().unwrap();
             let table = tx.open_table(TableDefinition::<&str, &[u8]>::new("cells.formulas")).unwrap();

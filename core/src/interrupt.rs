@@ -173,6 +173,20 @@ pub enum WorkKind {
     MetricOrigins,
     GroupRecipes,
     CellAccesses,
+    /// TypeOf, InputsIn and Fits requests, including recursive questions.
+    TypeQuestions,
+    InputQuestions,
+    FitQuestions,
+    /// Initial and refined inference contexts, excluding plain clones.
+    InferenceContexts,
+    /// Logical rows read from cells.formulas and cells.results. Looking
+    /// up a cell in the live graph performs no table read.
+    FormulaReads,
+    ResultReads,
+    /// Successful insert and remove calls, including staged operations
+    /// that a later change supersedes or a transaction rolls back.
+    FormulaWrites,
+    ResultWrites,
     /// Reads of a restricted stage input that the restriction did not
     /// cover; each replans the query with that stage whole.
     ReaderConditionMisses,
