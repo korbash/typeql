@@ -57,6 +57,16 @@ impl Store {
         std::cell::Ref::filter_map(self.rebuilding()?.name_draft.borrow(), Option::as_ref).ok()
     }
 
+    fn read_name(&self, bytes: &[u8]) -> Result<Name> {
+        let (name, published) = codec::read_candidate(bytes)?;
+        if self.resolved_id(&name.cell)? != published {
+            return Err(crate::CoreError::Storage(
+                "publication and reader point to different definitions".into(),
+            ));
+        }
+        Ok(name)
+    }
+
     pub(in crate::storage) fn load_names(&self) -> Result<()> {
         let names = read!(self, tx, {
             let mut names = NameIndex::default();
@@ -64,7 +74,7 @@ impl Store {
             for row in table.iter().map_err(storage_error)? {
                 let (key, data) = row.map_err(storage_error)?;
                 let key = NameKey::read_storage_key(key.value())?;
-                let name = codec::read_candidate(data.value())?;
+                let name = self.read_name(data.value())?;
                 let root = self.name_root(&key, &name);
                 let visible = self.visible_namespace_member(&key, &name);
                 let recovery = self.recovery_selector(&key, &name)?;
@@ -76,7 +86,7 @@ impl Store {
                 let key = NameKey::FileScope(path.value().into());
                 names.set(
                     key,
-                    Some(codec::read_candidate(data.value())?),
+                    Some(self.read_name(data.value())?),
                     None,
                     false,
                     None,
@@ -1397,7 +1407,10 @@ impl Store {
         if let Some(value) = stored.as_mut() {
             self.position_name_metadata(&mut value.metadata, true)?;
         }
-        let data = stored.as_ref().map(codec::candidate).transpose()?;
+        let data = stored
+            .as_ref()
+            .map(|name| codec::candidate(name, self.resolved_id(&name.cell)?))
+            .transpose()?;
         self.write(|tx| {
             if let NameKey::FileScope(path) = key {
                 let mut table = tx

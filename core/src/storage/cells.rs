@@ -13,6 +13,9 @@ mod name_key;
 mod names;
 pub use name_key::{NameKey, NameNamespace, ProjectName};
 mod codec;
+mod expressions;
+pub(super) use expressions::EXPRESSIONS;
+use expressions::{alias_result, read_expression};
 pub(crate) mod operation;
 #[cfg(test)]
 mod storage_tests;
@@ -148,6 +151,9 @@ pub enum User {
     Cell(CellId),
     Module(String),
     Name { key: NameKey, declared_by: String },
+    /// A symbolic reader retains this definition. This is a lifetime edge,
+    /// never a reason to redirect other readers of the same definition.
+    Resolution(CellId),
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Formula {
@@ -208,6 +214,9 @@ pub(crate) type CellGraph = im::HashMap<CellId, Arc<Cell>>;
 pub(crate) struct Cell {
     pub formula: Formula,
     pub result: CellResult,
+    /// Present only on a builder expression, whose own address identifies
+    /// the lookup recipe and its subscriptions within a module snapshot.
+    pub(crate) resolved: OnceLock<CellId>,
     /// Hash of the exact signature, kept by the saved row.
     pub type_hash: OnceLock<crate::semantic_plan::TypeId>,
     pub source: OnceLock<crate::semantic_plan::source::ResolvedSource>,
@@ -241,6 +250,7 @@ impl Cell {
         Arc::new(Self {
             formula,
             result,
+            resolved: OnceLock::new(),
             type_hash: OnceLock::new(),
             source: OnceLock::new(),
             domains: Default::default(),

@@ -45,6 +45,7 @@ enum StoredUser {
     Module(String),
     Cell(Id),
     Name(NameKey, String),
+    Resolution(Id),
 }
 pub(super) fn formula(value: &Formula) -> Result<Vec<u8>> {
     let inputs = value
@@ -142,7 +143,7 @@ impl From<Provenance<NameProvenance>> for NameProvenance {
     }
 }
 
-pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
+pub(super) fn candidate(value: &Name, resolved: CellId) -> Result<Vec<u8>> {
     let NameMetadata {
         origin,
         provenance,
@@ -150,30 +151,33 @@ pub(super) fn candidate(value: &Name) -> Result<Vec<u8>> {
         blocked_metric_key,
     } = &value.metadata;
     encode(&(
-        Id(value.cell.0),
+        Id(resolved.0),
         &value.source,
         (
             origin,
             Provenance::from(provenance),
             construction,
             blocked_metric_key,
+            (value.cell != resolved).then_some(Id(value.cell.0)),
         ),
     ))
 }
-pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
+pub(super) fn read_candidate(bytes: &[u8]) -> Result<(Name, CellId)> {
     type Metadata = (
         NameOwner,
         Provenance<NameProvenance>,
         Option<DeclarationLocation>,
         Option<NameKey>,
+        Option<Id>,
     );
-    let (cell, source, (origin, provenance, construction, blocked_metric_key)): (
+    let (cell, source, (origin, provenance, construction, blocked_metric_key, reader)): (
         Id,
         Option<NameKey>,
         Metadata,
     ) = decode(bytes)?;
-    Ok(Name {
-        cell: cell.cell(),
+    let resolved = cell.cell();
+    let name = Name {
+        cell: reader.map_or(resolved, Id::cell),
         source,
         metadata: NameMetadata {
             origin,
@@ -181,12 +185,14 @@ pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
             construction,
             blocked_metric_key,
         },
-    })
+    };
+    Ok((name, resolved))
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {
     encode(&match value {
         User::Module(module) => StoredUser::Module(module.clone()),
         User::Cell(cell) => StoredUser::Cell(Id(cell.0)),
+        User::Resolution(reader) => StoredUser::Resolution(Id(reader.0)),
         User::Name {
             key: value,
             declared_by,
@@ -197,6 +203,7 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
     Ok(match decode::<StoredUser>(bytes)? {
         StoredUser::Module(module) => User::Module(module),
         StoredUser::Cell(cell) => User::Cell(cell.cell()),
+        StoredUser::Resolution(reader) => User::Resolution(reader.cell()),
         StoredUser::Name(key, declared_by) => User::Name { key, declared_by },
     })
 }

@@ -128,6 +128,24 @@ pub struct Completed {
     pub(crate) depth: u32,
 }
 impl Completed {
+    /// The builder records which expression supplied an alias. Its selected
+    /// definition already has a signature, including the exact population.
+    pub(crate) fn named_reference(selected: CellId, value: &Self) -> Result<Self> {
+        let plan = match (&value.value, &value.r#type) {
+            (Value::Metric(plan), StaticType::Metric(_)) => Value::Metric(MetricPlan {
+                expression: Expr::Input(selected),
+                source: Source::Input(selected),
+                ..plan.clone()
+            }),
+            (Value::Set { source, .. }, StaticType::Set(dtype)) => Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: source.as_ref().map(|_| Source::Input(selected)),
+            },
+            _ => return Err("namespace value reference is not a dimension or metric".into()),
+        };
+        Self::new(plan, value.r#type.clone())
+    }
+
     /// Identity of the static type. Equal bounds of different exact sets
     /// share it, see `Domain::signature_id`.
     pub(crate) fn type_id(&self) -> TypeId {

@@ -76,8 +76,9 @@ pub(super) fn complete_if(
         crate::interrupt::count_work(crate::interrupt::WorkKind::TemporaryEvaluations);
         return Ok(None);
     }
-    crate::interrupt::observe_cells(|trace| trace.evaluated(id));
-    store.save_cell(formula, result).map(Some)
+    let reader = store.save_cell(formula, result)?;
+    crate::interrupt::observe_cells(|trace| trace.evaluated(store.definition_id(reader)));
+    Ok(Some(reader))
 }
 /// A constructor publishes its own result directly. Restoring a transport
 /// reference does not compute a cell and cannot create a diagnostic from an

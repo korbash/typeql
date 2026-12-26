@@ -106,7 +106,7 @@ impl Work {
             let cell = wave.current(&cell).clone();
             if self.pending.insert(cell.clone()) {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::CellWaveVisits);
-                crate::interrupt::observe_cells(|trace| trace.touch(cell));
+                crate::interrupt::observe_cells(|trace| trace.touch(store.definition_id(cell)));
                 for user in store.cell_users(&cell)? {
                     match user {
                         User::Cell(child) => {
@@ -409,7 +409,7 @@ impl Store {
                     if self.cell(body).is_some_and(|body| matches!(
                         &body.formula.operation,
                         operation::Operation::Member(member)
-                            if member.path.as_ref().is_some_and(Vec::is_empty)
+                            if member.direct_application()
                     )))
         };
         if matches!(key, NameKey::Metric { .. })
@@ -596,7 +596,7 @@ impl Store {
                             readers.insert(cell);
                         }
                         User::Name { key, .. } => pending.push(key),
-                        User::Module(_) => {}
+                        User::Module(_) | User::Resolution(_) => {}
                     }
                 }
             }

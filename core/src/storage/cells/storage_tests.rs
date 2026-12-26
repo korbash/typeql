@@ -73,7 +73,7 @@ fn path() -> std::path::PathBuf {
 }
 
 #[test]
-fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
+fn name_keys_survive_the_builder_codec_in_scopes_and_conflicts() {
     use crate::semantic_plan::evaluation::{NameConflict, SelectionCondition};
     use operation::{Member, Operation};
 
@@ -145,8 +145,12 @@ fn name_keys_survive_the_compact_formula_codec_in_scopes_and_conflicts() {
             operation,
             inputs: keys.iter().cloned().map(Input::Name).collect(),
         };
-        let bytes = codec::formula(&formula).unwrap();
-        assert_eq!(codec::read_formula(&bytes).unwrap(), formula);
+        let target = Formula { operation: formula.operation.clone(), inputs: vec![] };
+        let address = target.id().unwrap();
+        let bytes = expressions::expression(address, &formula, &[]).unwrap();
+        let restored = read_expression(&bytes, |key| (*key == address).then_some(&target)).unwrap();
+        assert_eq!(restored, (address, formula, vec![]));
+        assert!(read_expression(&bytes, |_| None).is_err());
     }
 
     let exact_address = json!({"kind":"metric","value":{"namespace":"sales","name":"amount","domain":CellId::fixture("exact-domain")}});
@@ -1103,11 +1107,12 @@ fn nested_diagnostic_metadata_uses_slots_and_keeps_its_public_shape() -> Result<
         },
     );
     let entry = Name { cell: CellId::fixture("item"), source: None, metadata };
-    let bytes = codec::candidate(&entry)?;
+    let bytes = codec::candidate(&entry, entry.cell)?;
     for key in ["declared_by", "phase", "related", "location", "path", "line"] {
         assert!(!bytes.windows(key.len()).any(|part| part == key.as_bytes()));
     }
-    let decoded = codec::read_candidate(&bytes)?;
+    let (decoded, published) = codec::read_candidate(&bytes)?;
+    assert_eq!(published, entry.cell);
     assert_eq!(decoded.metadata, entry.metadata);
     assert_eq!(crate::canonical::key(&decoded.report())?, crate::canonical::key(&entry.report())?);
     Ok(())
