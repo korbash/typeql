@@ -191,9 +191,7 @@ impl Evaluator {
                 // A position is one primitive. Bases whose keys differ in
                 // length or roles have no key with common positions.
                 if dtype.has_product_type() || !dtype.disjoint(&unit)? {
-                    return Err(
-                        "system key requires a common flat layout across the selected bases".into(),
-                    );
+                    return Err(uncommon_key_layout(input.cell, &null, fetch)?.into());
                 }
                 if !dtype.disjoint(&null)? {
                     shorter.push((input.cell, key_product(operands.clone())));
@@ -306,4 +304,36 @@ fn key_product(values: Vec<Expr>) -> Expr {
         node.meta_mut().shape = Some(crate::formula::ValueShape::Roles(roles));
     }
     expression
+}
+
+/// Bases whose keys differ in length or roles have no key with common
+/// positions. Name each branch of the selected key with its length.
+fn uncommon_key_layout(
+    key: CellId,
+    null: &Type,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<String> {
+    let mut message =
+        String::from("system key requires a common flat layout across the selected bases");
+    let formula = fetch.cell(&key)?.formula.clone();
+    let mut branches = Vec::new();
+    for input in formula.inputs.iter().skip(1) {
+        let CellInput::Cell(branch) = input else { continue };
+        let StaticType::Metric(metric) = &fetch.cell(branch)?.result.r#type else { continue };
+        let length = match metric.result.product_layout(null)? {
+            Some(fields) => fields.len(),
+            None if metric.result.is_unit_carrier() => 0,
+            None => 1,
+        };
+        let positions = if length == 1 { "position" } else { "positions" };
+        branches.push(format!(
+            "the key of {} has {length} {positions}",
+            metric.domain.qualified()?
+        ));
+    }
+    if branches.len() > 1 {
+        message.push_str(": ");
+        message.push_str(&branches.join(", "));
+    }
+    Ok(message)
 }

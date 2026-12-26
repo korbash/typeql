@@ -44,6 +44,52 @@ impl Evaluator {
             .map(Some)
     }
 
+    /// A state belongs to exactly one branch, and a projection has on it the
+    /// value of that branch's field (§4.4). A receiver proven to lie in some
+    /// of the branches reads only their alternatives: its membership is a
+    /// premise on the version tag (§3.2, rules 2 and 7).
+    pub(in crate::semantic_plan::evaluation) fn history_receiver_bound(
+        &mut self,
+        selected: CellId,
+        receiver: &Type,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Type>> {
+        let Some((domain, path)) = history::projection(selected, fetch)? else {
+            return Ok(None);
+        };
+        if !matches!(domain.kind, Kind::History | Kind::Filtered) || path.len() != 1 {
+            return Ok(None);
+        }
+        let null = self.builtins.require("Null")?.clone();
+        let integer = self.builtins.require("Integer")?.clone();
+        let mut tags = Vec::new();
+        for (label, branch) in &domain.variants {
+            let states = super::super::declarations::set_type(&fetch.cell(branch)?.result)?;
+            if receiver.disjoint(&states)? {
+                continue;
+            }
+            tags.push(match label {
+                Some(version) => integer.literal(&(*version).into())?,
+                None => null.clone(),
+            });
+        }
+        if tags.is_empty() || tags.len() == domain.variants.len() {
+            return Ok(None);
+        }
+        let tag = Type::join_parts(tags)?;
+        let version = *domain.fields.get("version").ok_or("history requires version")?;
+        self.history_bound(
+            selected,
+            |term| {
+                Ok(match term {
+                    Term::Leaf(id) if *id == version => (Some(tag.clone()), None),
+                    _ => Known::default(),
+                })
+            },
+            fetch,
+        )
+    }
+
     fn history_type_under(
         &mut self,
         domain: &Domain,

@@ -581,3 +581,123 @@ return State
         ],
     );
 }
+
+#[test]
+fn a_latest_state_proven_on_a_branch_reads_the_fields_of_that_branch() {
+    let mut p = Project::new();
+    p.write(
+        "shop.lua",
+        Some(
+            r#"
+local h = tq.namespace("history")
+local shop = tq.namespace("shop")
+tq.set_default_namespace(shop)
+tq.use(shop)
+local Profile = tq.history{id = tq.String, revision = tq.Integer}
+local V1, V2, Bad = Profile(1), Profile(2), Profile("error")
+V1:declare("stamp", tq.Integer)
+V2:declare("platform", tq.String)
+Bad:declare("platform", tq.String | nil)
+h.Users = tq.one_of{V1, V2, Bad, Profile("deleted")}
+shop.State = h.Users:known()
+local State = shop.State
+local row = State.latest
+State.anywhere = row.platform
+-- A state of the second version has its required field (semantics §3.2,
+-- rules 2 and 7; §4.4) and no field of the first.
+State.platform = State:case{{row:is(V2), row.platform}, default = "none"}
+State.tag = State:case{{row:is(V2), row.version}, default = 0}
+State.stamp = State:case{{row:is(V1), row.stamp}, default = 0}
+State.live = State:case{{row:is(V1, V2), row.version}, default = 0}
+-- The error branch still admits a missing platform.
+State.other = State:case{{row:is(V2), "new"}, {row:is_not(), row.platform}, default = "none"}
+return State
+"#,
+        ),
+    );
+    types(
+        &display(&mut p, "shop.lua"),
+        &[
+            ("anywhere", "String | Null"),
+            ("platform", "String"),
+            ("tag", "0 | 2"),
+            ("stamp", "Integer"),
+            ("live", "0 | 1 | 2"),
+            ("other", "String | Null"),
+        ],
+    );
+}
+
+#[test]
+fn a_named_key_role_is_read_through_a_reference_built_before_its_history() {
+    let mut p = Project::new();
+    // The reader is built first: its key read is normalized when the
+    // history arrives, exactly as a constructor would build it.
+    p.write(
+        "a_reader.lua",
+        Some(
+            r#"
+local h = tq.use("history")
+local out = h.Order:with_namespace(tq.file_namespace("report"))
+out.shop = h.Order.item.id.key.shop
+out.sku = h.Order.item.id.key.sku
+out.required = h.Order.main.id.key.sku
+return out
+"#,
+        ),
+    );
+    p.write(
+        "z_history.lua",
+        Some(
+            r#"
+local h = tq.namespace("history")
+tq.use(h)
+tq.set_default_namespace(h)
+local Item = tq.history{id = tq.product{shop = tq.String, sku = tq.Integer}, revision = tq.Integer}
+h.Items = tq.one_of{Item(1), Item("deleted")}
+h.Key = h.Items:known()
+h.Order = tq.dimension{key = tq.Integer}
+h.Order:declare("item", h.Key | nil)
+h.Order:declare("main", h.Key)
+"#,
+        ),
+    );
+    types(
+        &display(&mut p, "a_reader.lua"),
+        &[
+            ("shop", "String | Null"),
+            ("sku", "Integer | Null"),
+            ("required", "Integer"),
+        ],
+    );
+}
+
+#[test]
+fn a_key_position_on_bases_with_keys_of_different_length_names_each_base() {
+    let mut p = Project::new();
+    p.write(
+        "sides.lua",
+        Some(
+            r#"
+local s = tq.namespace("s")
+tq.use(s)
+tq.set_default_namespace(s)
+s.Shop = tq.dimension{key = tq.Integer}
+s.Pair = tq.dimension{key = tq.String * tq.Integer}
+s.Side = tq.dimension{key = tq.Integer}
+s.Side:declare("shop", s.Shop | nil)
+s.Side:declare("pair", s.Pair | nil)
+s.Side.owner = s.Side.shop:is_not():choose(s.Side.shop, s.Side.pair)
+s.Side.second = s.Side.owner.id.key[2]
+"#,
+        ),
+    );
+    let model = rejected(&mut p, "sides.lua", "common flat layout");
+    let diagnostics = model.diagnostics(None).unwrap();
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.message.contains("s.Shop has 1 position") && d.message.contains("s.Pair has 2 positions")
+        }),
+        "{diagnostics:?}"
+    );
+}

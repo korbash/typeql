@@ -551,6 +551,13 @@ impl Evaluator {
         let receiver_type = narrowed.cloned().unwrap_or(receiver_type);
         let metric_domain = dtype.domain.clone();
         let mut result = dtype.result.clone();
+        // A state proven to lie in some branches of its history has the
+        // fields of those branches only.
+        if crate::history::reference_type(&metric_domain) {
+            if let Some(bound) = self.history_receiver_bound(*selected_id, &receiver_type, fetch)? {
+                result = result.restrict(&bound)?;
+            }
+        }
         use kernel::Presence;
         let mut presence = Presence::Total;
         use super::super::source::{self, Kind};

@@ -402,6 +402,16 @@ impl Graph {
         if matches!(name, "key" | "type") && member.scope.is_some() {
             return Self::identity_part(*id, name);
         }
+        // A named role of an optional key is read on the key itself, as the
+        // constructor of the member reads it. A key that cannot be read
+        // leaves the member to report its receiver.
+        if name != "id" && member.scope.is_some() && !member.projection {
+            match Self::identity_part(*id, name) {
+                Ok(Some(role)) => return Ok(Some(role)),
+                Ok(None) | Err(CoreError::Invalid(_) | CoreError::Semantic(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         match name.parse::<usize>() {
             Ok(index) if member.projection => Self::key_position(*id, index),
             _ => Ok(None),

@@ -147,7 +147,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 87; // A module row names the modules whose closures its execution ran.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 72; // Excluding tests separate selections of one set in either order and behind a published flag.
+pub(crate) const SEMANTICS_VERSION: u32 = 73; // A state proven on some branches of its history reads the fields of those branches; a named key role is read through a reference built before its history.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
