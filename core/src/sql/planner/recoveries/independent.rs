@@ -106,15 +106,21 @@ impl QueryRecoveries {
         context.recoveries.get_mut().reference_inputs = Some(inputs);
         loop {
             let result = attempt(&context, temporary, root, columns, pin);
-            if matches!(
-                result,
-                Err(Failure::NoStorage { .. } | Failure::Unsupported(..))
-            ) && context.recoveries.get_mut().retry(false)
-            {
-                crate::interrupt::planning_charge(1)?;
-                continue;
+            if let Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) = &result {
+                let query = context.recoveries.get_mut();
+                let place = query.place(error);
+                if query.retry(false, place.as_deref()) {
+                    crate::interrupt::planning_charge(1)?;
+                    continue;
+                }
             }
-            return result.map_err(Failure::into_error);
+            let query = context.recoveries.get_mut();
+            return result.map_err(|error| match error {
+                error @ (Failure::NoStorage { .. } | Failure::Unsupported(..)) => {
+                    query.exhausted(error).into_error()
+                }
+                error => error.into_error(),
+            });
         }
     }
 }

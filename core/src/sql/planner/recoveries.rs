@@ -37,9 +37,52 @@ enum Choice {
     },
 }
 
+/// The choice whatever else the query decided: a group by its population,
+/// a continuation by its request and stored cell.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ChoiceId {
+    Group(String),
+    Continuation(CellId, CellId),
+}
+
+/// An open choice with what its alternatives led to. `current` collects the
+/// outcomes of the complete assignments tried under the present
+/// alternative; `earlier` is the common set of the alternatives before it
+/// and is absent once two of them differed.
+struct Open {
+    choice: Choice,
+    current: BTreeSet<Arc<str>>,
+    earlier: Option<Option<BTreeSet<Arc<str>>>>,
+}
+
+impl Open {
+    fn new(choice: Choice) -> Self {
+        Self { choice, current: BTreeSet::new(), earlier: Some(None) }
+    }
+
+    /// Closes the present alternative. True while every alternative so far
+    /// led to the same outcomes.
+    fn close(&mut self) -> bool {
+        let current = std::mem::take(&mut self.current);
+        self.earlier = match self.earlier.take() {
+            Some(None) => Some(Some(current)),
+            Some(Some(earlier)) if earlier == current => Some(Some(earlier)),
+            _ => None,
+        };
+        self.earlier.is_some()
+    }
+}
+
 impl Choice {
     fn multiple_groups(&self) -> bool {
         matches!(self, Self::Group(group) if group.physical.len() > 1)
+    }
+
+    fn id(&self) -> ChoiceId {
+        match self {
+            Self::Group(group) => ChoiceId::Group(group.population.clone()),
+            Self::Continuation { request, stored, .. } => ChoiceId::Continuation(*request, *stored),
+        }
     }
 
     fn advance(&mut self, successful: bool) -> bool {
@@ -124,7 +167,13 @@ pub(crate) struct QueryRecoveries {
     selected: BTreeMap<String, Option<String>>,
     records: BTreeMap<String, Arc<Recovery>>,
     continuations: BTreeMap<CellId, Option<Continuation>>,
-    choices: Vec<Choice>,
+    choices: Vec<Open>,
+    /// Choices none of whose alternatives changed these outcomes.
+    indifferent: BTreeSet<(ChoiceId, BTreeSet<Arc<str>>)>,
+    /// The table whose rows did not hold the value the pass failed on.
+    failed_rows: Option<String>,
+    /// Failed assignments so far; beyond `MAX_FAILED_PASSES` the search stops.
+    failed_passes: usize,
     probe: Probe,
     decoding: BTreeSet<CellId>,
     failed_recipe: Option<CellId>,
@@ -169,8 +218,45 @@ impl Attempt<'_> {
     }
 }
 
+/// A search that goes on after this many failed assignments is stopped: it
+/// has not proved that nothing serves the query. Sixty-five choices whose
+/// tables each lack a value take about 2200 passes when the failures arise
+/// in the order the choices were opened.
+pub(super) const MAX_FAILED_PASSES: usize = 10_000;
+
 impl QueryRecoveries {
+    /// The rows a failed read was made on, for the place of the failure.
+    pub(super) fn failed_on(&mut self, binding: &str) {
+        self.failed_rows = Some(binding.to_owned());
+    }
+
+    /// What the pass could not serve, where in the query and on which
+    /// table's rows: the same value missing from two tables is two failures.
+    pub(super) fn place(&mut self, failure: &Failure) -> Option<String> {
+        let rows = self.failed_rows.take();
+        let place = failure.place()?;
+        Some(match rows {
+            Some(rows) => format!("{place} on {rows}"),
+            None => place,
+        })
+    }
+
+    /// The failure of a search that has no further assignment: the first
+    /// failure when every assignment was tried, and a stopped search
+    /// otherwise.
+    pub(super) fn exhausted(&self, first: Failure) -> Failure {
+        if self.failed_passes <= MAX_FAILED_PASSES {
+            return first;
+        }
+        Failure::Error(crate::CoreError::from(format!(
+            "the search for a recovery was stopped after {MAX_FAILED_PASSES} passes; \
+             its first failure: {}",
+            first.into_error()
+        )))
+    }
+
     pub(super) fn rebuild(&mut self) {
+        self.failed_rows = None;
         self.selected.clear();
         self.continuations.clear();
         self.records.clear();
@@ -180,23 +266,23 @@ impl QueryRecoveries {
     }
 
     fn expand_continuation(&mut self, request: CellId, stored: CellId) -> bool {
-        for choice in &self.choices {
+        for open in &self.choices {
             if let Choice::Continuation {
                 request: id,
                 stored: key,
                 expand,
-            } = choice
+            } = &open.choice
             {
                 if *id == request && *key == stored {
                     return *expand;
                 }
             }
         }
-        self.choices.push(Choice::Continuation {
+        self.choices.push(Open::new(Choice::Continuation {
             request,
             stored,
             expand: false,
-        });
+        }));
         false
     }
 
@@ -263,7 +349,7 @@ impl QueryRecoveries {
                 self.choices
                     .iter()
                     .enumerate()
-                    .find_map(|(i, choice)| match choice {
+                    .find_map(|(i, open)| match &open.choice {
                         Choice::Group(group) if group.population == population => Some((i, group)),
                         _ => None,
                     })
@@ -274,12 +360,12 @@ impl QueryRecoveries {
                 self.choices.truncate(i);
             }
             if count > 1 {
-                self.choices.push(Choice::Group(Group {
+                self.choices.push(Open::new(Choice::Group(Group {
                     population: population.into(),
                     index: 0,
                     physical: names(),
                     compute,
-                }));
+                })));
             }
             0
         };
@@ -358,8 +444,28 @@ impl QueryRecoveries {
         };
     }
 
-    pub(super) fn retry(&mut self, successful: bool) -> bool {
+    /// The next assignment of the open choices after a complete one, whose
+    /// passes all failed with `failure` (none: a pass succeeded or they
+    /// differed).
+    ///
+    /// The search goes back in the order the choices were opened, but does
+    /// not try them in every combination: with n choices of two
+    /// alternatives a query nothing can serve would take 2^n passes. A
+    /// choice all of whose alternatives led to the same failures is
+    /// indifferent to them: where its first alternative leads to these
+    /// failures again, the others are not tried. A failure names its place
+    /// in the query and the table read, so a choice that matters shows by
+    /// a changed failure. No assignment is left either when all were tried
+    /// or when the search was stopped (`exhausted`).
+    pub(super) fn retry(&mut self, successful: bool, failure: Option<&str>) -> bool {
         self.missing_key = None;
+        self.failed_rows = None;
+        if !successful {
+            self.failed_passes += 1;
+            if self.failed_passes > MAX_FAILED_PASSES {
+                return false;
+            }
+        }
         if successful {
             self.failed_recipe = None;
         }
@@ -376,12 +482,33 @@ impl QueryRecoveries {
             return true;
         }
         self.excluded.clear();
-        while let Some(mut choice) = self.choices.pop() {
+        // A success is an outcome no choice is indifferent to.
+        let outcome: Option<Arc<str>> = failure.filter(|_| !successful).map(Arc::from);
+        for open in &mut self.choices {
+            match &outcome {
+                Some(failure) => {
+                    open.current.insert(failure.clone());
+                }
+                None => open.earlier = None,
+            }
+        }
+        while let Some(mut open) = self.choices.pop() {
+            let key = (open.choice.id(), std::mem::take(&mut open.current));
+            // Only the first alternative stands for the others, and only
+            // while every assignment under it failed.
+            if outcome.is_some() && open.earlier == Some(None) && self.indifferent.contains(&key) {
+                continue;
+            }
+            open.current = key.1;
+            let same = open.close();
             // Computing a derived set is a fallback. Only physical groups
             // become additional choices after a successful translation.
-            if choice.advance(successful) {
-                self.choices.push(choice);
+            if open.choice.advance(successful) {
+                self.choices.push(open);
                 return true;
+            }
+            if let (true, Some(Some(outcomes))) = (same, open.earlier) {
+                self.indifferent.insert((key.0, outcomes));
             }
         }
         false
@@ -398,6 +525,8 @@ impl QueryRecoveries {
         let mut first = None;
         let mut local = 0usize;
         let mut successful = false;
+        // The failure of every pass of the present assignment, if they agree.
+        let mut failure: Option<Option<String>> = None;
         let mut variants = 1;
         loop {
             // With one physical group per population, decide_all already
@@ -424,7 +553,7 @@ impl QueryRecoveries {
             if direct {
                 direct = false;
                 match result {
-                    Ok(mut plan) if !query.choices.iter().any(Choice::multiple_groups) => {
+                    Ok(mut plan) if !query.choices.iter().any(|open| open.choice.multiple_groups()) => {
                         plan.materializations
                             .retain(|choice| choice.approximate || choice.alternatives > 1);
                         return Ok(plan);
@@ -451,6 +580,12 @@ impl QueryRecoveries {
                     checked.accept(probe, plan, forced.unwrap_or(0));
                 }
                 Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) => {
+                    let place = query.place(&error);
+                    failure = match failure {
+                        None => Some(place),
+                        Some(known) if known == place => Some(known),
+                        Some(_) => Some(None),
+                    };
                     first.get_or_insert(error);
                 }
                 result => return result,
@@ -460,10 +595,10 @@ impl QueryRecoveries {
             // complete plan consumes an index of the external check.
             local += 1;
             if local >= variants {
-                if !query.retry(successful) {
+                if !query.retry(successful, failure.take().flatten().as_deref()) {
                     return checked
                         .finish(forced.is_some())
-                        .ok_or_else(|| first.unwrap());
+                        .ok_or_else(|| query.exhausted(first.unwrap()));
                 }
                 local = 0;
                 variants = 1;
@@ -579,7 +714,7 @@ fn retry_excludes_only_the_failed_implementation_and_stops_when_exhausted() {
     let retry = |cell| {
         let mut query = attempt.recoveries.borrow_mut();
         query.failed_recipe = Some(cell);
-        query.retry(false)
+        query.retry(false, None)
     };
     assert_eq!(choose(), Some(bad));
     assert!(retry(bad));
@@ -596,10 +731,161 @@ fn unavailable_intermediate_fact_reopens_ordinary_application_once() {
     let mut query = QueryRecoveries::default();
     assert!(!query.expand_continuation(request, stored));
     query.continuations.insert(request, None);
-    assert!(query.retry(false));
+    assert!(query.retry(false, None));
     assert!(query.continuations.is_empty());
     assert!(query.expand_continuation(request, stored));
-    assert!(!query.retry(false));
+    assert!(!query.retry(false, None));
     assert!(!query.expand_continuation(request, stored));
-    assert!(!query.retry(true));
+    assert!(!query.retry(true, None));
+}
+
+/// A search over groups, each of some tables and possibly a computation. A
+/// pass opens the groups a planner would find; `failure` gives its outcome.
+/// Returns the passes and the assignments that succeeded: the first one, or
+/// all of them when `every` assignment is wanted.
+#[cfg(test)]
+fn search(
+    groups: &[(usize, bool)],
+    every: bool,
+    failure: impl Fn(&[usize]) -> Option<&'static str>,
+) -> (usize, Vec<Vec<usize>>) {
+    let mut query = QueryRecoveries::default();
+    let mut found = Vec::new();
+    for passes in 1.. {
+        for (i, &(tables, compute)) in groups.iter().enumerate().skip(query.choices.len()) {
+            query.choices.push(Open::new(Choice::Group(Group {
+                population: format!("set {i}"),
+                index: 0,
+                physical: (0..tables).map(|table| format!("table {table}")).collect(),
+                compute,
+            })));
+        }
+        let chosen = query
+            .choices
+            .iter()
+            .map(|open| match &open.choice {
+                Choice::Group(group) => group.index,
+                Choice::Continuation { .. } => unreachable!(),
+            })
+            .collect::<Vec<_>>();
+        let failure = failure(&chosen);
+        if failure.is_none() {
+            found.push(chosen);
+            if !every {
+                return (passes, found);
+            }
+        }
+        if !query.retry(failure.is_none(), failure) {
+            return (passes, found);
+        }
+    }
+    unreachable!()
+}
+
+/// Groups of one table and a computation, as stored derived sets are.
+#[cfg(test)]
+fn derived(n: usize) -> Vec<(usize, bool)> {
+    vec![(1, true); n]
+}
+
+#[test]
+fn a_failure_no_choice_changes_is_reported_without_trying_every_combination() {
+    let (passes, found) = search(&derived(64), false, |_| Some("no storage of Root.missing"));
+    assert_eq!((passes, found.len()), (65, 0));
+}
+
+#[test]
+fn a_choice_that_changes_the_failure_is_still_found_among_indifferent_ones() {
+    // Only the first opened group matters.
+    let first = |chosen: &[usize]| (chosen[0] == 0).then_some("no storage of the first set");
+    let (passes, found) = search(&derived(64), false, first);
+    assert_eq!((passes, found.len()), (65, 1));
+    // Two groups must both be computed; each shows by the table it read.
+    let both = |chosen: &[usize]| match (chosen[0], chosen[40]) {
+        (_, 0) => Some("no storage of v on the table of set 40"),
+        (0, _) => Some("no storage of v on the table of set 0"),
+        _ => None,
+    };
+    let (passes, found) = search(&derived(64), false, both);
+    assert_eq!(found.len(), 1);
+    assert!(passes < 400, "{passes}");
+}
+
+/// The limit of the rule: two choices that help only together and leave the
+/// very same failure when changed alone are not found. The planner tells
+/// such failures apart by the table read (`QueryRecoveries::place`).
+#[test]
+fn choices_that_change_the_failure_only_together_are_not_found() {
+    let both = |chosen: &[usize]| (chosen[0] == 0 || chosen[1] == 0).then_some("no storage of v");
+    let (passes, found) = search(&derived(2), false, both);
+    assert_eq!((passes, found.len()), (3, 0));
+}
+
+#[test]
+fn only_the_first_alternative_stands_for_the_others() {
+    // The second group has three alternatives. Under the first alternative
+    // of the first group none of them changes the failure. Under the second
+    // one its first alternative fails differently, so the remaining two are
+    // tried although the second repeats the known failure.
+    let failure = |chosen: &[usize]| match (chosen[0], chosen[1]) {
+        (0, _) | (1, 1) => Some("no storage of v"),
+        (1, 0) => Some("no storage of w"),
+        _ => None,
+    };
+    let (passes, found) = search(&[(1, true), (2, true)], false, failure);
+    assert_eq!((passes, found), (6, vec![vec![1, 2]]));
+}
+
+#[test]
+fn every_successful_assignment_is_listed_beside_indifferent_failures() {
+    // Three groups of two tables. With the first table of the first group
+    // nothing succeeds; with its second one the third group decides.
+    let failure = |chosen: &[usize]| (chosen[0] == 0 || chosen[2] == 1).then_some("no storage of v");
+    let (_, found) = search(&[(2, false); 3], true, failure);
+    assert_eq!(found, [vec![1, 0, 0], vec![1, 1, 0]]);
+}
+
+#[test]
+fn a_search_that_does_not_end_is_stopped_and_says_so() {
+    // Each failure arises at the group opened last among those still on
+    // their table: every prefix is tried again under each change.
+    let last = |chosen: &[usize]| chosen.iter().rposition(|&index| index == 0).map(|i| PLACES[i]);
+    const PLACES: [&str; 20] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+        "16", "17", "18", "19",
+    ];
+    let mut query = QueryRecoveries::default();
+    let mut passes = 0;
+    loop {
+        for i in query.choices.len()..PLACES.len() {
+            query.choices.push(Open::new(Choice::Group(Group {
+                population: format!("set {i}"),
+                index: 0,
+                physical: vec!["table".into()],
+                compute: true,
+            })));
+        }
+        let chosen = query
+            .choices
+            .iter()
+            .map(|open| match &open.choice {
+                Choice::Group(group) => group.index,
+                Choice::Continuation { .. } => unreachable!(),
+            })
+            .collect::<Vec<_>>();
+        passes += 1;
+        let failure = last(&chosen).expect("the search is stopped before the last assignment");
+        if !query.retry(false, Some(failure)) {
+            break;
+        }
+    }
+    assert_eq!(passes, MAX_FAILED_PASSES + 1);
+    let stopped = query.exhausted(Failure::NoStorage {
+        message: "no storage is selected for metric v".into(),
+        population: String::new(),
+        definition: None,
+    });
+    let message = stopped.into_error().to_string();
+    assert!(message.contains("stopped after 10000 passes"), "{message}");
+    assert!(message.contains("no storage is selected for metric v"), "{message}");
 }

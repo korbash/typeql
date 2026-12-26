@@ -717,6 +717,71 @@ impl Drop for ModelBuilder {
         self.shutdown();
     }
 }
+/// The check of every returned view runs after the saved wave, and one view
+/// can take long. The journal names the view being prepared and the time of
+/// the whole pass, so a silent check is not mistaken for a stopped owner.
+pub(crate) fn checked_views(
+    root: &Path,
+    model: &typeql_core::PublishedModel,
+) -> Result<Vec<typeql_core::CellDiagnostic>, RequestFailure> {
+    /// Writes `views.end` however the pass ends, a panic included: the view
+    /// it stopped at is the one that was started and not finished.
+    struct Pass<'a> {
+        root: &'a Path,
+        start: std::time::Instant,
+        views: u64,
+        current: Option<String>,
+        error: Option<String>,
+        completed: bool,
+    }
+    impl Drop for Pass<'_> {
+        fn drop(&mut self) {
+            let mut details = json!({
+                "views":self.views,
+                "elapsed_ms":self.start.elapsed().as_millis() as u64,
+                "completed":self.completed,
+            });
+            if !self.completed {
+                details["stopped_at"] = json!(self.current);
+                details["error"] = json!(self.error.as_deref().unwrap_or("the check panicked"));
+            }
+            crate::journal::event(self.root, "views.end", details);
+        }
+    }
+    crate::journal::event(root, "views.begin", json!({}));
+    let mut pass = Pass {
+        root,
+        start: std::time::Instant::now(),
+        views: 0,
+        current: None,
+        error: None,
+        completed: false,
+    };
+    let result = model.checked_diagnostics_observed(None, &mut |view| match view {
+        typeql_core::ViewCheck::Start(module) => {
+            pass.current = Some(module.to_owned());
+            crate::journal::event(root, "view.check", json!({"module":module}));
+        }
+        typeql_core::ViewCheck::End { module, elapsed_ms, completed } => {
+            if completed {
+                pass.views += 1;
+                pass.current = None;
+            }
+            crate::journal::event(
+                root,
+                "view.end",
+                json!({"module":module,"elapsed_ms":elapsed_ms,"completed":completed}),
+            );
+        }
+    });
+    match &result {
+        Ok(_) => pass.completed = true,
+        Err(error) => pass.error = Some(error.to_string()),
+    }
+    drop(pass);
+    Ok(result?)
+}
+
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     let _parse_work = shared.parse_work.enter();
     let builder = || {
@@ -766,7 +831,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                                         hook();
                                     }
                                 }
-                                report["errors"] = saved::wire(model.checked_diagnostics(None)?)?;
+                                report["errors"] = saved::wire(checked_views(&workspace.root, &model)?)?;
                                 Ok(SavedReply::Checked(report))
                             }
                         }

@@ -108,6 +108,18 @@ pub(super) fn defect<T>(what: impl Into<String>) -> Result<T> {
 }
 
 impl Failure {
+    /// What a failed recovery pass could not serve and where, for comparing
+    /// the passes of a search (`QueryRecoveries::retry`).
+    fn place(&self) -> Option<String> {
+        match self {
+            Self::Unsupported(form, location) => Some(format!("unsupported {form} {location:?}")),
+            Self::NoStorage { message, population, definition } => {
+                Some(format!("no storage {message} {population} {definition:?}"))
+            }
+            _ => None,
+        }
+    }
+
     fn into_error(self) -> crate::CoreError {
         match self {
             Self::Unsupported(form, location) => {

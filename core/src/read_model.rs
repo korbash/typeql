@@ -210,14 +210,24 @@ impl PublishedModel {
         &self,
         path: Option<&str>,
     ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
+        self.checked_diagnostics_observed(path, &mut |_| {})
+    }
+
+    /// `view` hears of each returned view before and after its check, so the
+    /// caller can tell which view a long check is preparing.
+    pub fn checked_diagnostics_observed(
+        &self,
+        path: Option<&str>,
+        view: &mut dyn FnMut(ViewCheck<'_>),
+    ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
         self.with_reader(|store| {
             let Some(path) = path else {
-                return checked_diagnostics(store, &self.plans, None);
+                return checked_diagnostics(store, &self.plans, None, view);
             };
             let Some(file) = store.saved_source(path)? else {
                 return store.cell_errors(Some(path));
             };
-            checked_diagnostics(store, &self.plans, Some(&file))
+            checked_diagnostics(store, &self.plans, Some(&file), view)
         })
     }
 
@@ -230,7 +240,7 @@ impl PublishedModel {
                 .saved_source(path)?
                 .ok_or("saved source is not recorded")?;
             let errors = if file.source.model {
-                checked_diagnostics(store, &self.plans, Some(&file))?
+                checked_diagnostics(store, &self.plans, Some(&file), &mut |_| {})?
                     .into_iter()
                     .map(|row| SavedDiagnostic {
                         range: row.site.range,
@@ -541,10 +551,18 @@ impl PublishedModel {
     }
 }
 
+/// The check of one returned view, as its observer hears of it. A check that
+/// is not completed (cancelled, a failure of the engine) ends the whole pass.
+pub enum ViewCheck<'a> {
+    Start(&'a str),
+    End { module: &'a str, elapsed_ms: u64, completed: bool },
+}
+
 fn checked_diagnostics(
     store: &Store,
     plans: &crate::sql::planner::PlanCache,
     file: Option<&crate::storage::SavedDocument>,
+    observe: &mut dyn FnMut(ViewCheck<'_>),
 ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
     let names = store.cell_diagnostic_names(None)?;
     let mut diagnostics = store.cell_errors_from(file.map(|file| file.path.as_str()), &names)?;
@@ -556,11 +574,18 @@ fn checked_diagnostics(
     let mut check = |view: &crate::storage::ReturnedView| -> Result<(), CoreError> {
         // Returned views are compiled after the saved wave has finished.
         // Trace the start too, so a cancelled check identifies the active view.
-        let started = crate::interrupt::storage_trace().then(std::time::Instant::now);
+        observe(ViewCheck::Start(&view.module));
+        let begun = std::time::Instant::now();
+        let started = crate::interrupt::storage_trace().then_some(begun);
         if started.is_some() {
             eprintln!("typeql-view-check: start module={:?}", view.module);
         }
         let result = crate::dimension_display::check_returned(store, plans, view, &diagnosed);
+        observe(ViewCheck::End {
+            module: &view.module,
+            elapsed_ms: begun.elapsed().as_millis() as u64,
+            completed: result.is_ok(),
+        });
         if let Some(started) = started {
             eprintln!(
                 "typeql-view-check: end module={:?} elapsed_ms={}",

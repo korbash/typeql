@@ -22,7 +22,7 @@ pub fn file_namespace_address(name: &str) -> bool {
 mod dimension_display;
 pub mod read_model;
 pub mod refresh;
-pub use read_model::PublishedModel;
+pub use read_model::{PublishedModel, ViewCheck};
 pub const SEMANTICS_VERSION: u32 = storage::SEMANTICS_VERSION;
 /// Stack for threads that evaluate, store or compile plans. Plans nest up to
 /// `semantic_plan::depth::MAX_FORMULA_DEPTH`, and those walks recurse.

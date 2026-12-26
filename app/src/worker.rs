@@ -630,12 +630,11 @@ impl Worker {
         let core_error = RequestFailure::from;
         match request {
             SavedRequest::Editor(request) => read_editor(&host, request).map(SavedReply::Editor),
-            SavedRequest::Check => host
-                .published()?
-                .checked_diagnostics(None)
-                .map_err(core_error)
-                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
-                .map(SavedReply::Checked),
+            SavedRequest::Check => {
+                crate::model_builder::checked_views(&workspace.root, &host.published()?)
+                    .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                    .map(SavedReply::Checked)
+            }
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
                     .published()?
@@ -738,7 +737,7 @@ impl Worker {
                 snapshot,
             } => {
                 let model = host.published()?;
-                let errors = model.checked_diagnostics(None)?;
+                let errors = crate::model_builder::checked_views(&workspace.root, &model)?;
                 if !errors.is_empty() {
                     return Err(crate::saved::wire(errors)?.to_string().into());
                 }

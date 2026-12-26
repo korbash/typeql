@@ -1,0 +1,280 @@
+{
+ "unserved_08": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "reason": "8 stored derived sets that can also be computed (8 choices of two alternatives) and a column no table stores: the search reports the missing storage.",
+  "diagnostics": [
+   {
+    "line": 37,
+    "message": "no storage is selected for metric missing in display column bad (project.lua:36)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "unserved_16": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "reason": "16 such choices: trying them in every combination would take 65536 passes.",
+  "diagnostics": [
+   {
+    "line": 37,
+    "message": "no storage is selected for metric missing in display column bad (project.lua:36)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "unserved_32": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "reason": "32 such choices: a search over every combination does not end.",
+  "diagnostics": [
+   {
+    "line": 37,
+    "message": "no storage is selected for metric missing in display column bad (project.lua:36)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "computed_chain": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "recovery_search",
+  "reason": "A stored subset of a stored subset; neither table stores v, the base table does. The sum over the inner set needs both sets computed: the two failures differ only by the table read.",
+  "columns": [
+   {
+    "name": "c1",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c2",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "identifier",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "x",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "c1": 1,
+    "c2": 1,
+    "identifier": 2,
+    "x": 5
+   },
+   {
+    "c1": 2,
+    "c2": 1,
+    "identifier": 1,
+    "x": 10
+   }
+  ],
+  "metrics": {
+   "grouping_sets": 0,
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RS_EVENT\"": 1,
+    "\"fixture\".\"RS_ROOT\"": 1
+   }
+  }
+ },
+ "computed_pair": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "recovery_search",
+  "reason": "Two stored subsets whose tables lack v, summed in one column: served only with both sets computed.",
+  "columns": [
+   {
+    "name": "identifier",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "x",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "identifier": 1,
+    "x": 60
+   },
+   {
+    "identifier": 2,
+    "x": null
+   }
+  ],
+  "metrics": {
+   "grouping_sets": 0,
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RS_EVENT\"": 1,
+    "\"fixture\".\"RS_ROOT\"": 1
+   }
+  }
+ },
+ "computed_each_06": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "recovery_search",
+  "reason": "Six stored subsets whose tables lack v, one column each: the only plan computes every set.",
+  "columns": [
+   {
+    "name": "identifier",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "x01",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x02",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x03",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x04",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x05",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x06",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "identifier": 1,
+    "x01": 30,
+    "x02": 30,
+    "x03": 30,
+    "x04": 30,
+    "x05": 30,
+    "x06": 30
+   },
+   {
+    "identifier": 2,
+    "x01": 5,
+    "x02": null,
+    "x03": 5,
+    "x04": null,
+    "x05": 5,
+    "x06": null
+   }
+  ],
+  "metrics": {
+   "grouping_sets": 0,
+   "joins": 6,
+   "reads": {
+    "\"fixture\".\"RS_EVENT\"": 1,
+    "\"fixture\".\"RS_ROOT\"": 1
+   }
+  }
+ },
+ "computed_each_reversed_06": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "recovery_search",
+  "reason": "The same with the columns in the reverse order of the sets.",
+  "columns": [
+   {
+    "name": "identifier",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "x01",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x02",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x03",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x04",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x05",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "x06",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "identifier": 1,
+    "x01": 30,
+    "x02": 30,
+    "x03": 30,
+    "x04": 30,
+    "x05": 30,
+    "x06": 30
+   },
+   {
+    "identifier": 2,
+    "x01": null,
+    "x02": 5,
+    "x03": null,
+    "x04": 5,
+    "x05": null,
+    "x06": 5
+   }
+  ],
+  "metrics": {
+   "grouping_sets": 0,
+   "joins": 6,
+   "reads": {
+    "\"fixture\".\"RS_EVENT\"": 1,
+    "\"fixture\".\"RS_ROOT\"": 1
+   }
+  }
+ },
+ "computed_each_reversed_14": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "check_only": true,
+  "tables": "recovery_search",
+  "reason": "Fourteen stored subsets whose tables lack v: the plan computing every set exists, but the search does not reach it within its limit of passes and says that it was stopped, not that no storage exists.",
+  "diagnostics": [
+   {
+    "line": 42,
+    "message": "the search for a recovery was stopped after 10000 passes; its first failure: SQL is not built for property v, which is not stored for this set in display column x01 (project.lua:40)",
+    "path": "project.lua"
+   }
+  ]
+ }
+}

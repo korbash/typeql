@@ -733,7 +733,10 @@ fn compile(
         );
         match result {
             Err(error @ (Failure::NoStorage { .. } | Failure::Unsupported(..))) => {
-                if !attempt.recoveries.get_mut().retry(false) {
+                let query = attempt.recoveries.get_mut();
+                let place = query.place(&error);
+                if !query.retry(false, place.as_deref()) {
+                    let error = query.exhausted(error);
                     let slots = columns
                         .iter()
                         .map(|c| c.0.as_str())

@@ -1236,6 +1236,7 @@ impl Planner<'_> {
                 if let Some(value) = self.branch_field(formula, name, rows)? {
                     return Ok(value);
                 }
+                self.attempt.recoveries.borrow_mut().failed_on(&bound.record.binding);
                 Err(super::Failure::NoStorage {
                     message: super::recoveries::storage_message(
                         self.attempt.request.max_lag,
@@ -1279,6 +1280,13 @@ impl Planner<'_> {
                         return self.apply_on_fact(&field, fact, rows);
                     }
                 }
+                let read = self
+                    .recovered_bindings(rows)
+                    .iter()
+                    .map(|bound| bound.record.binding.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.attempt.recoveries.borrow_mut().failed_on(&read);
                 unsupported(format!("property {name}, which is not stored for this set"))
             }
         }
