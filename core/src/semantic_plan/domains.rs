@@ -837,42 +837,48 @@ fn disjoint(a: &ResolvedSource, b: &ResolvedSource) -> Result<bool> {
             }
             Ok(true)
         }
-        (
-            Kind::Filter {
-                input: a,
-                proof: Some(left),
-                ..
-            },
-            Kind::Filter {
-                input: b,
-                proof: Some(right),
-                ..
-            },
-        ) if left.disjoint(right, || Ok(a.id() == b.id()))? => Ok(true),
-        (
-            Kind::Filter {
-                input,
-                predicate,
-                proof,
-            },
-            _,
-        )
-        | (
-            _,
-            Kind::Filter {
-                input,
-                predicate,
-                proof,
-            },
-        ) => {
-            let other = if matches!(a.kind(), Kind::Filter { .. }) { b } else { a };
-            if empty_filter(predicate, proof.as_deref())? {
-                return Ok(true);
+        (Kind::Filter { .. }, _) | (_, Kind::Filter { .. }) => {
+            // A filter keeps the facts of its input with their identity, so
+            // every test of a chain holds on each of its facts. Two chains
+            // over one set differ wherever a test of one excludes a test of
+            // the other, whichever of them was applied first.
+            let (left, right) = (filter_tests(a), filter_tests(b));
+            for (predicate, proof) in left.iter().chain(&right) {
+                if empty_filter(predicate, *proof)? {
+                    return Ok(true);
+                }
             }
-            disjoint(input, other)
+            let (below, other) = (a.unfiltered(), b.unfiltered());
+            let same = below.id() == other.id();
+            for left in left.iter().filter_map(|(_, proof)| *proof) {
+                for right in right.iter().filter_map(|(_, proof)| *proof) {
+                    if left.disjoint(right, || Ok(same))? {
+                        return Ok(true);
+                    }
+                }
+            }
+            if same {
+                return source_empty(below);
+            }
+            // The parts of a filtered union meet the other chain one by one.
+            match (below.kind(), other.kind()) {
+                (Kind::Union(_), _) => disjoint(below, b),
+                (_, Kind::Union(_)) => disjoint(a, other),
+                _ => disjoint(below, other),
+            }
         }
         _ => Ok(false),
     }
+}
+
+/// The tests of the filters over a set, the outermost first.
+fn filter_tests(mut source: &ResolvedSource) -> Vec<(&Expr, Option<&super::evaluation::FilterBound>)> {
+    let mut tests = Vec::new();
+    while let Kind::Filter { input, predicate, proof } = source.kind() {
+        tests.push((predicate, proof.as_deref()));
+        source = input;
+    }
+    tests
 }
 
 fn source_empty(source: &ResolvedSource) -> Result<bool> {
@@ -1223,6 +1229,53 @@ mod tests {
         let nested = Domain::typed(Type::positioned(vec![number.product(&number), number.clone()]));
         assert!(triple.disjoint(&nested)?);
         assert!(matches!(triple.compatibility(&nested)?, Compatibility::Compatible));
+        Ok(())
+    }
+
+    /// Selections of one set by excluding tests of one value are disjoint,
+    /// whichever comes first and whatever else either of them tests.
+    #[test]
+    fn excluding_tests_separate_filter_chains_in_either_order() -> Result<()> {
+        use crate::semantic_plan::{evaluation::FilterBound, subject::Term};
+        let state = Type::builtin(BuiltinKind::Number);
+        let keys = Source::Nominal { domain: Type::builtin(BuiltinKind::String) };
+        let latest = Term::Leaf(CellId::fixture("latest"));
+        let (one, two) = (state.literal(&1.into())?, state.literal(&2.into())?);
+        let branch = |version: i64| -> Result<Option<Arc<FilterBound>>> {
+            let bound = if version == 1 { &one } else { &two };
+            Ok(Some(Arc::new(FilterBound::value_test(latest.clone(), bound.clone()))))
+        };
+        let filtered = |input: &Source, name: &str, proof| -> Source {
+            Source::Filter {
+                proof,
+                input: Box::new(input.clone()),
+                predicate: Expr::Input(CellId::fixture(name)),
+            }
+        };
+        let first = filtered(&keys, "first", branch(1)?);
+        let second = filtered(&keys, "second", branch(2)?);
+        let resolved = |source: &Source| ResolvedSource::owned(source);
+        for (a, b) in [
+            // A subset of one selection against the other selection.
+            (filtered(&first, "window", None), second.clone()),
+            // The excluding tests are not the outermost ones.
+            (filtered(&first, "window", None), filtered(&second, "recent", None)),
+            // They follow different earlier tests.
+            (
+                filtered(&filtered(&keys, "window", None), "first", branch(1)?),
+                filtered(&filtered(&keys, "recent", None), "second", branch(2)?),
+            ),
+        ] {
+            assert!(disjoint(&resolved(&a)?, &resolved(&b)?)?);
+            assert!(disjoint(&resolved(&b)?, &resolved(&a)?)?);
+        }
+        let window = filtered(&first, "window", None);
+        assert!(!disjoint(&resolved(&window)?, &resolved(&first)?)?);
+        assert!(!disjoint(&resolved(&first)?, &resolved(&window)?)?);
+        // The same tests of another set say nothing about its facts.
+        let other = Source::Nominal { domain: Type::builtin(BuiltinKind::Bool) };
+        let elsewhere = filtered(&other, "second", branch(2)?);
+        assert!(disjoint(&resolved(&first)?, &resolved(&elsewhere)?)?, "the roots are disjoint types");
         Ok(())
     }
 

@@ -168,6 +168,43 @@ impl Graph {
         self.record_local_dimension(site, site.location.clone())
     }
 
+    /// `D:with_namespace(ns).name = …` publishes a metric, which needs a
+    /// published receiver. Name the local set and both ways out.
+    fn qualified_local_field(
+        &self,
+        mut receiver: CellId,
+        name: &str,
+        written: &crate::lua_boundary::DeclarationLocation,
+        built: Option<&crate::lua_boundary::DeclarationLocation>,
+    ) -> Result<String> {
+        use crate::operations::Method;
+        let kind = loop {
+            let formula = crate::context::with(|c| c.store.formula(&receiver))?
+                .ok_or("missing local dimension formula")?;
+            break match (&formula.operation, formula.inputs.first()) {
+                (Operation::NamedValue { .. } | Operation::PreparedFields(_), Some(CellInput::Cell(input))) => {
+                    receiver = *input;
+                    continue;
+                }
+                (Operation::Call { method: Method::Filter, .. }, _) => "filter",
+                (Operation::Image, _) => "image",
+                (Operation::OneOf, _) => "tq.one_of union",
+                _ => "dimension",
+            };
+        };
+        let built = match built {
+            Some(built) if built.path == written.path => format!(" built on line {}", built.line),
+            Some(built) => format!(" built at {}:{}", built.path, built.line),
+            None => String::new(),
+        };
+        Ok(format!(
+            "cannot prepare a field through a qualified local dimension: the local {kind}{built} \
+             is not published. Assign it to a namespace first (ns.Name = D), so that \
+             D:with_namespace(ns).{name} publishes a metric, or prepare the field on the local \
+             dimension itself, without with_namespace"
+        ))
+    }
+
     pub(in crate::module_graph) fn prepare_field(
         &mut self,
         site: &ExpressionSite,
@@ -181,10 +218,10 @@ impl Graph {
             construction,
         } = formula;
         let result: Result<()> = (|| {
-            if declaration.qualified {
-                return Err("cannot prepare a field through a qualified local dimension".into());
-            }
             let name = declaration.name;
+            if declaration.qualified {
+                return Err(self.qualified_local_field(receiver, &name, &declaration.location, construction.as_ref())?.into());
+            }
             if name == "id" { return Err("id is reserved for system identity".into()); }
             if !identifier(&name) {
                 return Err("prepared field name must be an identifier".into());

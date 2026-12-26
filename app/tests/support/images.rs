@@ -257,15 +257,23 @@ return Days:with_namespace(reports)
     );
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.rebuild();
-    assert_eq!(
-        messages(&report),
-        [
-            "cannot export a qualified local dimension",
-            "cannot prepare a field through a qualified local dimension",
-            "duplicate prepared field day",
-        ],
-        "{report}"
-    );
+    let found = messages(&report);
+    assert_eq!(found.len(), 3, "{report}");
+    assert_eq!(found[0], "cannot export a qualified local dimension", "{report}");
+    assert_eq!(found[2], "duplicate prepared field day", "{report}");
+    // The refusal names the local set by what it is and where it was built
+    // (the image on the line above the write), and how to write the field.
+    let built = report["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|error| error["message"] == found[1])
+        .map(|error| error["line"].as_u64().unwrap() - 2)
+        .unwrap();
+    assert!(found[1].starts_with("cannot prepare a field through a qualified local dimension"), "{report}");
+    for part in ["image".to_owned(), format!("line {built}"), "not published".to_owned(), "without with_namespace".to_owned()] {
+        assert!(found[1].contains(&part), "{part}: {report}");
+    }
     assert_eq!(column_names(&display(&model, "demo/model.lua")), ["id"]);
 }
 

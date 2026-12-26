@@ -504,6 +504,36 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
 
 
 
+/// Selections by published flags are disjoint while the flags test one
+/// value for different roots. The proof follows the flags of another module:
+/// when one of them changes to a test that meets the other, the publication
+/// of one name on both selections is refused, and accepted again afterwards.
+#[test]
+fn selections_by_flags_of_another_module_follow_the_tests_behind_the_flags() {
+    let core = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.Shop = tq.dimension{key=tq.Integer}\ncore.Bank = tq.dimension{key=tq.Integer}\ncore.Side = tq.dimension{key=tq.Integer}\nlocal Side = core.Side\nSide:declare('owner', core.Shop | core.Bank | nil)\nSide:declare('amount', tq.Integer | nil)\nSide.of_shop = Side.owner:is(core.Shop)\nSide.of_bank = Side.owner:is(core.Bank)\nreturn Side\n";
+    let core_meeting = core.replace("Side.owner:is(core.Bank)", "Side.owner:is(core.Shop, core.Bank)");
+    assert_ne!(core, core_meeting);
+    let m = "\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\nlocal Side = core.Side\ncore.Small = Side:filter(Side.of_shop):filter(Side.amount:lt(10):coalesce(false))\ncore.Banked = Side:filter(Side.of_bank)\ncore.Small.place = 'shop'\ncore.Banked.place = 'bank'\nreturn core.Small\n";
+    let main = "\nlocal core = tq.use('core')\nreturn core.Side\n";
+    let meeting: &[&str] =
+        &["m.lua:9 incompatible metric domains core.place: nested domains are not proved disjoint"];
+    assert_steps(
+        "main",
+        &[
+            (
+                &[
+                    ("main.lua", Some(main)),
+                    ("core.lua", Some(core)),
+                    ("m.lua", Some(m)),
+                ],
+                &[],
+            ),
+            (&[("core.lua", Some(&core_meeting))], meeting),
+            (&[("core.lua", Some(core))], &[]),
+        ],
+    );
+}
+
 #[test]
 fn a_publication_on_a_failed_published_receiver_reports_only_the_cause() {
     let main = "\nlocal shop = tq.namespace('shop')\ntq.set_default_namespace(shop)\ntq.use(shop)\nshop.User = tq.dimension{key=tq.Integer}\nlocal User = shop.User\nUser:declare('age', tq.Number)\nshop.Broken = User:filter(User.nope:gte(1))      -- 8 broken domain\nlocal Broken = shop.Broken\nBroken.m = 1                                     -- 10 publish on broken domain\nUser.r = User.m                                   -- 11 reader\nBroken.r2 = Broken.m + 1                          -- 12 reader on broken receiver\nUser.r3 = User.r + 1                              -- 13 transitive reader\nlocal L = User:filter(User.nope2:gte(1))          -- 14 local broken\nL.q = 1\nUser.r4 = User.q                                  -- 16\nreturn User\n";

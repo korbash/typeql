@@ -451,6 +451,52 @@ fn broken(invariant: &'static str) -> impl FnOnce() -> crate::CoreError {
     move || crate::CoreError::Internal(invariant.into())
 }
 
+/// The set a metric is read on, as its author wrote it: a published name
+/// and the filters over it (`None`: it has no such description).
+fn read_set(metric: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<Option<String>> {
+    use crate::storage::CellNameKey;
+    let cell = fetch.cell(&metric)?;
+    let Value::Metric(plan) = &cell.result.value else {
+        return Ok(None);
+    };
+    let mut source = plan.source.clone();
+    let mut filters = Vec::new();
+    let base = loop {
+        crate::interrupt::check()?;
+        source = match source {
+            Source::Filter { input, predicate, .. } => {
+                let test = match &predicate {
+                    Expr::Input(test) => match &fetch.cell(test)?.formula.operation {
+                        Operation::Member(member) => member.name.clone(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                filters.push(test.unwrap_or_else(|| "…".into()));
+                *input
+            }
+            Source::Input(set) => {
+                let cell = fetch.cell(&set)?;
+                if let Operation::NamedValue { key: key @ CellNameKey::Object { .. }, .. } = &cell.formula.operation {
+                    break key.diagnostic();
+                }
+                match &cell.result.value {
+                    Value::Set { source: Some(source), .. } => source.clone(),
+                    Value::Set { source: None, .. } => match &cell.result.r#type {
+                        StaticType::Set(dtype) => break dtype.qualified()?,
+                        _ => return Ok(None),
+                    },
+                    Value::Metric(plan) => plan.source.clone(),
+                    _ => return Ok(None),
+                }
+            }
+            Source::Nominal { domain } => break domain.qualified()?,
+            _ => return Ok(None),
+        };
+    };
+    Ok(Some(filters.iter().rev().fold(base, |set, test| format!("{set}:filter({test})"))))
+}
+
 /// Names the domains of operands whose facts differ, instead of the kernel's
 /// anonymous source keys (for example `Deal.amount / Deal.amount:sum()`).
 fn source_mismatch(
@@ -465,7 +511,7 @@ fn source_mismatch(
     if !cause.starts_with("metric source mismatch") {
         return error;
     }
-    let mut receiver: Option<(super::values::ResolvedSourceKey, Type)> = None;
+    let mut receiver: Option<(super::values::ResolvedSourceKey, Type, CellId)> = None;
     for input in inputs {
         let (Value::Metric(_), StaticType::Metric(dtype)) =
             (&input.value.value, &input.value.r#type)
@@ -487,13 +533,24 @@ fn source_mismatch(
             continue;
         }
         match &receiver {
-            None => receiver = Some((key, dtype.domain.clone())),
-            Some((first, domain)) if *first != key => {
-                let (Ok(other), Ok(domain)) = (dtype.domain.qualified(), domain.qualified()) else {
+            None => receiver = Some((key, dtype.domain.clone(), input.cell)),
+            Some((first, domain, cell)) if *first != key => {
+                let (Ok(mut other), Ok(mut domain)) = (dtype.domain.qualified(), domain.qualified()) else {
                     return error;
                 };
+                // Two selections of one set have one type. Name the sets
+                // themselves wherever both have a description.
+                match (read_set(input.cell, fetch), read_set(*cell, fetch)) {
+                    (Ok(Some(operand)), Ok(Some(set))) => (other, domain) = (operand, set),
+                    (Err(failure), _) | (_, Err(failure)) if !failure.is_ill_typed() => return failure,
+                    _ => {}
+                }
+                if other == domain {
+                    other = format!("another selection of {other}");
+                }
                 return format!(
-                    "{name} operand on {other} is not applicable to receiver domain {domain}"
+                    "{name} operand on {other} is not applicable to receiver domain {domain}; \
+                     the operands of one operation are read on one set"
                 )
                 .into();
             }

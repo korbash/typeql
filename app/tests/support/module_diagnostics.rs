@@ -154,6 +154,54 @@ return f
     );
 }
 
+/// The operands of one operation are read on one set. Two selections of one
+/// dimension have one type, so the refusal names the sets themselves: a
+/// published one by its name, a local one by what it selects from, and two
+/// sets are never called by one description.
+#[test]
+fn operands_on_different_selections_of_one_dimension_are_named_apart() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local shop = tq.namespace('shop')
+shop.Item = tq.dimension{key=tq.Integer}
+local Item = shop.Item:with_namespace(shop)
+Item:declare('amount', tq.Integer | nil)
+Item:declare('bonus', tq.Integer | nil)
+Item.rich = Item.amount:gt(1)
+local Big = shop.Item:filter(Item.rich)
+shop.Paid = Big:filter(Item.bonus:gt(0))
+local big = Big:with_namespace(shop)
+local paid = shop.Paid:with_namespace(shop)
+local a = big.amount:coalesce(paid.bonus)
+local Cheap = shop.Item:filter(Item.amount:lt(1))
+local Free = shop.Item:filter(Item.bonus:lt(1))
+local b = Cheap:with_namespace(shop).amount + Free:with_namespace(shop).bonus
+return true
+"#,
+    )]);
+    let report = model.rebuild();
+    let found = sites(&model, &report);
+    assert_eq!(found.len(), 2, "{report}");
+    let sets = |message: &str, line: &str| -> (String, String) {
+        assert!(message.starts_with(line), "{message}");
+        let (operand, rest) = message
+            .split_once(" operand on ")
+            .and_then(|(_, rest)| rest.split_once(" is not applicable to receiver domain "))
+            .unwrap_or_else(|| panic!("{message}"));
+        let receiver = rest.split(';').next().unwrap();
+        (operand.to_owned(), receiver.to_owned())
+    };
+    let (operand, receiver) = sets(&found[0], "demo/model.lua:12: coalesce");
+    assert!(operand.contains("shop.Paid"), "{report}");
+    assert!(receiver.contains("shop.Item") && receiver.contains("rich"), "{report}");
+    assert_ne!(operand, receiver, "{report}");
+    // Neither of the two local selections has a name of its own.
+    let (operand, receiver) = sets(&found[1], "demo/model.lua:15: +");
+    assert!(operand.contains("shop.Item") && receiver.contains("shop.Item"), "{report}");
+    assert_ne!(operand, receiver, "{report}");
+}
+
 const ITEMS: &str = r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension{key=tq.Integer}

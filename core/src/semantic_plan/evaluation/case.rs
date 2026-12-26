@@ -19,6 +19,16 @@ pub(super) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 const CONDITION: &str =
     "case condition must be a Bool expression; use x:is(...) to test membership";
 
+/// The metric that a publication or an unguarded read on a set returns on
+/// the same fact. A guarded read can be Null where its metric is not, and a
+/// relation reads another fact.
+fn published_body(vertex: &crate::storage::GraphCell, fetch: &mut Fetch<'_>) -> Result<Option<CellId>> {
+    if !matches!(vertex.formula.operation, Operation::Member(_) | Operation::Formula { .. }) {
+        return Ok(None);
+    }
+    super::super::application::direct_set_metric(&vertex.result.value, fetch)
+}
+
 fn null_value() -> Expr {
     Expr::Node(Box::new(Expression {
         meta: Metadata::default(),
@@ -78,6 +88,19 @@ pub(crate) struct FilterBound {
 }
 
 impl FilterBound {
+    /// A test that is true exactly where `subject` lies in `bound`.
+    #[cfg(test)]
+    pub(crate) fn value_test(subject: Term, bound: Type) -> Self {
+        Self {
+            value: Some((subject.clone(), bound)),
+            proposition: (
+                Proposition::Predicate(subject),
+                Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool),
+            ),
+            present: Vec::new(),
+        }
+    }
+
     fn shared_subject<'a>(&'a self, other: &'a Self) -> Option<(&'a Type, &'a Type)> {
         let (subject, left) = self.value.as_ref()?;
         let (candidate, right) = other.value.as_ref()?;
@@ -2491,12 +2514,10 @@ impl Evaluator {
             // Both the read and its publication can wrap the predicate.
             // Follow only unguarded applications on the same fact. A lookup
             // or a rejected membership guard cannot supply this evidence.
-            if matches!(vertex.formula.operation, Operation::Member(_) | Operation::Formula { .. }) {
-                if let Some(body) = super::super::application::direct_set_metric(&vertex.result.value, fetch)? {
-                    pending.push((body, outcome));
-                    if matches!(vertex.formula.operation, Operation::Formula { .. }) {
-                        continue;
-                    }
+            if let Some(body) = published_body(&vertex, fetch)? {
+                pending.push((body, outcome));
+                if matches!(vertex.formula.operation, Operation::Formula { .. }) {
+                    continue;
                 }
             }
             if outcome == Outcome::True {
@@ -2903,7 +2924,18 @@ impl Evaluator {
     ) -> Result<Option<std::sync::Arc<FilterBound>>> {
         match predicate {
             Expr::Input(predicate) => {
-                Ok(Self::saved_predicate_proof(*predicate, fetch)?.map(|proof| proof.filter.clone()))
+                // A published flag selects the facts its test does: on each
+                // of them the unguarded read is that test.
+                let mut test = *predicate;
+                loop {
+                    crate::interrupt::check()?;
+                    let vertex = fetch.cell(&test)?;
+                    match published_body(&vertex, fetch)? {
+                        Some(body) => test = body,
+                        None => break,
+                    }
+                }
+                Ok(Self::saved_predicate_proof(test, fetch)?.map(|proof| proof.filter.clone()))
             }
             Expr::Node(node) => match &node.kind {
                 // Recover graph-owned evidence after reopening a persisted
