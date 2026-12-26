@@ -350,7 +350,12 @@ pub(super) fn misfit(
     let root = Path::input(document, format);
     let mut problems = vec![(not(root.kind("object")), Sql::text("params"))];
     for (index, field) in fields.iter().enumerate() {
-        root.child(&field.name, index)
+        // A direct key projection is checked with the physical row key,
+        // never against a same-named member of the JSON document.
+        let crate::history::FieldSource::Json(name) = &field.source else {
+            continue;
+        };
+        root.child(name, index)
             .misfit(&field.wire, field.optional, None, &mut problems)?;
     }
     Ok(problems)
@@ -365,7 +370,10 @@ pub(super) fn input_value(
     roles: &[String],
     carrier: P,
 ) -> Result<Sql> {
-    let path = Path::input(document, format).child(&field.name, 0);
+    let crate::history::FieldSource::Json(name) = &field.source else {
+        return Err("a key projection cannot be read from a JSON document".into());
+    };
+    let path = Path::input(document, format).child(name, 0);
     if field.wire.scalar_key().is_some() {
         return Ok(path.at(Op::Read(carrier)));
     }

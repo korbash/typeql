@@ -1,6 +1,5 @@
-//! Formats of the input documents (docs/history-input.md). Each declared
-//! branch describes the JSON objects that belong to it. The proof that one
-//! row belongs to one branch is made here, before any SQL exists.
+//! Compile the ordered alternatives of docs/history-input.md. The family
+//! contract owns the order. Only legacy histories use a supplier label.
 use super::*;
 use crate::{scalar::ScalarKind, model::PhysicalType, storage::bindings::Storage};
 
@@ -40,6 +39,7 @@ pub(crate) struct KeyLeaf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InputField {
     pub name: String,
+    pub source: history::FieldSource,
     pub wire: Wire,
     /// The key may be absent or JSON null. A property with `when` is null
     /// wherever its condition does not hold.
@@ -65,6 +65,7 @@ pub(super) fn keys(rep: &Representation) -> Option<&DocumentFormat> {
 pub(super) fn fingerprint(
     branches: &[InputBranch],
     keys: Option<&DocumentFormat>,
+    domain: &Domain,
 ) -> Result<String> {
     let mut formats = Vec::new();
     for branch in branches {
@@ -81,10 +82,18 @@ pub(super) fn fingerprint(
         }
         formats.push((branch.label, fields));
     }
-    digest(&("history input", formats, keys))
+    if let Some(contract) = &domain.contract {
+        let sources = branches.iter()
+            .flat_map(|branch| branch.fields.iter().map(|field| &field.source))
+            .collect::<Vec<_>>();
+        digest(&("family input", &contract.versions, formats, sources))
+    } else {
+        digest(&("history input", formats, keys))
+    }
 }
 
-/// Every branch but Deleted, in the order in which a row tries them.
+/// Every document format, including a family's optional deletion. Waiting
+/// objects never have an input row.
 pub(super) fn branches(
     domain: &Domain,
     order: &[CellId],
@@ -94,11 +103,25 @@ pub(super) fn branches(
     for (&label, fields) in &domain.branches {
         let mut wires = Vec::new();
         for (name, &field) in fields {
-            wires.push(input_field(name, field, fetch)?);
+            let mut wire = input_field(name, field, fetch)?;
+            if domain.contract.is_some() {
+                let source = &domain.input_field(label, name)
+                    .ok_or("missing family field source")?.source;
+                if matches!(source, history::FieldSource::Json(key) if !crate::semantics::identifier(key)) {
+                    return Err(format!("invalid JSON key for {name}").into());
+                }
+                wire.source = source.clone();
+            }
+            wires.push(wire);
         }
         formats.insert(label, wires);
     }
-    let labels = if order.is_empty() {
+    let labels = if let Some(contract) = &domain.contract {
+        if !order.is_empty() {
+            return Err("tq.family defines the format order with versions, remove with_inverse".into());
+        }
+        contract.candidates().collect()
+    } else if order.is_empty() {
         prove_unambiguous(&formats)?;
         // Live labels are positive. Put the error branch last only to keep
         // the generated text stable, no row can fit two branches here.
@@ -106,13 +129,13 @@ pub(super) fn branches(
     } else {
         ordered(domain, order, fetch)?
     };
-    Ok(labels
+    labels
         .into_iter()
-        .map(|label| InputBranch {
+        .map(|label| Ok(InputBranch {
             label,
-            fields: formats.remove(&label).expect("a declared branch"),
-        })
-        .collect())
+            fields: formats.remove(&label).ok_or("missing history input branch")?,
+        }))
+        .collect()
 }
 
 fn ordered(domain: &Domain, order: &[CellId], fetch: &mut dyn ReadCells) -> Result<Vec<i64>> {
@@ -292,6 +315,7 @@ fn input_field(name: &str, field: CellId, fetch: &mut dyn ReadCells) -> Result<I
     checked.map_err(|why| format!("history input field {name}: {why}"))?;
     Ok(InputField {
         name: name.into(),
+        source: history::FieldSource::Json(name.into()),
         wire,
         optional,
     })

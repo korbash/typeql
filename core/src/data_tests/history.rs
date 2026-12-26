@@ -317,6 +317,22 @@ impl History<'_> {
     }
 }
 
+impl TestRelation<'_> {
+    /// Direction matters here. One column can supply both a component of
+    /// the stable key and one or more logical reference components.
+    pub(crate) fn history_columns(&self, store: &Store) -> Result<BTreeMap<Vec<String>, String>> {
+        let mut columns = BTreeMap::new();
+        let mut fetch = store.fetch();
+        for equation in &self.equations {
+            let Some(name) = &equation.column else { continue };
+            if let Some((_, path)) = history::projection(equation.target, &mut fetch)? {
+                columns.entry(path).or_insert_with(|| name.clone());
+            }
+        }
+        Ok(columns)
+    }
+}
+
 /// Pair physical slots by the exact projection on the resolved history.
 /// Field names alone cannot determine a receiver or the order of ID roles.
 fn projections(store: &Store, rows: &TestRelation<'_>) -> Result<BTreeMap<String, Vec<String>>> {
@@ -530,8 +546,10 @@ fn promised(
     metric: CellId,
 ) -> Result<Vec<(history::Domain, Vec<i64>)>> {
     let mut fetch = store.fetch();
-    if let Some(target) = history::reference(metric, &mut fetch)? {
-        return Ok(vec![(target, vec![])]);
+    if domain.contract.is_none() {
+        if let Some(target) = history::reference(metric, &mut fetch)? {
+            return Ok(vec![(target, vec![])]);
+        }
     }
     let mut targets = BTreeMap::new();
     for (&label, fields) in &domain.branches {
@@ -562,10 +580,10 @@ fn reference(
     else {
         return Ok(());
     };
-    let paths = projections(store, rows)?;
+    let columns = rows.history_columns(store)?;
     for (field, metric) in &domain.fields {
         if history::structural_role(field)
-            || !paths.values().any(|path| path.first() == Some(field))
+            || (domain.contract.is_none() && !columns.keys().any(|path| path.first() == Some(field)))
         {
             continue;
         }
@@ -578,12 +596,20 @@ fn reference(
                     format!("{field} в версиях {}", labels.join(", "))
                 }
             };
-            if target.kind == Kind::Known {
+            let family_promise = target.kind == Kind::Known && domain.contract.is_some();
+            if target.kind == Kind::Known && !family_promise {
                 // A direct field is evidence. A narrower target is verified by
                 // the logical reference assertion over its exact population.
                 continue;
             }
             let input = match target.kind {
+                Kind::Known => {
+                    let history = crate::storage::bindings::history::family_history(store, &target)?;
+                    if history.contract.as_ref().is_some_and(|c| c.allows_waiting()) {
+                        continue;
+                    }
+                    Some(history)
+                }
                 Kind::Current | Kind::Identity => {
                     history::source_history(target.cell, &mut store.fetch())?
                 }
@@ -598,7 +624,10 @@ fn reference(
             let independent = ReadConstraint::excluding(rows.representation)?;
             let Some(base) = sources.iter().find(|h| {
                 input.as_ref().is_some_and(|d| d.same_states(&h.domain))
-                    && independent.allows(h.rows.representation)
+                    && (independent.allows(h.rows.representation)
+                        // For self references the physical state keys and
+                        // reference fields are independent roles of one bag.
+                        || family_promise && rows.binding == h.rows.binding)
             }) else {
                 record.missing(
                     batch,
@@ -610,7 +639,7 @@ fn reference(
             let mut probes = vec![];
             for mut path in crate::storage::bindings::history::key_paths(&target)? {
                 path.insert(0, field.clone());
-                if let Some((column, _)) = paths.iter().find(|(_, p)| **p == path) {
+                if let Some(column) = columns.get(&path) {
                     probes.push(column.clone());
                 }
             }
@@ -619,10 +648,7 @@ fn reference(
                 base.rows.binding,
                 base.rows.representation,
             )?);
-            let version = paths
-                .iter()
-                .find(|(_, path)| path.as_slice() == ["version"])
-                .map(|(column, _)| column.as_str());
+            let version = columns.get(["version".to_owned()].as_slice()).map(String::as_str);
             let promise = match (labels.is_empty(), version) {
                 (true, _) => None,
                 (false, Some(version)) => Some((version, labels.as_slice())),

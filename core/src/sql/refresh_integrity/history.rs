@@ -2,13 +2,11 @@
 use super::*;
 use crate::{
     history::{self, Kind},
-    sql::{
-        fact_predicate,
-        relation::{JoinClause, JoinKey},
-    },
+    sql::relation::{JoinClause, JoinKey},
 };
 use std::collections::BTreeMap;
 mod delivery;
+mod witnesses;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
@@ -150,12 +148,7 @@ pub(super) fn checks(
     let domain = history::domain(root, &mut store.fetch())?
         .filter(|d| d.kind == Kind::History)
         .ok_or("missing staged history")?;
-    let mut columns = BTreeMap::new();
-    for (name, path) in fact_predicate::history::paths(store, table)? {
-        let carrier = P::logical(&table.columns[&name])?;
-        columns.entry(path).or_insert((name, carrier));
-    }
-    let archive = Archive { address, columns };
+    let archive = Archive::new(store, table, address)?;
     let mut jobs = Vec::new();
     for (&version, fields) in &domain.branches {
         for (name, field) in fields {
@@ -165,5 +158,19 @@ pub(super) fn checks(
             }
         }
     }
+    if domain.contract.is_some() {
+        jobs.extend(witnesses::required(store, &domain, &archive, sql)?);
+    }
     Ok(jobs)
+}
+
+impl Archive {
+    fn new(store: &Store, table: &TestRelation<'_>, address: Address) -> Result<Self> {
+        let mut columns = BTreeMap::new();
+        for (path, name) in table.history_columns(store)? {
+            let carrier = P::logical(&table.columns[&name])?;
+            columns.insert(path, (name, carrier));
+        }
+        Ok(Self { address, columns })
+    }
 }

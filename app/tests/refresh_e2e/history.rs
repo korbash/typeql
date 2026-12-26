@@ -8,6 +8,88 @@ use std::{
     process::{Command, Output},
 };
 
+#[test]
+fn family_formats_follow_priority_on_every_delivery_and_reject_bad_envelopes() {
+    let c = Case::new(r#"
+local n = tq.namespace("profiles")
+local db = tq.namespace("dwh")
+tq.use(n)
+tq.set_default_namespace(n)
+local family = tq.family{name="profiles.User", key=tq.String, revision=tq.Integer,
+    versions={-1,2,1,-2,-3,-4,0}}
+local H = family.states
+local v = H.version
+H:declare("deleted", tq.True, {when=v:eq(-1)})
+H:declare("name", tq.String, {when=v:gt(0)})
+H:declare("country", tq.String, {when=v:eq(2)})
+H:declare("raw_name", tq.Integer, {when=v:eq(-2), from="name"})
+H:declare("raw_country", tq.String, {when=v:eq(-3), from="country"})
+local t = H:materialized_as{database="dwh", table="PROFILES_HISTORY",
+    changes={input={database="raw",table="PROFILES"}}}
+t.id=H.key.id.key[1]
+t.revision=H.revision
+t.V=H.version
+t.G=H.batch.generation
+t.B=H.batch.batch_id
+t.D=H.deleted
+t.N=H.name
+t.C=H.country
+t.RN=H.raw_name
+t.RC=H.raw_country
+db.PROFILES_HISTORY=t
+"#);
+    c.raw.execute_batch("CREATE TABLE PROFILES(_batch_id INTEGER NOT NULL,
+        id TEXT NOT NULL, revision INTEGER NOT NULL, params JSON NOT NULL)").unwrap();
+    for (i, (revision, doc, expected, latest)) in [
+        (8, r#"{"name":"Ada","country":"DE","version":77}"#, 2, 2),
+        (9, r#"{"name":"Ada","country":7}"#, 1, 1),
+        (7, r#"{"deleted":true,"name":"Ada","country":"UK"}"#, -1, 1),
+        (10, r#"{"name":0,"country":"DE"}"#, -2, -2),
+        (11, r#"{"deleted":true}"#, -1, -1),
+        (6, r#"{"country":"CA"}"#, -3, -1),
+        (12, r#"{"name":"","country":"FR","deleted":false}"#, 2, 2),
+        (4, r#"{}"#, -4, 2),
+    ].into_iter().enumerate() {
+        let batch = i as u64 + 1;
+        c.raw.execute("INSERT INTO PROFILES VALUES(?,'42',?,?)",
+            rusqlite::params![batch, revision, doc]).unwrap();
+        c.publish("PROFILES", batch, false);
+        let value: i64 = c.dwh.query_row("SELECT V FROM PROFILES_HISTORY WHERE revision=?",
+            [revision], |r| r.get(0)).unwrap();
+        assert_eq!(value, expected, "{doc}");
+        let winner: i64 = c.dwh.query_row(
+            "SELECT V FROM PROFILES_HISTORY ORDER BY revision DESC LIMIT 1", [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(winner, latest);
+    }
+    let stale: i64 = c.dwh.query_row(
+        "SELECT count(*) FROM PROFILES_HISTORY WHERE
+           (V<>2 AND C IS NOT NULL) OR (V<=0 AND N IS NOT NULL)
+           OR (V=-2 AND (RN IS NOT 0 OR RC IS NOT NULL))
+           OR (V=-3 AND RC IS NOT 'CA') OR (V<>-1 AND D IS NOT NULL)",
+        [], |r| r.get(0)).unwrap();
+    assert_eq!(stale, 0);
+
+    // Even a catch-all error version must not mask a malformed envelope.
+    for bad in ["'[]'", "'{'", "'null'", "'42'"] {
+        c.raw.execute_batch(&format!(
+            "DELETE FROM PROFILES WHERE _batch_id=9;
+             INSERT INTO PROFILES VALUES(9,'42',13,'{{}}'),(9,'43',14,{bad});"
+        )).unwrap();
+        if bad == "'[]'" { c.draft("PROFILES", 9, false); }
+        c.reject("PROFILES_HISTORY", None);
+    }
+    for row in ["(9,'42',13,'{}')", "(9,'42',9,'{}')", "(9,'44','oops','{}')"] {
+        c.raw.execute_batch(&format!(
+            "DELETE FROM PROFILES WHERE _batch_id=9;
+             INSERT INTO PROFILES VALUES(9,'42',13,'{{\"deleted\":true}}'),{row};"
+        )).unwrap();
+        c.reject("PROFILES_HISTORY", None);
+    }
+    let total: i64 = c.dwh.query_row("SELECT count(*) FROM PROFILES_HISTORY", [], |r| r.get(0)).unwrap();
+    assert_eq!(total, 8);
+}
+
 const MODEL: &str = r#"
 local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")

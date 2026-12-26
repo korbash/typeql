@@ -325,8 +325,14 @@ fn check(domain: &Domain, declared: &Declared<'_>, fetch: &mut dyn ReadCells) ->
             .into());
         }
     }
-    let mut branches = BTreeMap::from([(DELETED, BTreeMap::new())]);
-    let mut branch_formulas = BTreeMap::from([(DELETED, BTreeMap::new())]);
+    let mut branches = BTreeMap::new();
+    let mut branch_formulas = BTreeMap::new();
+    if domain.contract.is_none() {
+        branches.insert(DELETED, BTreeMap::new());
+        branch_formulas.insert(DELETED, BTreeMap::new());
+    } else if declared.keys.is_some() {
+        return Err("tq.family uses from on a field instead of a params key map".into());
+    }
     let null = Type::builtin(BuiltinKind::Null);
     for (&tag, fields) in &domain.branches {
         let mut branch = BTreeMap::new();
@@ -430,6 +436,7 @@ fn check(domain: &Domain, declared: &Declared<'_>, fetch: &mut dyn ReadCells) ->
     let decoding = input::fingerprint(
         &input::branches(domain, declared.order, fetch)?,
         declared.keys,
+        domain,
     )?;
     Ok(Checked {
         contract: HistoryContract {
@@ -490,7 +497,92 @@ pub(crate) fn decoder<'a>(
 }
 
 pub(crate) fn contract(store: &Store, rep: &Representation) -> Result<Option<HistoryContract>> {
-    Ok(published(store, rep)?.map(|checked| checked.contract))
+    let Some(mut checked) = published(store, rep)? else { return Ok(None) };
+    if checked.contract.family {
+        let domain = history::domain(rep.domain.cell(store)?, &mut store.fetch())?
+            .ok_or("missing family history")?;
+        let mut targets = BTreeMap::new();
+        for link in family_links(store, &domain, false)? {
+            targets.insert(link.address.clone(), typeql_protocol::refresh::HistoryTarget {
+                address: link.address,
+                key: link.target_key,
+                identity: link.identity,
+            });
+        }
+        checked.contract.targets = targets.into_values().collect();
+    }
+    Ok(Some(checked.contract))
+}
+
+/// A reference to an object depends only on the family's stable header.
+/// Resolve the acceptance policy separately in the current snapshot, so
+/// reciprocal links need no recursive history or contract construction.
+pub(crate) fn family_history(store: &Store, target: &Domain) -> Result<Domain> {
+    let binding = store.cell_get_name(&history::family_name(&target.family))?
+        .ok_or("missing target family definition")?;
+    history::domain(binding.cell, &mut store.fetch())?
+        .filter(|d| d.contract.is_some() && d.family == target.family)
+        .ok_or_else(|| "missing target family history".into())
+}
+
+pub(crate) struct FamilyLink {
+    pub target: crate::semantic_plan::identity::NominalDeclKey,
+    pub address: typeql_protocol::refresh::Address,
+    pub target_key: Vec<String>,
+    pub identity: String,
+    pub paths: Vec<Path>,
+    pub field: String,
+    pub versions: Vec<i64>,
+}
+
+/// Enumerate exactly the direct, active reference declarations. A check
+/// needs targets without version 0, diagnostics need those allowing it.
+pub(crate) fn family_links(store: &Store, domain: &Domain, waiting: bool) -> Result<Vec<FamilyLink>> {
+    use super::{BindingKind, Contract};
+    use typeql_protocol::refresh::Address;
+    let mut groups = BTreeMap::new();
+    for (&version, fields) in &domain.branches {
+        for (field, &cell) in fields {
+            let Some(target) = history::reference(cell, &mut store.fetch())? else { continue };
+            if target.kind != Kind::Known { continue; }
+            let group = groups.entry((field.clone(), target.family.clone()))
+                .or_insert_with(|| (target, Vec::new()));
+            group.1.push(version);
+        }
+    }
+    if groups.is_empty() { return Ok(Vec::new()); }
+    let published_tables = store.published_bindings(BindingKind::Table)?;
+    let mut links = Vec::new();
+    for ((field, family), (reference, versions)) in groups {
+        let target = family_history(store, &reference)?;
+        let contract = target.contract.as_ref().ok_or("missing target family contract")?;
+        if contract.allows_waiting() != waiting { continue; }
+        let mut archive = None;
+        for (_, entry) in &published_tables {
+            let Contract::Representation(rep) = &entry.contract else { continue; };
+            if !matches!(rep.fill, Fill::Changes(_)) { continue; }
+            let Some(candidate) = history::domain(rep.domain.cell(store)?, &mut store.fetch())?
+                else { continue };
+            if candidate.kind != Kind::History || candidate.family != family { continue; }
+            let (database, table) = rep.storage.table().ok_or("missing family writer")?;
+            let address = Address { database: database.into(), table: table.into() };
+            // Read only the target's own layout, never its outbound links.
+            let layout = published(store, rep)?.ok_or("missing history input")?.contract;
+            if archive.replace((address, layout.key, layout.identity)).is_some() {
+                return Err("multiple input histories for one family".into());
+            }
+        }
+        let (address, target_key, identity) = archive.ok_or_else(|| crate::CoreError::UnavailableReference(
+            format!("missing history for {} referenced by {field}", history::family_label(&family).unwrap_or(&family.name))
+        ))?;
+        let mut paths = key_paths(&reference)?;
+        for path in &mut paths { path.insert(0, field.clone()); }
+        if paths.len() != target_key.len() {
+            return Err("incompatible reference and target key".into());
+        }
+        links.push(FamilyLink { target: family, address, target_key, identity, paths, field, versions });
+    }
+    Ok(links)
 }
 
 pub(crate) fn fingerprints(
