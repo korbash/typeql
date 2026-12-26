@@ -10,11 +10,20 @@ use super::*;
 /// select of the SQLite test adapter; independent joins are not limited.
 const JOINS_PER_SELECT: usize = 32;
 
+/// Names of the columns a stage adds to rows it keeps whole. The columns of
+/// those rows are not known where the stage is formed, so the added names
+/// are ones no relation column has.
+const ADDED_KEY: &str = "__typeql_stage_key_";
+const ADDED_CARRIED: &str = "__typeql_stage_column_";
+
 /// Carry the columns needed above a lookup boundary alongside its computed
 /// probes. The caller chooses the scope and predicates before projecting.
 pub(super) struct LookupProjection {
     carried: BTreeMap<ColumnRef, String>,
     operands: BTreeMap<Sql, String>,
+    /// The input rows the reader projects whole (`rows.*`): the stage keeps
+    /// every column of theirs under its own name.
+    whole: Option<String>,
 }
 
 impl LookupProjection {
@@ -23,6 +32,27 @@ impl LookupProjection {
         Self {
             carried: carried_names(read, &reserved),
             operands,
+            whole: None,
+        }
+    }
+
+    /// The projection of a stage whose reader projects the rows `whole`
+    /// whole. The stage is those rows with columns added, so it keeps their
+    /// alias: their columns are read as before, and only the columns of the
+    /// other inputs are carried, under names no column of a relation has.
+    fn extending(whole: &str, read: Vec<ColumnRef>, operands: BTreeMap<Sql, String>) -> Self {
+        let carried = read
+            .into_iter()
+            .filter(|column| column.relation != whole)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(index, column)| (column, numbered_name(ADDED_CARRIED, index + 1)))
+            .collect();
+        Self {
+            carried,
+            operands,
+            whole: Some(whole.to_owned()),
         }
     }
 
@@ -38,11 +68,12 @@ impl LookupProjection {
         preceding: Vec<JoinClause>,
         conditions: Vec<Sql>,
     ) -> Select {
-        let mut projection = self
-            .carried
-            .into_iter()
-            .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name))
-            .collect::<Vec<_>>();
+        let mut projection = self.whole.iter().map(|rows| Sql::all_columns(rows)).collect::<Vec<_>>();
+        projection.extend(
+            self.carried
+                .into_iter()
+                .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name)),
+        );
         projection.extend(
             self.operands
                 .into_iter()
@@ -131,19 +162,41 @@ pub(in crate::sql) fn finish_select(
         stage_index += 1;
         let mut stage_alias = numbered_name("p", stage_index);
         let mut following = select.joins.split_off(position);
+        // Rows projected whole (`rows.*`) cross the stage whole: their
+        // columns are not known here, so the stage is those rows with the
+        // keys added and the reader's `rows.*` reads the stage.
+        let mut whole = select.projection.iter().filter_map(|item| match item.0.as_ref() {
+            Expression::AllColumns(rows) => Some(rows.clone()),
+            _ => None,
+        });
+        let whole = match (whole.next(), whole.next()) {
+            (rows, None) => rows,
+            _ => {
+                return Err(crate::CoreError::Internal(
+                    "a lookup stage below several whole rows".into(),
+                ))
+            }
+        };
         let scope = select
             .from
             .iter()
             .filter_map(|from| from.alias.as_deref())
             .chain(select.joins.iter().filter_map(JoinClause::alias))
             .collect::<HashSet<_>>();
-        while scope.contains(stage_alias.as_str())
-            || following
-                .iter()
-                .any(|join| join.alias() == Some(&stage_alias))
-        {
-            stage_alias.push('_');
+        let whole = whole.filter(|rows| scope.contains(rows.as_str()));
+        match &whole {
+            Some(rows) => stage_alias = rows.clone(),
+            None => {
+                while scope.contains(stage_alias.as_str())
+                    || following
+                        .iter()
+                        .any(|join| join.alias() == Some(&stage_alias))
+                {
+                    stage_alias.push('_');
+                }
+            }
         }
+        let key_names = if whole.is_some() { ADDED_KEY } else { "k" };
 
         let mut temporal = None;
         let mut operands = BTreeMap::new();
@@ -160,7 +213,7 @@ pub(in crate::sql) fn finish_select(
                     let next = operands.len() + 1;
                     let name = operands
                         .entry(key.probe.clone())
-                        .or_insert_with(|| numbered_name("k", next));
+                        .or_insert_with(|| numbered_name(key_names, next));
                     key.probe = Sql::column_like(&stage_alias, name, &key.probe);
                 }
             }
@@ -210,7 +263,10 @@ pub(in crate::sql) fn finish_select(
                 read.push(column.clone());
             }
         }));
-        let projection = LookupProjection::new(read, operands);
+        let projection = match &whole {
+            Some(rows) => LookupProjection::extending(rows, read, operands),
+            None => LookupProjection::new(read, operands),
+        };
         select.expressions_mut(projection.mapper(&stage_alias));
         let stage = projection.stage(&mut select, preceding, conditions).query();
         let input = cte(&stage, "lookup_keys");

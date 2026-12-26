@@ -190,6 +190,34 @@ impl Planner<'_> {
         Ok(Some(Sql::compare(crate::sql::relation::Binary::NullSafe, version, Sql::int(label), true)))
     }
 
+    /// A declared property of a branch on a state known by its identity
+    /// alone (the latest state of a key that a filter narrows to the
+    /// branch): the property of the stored history on that state where it
+    /// has the label of the branch, found as any other property of the
+    /// state. None under the conditions of `labelled_state`.
+    pub(super) fn state_field(&mut self, formula: &CellFormula, name: &str, state: &Value, rows: RowsId) -> Result<Option<Value>> {
+        let (crate::storage::cell_operation::Operation::SourceField { .. }, Some(crate::storage::CellInput::Cell(owner))) =
+            (&formula.operation, formula.inputs.first())
+        else {
+            return Ok(None);
+        };
+        let Some((history, Some(label))) = self.branch_history(*owner)? else {
+            return Ok(None);
+        };
+        // The projection of this very declaration, as in `branch_field`.
+        if history.branches.get(&label).and_then(|declared| declared.get(name)) != Some(&formula.id()?) {
+            return Ok(None);
+        }
+        let Some(field) = history.fields.get(name).copied() else {
+            return Ok(None);
+        };
+        let Some(holds) = self.labelled_state(*owner, state, rows)? else {
+            return Ok(None);
+        };
+        let value = super::guard::guarded(self.apply_on_fact(&field, state, rows)?, &holds);
+        Ok(Some(self.choice(vec![(holds, value)], Value::null())))
+    }
+
     /// One branch of a history whose states are stored together: the states
     /// with its label. None when no table holds the whole history.
     pub(super) fn branch_rows(&mut self, formula: &CellFormula, population: &str) -> Result<Option<Vec<Scope>>> {

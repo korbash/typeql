@@ -1246,7 +1246,15 @@ impl Planner<'_> {
                 })
             }
             Some(Binding::Value { .. }) => defect("a field of a fact that is a value"),
-            Some(Binding::Product { .. }) => defect("a field of a product other than its roles"),
+            Some(Binding::Product { fact }) => {
+                // A state of a branch of a history that the rows know by
+                // its identity alone: its declared property is the property
+                // of the stored history on that state.
+                if let Some(value) = self.state_field(formula, name, &fact, rows)? {
+                    return Ok(value);
+                }
+                defect("a field of a product other than its roles")
+            }
             None => {
                 // A field declared on a wider population, read on rows whose
                 // recovery decodes this very field (a stored subset).

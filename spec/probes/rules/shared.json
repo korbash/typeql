@@ -4027,5 +4027,10 @@
   "history_errors/states_8": ["history_errors.lua"],
   "history_errors/deleted_2": ["history_errors.lua"],
   "history_errors/deleted_4": ["history_errors.lua"],
-  "history_errors/deleted_8": ["history_errors.lua"]
+  "history_errors/deleted_8": ["history_errors.lua"],
+  "known_selection/user": ["known_selection.lua"],
+  "known_selection/stock": ["known_selection.lua"],
+  "known_selection/actor": ["known_selection.lua"],
+  "known_selection/actor_key": ["known_selection.lua"],
+  "known_selection/actors": ["known_selection.lua"]
 }
