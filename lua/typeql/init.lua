@@ -28,6 +28,23 @@ function M.dimension(...)
   return require('typeql.runtime.declarations').virtual_dimension(...)
 end
 
+---@class TypeQLFamilyOptions
+---@field name string Unique qualified family name.
+---@field key table Stable key type.
+---@field revision table Non-null, totally ordered scalar type.
+---@field versions? integer[] Decoder priority. Defaults to {1}. Optional 0 permits pending objects.
+
+---@class TypeQLFamily
+---@field states table Accepted states, identified by key and revision.
+---@field objects table Known objects, identified by key.
+
+---Declare a family and its two populations. Declare input fields on the states.
+---@param ... TypeQLFamilyOptions Exactly one options table.
+---@return TypeQLFamily
+function M.family(...)
+  return require('typeql.runtime.declarations').family(...)
+end
+
 ---@class TypeQLHistory
 ---@field id table Non-null ID type with all roles required.
 ---@field revision table Non-null, totally ordered scalar type shared by all branches.

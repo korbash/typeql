@@ -5,6 +5,7 @@ use typeql_core::{interrupt, PublishedModel};
 
 mod delivery;
 mod diagnostics;
+mod family;
 mod sql;
 mod storage;
 mod verification;
