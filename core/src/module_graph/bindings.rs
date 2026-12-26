@@ -135,6 +135,76 @@ pub(super) fn select_input_slots(
     })
 }
 
+/// A full binding `t[expression] = formula` is labelled by its equation, so
+/// the same equation twice is one statement. The label names the slot in both
+/// compositions of the table; it follows the cells of the equation.
+fn label_row_slots(names: &mut Vec<String>, formulas: &mut Vec<CellId>, expressions: &mut Vec<CellId>) {
+    let mut kept = 0;
+    for index in 0..names.len() {
+        let label = if names[index].starts_with(ROW_SLOT) {
+            let label = row_slot_label(&expressions[index], &formulas[index]);
+            if names[..kept].contains(&label) {
+                continue;
+            }
+            label
+        } else {
+            std::mem::take(&mut names[index])
+        };
+        names[kept] = label;
+        formulas[kept] = formulas[index];
+        expressions[kept] = expressions[index];
+        kept += 1;
+    }
+    for list in [formulas, expressions] {
+        list.truncate(kept);
+    }
+    names.truncate(kept);
+}
+
+/// A replaced cell of an equation changes the label of its slot: a warm
+/// table has the labels of a cold build of the same equations.
+pub(super) fn select_row_slots(
+    inputs: &mut [CellInput],
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    let [CellInput::Cell(selection), _, _, CellInput::Cell(slots), ..] = inputs else {
+        return Ok(());
+    };
+    let read = |cell: &CellId, fetch: &mut dyn crate::storage::ReadCells| -> Result<Option<(Vec<String>, Vec<CellId>)>> {
+        let formula = fetch.cell(cell)?.formula.clone();
+        let Operation::Composition(names) = formula.operation else { return Ok(None) };
+        let cells = formula
+            .inputs
+            .iter()
+            .filter_map(|input| match input {
+                CellInput::Cell(cell) => Some(fetch.current(cell)),
+                CellInput::Name(_) => None,
+            })
+            .collect::<Vec<_>>();
+        Ok((cells.len() == names.len()).then_some((names, cells)))
+    };
+    // A failed composition is reported by the representation itself.
+    let (Some((mut names, mut formulas)), Some((slot_names, mut expressions))) =
+        (read(selection, fetch)?, read(slots, fetch)?)
+    else {
+        return Ok(());
+    };
+    if names != slot_names || !names.iter().any(|name| name.starts_with(ROW_SLOT)) {
+        return Ok(());
+    }
+    label_row_slots(&mut names, &mut formulas, &mut expressions);
+    if names == slot_names {
+        return Ok(());
+    }
+    for (composition, cells) in [(selection, formulas), (slots, expressions)] {
+        *composition = complete(CellFormula {
+            operation: Operation::Composition(names.clone()),
+            inputs: cells.into_iter().map(CellInput::Cell).collect(),
+        })?;
+    }
+    Ok(())
+}
+
 /// Readers find the slots of a table through the Names of its inputs.
 pub(super) fn name_input_slots(store: &crate::storage::Store, table: &CellId) -> Result<()> {
     let cell = store.require_cell(table)?;
@@ -392,21 +462,12 @@ impl Graph {
                     };
                     (name.clone(), expression)
                 }
-                (None, Some(expression)) => {
-                    let expression = self.scalar_argument(expression)?;
-                    (
-                        crate::storage::bindings::row_slot_label(&expression, &cell),
-                        expression,
-                    )
-                }
+                // Labelled by its equation below (`label_row_slots`).
+                (None, Some(expression)) => (ROW_SLOT.to_owned(), self.scalar_argument(expression)?),
                 (None, None) => {
                     return Err(CoreError::Internal("table binding has no column".into()))
                 }
             };
-            // The same equation twice is one statement.
-            if column.name.is_none() && names.contains(&label) {
-                continue;
-            }
             names.push(label.clone());
             cells.push(cell);
             expressions.push(expression);
@@ -414,6 +475,7 @@ impl Graph {
                 columns_at.push((label, cell, column.location.clone()));
             }
         }
+        label_row_slots(&mut names, &mut cells, &mut expressions);
         if let Some(column) = storage
             .explicit_key()
             .into_iter()

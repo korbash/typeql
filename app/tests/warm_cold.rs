@@ -1340,3 +1340,76 @@ fn a_key_read_follows_the_changed_key_of_a_union_branch() {
     }
     command(&warm, &["owner", "stop"], &store);
 }
+
+/// The label of a full binding `t[expression] = formula` is its equation
+/// (the cells of both sides). An edit in another module replaces the formula
+/// or the row domain without executing the table's module again; the warm
+/// table has the labels, cells and SQL of a cold build.
+#[test]
+fn a_full_binding_follows_an_equation_changed_in_another_module() {
+    let schema = |amount: &str| {
+        format!("local deals = tq.namespace('deals')\ndeals.Deal = tq.dimension{{key=tq.Integer}}\nlocal deal = deals.Deal:with_namespace(deals)\ndeal:declare('amount', {amount})\nreturn true\n")
+    };
+    let metrics = |factor: &str| {
+        format!("local deals = tq.use('deals')\nlocal fin = tq.namespace('fin')\ntq.set_default_namespace(fin)\nlocal Deal = deals.Deal\nDeal.double = Deal.amount * {factor}\nfin.Paid = Deal:filter(Deal.amount:gt({factor}))\nreturn true\n")
+    };
+    let tables = "local deals = tq.use('deals')\nlocal fin = tq.use('fin')\nlocal dwh = tq.namespace('dwh')\nlocal t = deals.Deal:materialized_as{database='dwh', table='DEALS'}\nlocal row = t:row{TOTAL = tq.Number | nil}\nt.DEAL_ID = t.id.key[1]\nt.AMOUNT = t.amount\nt[row.TOTAL:coalesce(0)] = deals.Deal.double\ndwh.DEALS = t\nlocal p = fin.Paid:materialized_as{database='dwh', table='PAID'}\nlocal paid = p:row{TOTAL = tq.Number | nil}\np.DEAL_ID = p.id.key[1]\np[paid.TOTAL:coalesce(0)] = fin.Paid.double\ndwh.PAID = p\nreturn true\n";
+    let project = "local deals = tq.use('deals')\ntq.use('fin')\nreturn deals.Deal\n";
+    let (number, integer) = (schema("tq.Number"), schema("tq.Integer"));
+    let (two, three) = (metrics("2"), metrics("3"));
+    assert_steps(
+        "project",
+        &[
+            (
+                &[
+                    ("project.lua", Some(project)),
+                    ("schema.lua", Some(&number)),
+                    ("metrics.lua", Some(&two)),
+                    ("tables.lua", Some(tables)),
+                ],
+                &[],
+            ),
+            (&[("metrics.lua", Some(&three))], &[]),
+            // The physical type no longer fits the formula: the same errors.
+            (
+                &[("schema.lua", Some(&integer))],
+                &[
+                    "tables.lua:9 table dwh.DEALS: t[выражение] = формула: выражение имеет тип Number, а формула — Integer; значение выражения в тип формулы не укладывается",
+                    "tables.lua:14 table dwh.PAID: t[выражение] = формула: выражение имеет тип Number, а формула — Integer; значение выражения в тип формулы не укладывается",
+                ],
+            ),
+            (&[("metrics.lua", Some(&two)), ("schema.lua", Some(&number))], &[]),
+        ],
+    );
+}
+
+/// KNOWN DIVERGENCE (ignored until the sites of operations are kept): an
+/// operation that fails in a wave while its file is not executed has no Name
+/// of its own, so its line is unknown. A cold build reports the read of the
+/// key on line 5 and the read of `bad` on line 6; the wave reports the
+/// publications and the unused expression that inherit them (lines 8, 9, 10).
+#[test]
+#[ignore = "a wave reports an operation without a Name on the lines of the Names that inherit its error"]
+fn an_operation_failing_in_a_wave_is_reported_on_its_own_line() {
+    let core = |key: &str, bad: &str| {
+        format!("\nlocal core = tq.namespace('core')\ntq.set_default_namespace(core)\ntq.use(core)\ncore.A = tq.dimension{{key=tq.String}}\ncore.B = tq.dimension{{key={key}}}\ncore.AB = tq.one_of{{core.A, core.B}}\ncore.Deal = tq.dimension{{key=tq.Integer}}\ncore.Deal:declare('side', core.AB)\ncore.Deal:declare('n', tq.Number)\ncore.Deal.bad = core.Deal.{bad} + 1\nreturn true\n")
+    };
+    let main = "\nlocal core = tq.use('core')\nlocal Deal = core.Deal\nlocal report = tq.file_namespace('report')\nlocal x = Deal.side.id.key[1]\nlocal y = Deal.bad * 2\n\nDeal:with_namespace(report).code = x\nDeal:with_namespace(report).twice = y + 1\nlocal z = y + 5\nreturn true\n";
+    let good = core("tq.String", "n");
+    let broken = core("tq.product{shop=tq.String, n=tq.Integer}", "nope");
+    assert_steps(
+        "main",
+        &[
+            (&[("main.lua", Some(main)), ("core.lua", Some(&good))], &[]),
+            (
+                &[("core.lua", Some(&broken))],
+                &[
+                    "core.lua:11 no metric nope",
+                    "main.lua:5 system key requires a common flat layout across the selected bases",
+                    "main.lua:6 no metric nope",
+                ],
+            ),
+            (&[("core.lua", Some(&good))], &[]),
+        ],
+    );
+}

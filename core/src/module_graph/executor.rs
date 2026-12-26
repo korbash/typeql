@@ -26,6 +26,7 @@ fn reselect(
     if let Operation::ImplementationRepresentation { storage, .. } = &formula.operation {
         let mut selected = formula.clone();
         bindings::select_input_slots(storage, &mut selected.inputs, &mut fetch)?;
+        bindings::select_row_slots(&mut selected.inputs, &mut fetch)?;
         bindings::select_representation_key(&mut selected.inputs, names, &mut fetch)?;
         return Ok(selected);
     }
@@ -307,12 +308,11 @@ impl Graph {
                         if history && self.error_message(&id)?.is_none() {
                             Self::history_projections(id)?;
                         }
-                        if let Operation::ImplementationRepresentation { storage, .. } =
-                            &c.store.require_cell(&id)?.formula.operation
-                        {
-                            if storage.direct_input() {
-                                input_tables.insert(id);
-                            }
+                        if matches!(
+                            c.store.require_cell(&id)?.formula.operation,
+                            Operation::ImplementationRepresentation { .. }
+                        ) {
+                            input_tables.insert(id);
                         }
                         if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
                             if matches!(
@@ -350,8 +350,9 @@ impl Graph {
             });
             progress(0, 0);
             let wave = wave?;
-            // Slots added with a branch are new inputs of the table, not
-            // substitutions of its old ones. Move their Names explicitly.
+            // Slots added with a branch or relabelled by a replaced equation
+            // are new inputs of the table, not substitutions of its old
+            // ones. Move their Names explicitly.
             for table in &input_tables {
                 bindings::name_input_slots(&c.store, wave.current(table))?;
             }
