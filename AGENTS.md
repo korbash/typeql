@@ -31,8 +31,11 @@ Key rules:
   version in order. Optional deletion `-1` needs a singleton marker, followed
   by one or more live formats (>0) and optional error formats (≤−2).
   Optional final `0` permits referenced objects without their own states.
-  Check structural validity and uniqueness first, then references across the
-  whole batch. Never fall back to another format after a reference error.
+  One delivery may span several physical input tables of different families.
+  Pin its explicit set of source batches. Decode every row before checking
+  references on the common snapshot of prior states plus the entire delivery.
+  Row and table order are immaterial. Commit all histories and positions
+  together or roll back all changes. Never retry formats on a reference error.
   See [history input](docs/history-input.md). Keep legacy `tq.history`
   contracts isolated from `tq.family`.
 - Outside its exact domain a metric returns null. Ordinary reads are strict.
